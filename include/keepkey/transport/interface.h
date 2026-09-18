@@ -47,8 +47,10 @@
 #include "trezor_transport.h"
 
 #ifndef EMULATOR
-/* The max size of a decoded protobuf */
-#define MAX_DECODE_SIZE (13 * 1024)
+/* The max size of a decoded protobuf: the largest inbound message (TxAck,
+ * 10,832 B on ARM). fsm.c static-asserts every registered inbound message
+ * against it, so a message that outgrows it fails the build. */
+#define MAX_DECODE_SIZE sizeof(TxAck)
 #else
 #define MAX_DECODE_SIZE (26 * 1024)
 #endif
