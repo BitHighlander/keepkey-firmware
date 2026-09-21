@@ -111,6 +111,14 @@ TEST(Coins, GroestlcoinIsRetiredForFirmware717) {
   EXPECT_EQ(nullptr, get_curve_by_name("secp256k1-groestl"));
 }
 
+TEST(Coins, DigiByteTaprootIsEnabledForFirmware717) {
+  const CoinType *coin = coinByName("DigiByte");
+  ASSERT_NE(coin, nullptr);
+  EXPECT_TRUE(coin->has_taproot);
+  EXPECT_TRUE(coin->taproot);
+  EXPECT_STREQ(coin->bech32_prefix, "dgb");
+}
+
 TEST(Coins, BIP32AccountName) {
   struct {
     const char *coin_name;
