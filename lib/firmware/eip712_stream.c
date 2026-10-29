@@ -1106,7 +1106,7 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
   if (!ethereum_allowanceAmountIsUnlimited(value + 36) || !warning_shown())
     return EIP712_LEAF_OK;
   if (to)
-    return ethereum_confirmUnlimitedApproval(cid, value + 16, to)
+    return ethereum_confirmUnlimitedApproval(cid, value + 16, to, NULL)
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   char spender[43] = "0x";
