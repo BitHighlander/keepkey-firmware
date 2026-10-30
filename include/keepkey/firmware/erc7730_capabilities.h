@@ -14,7 +14,8 @@
 #define ERC7730_CAP_BIT(n) (UINT32_C(1) << (n))
 
 /* 1 intent, 2/3 intent text/value (numbered parts right after the intent),
- * 4 field, 5/6 group, 7/8 iteration over one array, 10 end. */
+ * 4 field, 5/6 group, 7/8 iteration over one array (calldata and, 7.17,
+ * typed-data definitions), 10 end. */
 #define ERC7730_CAP_DISPLAY_OPCODES                               \
   (ERC7730_CAP_BIT(1) | ERC7730_CAP_BIT(2) | ERC7730_CAP_BIT(3) | \
    ERC7730_CAP_BIT(4) | ERC7730_CAP_BIT(5) | ERC7730_CAP_BIT(6) | \
