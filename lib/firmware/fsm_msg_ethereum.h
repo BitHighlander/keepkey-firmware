@@ -1079,7 +1079,7 @@ static bool confirm_erc7730_approval(uint32_t chain_id, const uint8_t token[20],
                                      const uint8_t amount[32],
                                      bool shared_selector, bool certified_nft) {
   if (!certified_nft && ethereum_allowanceAmountIsUnlimited(amount))
-    return ethereum_confirmUnlimitedApproval(chain_id, spender, token, NULL);
+    return ethereum_confirmUnlimitedApproval(chain_id, spender, token);
   char address[43], contract[43], digits[80];
   if (!erc7730_format_address(spender, false, address, sizeof(address)) ||
       !erc7730_format_address(token, false, contract, sizeof(contract)) ||
