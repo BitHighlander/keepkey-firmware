@@ -13,3 +13,11 @@ ae5c38605cc548dcce0c9d83e796eabe834956f4:bootloader/local/baremetal/bootloader_m
 
 # Test wallet data from 2014
 e257a3ad1745bc2dffb38eae0f40dc52ba7de4a6:keepkey_app/test/keepkey_wallet.dat:generic-api-key:7
+
+# 7.17 ERC-7730 embedded-call vectors: a public ERC-20 contract address
+# (0x8292bb45...17ed, the token of mainnet tx 0x1084535e...) next to the
+# word "token". Not a credential.
+5d8638b031aba9893b71e441936ed322166c9932:scripts/erc7730/gen_embedded_vectors.py:generic-api-key:31
+5d8638b031aba9893b71e441936ed322166c9932:unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:18
+scripts/erc7730/gen_embedded_vectors.py:generic-api-key:34
+unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:28
