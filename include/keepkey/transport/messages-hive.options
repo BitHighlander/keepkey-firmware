@@ -12,6 +12,10 @@ HivePublicKeys.posting_key              max_size:64
 
 HiveSignTx.address_n                    max_count:8
 HiveSignTx.chain_id                     max_size:32
+# nanopb's max_size counts the NUL terminator, so an account-name field must
+# be 17 bytes to carry the 16 characters Hive actually allows (and that
+# hive_account_name_valid() accepts). At 16 a legal 16-character account was
+# refused at decode, before any handler saw it.
 HiveSignTx.from                         max_size:17
 HiveSignTx.to                           max_size:17
 HiveSignTx.amount                       int_size:IS_64
@@ -47,10 +51,12 @@ HiveSignedAccountUpdate.serialized_tx   max_size:512
 
 HiveSignMessage.address_n               max_count:8
 HiveSignMessage.message                 max_size:1024
+
 HiveSignedMessage.signature             max_size:65
 HiveSignedMessage.public_key            max_size:33
 
 HiveSignOperations.address_n            max_count:8
 HiveSignOperations.chain_id             max_size:32
 HiveSignOperations.serialized_tx        max_size:2048
+
 HiveSignedOperations.signature          max_size:65
