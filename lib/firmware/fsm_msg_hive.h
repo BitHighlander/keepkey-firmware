@@ -696,7 +696,10 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
     return;
   }
 
-  static HiveParsedTx parsed;  // slices borrow from the static msg buffer
+  /* On the stack, not static: 7.17 has ~120 B of SRAM above the 16 KiB
+   * stack/heap reserve and this is ~740 B. The handler's chain stays far
+   * below the deepest one (Solana). Slices borrow from the decoded msg. */
+  HiveParsedTx parsed;
   const char* parse_err = hive_parseOperations(
       msg->serialized_tx.bytes, msg->serialized_tx.size, &parsed);
   if (parse_err) {
