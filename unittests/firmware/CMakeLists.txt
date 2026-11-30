@@ -63,7 +63,8 @@ if(NOT ${KK_BITCOIN_ONLY})
       erc7730_workflow.cpp
       solana.cpp
       thorchain.cpp
-      tron.cpp)
+      tron.cpp
+      hive.cpp)
 
   # Native and Python tests share the corpus in the pinned Python dependency.
   # Generate into the build tree, with an explicit dependency for parallel builds.

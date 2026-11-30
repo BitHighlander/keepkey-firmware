@@ -9,8 +9,6 @@
  * (at your option) any later version.
  */
 
-static bool hive_slip48_path_ok(const uint32_t* address_n, uint32_t count);
-
 // ── HiveGetPublicKey ──────────────────────────────────────────────────────
 
 void fsm_msgHiveGetPublicKey(const HiveGetPublicKey* msg) {
@@ -18,7 +16,7 @@ void fsm_msgHiveGetPublicKey(const HiveGetPublicKey* msg) {
   CHECK_PIN
 
   // Only a full Hive SLIP-0048 path may be derived and labelled as a Hive key.
-  if (!hive_slip48_path_ok(msg->address_n, msg->address_n_count)) {
+  if (!hive_slip48_path_valid(msg->address_n, msg->address_n_count)) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Invalid Hive SLIP-0048 path"));
     layoutHome();
@@ -174,8 +172,8 @@ void fsm_msgHiveSignTx(const HiveSignTx* msg) {
     return;
   }
 
-  if (!hive_slip48_path_ok(msg->address_n, msg->address_n_count) ||
-      msg->address_n[2] != HIVE_ROLE_ACTIVE) {
+  if (!hive_slip48_path_valid_for_role(msg->address_n, msg->address_n_count,
+                                       HIVE_ROLE_ACTIVE)) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Invalid Hive SLIP-0048 path"));
     layoutHome();
@@ -252,22 +250,6 @@ void fsm_msgHiveSignTx(const HiveSignTx* msg) {
   layoutHome();
 }
 
-// ── SLIP-0048 path validation ─────────────────────────────────────────────
-// Enforce m/48'/13'/role'/account'/0' before deriving or signing anything.
-
-static bool hive_slip48_path_ok(const uint32_t* address_n, uint32_t count) {
-  if (count != 5) return false;
-  if (address_n[0] != HIVE_SLIP48_PURPOSE) return false;
-  if (address_n[1] != HIVE_SLIP48_NETWORK) return false;
-  if (address_n[2] != HIVE_ROLE_OWNER && address_n[2] != HIVE_ROLE_ACTIVE &&
-      address_n[2] != HIVE_ROLE_MEMO && address_n[2] != HIVE_ROLE_POSTING) {
-    return false;
-  }
-  if ((address_n[3] & 0x80000000u) == 0) return false;
-  if (address_n[4] != 0x80000000u) return false;  // key index 0'
-  return true;
-}
-
 // ── Account create/update shared preparation ──────────────────────────────
 // Owner-role path check, chain consent, the four device-derived role keys
 // (owner, active, posting, memo) and the signing node. On NULL nothing secret
@@ -276,8 +258,8 @@ static bool hive_slip48_path_ok(const uint32_t* address_n, uint32_t count) {
 static HDNode* hive_prepare_account_keys(
     const uint32_t* address_n, uint32_t address_n_count, bool has_chain_id,
     const uint8_t* chain_id, uint8_t keys[4][33], char owner_stm[64]) {
-  if (!hive_slip48_path_ok(address_n, address_n_count) ||
-      address_n[2] != HIVE_ROLE_OWNER) {
+  if (!hive_slip48_path_valid_for_role(address_n, address_n_count,
+                                       HIVE_ROLE_OWNER)) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Invalid Hive SLIP-0048 path"));
     layoutHome();
@@ -447,5 +429,587 @@ void fsm_msgHiveSignAccountUpdate(const HiveSignAccountUpdate* msg) {
   }
 
   msg_write(MessageType_MessageType_HiveSignedAccountUpdate, resp);
+  layoutHome();
+}
+
+// ── HiveSignMessage (Keychain signBuffer) ─────────────────────────────────
+// The Hive dApp login primitive: Aioha / Keychain-SDK dApps authenticate by
+// having the account sign a challenge string, then recover the pubkey and
+// check it against the account's authority on-chain. Contract (hive-js
+// Signature.signBuffer): sig over SHA256(raw message bytes) — no chain_id,
+// no prefix. Roles: posting/active/memo, Keychain's requestSignBuffer
+// surface. owner' is deliberately rejected — no consumer offers it, and the
+// cold owner key must not be normalized into dApp flows. The full path
+// shape is still enforced like the tx handlers.
+
+/* Defined below with the SignOperations helpers; SignMessage needs it first. */
+static bool hive_confirm_slice(ButtonRequestType type, const char* title,
+                               const uint8_t* s, uint16_t len);
+
+static bool hive_slip48_message_path_ok(const uint32_t* address_n,
+                                        uint32_t count,
+                                        const char** role_label) {
+  if (!hive_slip48_path_valid(address_n, count)) return false;
+  switch (address_n[2]) {
+    case HIVE_ROLE_ACTIVE:
+      *role_label = "active";
+      return true;
+    case HIVE_ROLE_MEMO:
+      *role_label = "memo";
+      return true;
+    case HIVE_ROLE_POSTING:
+      *role_label = "posting";
+      return true;
+    default:
+      return false;
+  }
+}
+
+void fsm_msgHiveSignMessage(const HiveSignMessage* msg) {
+  CHECK_INITIALIZED
+  CHECK_PIN
+
+  if (!msg->has_message || msg->message.size == 0) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError, _("Missing message"));
+    layoutHome();
+    return;
+  }
+
+  // Mirrors the proto max_size cap so proto and code can never disagree
+  // (the memo-length lesson from the transfer handler).
+  if (msg->message.size > HIVE_MAX_MESSAGE_LEN) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Hive message too long (max 1024 bytes)"));
+    layoutHome();
+    return;
+  }
+
+  // A Hive TRANSACTION digest is SHA256(chain_id || tx), and this message
+  // digest is SHA256(message) — so a "message" that begins with the mainnet
+  // chain-id bytes would hash to a broadcastable transaction's digest. No
+  // legitimate challenge starts with the chain id; refuse the collision.
+  const uint8_t hive_chain_id[HIVE_CHAIN_ID_LEN] = HIVE_CHAIN_ID;
+  if (msg->message.size >= HIVE_CHAIN_ID_LEN &&
+      memcmp(msg->message.bytes, hive_chain_id, HIVE_CHAIN_ID_LEN) == 0) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Message must not start with the Hive chain ID"));
+    layoutHome();
+    return;
+  }
+
+  const char* role_label = NULL;
+  if (!hive_slip48_message_path_ok(msg->address_n, msg->address_n_count,
+                                   &role_label)) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Invalid Hive SLIP-0048 path"));
+    layoutHome();
+    return;
+  }
+
+  HDNode* node = fsm_getDerivedNode(SECP256K1_NAME, msg->address_n,
+                                    msg->address_n_count, NULL);
+  if (!node) return;
+  hdnode_fill_public_key(node);
+
+  // Domain-separate messages from transactions. A Hive TRANSACTION digest is
+  // SHA256(chain_id || serialized_tx), where the 32-byte chain_id and the
+  // serialized Graphene fields (ref_block_prefix, expiration, ...) are BINARY.
+  // Constraining signable messages to printable ASCII puts them in a domain
+  // disjoint from every transaction preimage — for ANY chain id, not just
+  // mainnet — so a binary "message" equal to C || serialized_tx can no longer
+  // be signed into a valid transaction signature on a fork chain C. This is the
+  // real fix; the mainnet-only prefix reject above is a belt-and-suspenders
+  // subset of it. hive-js signBuffer signs printable challenges, so nothing
+  // legitimate is lost. (A prefix blacklist could never be complete because the
+  // host chooses the chain id; a printable-only whitelist is complete by
+  // construction against binary preimages.)
+  if (!hive_message_is_printable(msg->message.bytes, msg->message.size)) {
+    memzero(node, sizeof(*node));
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Hive messages must be printable text"));
+    layoutHome();
+    return;
+  }
+
+  // Page the FULL message (72-char ASCII pages) so no trailing content is ever
+  // truncated behind a benign-looking prefix, and name the signing key.
+  if (!confirm(ButtonRequestType_ButtonRequest_ProtectCall, "Sign Hive Message",
+               "Signing with %s key", role_label) ||
+      !hive_confirm_slice(ButtonRequestType_ButtonRequest_ProtectCall,
+                          "Hive Message", msg->message.bytes,
+                          (uint16_t)msg->message.size)) {
+    memzero(node, sizeof(*node));
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
+    layoutHome();
+    return;
+  }
+
+  // Debug-link reads during the confirms reuse msg_resp; init it here.
+  RESP_INIT(HiveSignedMessage);
+  hive_signMessage(node, msg, resp);
+  memzero(node, sizeof(*node));
+
+  if (!resp->has_signature) {
+    fsm_sendFailure(FailureType_Failure_FirmwareError,
+                    _("Hive message signing failed"));
+    layoutHome();
+    return;
+  }
+
+  msg_write(MessageType_MessageType_HiveSignedMessage, resp);
+  layoutHome();
+}
+
+// ── HiveSignOperations (parsed generic op signing) ────────────────────────
+// The host serializes the transaction; firmware parses the Graphene bytes,
+// clear-signs the ops it recognizes (vote, comment, custom_json), and
+// refuses everything else — no blind-sign fallback. Everything shown on the
+// OLED is re-derived from the bytes being signed, so a host serializer bug
+// can only produce a node rejection, never a silent wrong-sign.
+
+// Dedicated path validator: {posting', active'} ONLY, pinned to the tx tier.
+// Do NOT fold into hive_slip48_message_path_ok — that one deliberately
+// accepts memo' (a legitimate signBuffer target), but no Graphene operation
+// uses memo authority; a memo-path vote must be refused here, not
+// discovered at the chain. owner' is likewise excluded.
+static bool hive_slip48_ops_path_ok(const uint32_t* address_n, uint32_t count,
+                                    bool needs_active) {
+  return hive_slip48_path_valid_for_role(
+      address_n, count, needs_active ? HIVE_ROLE_ACTIVE : HIVE_ROLE_POSTING);
+}
+
+// User-controlled string fields are paged in full. Printable fields are shown
+// as text; fields containing non-ASCII bytes are shown as complete hex rather
+// than a short preview. Page boundaries are selected with the same font and
+// word-wrapping calculation used by draw_string(), so no signed suffix can be
+// pushed below the OLED's three visible body rows.
+
+static bool hive_slice_is_ascii(const uint8_t* s, uint16_t len) {
+  bool ascii = true;
+  for (uint16_t i = 0; i < len; i++) {
+    if (s[i] < 0x20 || s[i] > 0x7e) {
+      ascii = false;
+      break;
+    }
+  }
+  return ascii;
+}
+
+static uint16_t hive_rendered_page_len(const uint8_t* s, uint16_t len,
+                                       bool ascii) {
+  if (len == 0) return 0;
+
+  if (ascii) {
+    size_t candidate = len;
+    if (candidate >= BODY_CHAR_MAX) candidate = BODY_CHAR_MAX - 1;
+    return (uint16_t)calc_str_page(get_body_font(), (const char*)s, candidate,
+                                   BODY_WIDTH, BODY_ROWS);
+  }
+
+  uint16_t candidate = len;
+  if (candidate > (BODY_CHAR_MAX - 1) / 2) candidate = (BODY_CHAR_MAX - 1) / 2;
+  char rendered[BODY_CHAR_MAX];
+  for (uint16_t i = 0; i < candidate; i++) {
+    snprintf(rendered + 2 * i, 3, "%02x", s[i]);
+  }
+  size_t chars = calc_str_page(get_body_font(), rendered, 2 * candidate,
+                               BODY_WIDTH, BODY_ROWS);
+  return (uint16_t)(chars / 2);
+}
+
+static bool hive_confirm_slice(ButtonRequestType type, const char* title,
+                               const uint8_t* s, uint16_t len) {
+  if (len == 0) return confirm(type, title, "(empty)");
+
+  bool ascii = hive_slice_is_ascii(s, len);
+  uint16_t pages = 0;
+  uint16_t offset = 0;
+  while (offset < len) {
+    uint16_t take = hive_rendered_page_len(s + offset, len - offset, ascii);
+    if (take == 0) return false;
+    offset = (uint16_t)(offset + take);
+    pages++;
+  }
+
+  offset = 0;
+  for (uint16_t page = 0; page < pages; page++) {
+    uint16_t take = hive_rendered_page_len(s + offset, len - offset, ascii);
+    if (take == 0) return false;
+
+    char page_title[TITLE_CHAR_MAX];
+    if (pages > 1 || !ascii) {
+      snprintf(page_title, sizeof(page_title),
+               ascii ? "%s %u/%u" : "%s Hex %u/%u", title, (unsigned)(page + 1),
+               (unsigned)pages);
+    } else {
+      strlcpy(page_title, title, sizeof(page_title));
+    }
+
+    if (ascii) {
+      char rendered[BODY_CHAR_MAX];
+      memcpy(rendered, s + offset, take);
+      rendered[take] = '\0';
+      if (!confirm(type, page_title, "%s", rendered)) return false;
+    } else {
+      char rendered[BODY_CHAR_MAX];
+      for (uint16_t i = 0; i < take; i++) {
+        snprintf(rendered + 2 * i, 3, "%02x", s[offset + i]);
+      }
+      if (!confirm(type, page_title, "%s", rendered)) return false;
+    }
+    offset = (uint16_t)(offset + take);
+  }
+  return true;
+}
+
+// "1.234 HIVE" — precision comes from the asset bytes being signed, which
+// the parser has already pinned to the symbol's protocol-fixed value.
+static void hive_format_asset(const uint8_t* a, char* out, size_t out_len) {
+  char suffix[9];  // space + longest symbol ("VESTS") + NUL
+  snprintf(suffix, sizeof(suffix), " %s", hive_assetSymbol(a));
+  bn_format_uint64(hive_assetAmount(a), NULL, suffix, hive_assetPrecision(a), 0,
+                   false, out, out_len);
+}
+
+// Basis points (0..10000) as "12.34%".
+static void hive_format_percent(int16_t bp, char* out, size_t out_len) {
+  snprintf(out, out_len, "%d.%02d%%", bp / 100, bp % 100);
+}
+
+static void hive_copy_slice(char* out, size_t out_len, const uint8_t* s,
+                            uint16_t len) {
+  if (out_len == 0) return;
+  size_t take = len;
+  if (take >= out_len) take = out_len - 1;
+  memcpy(out, s, take);
+  out[take] = '\0';
+}
+
+void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
+  CHECK_INITIALIZED
+  CHECK_PIN
+
+  if (!msg->has_serialized_tx || msg->serialized_tx.size == 0) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Missing serialized transaction"));
+    layoutHome();
+    return;
+  }
+
+  static HiveParsedTx parsed;  // slices borrow from the static msg buffer
+  const char* parse_err = hive_parseOperations(
+      msg->serialized_tx.bytes, msg->serialized_tx.size, &parsed);
+  if (parse_err) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError, _(parse_err));
+    layoutHome();
+    return;
+  }
+
+  if (!hive_slip48_ops_path_ok(msg->address_n, msg->address_n_count,
+                               parsed.needs_active)) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    parsed.needs_active
+                        ? _("Invalid Hive SLIP-0048 path (needs active')")
+                        : _("Invalid Hive SLIP-0048 path (needs posting')"));
+    layoutHome();
+    return;
+  }
+
+  if (msg->has_chain_id && msg->chain_id.size != HIVE_CHAIN_ID_LEN) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Invalid Hive transaction fields"));
+    layoutHome();
+    return;
+  }
+
+  // Same consent as every other Hive signing flow: a custom signing domain is
+  // shown before anything is derived or approved.
+  if (!hive_confirm_chain(msg->has_chain_id, msg->chain_id.bytes)) {
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
+    layoutHome();
+    return;
+  }
+
+  HDNode* node = fsm_getDerivedNode(SECP256K1_NAME, msg->address_n,
+                                    msg->address_n_count, NULL);
+  if (!node) return;
+  hdnode_fill_public_key(node);
+
+  // Confirm operation summaries and payloads, then show a final sign prompt.
+  for (uint8_t i = 0; i < parsed.num_ops; i++) {
+    const HiveTxOp* op = &parsed.ops[i];
+    char name[17];  // hive account names are <= 16 chars, length-validated
+    hive_copy_slice(name, sizeof(name), op->acct, op->acct_len);
+
+    bool approved = false;
+    switch (op->op_type) {
+      case HIVE_OP_VOTE: {
+        char target[17];
+        hive_copy_slice(target, sizeof(target), op->target, op->target_len);
+        int w = op->weight < 0 ? -op->weight : op->weight;
+        approved =
+            confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                    op->weight < 0 ? "Downvote" : "Vote",
+                    "@%s -> @%s at %d.%02d%%", name, target, w / 100, w % 100);
+        if (approved) {
+          approved =
+              hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                 "Vote Target", op->detail, op->detail_len);
+        }
+        break;
+      }
+      case HIVE_OP_COMMENT: {
+        char parent[17];
+        hive_copy_slice(parent, sizeof(parent), op->parent_author,
+                        op->parent_author_len);
+        approved =
+            op->is_top_level
+                ? confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Post",
+                          "Create post by @%s?", name)
+                : confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                          "Comment", "Reply by @%s to @%s?", name, parent);
+        if (approved) {
+          approved = hive_confirm_slice(
+              ButtonRequestType_ButtonRequest_ConfirmOutput,
+              op->is_top_level ? "Post Category" : "Reply Target",
+              op->parent_permlink, op->parent_permlink_len);
+        }
+        if (approved) {
+          approved = hive_confirm_slice(
+              ButtonRequestType_ButtonRequest_ConfirmOutput, "Post Permlink",
+              op->permlink, op->permlink_len);
+        }
+        if (approved && op->target_len > 0) {
+          approved =
+              hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                 "Post Title", op->target, op->target_len);
+        }
+        if (approved) {
+          approved =
+              hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                 "Post Body", op->detail, op->detail_len);
+        }
+        if (approved && op->json_metadata_len > 0) {
+          approved = hive_confirm_slice(
+              ButtonRequestType_ButtonRequest_ConfirmOutput, "Post Metadata",
+              op->json_metadata, op->json_metadata_len);
+        }
+        break;
+      }
+      case HIVE_OP_CUSTOM_JSON: {
+        approved = true;
+        for (uint8_t a = 0; approved && a < op->n_auths; a++) {
+          char auth_name[17];
+          hive_copy_slice(auth_name, sizeof(auth_name), op->auth_acct[a],
+                          op->auth_acct_len[a]);
+          approved = confirm(
+              ButtonRequestType_ButtonRequest_ConfirmOutput, "Custom JSON Auth",
+              "%u/%u: @%s\n%s key", (unsigned)(a + 1), (unsigned)op->n_auths,
+              auth_name, op->needs_active ? "Active" : "Posting");
+        }
+        if (approved) {
+          approved =
+              hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                 "Custom JSON ID", op->target, op->target_len);
+        }
+        if (approved) {
+          approved =
+              hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                 "Custom JSON", op->detail, op->detail_len);
+        }
+        break;
+      }
+      case HIVE_OP_TRANSFER_TO_VESTING: {
+        char amount[40], target[17];
+        hive_format_asset(op->assets[0], amount, sizeof(amount));
+        hive_copy_slice(target, sizeof(target), op->target, op->target_len);
+        approved =
+            op->target_len == 0
+                ? confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                          "Power Up", "Power up\n%s\nto @%s", amount, name)
+                : confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                          "Power Up", "%s\nfrom @%s\nto @%s", amount, name,
+                          target);
+        break;
+      }
+      case HIVE_OP_WITHDRAW_VESTING: {
+        char amount[40];
+        hive_format_asset(op->assets[0], amount, sizeof(amount));
+        approved =
+            hive_assetAmount(op->assets[0]) == 0
+                ? confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                          "Stop Power Down", "Cancel power down\nfor @%s", name)
+                : confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                          "Power Down", "Power down\n%s\nfrom @%s", amount,
+                          name);
+        break;
+      }
+      case HIVE_OP_LIMIT_ORDER_CREATE: {
+        char sell[40], receive[40];
+        hive_format_asset(op->assets[0], sell, sizeof(sell));
+        hive_format_asset(op->assets[1], receive, sizeof(receive));
+        approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Market Order", "@%s sells\n%s\nfor >= %s", name,
+                           sell, receive);
+        if (approved) {
+          // Order id and fill_or_kill decide whether an unfilled order rests
+          // on the book or is discarded, so they get their own screen rather
+          // than being crowded off the first one.
+          approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                             "Order Terms", "Order #%u\n%s\nExpires %u",
+                             (unsigned)op->req_id,
+                             op->flag ? "Fill or kill" : "Rests on book",
+                             (unsigned)op->expiration);
+        }
+        break;
+      }
+      case HIVE_OP_LIMIT_ORDER_CANCEL:
+        approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Cancel Order", "Cancel order #%u\nfor @%s?",
+                           (unsigned)op->req_id, name);
+        break;
+      case HIVE_OP_CONVERT: {
+        char amount[40];
+        hive_format_asset(op->assets[0], amount, sizeof(amount));
+        approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Convert", "Convert %s\nto HIVE for @%s\n(#%u)",
+                           amount, name, (unsigned)op->req_id);
+        break;
+      }
+      case HIVE_OP_COMMENT_OPTIONS: {
+        char max_payout[40], percent[16];
+        hive_format_asset(op->assets[0], max_payout, sizeof(max_payout));
+        hive_format_percent(op->weight, percent, sizeof(percent));
+        approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Payout Options", "@%s\nMax %s\nHBD split %s", name,
+                           max_payout, percent);
+        if (approved) {
+          approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                             "Payout Options", "Votes: %s\nCuration: %s",
+                             op->flag ? "allowed" : "disabled",
+                             op->flag2 ? "allowed" : "disabled");
+        }
+        // Beneficiaries divert payout to other accounts — each one is
+        // confirmed individually rather than summarized as a count.
+        for (uint8_t b = 0; approved && b < op->n_benef; b++) {
+          char benef[17], benef_pct[16];
+          hive_copy_slice(benef, sizeof(benef), op->benef_acct[b],
+                          op->benef_acct_len[b]);
+          hive_format_percent((int16_t)op->benef_weight[b], benef_pct,
+                              sizeof(benef_pct));
+          approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                             "Payout Beneficiary", "%u/%u: @%s\ngets %s",
+                             (unsigned)(b + 1), (unsigned)op->n_benef, benef,
+                             benef_pct);
+        }
+        if (approved) {
+          approved = hive_confirm_slice(
+              ButtonRequestType_ButtonRequest_ConfirmOutput, "Payout Permlink",
+              op->permlink, op->permlink_len);
+        }
+        break;
+      }
+      case HIVE_OP_TRANSFER_TO_SAVINGS:
+      case HIVE_OP_TRANSFER_FROM_SAVINGS: {
+        char amount[40], target[17];
+        bool deposit = (op->op_type == HIVE_OP_TRANSFER_TO_SAVINGS);
+        hive_format_asset(op->assets[0], amount, sizeof(amount));
+        hive_copy_slice(target, sizeof(target), op->target, op->target_len);
+        // One variable per row. A 16-character account name sharing a row
+        // with a label can wrap into a fourth row, which the display drops
+        // silently — and here that row carries the destination account.
+        // req_id is deliberately not shown: it is a cancellation handle, not
+        // a fund-routing field, and crowding it in costs the destination row.
+        approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           deposit ? "Savings Deposit" : "Savings Withdraw",
+                           "%s\nfrom @%s\nto @%s", amount, name, target);
+        if (approved && op->detail_len > 0) {
+          approved =
+              hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                 "Savings Memo", op->detail, op->detail_len);
+        }
+        break;
+      }
+      case HIVE_OP_CLAIM_REWARD_BALANCE: {
+        char hive_amt[40], hbd_amt[40], vests_amt[40];
+        hive_format_asset(op->assets[0], hive_amt, sizeof(hive_amt));
+        hive_format_asset(op->assets[1], hbd_amt, sizeof(hbd_amt));
+        hive_format_asset(op->assets[2], vests_amt, sizeof(vests_amt));
+        // Three assets plus the account name cannot share one screen: the
+        // OLED body fits exactly three rows (layout.c places rows at y =
+        // 24/38/52 and draw_char_with_shift silently drops any glyph past
+        // y+height > 64), so a fourth row would be signed but never shown.
+        approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Claim Rewards", "@%s claims\n%s\n%s", name,
+                           hive_amt, hbd_amt);
+        if (approved) {
+          approved =
+              confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                      "Claim Rewards", "@%s claims\n%s", name, vests_amt);
+        }
+        break;
+      }
+      case HIVE_OP_DELEGATE_VESTING_SHARES: {
+        char amount[40], target[17];
+        hive_format_asset(op->assets[0], amount, sizeof(amount));
+        hive_copy_slice(target, sizeof(target), op->target, op->target_len);
+        approved =
+            hive_assetAmount(op->assets[0]) == 0
+                ? confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                          "Remove Delegation",
+                          "@%s removes its\ndelegation to @%s?", name, target)
+                : confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                          "Delegate", "@%s delegates\n%s\nto @%s", name, amount,
+                          target);
+        break;
+      }
+      case HIVE_OP_ACCOUNT_UPDATE2:
+        approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Profile Update", "Update profile\nof @%s?", name);
+        if (approved && op->detail_len > 0) {
+          approved = hive_confirm_slice(
+              ButtonRequestType_ButtonRequest_ConfirmOutput, "Account Metadata",
+              op->detail, op->detail_len);
+        }
+        if (approved && op->json_metadata_len > 0) {
+          approved = hive_confirm_slice(
+              ButtonRequestType_ButtonRequest_ConfirmOutput, "Profile Metadata",
+              op->json_metadata, op->json_metadata_len);
+        }
+        break;
+      default:
+        break;  // unreachable — parser rejected unknown ops
+    }
+    if (!approved) {
+      memzero(node, sizeof(*node));
+      fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
+      layoutHome();
+      return;
+    }
+  }
+
+  if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "Sign Transaction",
+               "Sign %u Hive operation%s with the %s key?",
+               (unsigned)parsed.num_ops, parsed.num_ops == 1 ? "" : "s",
+               parsed.needs_active ? "active" : "posting")) {
+    memzero(node, sizeof(*node));
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
+    layoutHome();
+    return;
+  }
+
+  // Debug-link reads during the confirms reuse msg_resp; init it here.
+  RESP_INIT(HiveSignedOperations);
+  hive_signOperations(node, msg, resp);
+  memzero(node, sizeof(*node));
+
+  if (!resp->has_signature) {
+    fsm_sendFailure(FailureType_Failure_FirmwareError,
+                    _("Hive operation signing failed"));
+    layoutHome();
+    return;
+  }
+
+  msg_write(MessageType_MessageType_HiveSignedOperations, resp);
   layoutHome();
 }
