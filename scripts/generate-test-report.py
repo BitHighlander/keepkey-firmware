@@ -158,6 +158,7 @@ _STACK10_EVM = [
 _STACK12_HIVE = [
     "test_stack12_regressions.TestStack12Hive." + name for name in (
         "test_account_authorities_ignore_host_keys_and_cancel",
+        "test_account_create_shows_every_new_key_and_index",
         "test_all_operations_reject_malformed_domains_before_consent",
         "test_complete_memo_and_each_consent_cancellation",
         "test_custom_domain_is_disclosed_and_cancellable",
@@ -169,6 +170,7 @@ HIVE_REQUIRED_CASES = {
     "Hive.AllSigningOperationsRejectMalformedExplicitChainIds",
     "Hive.TransferRejectsInvalidAmountAndAccountLabels",
     "Hive.AccountCreateBytesMatchIndependentGrapheneLayout",
+    "Hive.AccountCreateShowsEveryNewKeyInFull",
     "Hive.AccountUpdateBytesMatchIndependentGrapheneLayout",
 }
 
