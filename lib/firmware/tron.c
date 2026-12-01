@@ -600,6 +600,67 @@ unverified:
   return TRON_TX_UNVERIFIED;
 }
 
+/* 1: `want` occurs once, with wire type `want_wire`, its value at *at.
+ * 0: absent. -1: the message does not parse, or the field is repeated or has
+ * another wire type (protobuf would take the last copy, or ignore it). */
+static int pb_find(const uint8_t* buf, size_t len, uint32_t want,
+                   uint8_t want_wire, size_t* at) {
+  size_t pos = 0;
+  int found = 0;
+  while (pos < len) {
+    uint32_t field;
+    uint8_t wire;
+    if (!pb_read_key(buf, len, &pos, &field, &wire)) return -1;
+    if (field == want) {
+      if (found || wire != want_wire) return -1;
+      found = 1;
+      *at = pos;
+    }
+    if (!pb_skip(buf, len, &pos, wire)) return -1;
+  }
+  return found;
+}
+
+#define TRON_CT_TRANSFER_ASSET_CONTRACT 2
+#define TRON_CONTRACT_PERMISSION_ID 5
+
+bool tron_parseEnvelope(const uint8_t* raw, size_t len, uint64_t* expiration,
+                        uint8_t owner[TRON_RAW_ADDRESS_SIZE],
+                        uint64_t* permission_id) {
+  size_t at = 0, cl, al, vl, ol;
+  const uint8_t *c, *any, *v, *o;
+  uint64_t type;
+  if (pb_find(raw, len, TRON_RAW_EXPIRATION, 0, &at) != 1 ||
+      !pb_read_varint(raw, len, &at, expiration) ||
+      pb_find(raw, len, TRON_RAW_CONTRACT, 2, &at) != 1 ||
+      !pb_read_bytes(raw, len, &at, &c, &cl) ||
+      pb_find(c, cl, TRON_CONTRACT_TYPE, 0, &at) != 1 ||
+      !pb_read_varint(c, cl, &at, &type) ||
+      pb_find(c, cl, TRON_CONTRACT_PARAMETER, 2, &at) != 1 ||
+      !pb_read_bytes(c, cl, &at, &any, &al) ||
+      pb_find(any, al, TRON_ANY_VALUE, 2, &at) != 1 ||
+      !pb_read_bytes(any, al, &at, &v, &vl)) {
+    return false;
+  }
+  /* Every contract's owner_address is field 1, except TransferAssetContract
+   * (TRC-10), which puts asset_name first. */
+  const uint32_t owner_field = type == TRON_CT_TRANSFER_ASSET_CONTRACT ? 2 : 1;
+  if (pb_find(v, vl, owner_field, 2, &at) != 1 ||
+      !pb_read_bytes(v, vl, &at, &o, &ol) || !tron_isRawAddress(o, ol)) {
+    return false;
+  }
+  memcpy(owner, o, TRON_RAW_ADDRESS_SIZE);
+  *permission_id = 0;
+  switch (pb_find(c, cl, TRON_CONTRACT_PERMISSION_ID, 0, &at)) {
+    case 0:
+      return true;
+    case 1:
+      return pb_read_varint(c, cl, &at, permission_id);
+    default:
+      return false;
+  }
+}
+
 /**
  * Sign a TRON transaction with secp256k1
  */
