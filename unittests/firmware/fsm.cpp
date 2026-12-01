@@ -1331,6 +1331,67 @@ TEST_F(PinFailureLimit, UnauthorizedChangeCannotArmPolicy) {
   EXPECT_FALSE(storage_isInitialized());
 }
 
+// Rewrites the PIN failure limit and count in the active record (flag bits
+// 21..25 and 26..30) and re-seals its CRC, as flash tampering would.
+static void tamperPinFailureBits(uint32_t limit, uint32_t count) {
+  char* record = (char*)flash_write_helper(storage_getLocation());
+  uint32_t flags;
+  memcpy(&flags, record + 48, sizeof(flags));
+  flags = (flags & ~(0x3ffu << 21)) | (limit << 21) | (count << 26);
+  memcpy(record + 48, &flags, sizeof(flags));
+  const uint32_t crc = calc_crc32(record + 4, (2572 - 4) / 4);
+  memcpy(record + 2576, &crc, sizeof(crc));
+}
+
+// F9-9: a stored state at or past the limit, or a limit firmware never
+// writes, is the limit reached. It used to load as "off".
+TEST_F(PinFailureLimit, ImpossibleStoredStateWipesAtBoot) {
+  const uint32_t cases[][2] = {
+      {3, 3}, {3, 7}, {PIN_FAILURE_LIMIT_MAX, PIN_FAILURE_LIMIT_MAX},
+      {PIN_FAILURE_LIMIT_MAX + 1, 0}, {31, 31}, {0, 4}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(testing::Message() << c[0] << "/" << c[1]);
+    ScopedFlash flash;
+    seed();
+    configure(3);
+    tamperPinFailureBits(c[0], c[1]);
+    storage_init();
+    EXPECT_FALSE(storage_isInitialized());
+    EXPECT_FALSE(storage_hasPin());
+    EXPECT_EQ(0u, storage_pinAttemptsRemaining());
+    storage_init();
+    EXPECT_FALSE(storage_isInitialized());
+  }
+}
+
+// States firmware does write never reach the new path.
+TEST_F(PinFailureLimit, ReachableStoredStatesLoadUnchanged) {
+  ScopedFlash flash;
+  seed();
+  storage_init();  // fresh PIN, limit off
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(0u, storage_pinAttemptsRemaining());
+  configure(3);
+  tamperPinFailureBits(3, 2);  // valid count below the limit
+  storage_init();
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(1u, storage_pinAttemptsRemaining());
+  tamperPinFailureBits(PIN_FAILURE_LIMIT_MAX, PIN_FAILURE_LIMIT_MAX - 1);
+  storage_init();
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(1u, storage_pinAttemptsRemaining());
+  tamperPinFailureBits(3, 0);
+  storage_init();
+  enter("5555");
+  storage_init();
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(2u, storage_pinAttemptsRemaining());
+  enter("1234");  // a correct PIN resets the streak
+  storage_init();
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(3u, storage_pinAttemptsRemaining());
+}
+
 // Locks a PIN-protected session by idling, then unlocks it with a protected
 // Ping answered with `pin`.
 void lockThenEnterPin(const char* pin) {
