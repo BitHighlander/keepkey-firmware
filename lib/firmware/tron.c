@@ -621,8 +621,15 @@ static int pb_find(const uint8_t* buf, size_t len, uint32_t want,
   return found;
 }
 
-#define TRON_CT_TRANSFER_ASSET_CONTRACT 2
 #define TRON_CONTRACT_PERMISSION_ID 5
+/* Contract types by the field of their owner_address (java-tron protos):
+ * field 2 for TransferAssetContract (2), AccountUpdateContract (10) and
+ * SetAccountIdContract (19); field 1 for every other type that has one.
+ * CustomContract (20) and GetContract (32) have no message and
+ * ShieldedTransferContract (51) no owner_address; they and unknown types are
+ * refused rather than guessed. */
+#define TRON_OWNER_FIELD2_TYPES 0x80404ULL
+#define TRON_OWNER_FIELD1_TYPES 0xff37e02c007fb7bULL
 
 bool tron_parseEnvelope(const uint8_t* raw, size_t len, uint64_t* expiration,
                         uint8_t owner[TRON_RAW_ADDRESS_SIZE],
@@ -642,10 +649,11 @@ bool tron_parseEnvelope(const uint8_t* raw, size_t len, uint64_t* expiration,
       !pb_read_bytes(any, al, &at, &v, &vl)) {
     return false;
   }
-  /* Every contract's owner_address is field 1, except TransferAssetContract
-   * (TRC-10), which puts asset_name first. */
-  const uint32_t owner_field = type == TRON_CT_TRANSFER_ASSET_CONTRACT ? 2 : 1;
-  if (pb_find(v, vl, owner_field, 2, &at) != 1 ||
+  const uint64_t bit = type < 64 ? 1ULL << type : 0;
+  const uint32_t owner_field = (bit & TRON_OWNER_FIELD2_TYPES)   ? 2
+                               : (bit & TRON_OWNER_FIELD1_TYPES) ? 1
+                                                                 : 0;
+  if (!owner_field || pb_find(v, vl, owner_field, 2, &at) != 1 ||
       !pb_read_bytes(v, vl, &at, &o, &ol) || !tron_isRawAddress(o, ol)) {
     return false;
   }

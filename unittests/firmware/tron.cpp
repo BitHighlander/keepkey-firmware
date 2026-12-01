@@ -17,6 +17,7 @@ extern "C" {
 
 #include "gtest/gtest.h"
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1362,6 +1363,97 @@ TEST(Tron, BlindSignRefusesAnEnvelopeItCannotState) {
     EXPECT_STREQ("Malformed TRON transaction", fsm_test_lastFailureMessage());
     EXPECT_TRUE(screens.empty());
     EXPECT_EQ(2, kkconfirm_drain());
+  }
+}
+
+// AccountUpdateContract (10) and SetAccountIdContract (19) keep the
+// account's name/id in field 1 and owner_address in field 2, like TRC-10. A
+// name holding 0x41||this device's address must not be read as the owner: the
+// chain runs the transaction for field 2's account.
+TEST(Tron, BlindSignReadsOwnerFromTheFieldEachContractDefines) {
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  TronSignFixture f;
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  const auto foreign = tronAddr(0x11);
+  const std::string expires = "\nExpires: 2025-06-15 15:06 UTC";
+
+  for (uint64_t type : {10, 19}) {
+    SCOPED_TRACE(type);
+    const char* url =
+        type == 10 ? "type.googleapis.com/protocol.AccountUpdateContract"
+                   : "type.googleapis.com/protocol.SetAccountIdContract";
+    auto contract = [&](const std::vector<uint8_t>& name,
+                        const std::vector<uint8_t>& owner, int permission) {
+      std::vector<uint8_t> v;
+      putBytesField(v, 1, name);
+      putBytesField(v, 2, owner);
+      auto c = contractMsg(type, url, v);
+      if (permission >= 0) putVarintField(c, 5, (uint64_t)permission);
+      return rawTx(c, nullptr, 0);
+    };
+
+    // name = this device's address, owner = another account, Permission_id 2
+    auto screens = blindRun(f, contract(f.owner, foreign, 2));
+    EXPECT_STREQ("Permission_id for another account",
+                 fsm_test_lastFailureMessage());
+    EXPECT_TRUE(screens.empty());
+    EXPECT_EQ(2, kkconfirm_drain());
+
+    // Without a Permission_id the screen names the account the chain uses.
+    for (int permission : {-1, 0}) {
+      SCOPED_TRACE(permission);
+      const auto raw = contract(f.owner, foreign, permission);
+      screens = blindRun(f, raw, 4);
+      EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
+      EXPECT_EQ("Sign " + std::to_string(raw.size()) +
+                    "-byte TRON transaction?\nFrom: " + tronB58(foreign) +
+                    expires,
+                joined(screens));
+      (void)kkconfirm_drain();
+    }
+
+    // An ordinary rename / account id of this device's account is shown.
+    const char* name = "alice";
+    const auto raw = contract(
+        std::vector<uint8_t>(name, name + strlen(name)), f.owner, -1);
+    screens = blindRun(f, raw, 4);
+    EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
+    EXPECT_EQ("Sign " + std::to_string(raw.size()) +
+                  "-byte TRON transaction?\nFrom: " + tronB58(f.owner) +
+                  expires,
+              joined(screens));
+    (void)kkconfirm_drain();
+  }
+}
+
+// The owner field per contract type, from java-tron's protos. Types with no
+// owner_address (CustomContract 20, GetContract 32, ShieldedTransferContract
+// 51) and types the chain does not define are refused, never guessed.
+TEST(Tron, EnvelopeOwnerFieldByContractType) {
+  const std::set<uint64_t> field2 = {2, 10, 19};
+  const std::set<uint64_t> field1 = {0,  1,  3,  4,  5,  6,  8,  9,  11,
+                                     12, 13, 14, 15, 16, 17, 18, 30, 31,
+                                     33, 41, 42, 43, 44, 45, 46, 48, 49,
+                                     52, 53, 54, 55, 56, 57, 58, 59};
+  const auto a1 = tronAddr(0x11), a2 = tronAddr(0x22);
+  std::vector<uint8_t> v;
+  putBytesField(v, 1, a1);
+  putBytesField(v, 2, a2);
+  for (uint64_t type = 0; type <= 70; type++) {
+    SCOPED_TRACE(type);
+    const auto raw = rawTx(contractMsg(type, "x", v), nullptr, 0);
+    uint64_t expiration, permission_id;
+    uint8_t owner[TRON_RAW_ADDRESS_SIZE];
+    const bool ok = tron_parseEnvelope(raw.data(), raw.size(), &expiration,
+                                       owner, &permission_id);
+    if (field2.count(type) || field1.count(type)) {
+      ASSERT_TRUE(ok);
+      const auto& want = field2.count(type) ? a2 : a1;
+      EXPECT_EQ(want, std::vector<uint8_t>(owner, owner + sizeof(owner)));
+    } else {
+      EXPECT_FALSE(ok);
+    }
   }
 }
 
