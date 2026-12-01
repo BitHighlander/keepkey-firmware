@@ -272,6 +272,13 @@ static void ton_bits(TonBits* cell, uint64_t value, unsigned bits) {
   }
 }
 
+/* Text comment: a zero 32-bit opcode, then the bytes. Nothing if empty. */
+static void ton_comment(TonBits* cell, const char* memo, size_t len) {
+  if (!len) return;
+  cell->bits += 32;
+  for (size_t i = 0; i < len; i++) ton_bits(cell, (uint8_t)memo[i], 8);
+}
+
 static void ton_cell_hash(const TonBits* cell, const uint8_t* ref,
                           uint16_t ref_depth, uint8_t out[32]) {
   uint8_t repr[164] = {0};
@@ -327,46 +334,37 @@ bool ton_verify_transfer(const TonSignTx* msg) {
     if ((uint8_t)msg->memo[i] < 0x20 || (uint8_t)msg->memo[i] > 0x7e)
       return false;
 
-  TonBits body = {{0}, 0};
-  if (memo_len) {
-    ton_bits(&body, 0, 32); /* text comment opcode */
-    for (size_t i = 0; i < memo_len; i++)
-      ton_bits(&body, (uint8_t)msg->memo[i], 8);
-  }
   TonBits internal = {{0}, 0};
-  ton_bits(&internal, 0, 1); /* internal message */
-  ton_bits(&internal, 1, 1); /* IHR disabled */
-  ton_bits(&internal, !msg->has_bounce || msg->bounce, 1);
-  ton_bits(&internal, 0, 3); /* not bounced; source addr_none */
-  ton_bits(&internal, 4, 3); /* destination addr_std, no anycast */
-  ton_bits(&internal, address[1], 8);
-  for (size_t i = 2; i < 34; i++) ton_bits(&internal, address[i], 8);
+  /* int_msg_info$0, ihr_disabled, bounce, bounced=0, src addr_none$00,
+   * dest addr_std$10 without anycast; then workchain and account. */
+  ton_bits(&internal, (2u | (!msg->has_bounce || msg->bounce)) << 6 | 4, 9);
+  for (size_t i = 1; i < 34; i++) ton_bits(&internal, address[i], 8);
   unsigned amount_bytes = 0;
   for (uint64_t n = msg->amount; n; n >>= 8) amount_bytes++;
-  ton_bits(&internal, amount_bytes, 4);
+  ton_bits(&internal, amount_bytes, 4); /* grams: VarUInteger 16 */
   ton_bits(&internal, msg->amount, amount_bytes * 8);
-  ton_bits(&internal, 0, 9);  /* no other currencies; two zero fees */
-  ton_bits(&internal, 0, 64); /* created_lt */
-  ton_bits(&internal, 0, 32); /* created_at */
-  ton_bits(&internal, 0, 1);  /* no StateInit on recipient message */
-  bool body_ref = internal.bits + 1 + body.bits > 1023;
+  /* Zero bits: no other currencies (1), IHR and forward fees (4 + 4),
+   * created_lt (64), created_at (32), no StateInit (1). */
+  internal.bits += 106;
+  const size_t body_bits = memo_len ? 32 + 8 * memo_len : 0;
+  const bool body_ref = internal.bits + 1 + body_bits > 1023;
   ton_bits(&internal, body_ref, 1);
   uint8_t body_hash[32], internal_hash[32], hash[32];
-  if (!body_ref) {
-    for (size_t i = 0; i < body.bits; i++)
-      ton_bits(&internal, (body.data[i / 8] >> (7 - i % 8)) & 1, 1);
-  } else {
+  if (body_ref) {
+    TonBits body = {{0}, 0};
+    ton_comment(&body, msg->memo, memo_len);
     ton_cell_hash(&body, NULL, 0, body_hash);
+  } else {
+    ton_comment(&internal, msg->memo, memo_len);
   }
   ton_cell_hash(&internal, body_ref ? body_hash : NULL, 0, internal_hash);
-  /* The signed WalletV4R2 cell. The sender's StateInit (is_deploy) travels
-   * in the unsigned external message, so it is not part of this hash. */
+  /* The signed WalletV4R2 cell: wallet_id, valid_until, seqno, op 0 and send
+   * mode 3 (pay gas separately, ignore action errors). The sender's
+   * StateInit (is_deploy) travels in the unsigned external message, so it is
+   * not part of this hash. */
   TonBits wallet = {{0}, 0};
-  ton_bits(&wallet, V4R2_WALLET_ID, 32);
-  ton_bits(&wallet, msg->expire_at, 32);
-  ton_bits(&wallet, msg->seqno, 32);
-  ton_bits(&wallet, 0, 8); /* standard transfer operation */
-  ton_bits(&wallet, 3, 8); /* pay gas separately; ignore action errors */
+  ton_bits(&wallet, (uint64_t)V4R2_WALLET_ID << 32 | msg->expire_at, 64);
+  ton_bits(&wallet, (uint64_t)msg->seqno << 16 | 3, 48);
   ton_cell_hash(&wallet, internal_hash, body_ref ? 1 : 0, hash);
   return memcmp(hash, msg->raw_tx.bytes, 32) == 0;
 }
