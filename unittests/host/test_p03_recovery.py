@@ -101,6 +101,9 @@ class TestP03Recovery(common.KeepKeyTest):
         response = self._enter_words(
             self._start_recovery(dry_run=True), ['stick'] * 12)
         self.assertIsInstance(response, proto.ButtonRequest)
+        title, body = self.client.debug.read_confirm_text()
+        self.assertIn('checksum failed', title.lower())
+        self.assertIn('fail the checksum', body)
         self.client.debug.press_yes()
         response = self.client.call_raw(proto.ButtonAck())
         self.assertIsInstance(response, proto.Failure)
@@ -112,6 +115,10 @@ class TestP03Recovery(common.KeepKeyTest):
         response = self._enter_words(
             self._start_recovery(dry_run=True), ['all'] * 12)
         self.assertIsInstance(response, proto.ButtonRequest)
+        title, body = self.client.debug.read_confirm_text()
+        self.assertIn('Recovery Dry Run', title)
+        self.assertIn('different wallet', body)
+        self.assertNotIn('checksum', body)
         self.client.debug.press_yes()
         response = self.client.call_raw(proto.ButtonAck())
         self.assertIsInstance(response, proto.Failure)
