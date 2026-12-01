@@ -124,8 +124,10 @@ static bool still_open(uint32_t started, uint32_t window_ms) {
 }
 
 static void expire_windows(void) {
-  if (pin_token_valid && pin_token_scoped &&
-      !still_open(pin_token_started, CTAP2_SESSION_MS))
+  /* Legacy getPINToken tokens too (Audit v9 F9-8), which used to live until
+   * power-off: CTAP 2.0 platforms fetch a token right before each operation,
+   * and 30 s is CTAP 2.1's default initial usage time limit. */
+  if (pin_token_valid && !still_open(pin_token_started, CTAP2_SESSION_MS))
     clear_pin_token();
   if (key_agreement.valid && !still_open(key_agreement.started, 30000))
     clear_key_agreement();
@@ -423,12 +425,10 @@ static uint8_t verify_pin_uv(const uint8_t* request, size_t request_length,
       !(pin_permissions & permission) ||
       (pin_token_scoped && pin_token_channel != transport_channel))
     return CTAP2_ERR_PIN_AUTH_INVALID;
-  if (pin_token_has_rp) {
-    uint8_t hash[32];
-    sha256_Raw((const uint8_t*)rp_id, strlen(rp_id), hash);
-    if (memcmp(hash, pin_token_rp_hash, sizeof(hash)) != 0)
-      return CTAP2_ERR_PIN_AUTH_INVALID;
-  }
+  uint8_t hash[32];
+  sha256_Raw((const uint8_t*)rp_id, strlen(rp_id), hash);
+  if (pin_token_has_rp && memcmp(hash, pin_token_rp_hash, sizeof(hash)) != 0)
+    return CTAP2_ERR_PIN_AUTH_INVALID;
   if (!storage_hasPasskeyPin()) {
     clear_pin_token(); /* a token never outlives the PIN that issued it */
     return CTAP2_ERR_PIN_AUTH_INVALID;
@@ -438,6 +438,12 @@ static uint8_t verify_pin_uv(const uint8_t* request, size_t request_length,
   bool matches = equal16(expected, auth.data);
   memzero(expected, sizeof(expected));
   if (!matches) return CTAP2_ERR_PIN_AUTH_INVALID;
+  /* As CTAP 2.1 makeCredential/getAssertion do: a token issued without a
+   * permissions RP ID (legacy getPINToken) binds to the first RP it serves. */
+  if (!pin_token_has_rp) {
+    memcpy(pin_token_rp_hash, hash, sizeof(hash));
+    pin_token_has_rp = true;
+  }
   *verified = true;
   return CTAP2_OK;
 }
@@ -510,7 +516,8 @@ static bool credential_list_contains(const uint8_t* buffer, size_t length,
   return false;
 }
 
-static bool store_discoverable_credential(const uint8_t rp_id_hash[32],
+static bool store_discoverable_credential(const char* rp_id,
+                                          const uint8_t rp_id_hash[32],
                                           const uint8_t* user_id,
                                           size_t user_id_length,
                                           const char* user_name,
@@ -523,6 +530,8 @@ static bool store_discoverable_credential(const uint8_t rp_id_hash[32],
   memcpy(credential.credential_id, credential_id, 64);
   memcpy(credential.user_id, user_id, user_id_length);
   strlcpy(credential.user_name, user_name, sizeof(credential.user_name));
+  storage_truncatePasskeyRpId((const uint8_t*)rp_id, strlen(rp_id),
+                              credential.rp_id, &credential.rp_id_length);
   return storage_storePasskeySlot(&credential);
 }
 
@@ -775,7 +784,12 @@ static void make_credential(const uint8_t* request, size_t request_length,
       return;
     }
   }
-  if (!ctap2_request_user_presence(rp_id, true)) {
+  /* Storing overwrites this user's passkey for the RP: say so first. */
+  const bool replacing =
+      resident &&
+      storage_hasPasskeyUser(rp_id_hash, user_id.data, user_id.length);
+  if (!(replacing ? ctap2_confirm_replace(rp_id)
+                  : ctap2_request_user_presence(rp_id, true))) {
     write_error(ctap2_user_presence_was_cancelled()
                     ? CTAP2_ERR_KEEPALIVE_CANCEL
                     : CTAP2_ERR_USER_ACTION_TIMEOUT,
@@ -787,9 +801,9 @@ static void make_credential(const uint8_t* request, size_t request_length,
     write_error(CTAP2_ERR_OTHER, response, response_length);
     return;
   }
-  if (resident &&
-      !store_discoverable_credential(rp_id_hash, user_id.data, user_id.length,
-                                     user_name, credential_id)) {
+  if (resident && !store_discoverable_credential(rp_id, rp_id_hash,
+                                                 user_id.data, user_id.length,
+                                                 user_name, credential_id)) {
     memzero(private_key, sizeof(private_key));
     write_error(CTAP2_ERR_KEY_STORE_FULL, response, response_length);
     return;
@@ -995,6 +1009,9 @@ static void get_assertion(const uint8_t* request, size_t request_length,
   memzero(private_key, sizeof(private_key));
   memzero(signature_base, sizeof(signature_base));
   memzero(signature, sizeof(signature));
+  /* Slots stored before RP IDs were kept learn theirs from a sign-in whose
+   * rpId reproduces the stored hash. */
+  if (encoded) storage_fillPasskeyRpId((const uint8_t*)rp_id, strlen(rp_id));
 }
 
 static void client_pin(const uint8_t* request, size_t request_length,
@@ -1362,7 +1379,7 @@ static size_t slot_count(uint8_t slots) {
 }
 
 /* The bitset identifies slots, rather than copying the whole credential store.
- * The RP listing selects the first slot for each distinct full hash. */
+ * The RP listing selects the first slot with a known RP ID for each hash. */
 static uint8_t credential_slots(uint8_t subcommand, const uint8_t* rp_hash) {
   uint8_t matches = 0;
   uint8_t hashes[PASSKEY_MAX_DISCOVERABLE_CREDENTIALS][32];
@@ -1371,6 +1388,8 @@ static uint8_t credential_slots(uint8_t subcommand, const uint8_t* rp_hash) {
     if (!storage_getPasskeySlot(i, &slot)) continue;
     if (rp_hash && memcmp(rp_hash, slot.rp_id_hash, 32) != 0) continue;
     if (subcommand == CREDMAN_RPS) {
+      /* An RP entity needs its id; older slots wait for a sign-in. */
+      if (slot.rp_id_length == 0) continue;
       bool seen = false;
       for (size_t j = 0; j < i; ++j) {
         if ((matches & (1u << j)) &&
@@ -1389,10 +1408,12 @@ static bool encode_credential_entry(CborEncoder* encoder,
                                     const PasskeyCredential* slot,
                                     uint8_t command, bool first, size_t count) {
   if (command == CREDMAN_NEXT_RP) {
+    if (slot->rp_id_length == 0) return false;
     cbor_encode_map(encoder, first ? 3 : 2);
-    cbor_encode_uint(encoder,
-                     3); /* RP entity. Vault resolves labels locally. */
-    cbor_encode_map(encoder, 0);
+    cbor_encode_uint(encoder, 3);
+    cbor_encode_map(encoder, 1);
+    cbor_encode_text(encoder, "id", 2);
+    cbor_encode_text(encoder, (const char*)slot->rp_id, slot->rp_id_length);
     cbor_encode_uint(encoder, 4);
     cbor_encode_bytes(encoder, slot->rp_id_hash, sizeof(slot->rp_id_hash));
     if (first) {
@@ -1441,7 +1462,7 @@ static uint8_t delete_managed_credential(const uint8_t id[64]) {
         (pin_token_has_rp && memcmp(slot.rp_id_hash, pin_token_rp_hash,
                                     sizeof(slot.rp_id_hash)) != 0))
       continue;
-    if (!ctap2_confirm_delete(slot.user_name, slot.credential_id))
+    if (!ctap2_confirm_delete(&slot))
       return ctap2_user_presence_was_cancelled() ? CTAP2_ERR_KEEPALIVE_CANCEL
                                                  : CTAP2_ERR_OPERATION_DENIED;
 

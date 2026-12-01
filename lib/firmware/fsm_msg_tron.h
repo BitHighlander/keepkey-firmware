@@ -222,11 +222,34 @@ void fsm_msgTronSignTx(TronSignTx* msg) {
       layoutHome();
       return;
     }
-    char blind_msg[48];
-    snprintf(blind_msg, sizeof(blind_msg), "Sign %u-byte TRON transaction?",
-             (unsigned)msg->raw_data.size);
+    /* Unparsed, but the account, its permission and the expiry are still
+     * read from the signed bytes. A Permission_id signs for whoever holds
+     * that permission: only for this device's own account. */
+    uint64_t expiration, permission_id;
+    uint8_t owner[TRON_RAW_ADDRESS_SIZE];
+    char owner_addr[TRON_ADDRESS_MAX_LEN];
+    char derived_addr[TRON_ADDRESS_MAX_LEN];
+    const char* err = NULL;
+    if (!tron_parseEnvelope(msg->raw_data.bytes, msg->raw_data.size,
+                            &expiration, owner, &permission_id) ||
+        !tron_addressFromBytes(owner, owner_addr, sizeof(owner_addr)) ||
+        !tron_getAddress(node->public_key, derived_addr,
+                         sizeof(derived_addr))) {
+      err = _("Malformed TRON transaction");
+    } else if (permission_id != 0 && strcmp(owner_addr, derived_addr) != 0) {
+      err = _("Permission_id for another account");
+    }
+    if (err) {
+      memzero(node, sizeof(*node));
+      fsm_sendFailure(FailureType_Failure_Other, err);
+      layoutHome();
+      return;
+    }
+    char expires[32];
+    eip712_format_utc(expiration / 1000, expires, sizeof(expires));
     if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON Blind Sign",
-                 "%s", blind_msg)) {
+                 "Sign %u-byte TRON transaction?\nFrom: %s\nExpires: %s",
+                 (unsigned)msg->raw_data.size, owner_addr, expires)) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled, "Signing cancelled");
       layoutHome();

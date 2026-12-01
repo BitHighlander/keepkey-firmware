@@ -1985,9 +1985,9 @@ void zcashSpecV6Sighash(const ZcashSignPCZT& msg, const uint8_t* transparent,
   std::memcpy(personal, "ZcashTxHash_", 12);
   for (int i = 0; i < 4; i++)
     personal[12 + i] = static_cast<char>(msg.branch_id >> (8 * i));
-  zcashPersonal(personal,
-                std::vector<uint8_t>(&digests[0][0], &digests[0][0] + 160),
-                out);
+  std::vector<uint8_t> joined;
+  for (const auto& d : digests) joined.insert(joined.end(), d, d + 32);
+  zcashPersonal(personal, joined, out);
 }
 
 struct ZcashMigrationRun {
@@ -2704,6 +2704,45 @@ TEST_F(ReviewHandlers, ZcashIronwoodSessionNeedsAnIronwoodBranch) {
     } else {
       EXPECT_STREQ("Invalid Ironwood transaction",
                    fsm_test_lastFailureMessage());
+      EXPECT_FALSE(zcash_signing_is_active());
+    }
+    zcash_signing_abort();
+    (void)kkconfirm_drain();
+  }
+}
+
+// The consensus branch is in every sighash, so a branch this firmware does not
+// know makes a signature for some other chain: refused before any screen.
+// Every branch of the v5/v6 era, NU5 to NU7 (the ids Desktop's height table
+// uses), is admitted (control). 0x37519621 is python-keepkey's old default.
+TEST_F(ReviewHandlers, ZcashUnknownConsensusBranchIsRefused) {
+  uint8_t orchard[32];
+  std::memset(orchard, 0x42, sizeof(orchard));
+  const struct {
+    uint32_t branch;
+    bool admitted;
+  } cases[] = {{0xC2D6D0B4, true},       {0xC8E71055, true},
+               {0x4DEC4DF0, true},       {kZcashBranchNu62, true},
+               {kZcashBranchNu63, true}, {kZcashBranchNu7, true},
+               {0x37519621, false},      {0, false},
+               {0x77190AD8, false},      {0xC2D6D0B5, false}};
+  for (const auto& tc : cases) {
+    SCOPED_TRACE(tc.branch);
+    ZcashSignPCZT msg = zcashV6Request(1, orchard, 0x03, 0, 0);
+    zcashSetBranch(msg, tc.branch);
+
+    ASSERT_TRUE(kkconfirm_preload(1, 0));
+    fsm_test_clearLastFailure();
+    kkconfirm_capture_start();
+    fsm_msgZcashSignPCZT(&msg);
+    const auto screens = kkconfirm_capture_finish();
+    if (tc.admitted) {
+      EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+          << fsm_test_lastFailureMessage();
+      EXPECT_TRUE(zcash_signing_is_active());
+    } else {
+      EXPECT_STREQ("Unknown consensus branch", fsm_test_lastFailureMessage());
+      EXPECT_TRUE(screens.empty());
       EXPECT_FALSE(zcash_signing_is_active());
     }
     zcash_signing_abort();

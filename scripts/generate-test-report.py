@@ -161,6 +161,7 @@ _STACK10_EVM = [
 _STACK12_HIVE = [
     "test_stack12_regressions.TestStack12Hive." + name for name in (
         "test_account_authorities_ignore_host_keys_and_cancel",
+        "test_account_create_shows_every_new_key_and_index",
         "test_all_operations_reject_malformed_domains_before_consent",
         "test_complete_memo_and_each_consent_cancellation",
         "test_custom_domain_is_disclosed_and_cancellable",
@@ -172,6 +173,7 @@ HIVE_REQUIRED_CASES = {
     "Hive.AllSigningOperationsRejectMalformedExplicitChainIds",
     "Hive.TransferRejectsInvalidAmountAndAccountLabels",
     "Hive.AccountCreateBytesMatchIndependentGrapheneLayout",
+    "Hive.AccountCreateShowsEveryNewKeyInFull",
     "Hive.AccountUpdateBytesMatchIndependentGrapheneLayout",
 }
 
@@ -466,6 +468,17 @@ RELEASE_CAPABILITIES = {
             "tendermint-progress", "tron-trc20-review",
             "solana-lut-attestation", "certified-contacts",
         )),
+    },
+}
+
+
+# Fork RC and release share the product contract. The Bitcoin-only build
+# keeps the 7.15 controls; the full build adds the 7.16 controls and Monero.
+RELEASE_CAPABILITIES["7.17.0"] = {
+    "bitcoin-only": RELEASE_CAPABILITIES["7.15.0"]["bitcoin-only"],
+    "full": RELEASE_CAPABILITIES["7.15.0"]["full"] | {
+        "evm-certified-intent", "permit2-review", "solana-certified-review",
+        "monero-signing",
     },
 }
 

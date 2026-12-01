@@ -30,3 +30,19 @@ target_link_libraries(fuzz-ripple_decode ${libraries})
 
 add_executable(fuzz-ctap2_cbor ctap2_cbor.cpp)
 target_link_libraries(fuzz-ctap2_cbor ${libraries})
+
+# Transaction parsers. Seed corpora: fuzzer/corpus/<parser>/. To fuzz, build
+# with clang and libFuzzer, e.g. -DKK_EMULATOR=ON -DKK_BUILD_FUZZERS=ON
+# "-DCMAKE_C_FLAGS=-fsanitize=fuzzer-no-link,address,undefined" (same for
+# CMAKE_CXX_FLAGS), then: bin/fuzz-<parser> fuzzer/corpus/<parser>
+# firmware-unit replays the same corpora on every CI run.
+if(NOT ${KK_BITCOIN_ONLY})
+  foreach(parser hive_parseOperations tron_parseRawTx solana_inspectTx
+                 solana_inspectTxWithHostLut)
+    add_executable(fuzz-${parser} ${parser}.cpp)
+    target_link_libraries(fuzz-${parser} ${libraries})
+    if(CMAKE_CXX_FLAGS MATCHES "fuzzer-no-link")
+      target_link_libraries(fuzz-${parser} -fsanitize=fuzzer)
+    endif()
+  endforeach()
+endif()

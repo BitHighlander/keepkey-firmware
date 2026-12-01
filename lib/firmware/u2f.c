@@ -31,9 +31,10 @@
 #include "keepkey/board/u2f_hid.h"
 #include "keepkey/board/usb.h"
 #include "keepkey/board/util.h"
+#include "trezor/crypto/sha2.h"
 #include "keepkey/firmware/app_layout.h"
-#include "keepkey/firmware/ctap2.h"
 #include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/ctap2.h"
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/recovery_cipher.h"
 #include "keepkey/firmware/reset.h"
@@ -48,7 +49,6 @@
 #include "trezor/crypto/memzero.h"
 #include "trezor/crypto/nist256p1.h"
 #include "trezor/crypto/rand.h"
-#include "trezor/crypto/sha2.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -298,35 +298,24 @@ static void forgetPromptIfOverdrawn(void) {
   presence_step = 0;
 }
 
-/* Initialize or Cancel taken from the tiny reader, kept until the session's
- * own loop ends the session on it. A CTAP2 presence wait only stops on it:
- * its command still has to answer on this channel first. */
-static MessageType host_end_id = MSG_TINY_TYPE_ERROR;
-
-static bool hostEndRequested(void) {
-  const MessageType id = msg_take_tiny_id();
-#if DEBUG_LINK
-  /* Inspect the active prompt without dispatching a nested workflow. Keep
-   * any already-pending host cancellation for the session's own exit path. */
-  if (id == MessageType_MessageType_DebugLinkGetState) {
-    DebugLinkGetState request = {0};
-    call_msg_debug_link_get_state_handler(&request);
-  }
-#endif
-  if (id == MessageType_MessageType_Initialize ||
-      id == MessageType_MessageType_Cancel) {
-    host_end_id = id;
-  }
-  return host_end_id != MSG_TINY_TYPE_ERROR;
-}
-
 /* Initialize and Cancel end a U2F session as they end any other prompt, and
  * are then answered as at top level. A request still being received is
  * dropped, so its sender is told. */
 static bool hostEndedSession(bool msg_tiny) {
-  if (!hostEndRequested()) return false;
-  const MessageType id = host_end_id;
-  host_end_id = MSG_TINY_TYPE_ERROR;
+  const MessageType id = msg_take_tiny_id();
+#if DEBUG_LINK
+  /* Inspect the active prompt without dispatching a nested workflow. The
+   * request has no fields and msg_take_tiny_id() already cleared its buffer. */
+  if (id == MessageType_MessageType_DebugLinkGetState) {
+    DebugLinkGetState request = {0};
+    call_msg_debug_link_get_state_handler(&request);
+    return false;
+  }
+#endif
+  if (id != MessageType_MessageType_Initialize &&
+      id != MessageType_MessageType_Cancel) {
+    return false;
+  }
   if ((reader->buf_ptr - reader->buf) < (signed)reader->len) {
     send_u2fhid_error(cid, ERR_CHANNEL_BUSY);
   }
@@ -372,7 +361,6 @@ void u2fhid_read_start(const U2FHID_FRAME* f) {
   const bool msg_tiny = msg_set_tiny(true);
   /* One left over from an earlier prompt was not sent to this session. */
   msg_take_tiny_id();
-  host_end_id = MSG_TINY_TYPE_ERROR;
   for (;;) {
     // Do we need to wait for more data
     while ((reader->buf_ptr - reader->buf) < (signed)reader->len) {
@@ -422,6 +410,7 @@ void u2fhid_read_start(const U2FHID_FRAME* f) {
          * type has interleaved. */
         last_req_state = INIT;
         u2fhid_cbor(reader->buf, reader->len);
+        if (hostEndedSession(msg_tiny)) return;
         break;
       case U2FHID_CANCEL:
         /* Nothing in flight; u2fhid_read() flags in-flight cancels. */
@@ -437,8 +426,6 @@ void u2fhid_read_start(const U2FHID_FRAME* f) {
     // wait for next commmand/ button press
     reader->cmd = 0;
     reader->seq = 255;
-    /* A CTAP2 presence wait stopped on the host's Initialize or Cancel. */
-    if (hostEndedSession(msg_tiny)) return;
     while (dialog_timeout > 0 && reader->cmd == 0) {
       dialog_timeout--;
       usbPoll();  // may trigger new request
@@ -891,7 +878,7 @@ static bool wait_for_ctap_presence(bool fits, const char* title,
   const uint32_t started = getSysTime();
   uint32_t pressed_at = 0, last_keepalive = started - 100;
   while (getSysTime() - started < 30000u) {
-    if (hostEndRequested()) ctap_cancelled = true;
+    if (msg_session_end_pending()) ctap_cancelled = true;
     if (ctap_cancelled || msg_take_tiny_rejection() ||
         layout_get_generation() != prompt) {
       layoutHome();
@@ -961,24 +948,42 @@ bool ctap2_request_user_presence(const char* rp_id, bool registration) {
                                 registration ? "Selected" : "Reset");
 }
 
-bool ctap2_confirm_delete(const char* user_name, const uint8_t id[64]) {
-  char account[PASSKEY_USER_NAME_MAX];
+bool ctap2_confirm_replace(const char* rp_id) {
+  const char* title = "Replace Passkey";
+  return wait_for_ctap_presence(
+      layoutU2FDialog(true, title, "Hold to replace your passkey for %s.",
+                      rp_id),
+      title, rp_id);
+}
+
+bool ctap2_confirm_delete(const PasskeyCredential* slot) {
+  char account[PASSKEY_USER_NAME_MAX], site[PASSKEY_RP_ID_MAX + 1];
   size_t i = 0;
-  for (; i < sizeof(account) - 1 && user_name[i]; ++i) {
-    const unsigned char c = (unsigned char)user_name[i];
+  for (; i < sizeof(account) - 1 && slot->user_name[i]; ++i) {
+    const unsigned char c = (unsigned char)slot->user_name[i];
     account[i] = c >= 0x20 && c <= 0x7e ? c : '?';
   }
   account[i] = 0;
+  /* rp_id is a display copy CTAP 2.1 may have shortened (or not yet learned);
+   * name the site only when it is the whole rpId the credential is bound to.
+   * Then it passed copy_rp_id(), so it is printable ASCII. */
   uint8_t digest[32];
+  sha256_Raw(slot->rp_id, slot->rp_id_length, digest);
+  const bool whole = slot->rp_id_length &&
+                     memcmp(digest, slot->rp_id_hash, sizeof(digest)) == 0;
+  memcpy(site, slot->rp_id, slot->rp_id_length);
+  site[slot->rp_id_length] = 0;
+  const char* place = whole ? site : "a site not stored in full";
   char fingerprint[9];
-  sha256_Raw(id, 64, digest);
+  sha256_Raw(slot->credential_id, sizeof(slot->credential_id), digest);
   data2hex(digest, 4, fingerprint);
   const char* title = "Delete Passkey";
-  bool fits = layoutU2FDialog(true, title, "Hold to delete %s (%s).",
-                              account[0] ? account : "passkey", fingerprint);
+  bool fits =
+      layoutU2FDialog(true, title, "Hold to delete %s (%s) for %s.",
+                      account[0] ? account : "passkey", fingerprint, place);
   if (!fits)
-    fits =
-        layoutU2FDialog(true, title, "Hold to delete passkey %s.", fingerprint);
+    fits = layoutU2FDialog(true, title, "Hold to delete passkey %s for %s.",
+                           fingerprint, place);
   return wait_for_ctap_presence(fits, title, "Confirmed");
 }
 
@@ -1006,9 +1011,7 @@ static void promptRegister(bool request, const U2F_REGISTER_REQ* req) {
   }
 }
 
-/* noinline: under LTO this frame inlines into u2fhid_read_start, the
- * deepest stack path in the firmware (+3.4 KB). Kept separate it stays at
- * about 15 KB of the 18.9 KB reserve. */
+/* Keep this frame out of the USB dispatcher under LTO. */
 __attribute__((noinline)) void u2f_register(const APDU* a) {
   static U2F_REGISTER_REQ last_req;
   const U2F_REGISTER_REQ* req = (U2F_REGISTER_REQ*)a->data;
@@ -1122,7 +1125,7 @@ static void promptAuthenticate(bool request, const U2F_AUTHENTICATE_REQ* req) {
                   appname);
 }
 
-/* noinline: see u2f_register(). */
+/* Keep this frame out of the USB dispatcher under LTO. */
 __attribute__((noinline)) void u2f_authenticate(const APDU* a) {
   const U2F_AUTHENTICATE_REQ* req = (U2F_AUTHENTICATE_REQ*)a->data;
   static U2F_AUTHENTICATE_REQ last_req;

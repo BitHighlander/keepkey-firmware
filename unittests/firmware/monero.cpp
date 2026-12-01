@@ -1,6 +1,7 @@
 extern "C" {
 #include "keepkey/board/keepkey_button.h"
 #include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/monero.h"
 #include "keepkey/firmware/signing_session.h"
 #include "keepkey/firmware/storage.h"
@@ -417,7 +418,7 @@ TEST_F(MoneroSession, DispatchGateKeepsOnlyStatusRequestsAndOwnSteps) {
 TEST_F(MoneroSession, BeginPublishesOnlyInitializedState) {
   const auto& c = monero_core_cases[0];
   auto init = init_request({transfer(c, true)});
-  timer_poll_ticks(120001);
+  advance_monero_test_clock(120001);
   monero_session_interrupt = [] {
     EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
     keepkey_user_activity();
@@ -437,7 +438,7 @@ TEST_F(MoneroSession, ActivityDuringAnExpiringStepCannotWipeItsCountOrKeys) {
   auto init = init_request({td});
   ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
   monero_session_interrupt = [] {
-    timer_poll_ticks(120001);
+    advance_monero_test_clock(120001);
     const auto before = signing_session_arena;
     EXPECT_FALSE(monero_key_image_active());
     keepkey_user_activity();
@@ -461,11 +462,33 @@ TEST_F(MoneroSession, ActivityDuringAnExpiringStepCannotWipeItsCountOrKeys) {
   for (auto b : key) EXPECT_EQ(0, b);
 }
 
+TEST_F(MoneroSession, ValidatedKeyImageStepDefersLockUntilProgressStalls) {
+  const auto& c = monero_core_cases[0];
+  const auto td = transfer(c, true);
+  auto init = init_request({td});
+  layoutHomeForced();
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  const uint32_t delay = storage_getAutoLockDelayMs();
+  increment_idle_time(delay / 2);
+  MoneroKeyImageSyncStepRequest step = {};
+  step.tdis_count = 1;
+  step.tdis[0] = td;
+  fsm_msgMoneroKeyImageSyncStep(&step);
+  increment_idle_time(delay - delay / 2);
+  EXPECT_FALSE(auto_lock_if_due());
+  EXPECT_TRUE(monero_key_image_active());
+  increment_idle_time(delay / 2);
+  EXPECT_TRUE(auto_lock_if_due());
+  EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  layoutHomeForced();
+  reset_idle_time();
+}
+
 TEST_F(MoneroSession, DispatchExpiresAnIdleKeyImageSession) {
   const auto& c = monero_core_cases[0];
   auto init = init_request({transfer(c, true)});
   ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
-  timer_poll_ticks(120001);
+  advance_monero_test_clock(120001);
   keepkey_user_activity();
   EXPECT_EQ(SIGNING_SESSION_MONERO_KEY_IMAGE, signing_session_owner());
   EXPECT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_GetFeatures));
@@ -484,7 +507,8 @@ TEST(SigningSession, UnpublishedReservationIsExclusiveAndCanBeWiped) {
   monero_session_abort();
   EXPECT_TRUE(signing_session_is_zero());
   EXPECT_NE(nullptr, signing_session_claim(SIGNING_SESSION_ZCASH));
-  fsm_abort_signing_workflows();
+  signing_session_release(SIGNING_SESSION_ZCASH);
+  EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
 }
 
 #if ZCASH_PRIVACY
@@ -493,7 +517,7 @@ TEST(SigningSession, ZcashActivityPredicateDoesNotModifyTheArena) {
   ASSERT_NE(nullptr, signing_session_claim(SIGNING_SESSION_ZCASH));
   signing_session_arena.zcash.active = true;
   const auto before = signing_session_arena;
-  timer_poll_ticks(MONERO_TX_SESSION_MS + 1);
+  advance_monero_test_clock(MONERO_TX_SESSION_MS + 1);
   keepkey_user_activity();
   EXPECT_TRUE(zcash_signing_is_active());
   EXPECT_TRUE(fsm_workflowInProgress());

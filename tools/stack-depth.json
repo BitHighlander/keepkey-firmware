@@ -1,0 +1,153 @@
+{
+  "_comment": "Facts about the firmware call graph that tools/check_stack_depth.py cannot read from the disassembly. Names match with or without GCC suffixes (.lto_priv.N, .constprop.N, .part.N, .isra.N). Patterns that match nothing in an image (another variant, an inlined function) are reported as notes, not errors.",
+
+  "entry": "reset_handler",
+
+  "_margin": "Minimum bytes the worst case must leave free. 1 KiB is a little more than one extra nested confirm and tiny USB poll (confirm, confirm_helper, page_body_confirm, confirm_screen, tiny_msg_poll_and_buffer, usbPoll, dwc_poll, main_rx_callback, handle_usb_rx: 904 B on RC10), so a single mis-wired indirect call or nesting level cannot use the reserve up unseen.",
+  "margin": 1024,
+
+  "report_roots": ["fsm_msg*", "u2fhid_read", "make_credential", "get_assertion",
+                   "get_next_assertion", "client_pin", "credential_management",
+                   "u2f_register", "u2f_authenticate"],
+
+  "interrupts": {
+    "_why": "The bootloader's TIM4 and EXTI9_5 handlers run timerisr_usr/buttonisr_usr in thread mode on the PSP, below whatever they interrupted (tools/bootloader/isr.s): the hardware exception frame (32 B plus 4 B STKALIGN padding), the copied frame that returns into the user ISR (32 B), and one more exception frame taken while it runs (36 B: the svc that ends it, or any other interrupt). Handler-mode code runs on the MSP, not this stack. The two user ISRs mask each other, so the worse one is charged once.",
+    "roots": ["timerisr_usr", "buttonisr_usr"],
+    "exception_frames": 104
+  },
+
+  "flags": {
+    "decode_buffer": {
+      "_why": "dispatch() takes the shared decode buffer before calling a message handler, and a U2F/CTAP session takes it before it polls or runs a command (msg_acquire_decode_buffer in lib/board/messages.c; u2fhid_read_start in lib/firmware/u2f.c, inlined into u2fhid_read). A nested frame that finds it taken is answered busy, so a chain holds at most one handler or one U2F session. The u2fhid_read edges listed are the session's (polling, commands, CBOR parsing); the rest (busy replies, INIT) are charged in every context.",
+      "set_by": [["handle_usb_rx", "fsm_msg*"], ["handle_debug_usb_rx", "fsm_msg*"],
+                 ["u2fhid_read", "usbPoll"], ["u2fhid_read", "u2fhid_session_end"],
+                 ["u2fhid_read", "hostEndedSession"], ["u2fhid_read", "forgetPromptIfOverdrawn"],
+                 ["u2fhid_read", "make_credential"], ["u2fhid_read", "get_assertion"],
+                 ["u2fhid_read", "get_next_assertion"], ["u2fhid_read", "client_pin"],
+                 ["u2fhid_read", "credential_management"], ["u2fhid_read", "ctap2_request_user_presence"],
+                 ["u2fhid_read", "u2f_register"], ["u2fhid_read", "u2f_authenticate"],
+                 ["u2fhid_read", "storage_resetPasskeyData"], ["u2fhid_read", "valid_request_map"],
+                 ["u2fhid_read", "cbor_*"]]
+    },
+    "tiny": {
+      "_why": "Every poll below the main loop is in tiny mode: tiny_msg_poll_and_buffer() and the U2F session set msg_tiny_flag before usbPoll() (lib/board/messages.c, lib/firmware/u2f.c), and handle_usb_rx() then only parses a tiny message (msg_read_tiny), never the normal receive and dispatch path. Only the main loop (exec) polls in normal mode.",
+      "set_by": [["tiny_msg_poll_and_buffer", "usbPoll"], ["u2fhid_read", "usbPoll"],
+                 ["wait_for_ctap_presence", "usbPoll"]],
+      "blocks": [["handle_usb_rx", "fsm_msg*"], ["handle_usb_rx", "keepkey_before_message_dispatch"],
+                 ["handle_usb_rx", "keepkey_after_message_dispatch"], ["handle_usb_rx", "sendFailureWrapper"],
+                 ["handle_usb_rx", "message_map_entry"], ["handle_usb_rx", "frame_arena_rx_reset"],
+                 ["handle_usb_rx", "fsm_clearDerivedNode"], ["handle_usb_rx", "recovery_cipher_redraw"]]
+    }
+  },
+
+  "halts": {
+    "_why": "Ends in shutdown() and never returns. The device is already halting on a smashed canary, so the error screen's stack is not charged to every caller.",
+    "functions": ["__stack_chk_fail"]
+  },
+
+  "dynamic": [
+    {"function": "memcmp_cst", "max_bytes": 256,
+     "_why": "Puts its permutation array on the stack, len rounded up to 8 (lib/board/memcmp_cst.S). memcmp_s() aborts unless 32 <= len <= 255."}
+  ],
+
+  "recursion": [
+    {"function": "pb_dec_submessage", "max_depth": 5,
+     "_why": "nanopb decodes one submessage level per call; the deepest device-protocol message nests 5 levels (TxAck > TransactionType > TxInputType > MultisigRedeemScriptType > HDNodePathType > HDNodeType). Checked by tools/test_check_stack_depth.py."},
+    {"function": "pb_enc_submessage", "max_depth": 5, "_why": "as pb_dec_submessage"},
+    {"function": "pb_field_set_to_default", "max_depth": 6, "_why": "one call per message level, top level included"},
+    {"function": "pb_check_proto3_default_value", "max_depth": 6, "_why": "one call per message level, top level included"},
+    {"function": "skip_value", "max_depth": 17,
+     "_why": "CTAP2 CBOR skip recurses for depth 0..CBOR_MAX_NESTING (16), lib/firmware/ctap2_cbor.c"},
+    {"function": "erc7730_abi_node_dynamic", "max_depth": 9,
+     "_why": "depth 0..ERC7730_ABI_MAX_DEPTH (8), lib/firmware/erc7730_abi.c"},
+    {"function": "node_dynamic", "max_depth": 9,
+     "_why": "the ABI stream's own copy: depth 0..ERC7730_ABI_MAX_DEPTH (8), every caller starts at 0, lib/firmware/erc7730_abi_stream.c"},
+    {"function": "complete_frame", "max_depth": 7,
+     "_why": "EIP-712: each nested complete_frame() pops one of at most EIP712_MAX_DEPTH (6) frames, lib/firmware/eip712_stream.c; one level extra"},
+    {"function": "dec64_to_str", "max_depth": 20,
+     "_why": "one call per decimal digit of a uint64_t, lib/board/util.c"},
+    {"function": "hasher_Raw", "max_depth": 2,
+     "_why": "hasher_Final() of a double hash finishes with one hasher_Raw() of a single hash, whose hasher_Final() does not recurse"},
+    {"function": "storage_init", "max_depth": 2,
+     "_why": "A record that loads with its PIN failure limit reached is wiped at boot: storage_init() -> storage_duressWipe() -> storage_init() on the erased storage (lib/firmware/storage.c). The erased record has no PIN, and a PIN-less record always loads its limit as 0/0, so the second init cannot wipe again: one level."},
+    {"function": "random32", "max_depth": 2,
+     "_why": "reset_rng() discards one random32() after re-enabling a hung RNG (lib/rand/rng.c). Charged one level. An RNG that never recovers recurses without limit: a hardware-fault path, not one a host can drive."}
+  ],
+
+  "indirect": {
+    "usbd_poll": {"targets": ["dwc_poll"]},
+    "usbd_init": {"targets": ["stm32f107_usbd_init"]},
+    "usbd_ep_setup": {"targets": ["dwc_ep_setup"]},
+    "usbd_ep_read_packet": {"targets": ["dwc_ep_read_packet"]},
+    "usbd_ep_write_packet": {"targets": ["dwc_ep_write_packet"]},
+    "usbd_ep_stall_get": {"targets": ["dwc_ep_stall_get"]},
+    "usbd_ep_stall_set": {"targets": ["dwc_ep_stall_set"]},
+    "usbd_ep_nak_set": {"targets": ["dwc_ep_nak_set"]},
+    "dwc_poll": {"_why": "endpoint callbacks from set_config() and the control endpoint; no suspend, resume or SOF callback is registered",
+                 "targets": ["main_rx_callback", "u2f_rx_callback", "debug_rx_callback",
+                             "_usbd_control_setup", "_usbd_control_in", "_usbd_control_out"]},
+    "_usbd_reset": {"_why": "driver set_address; no reset callback is registered", "targets": ["dwc_set_address"]},
+    "_usbd_control_in": {"_why": "driver set_address, and a completion callback if a control handler set one",
+                         "targets": ["dwc_set_address", "hid_control_request", "webusb_control_vendor_request",
+                                     "winusb_control_vendor_request", "winusb_descriptor_request",
+                                     "usb21_standard_get_descriptor"]},
+    "_usbd_control_out": {"targets": ["hid_control_request", "webusb_control_vendor_request",
+                                      "winusb_control_vendor_request", "winusb_descriptor_request",
+                                      "usb21_standard_get_descriptor"]},
+    "usb_control_request_dispatch": {"targets": ["hid_control_request", "webusb_control_vendor_request",
+                                                 "winusb_control_vendor_request", "winusb_descriptor_request",
+                                                 "usb21_standard_get_descriptor"]},
+    "_usbd_standard_request_*": {"targets": ["usb_standard_*"]},
+    "usb_standard_set_configuration": {"targets": ["set_config", "usb21_set_config", "webusb_set_config",
+                                                   "winusb_set_config", "dwc_endpoints_reset"]},
+    "usb_standard_set_address": {"targets": ["dwc_set_address"]},
+    "usb_standard_set_interface": {"_why": "no altsetting callback is registered", "targets": []},
+    "main_rx_callback": {"targets": ["handle_usb_rx"]},
+    "u2f_rx_callback": {"targets": ["u2fhid_read"]},
+    "handle_usb_rx": {"_why": "message map handlers and the failure handler", "targets": ["fsm_msg*", "sendFailureWrapper"]},
+    "reject_tiny_message": {"targets": ["sendFailureWrapper"]},
+    "timerisr_usr": {"_why": "runnables posted with post_delayed()/post_periodic()",
+                     "targets": ["layout_animate_callback", "handle_confirm_timeout"]},
+    "animate": {"_why": "layout_add_animation() callbacks",
+                "targets": ["layout_animate_images", "layout_animate_pin", "layout_animate_cipher",
+                            "trickle_progress_callback"]},
+    "buttonisr_usr": {"targets": ["handle_screen_press", "handle_screen_release", "dice_on_press", "dice_on_release"]},
+    "confirm_screen": {"_why": "the layout_notification_func handed to confirm()", "targets": ["layout_*notification*"]},
+    "call_leaving_handler": {"targets": ["leave_home"]},
+    "fsm_msgEthereumSignMessage": {"_why": "the text or hex message screen, picked by (text ? confirm_bytes : confirm_bytes_hex)(...); some builds keep it as one call through a register",
+                                   "targets": ["confirm_bytes", "confirm_bytes_hex"]},
+    "intent_walk": {"_why": "Solana and signed-metadata intent visitors",
+                    "targets": ["intent_mark", "intent_width", "intent_fill_visit", "intent_fill"]},
+    "intent_emit_*": {"targets": ["solana_review_emit", "signed_metadata_review_emit"]},
+    "ecdsa_sign_digest": {"_why": "is_canonical callbacks", "targets": ["*_is_canonic"]},
+    "mnemonic_to_seed": {"targets": ["get_root_node_callback", "get_u2froot_callback"]},
+    "pallas_*_progress": {"targets": ["redpallas_nonce_progress", "zcash_action_progress",
+                                      "storage_zcash_orchard_progress"]},
+    "redpallas_nonce_progress": {"targets": ["zcash_action_progress", "storage_zcash_orchard_progress"]},
+    "step": {"_why": "Monero BP+ prover progress", "targets": ["monero_proving_step"]},
+    "pb_decode_noinit": {"targets": ["pb_dec_*"]},
+    "decode_field": {"targets": ["pb_dec_*"]},
+    "pb_encode": {"targets": ["pb_enc_*"]},
+    "encode_field": {"targets": ["pb_enc_*"]}
+  },
+
+  "not_called": {
+    "vectors": {
+      "_why": "vector table entries: exception handlers run in handler mode on the MSP; reset_handler is the entry",
+      "functions": ["reset_handler", "nmi_handler", "sv_call_handler", "sys_tick_handler", "tim4_isr",
+                    "exti9_5_isr", "mem_manage_handler", "blocking_handler", "null_handler"]
+    },
+    "interrupt_roots": {
+      "_why": "stored by main() for the bootloader's user-mode trampolines; measured as interrupt roots",
+      "functions": ["timerisr_usr", "buttonisr_usr"]
+    },
+    "uncalled_tables": {
+      "_why": "in tables nothing in this image calls through: newlib's locale conversion hooks (no newlib function makes an indirect call) and the USB driver's disconnect hook (usbd_disconnect is not linked)",
+      "functions": ["__ascii_mbtowc", "__ascii_wctomb", "dwc_disconnect"]
+    },
+    "fatal": {
+      "_why": "the memory-fault user handler draws an error screen and halts",
+      "functions": ["mmhisr"]
+    }
+  }
+}

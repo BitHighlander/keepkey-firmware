@@ -746,6 +746,46 @@ static SolanaTxReview solana_parseLegacyTx(const uint8_t* raw, size_t raw_len,
   return SOL_TX_REVIEW_VERIFIED;
 }
 
+/* End of the address-table lookup at `pos` (the section is already
+ * validated): key, writable indexes, read-only indexes. */
+static size_t solana_lookupEnd(const uint8_t* raw, size_t end, size_t pos) {
+  pos += SOL_PUBKEY_SIZE;
+  for (int list = 0; list < 2; list++) {
+    uint16_t count;
+    pos += read_compact_u16(raw + pos, end - pos, &count);
+    pos += count;
+  }
+  return pos;
+}
+
+/* The runtime loads each named table slot as an account, writable indexes of
+ * every table first, then read-only ones, and refuses a message that loads an
+ * account twice. A slot named twice would also have two host keys claim it. */
+static bool solana_lookupSlotRepeats(const uint8_t* raw, size_t start,
+                                     size_t end) {
+  for (size_t a = start; a < end; a = solana_lookupEnd(raw, end, a)) {
+    bool first = true;
+    for (size_t b = start; first && b < a; b = solana_lookupEnd(raw, end, b))
+      first = memcmp(raw + a, raw + b, SOL_PUBKEY_SIZE) != 0;
+    if (!first) continue; /* checked with this table's first lookup */
+    uint8_t seen[256 / 8] = {0};
+    for (size_t b = a; b < end; b = solana_lookupEnd(raw, end, b)) {
+      if (memcmp(raw + a, raw + b, SOL_PUBKEY_SIZE) != 0) continue;
+      size_t p = b + SOL_PUBKEY_SIZE;
+      for (int list = 0; list < 2; list++) {
+        uint16_t count;
+        p += read_compact_u16(raw + p, end - p, &count);
+        for (; count > 0; count--, p++) {
+          const uint8_t bit = (uint8_t)(1u << (raw[p] & 7));
+          if (seen[raw[p] >> 3] & bit) return true;
+          seen[raw[p] >> 3] |= bit;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 /* lut_keys: lut_count keys, lut_stride bytes apart. Attested (certified proof)
  * unless host_resolved; a host-resolved list only needs to fit accounts[]. */
 static SolanaTxReview solana_parseVersionedTx(
@@ -839,6 +879,7 @@ static SolanaTxReview solana_parseVersionedTx(
   }
 
   size_t serialized_lut_count = 0;
+  const size_t lut_start = pos;
   for (uint16_t i = 0; i < lookup_table_count; i++) {
     uint16_t writable_count, readonly_count;
     if (pos + SOL_PUBKEY_SIZE > raw_len) return SOL_TX_REVIEW_MALFORMED;
@@ -856,6 +897,9 @@ static SolanaTxReview solana_parseVersionedTx(
     pos += n;
     if (pos + readonly_count > raw_len) return SOL_TX_REVIEW_MALFORMED;
     pos += readonly_count;
+    /* Message sanitize: every table loads at least one account. */
+    if (writable_count == 0 && readonly_count == 0)
+      return SOL_TX_REVIEW_MALFORMED;
     serialized_lut_count += readonly_count;
     tx->num_loaded_accounts += (uint32_t)writable_count + readonly_count;
     /* Untrusted: keep parsing so a malformed tail is still refused. */
@@ -869,10 +913,13 @@ static SolanaTxReview solana_parseVersionedTx(
   if (accounts_needed > num_accounts + serialized_lut_count)
     return SOL_TX_REVIEW_MALFORMED;
 
-  /* Exactly one resolved key per serialized lookup index; any mismatch is
-   * MALFORMED, never a blind-sign fallback. */
+  /* Exactly one resolved key per serialized lookup index, in runtime order:
+   * one table slot is one account, so it is never named twice (as writable
+   * and read-only, or twice in one list). Any mismatch is MALFORMED, never a
+   * blind-sign fallback. */
   if (has_trusted_lut &&
-      (lookup_table_count == 0 || serialized_lut_count != trusted_lut_count)) {
+      (lookup_table_count == 0 || serialized_lut_count != trusted_lut_count ||
+       solana_lookupSlotRepeats(raw, lut_start, raw_len))) {
     return SOL_TX_REVIEW_MALFORMED;
   }
 

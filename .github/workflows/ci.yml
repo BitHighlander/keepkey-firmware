@@ -29,7 +29,7 @@ on:
     # firmware/integration leg without adding an independent signal.
     branches: [master, develop, alpha]
   pull_request:
-    branches: [master, develop, alpha, 'release/715-stack-*']
+    branches: [master, develop, alpha, 'release/715-stack-*', 'release/717-monero-crypto']
   workflow_dispatch:
     inputs:
       publish_emulator:
@@ -291,6 +291,7 @@ jobs:
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.
           pip install --quiet --require-hashes -r tools/requirements-sram.txt
           PYTHONPATH=tools python3 -B -m unittest tools/test_check_sram_budget.py
+          PYTHONPATH=tools python3 -B -m unittest tools/test_check_stack_depth.py
 
       - name: Verify submodules are declared
         run: |
@@ -599,6 +600,7 @@ jobs:
                 arm-none-eabi-size -A bin/firmware.keepkey.elf > /root/keepkey-firmware/bin/firmware.keepkey.size.txt; \
               fi; \
               find . -name '*.su' -print0 | tar czf /root/keepkey-firmware/bin/stack-usage.tgz --null -T -; \
+              arm-none-eabi-objdump -d --no-show-raw-insn bin/firmware.keepkey.elf > /root/keepkey-firmware/bin/firmware.keepkey.dis; \
               chmod -R a+rw /root/keepkey-firmware/bin"
 
       - name: Enforce firmware-only 7.15 artifacts (${{ matrix.variant }})
@@ -631,6 +633,22 @@ jobs:
             --su-tar bin/stack-usage.tgz \
             --budgets tools/sram-budgets.json \
             --variant "${{ matrix.variant }}"
+
+      # Worst-case stack depth gate: the SRAM gate above sees one frame at a
+      # time, but a chain of frames is what overflows into .bss. This sums
+      # frames along every call chain of the linked image (handlers, nested
+      # confirm/USB polls, U2F/CTAP, user-mode interrupts), prints the top
+      # chains, and fails when the worst case leaves less than the margin in
+      # tools/stack-depth.json.
+      - name: Stack depth gate (${{ matrix.variant }})
+        run: |
+          PYTHONPATH=tools python3 -B -m unittest tools/test_check_stack_depth.py
+          python3 tools/check_stack_depth.py \
+            --elf bin/firmware.keepkey.elf \
+            --disasm bin/firmware.keepkey.dis \
+            --su-tar bin/stack-usage.tgz \
+            --lto-map bin/firmware.keepkey.map \
+            --config tools/stack-depth.json
 
       - name: Rename firmware artifacts
         run: |

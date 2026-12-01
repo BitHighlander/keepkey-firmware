@@ -1,3 +1,11 @@
+/* TON v4R2 transfer vectors: {to_address, amount, seqno, expire_at, bounce,
+ * memo, workchain, signing-cell hash}.
+ *
+ * The first block is alpha's, generated with pinned @ton/core 0.63.1. The
+ * second block is from KeepKey Desktop's own builder (txbuilder/ton.ts
+ * buildTonTransfer, @ton/core 0.63.1), with addresses derived by its
+ * tonV4R2Address: amount-length edges, seqno 0 deploy expiry, bounce=false to
+ * a bounceable address, masterchain, and the inline/reference comment edges. */
 static const TonVector TON_VECTORS[] = {
     {"EQCqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqseb", UINT64_C(0), 17,
      1900000000, true, "", 0,
@@ -418,4 +426,18 @@ static const TonVector TON_VECTORS[] = {
      UINT64_C(18446744073709551615), 17, 1900000000, false,
      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-     -1, "500cef40681bdffebf812d4a287306fb845e26a25b4b09503864a61d3f20634c"}};
+     -1, "500cef40681bdffebf812d4a287306fb845e26a25b4b09503864a61d3f20634c"},
+    /* KeepKey Desktop builder */
+    {"EQB2X_PfmkY1kW7LXI2EhJY6hPcPmTMXg_jTr30zNdavemp4", UINT64_C(1), 1u, 1764460800u, true, "", 0, "77dfdf08687811395858fd96983027009423305d1f23cb9f2e6e606c0d36ac4b"},
+    {"UQB2X_PfmkY1kW7LXI2EhJY6hPcPmTMXg_jTr30zNdaveje9", UINT64_C(1000000000), 2u, 1764460800u, true, "", 0, "af284f2010c535c4da5878c7f770b5624e7bbbd22ee5922bee018ed707734af6"},
+    {"EQB2X_PfmkY1kW7LXI2EhJY6hPcPmTMXg_jTr30zNdavemp4", UINT64_C(1000000000), 3u, 1764460800u, false, "", 0, "0c9b96c8143be9d752f02cc719ddf198bfb8479dcb0f660cf05f8ddc637f36fe"},
+    {"UQABZqyd3JQE82w92wHfkBeVolOAtckeCVybonB-iHkdFJ6R", UINT64_C(255), 0u, 4294967295u, true, "", 0, "947a5421fc33079e46ad3306ddd78049c3ea15cd5b79e0ee43c1caed26225b10"},
+    {"EQABZqyd3JQE82w92wHfkBeVolOAtckeCVybonB-iHkdFMNU", UINT64_C(256), 4294967295u, 1u, true, "", 0, "5883288a772b52adac6fe52fca6822b10c3f015306434353a2f59fc5011e2a5c"},
+    {"Ef95v3v0nqGw774_oTC4g8PyeF70R1wacy0mwMBnqA4rT4Wp", UINT64_C(123456789012), 7u, 1764460800u, true, "", -1, "ccab61a736419e29352b5490ed687946e2097bfce7fe7c7117fbeb66f425472b"},
+    {"Uf95v3v0nqGw774_oTC4g8PyeF70R1wacy0mwMBnqA4rT9hs", UINT64_C(18446744073709551615), 8u, 1764460800u, true, "Hello TON!", -1, "f6c744b813f73342783b255200e9463a018300d0c215f4bddfb72665fea2ec53"},
+    {"UQAUjNZhp-jVzHVqDJ_2NkjXZbRJdhVIDW_ZDXZMMO-601TV", UINT64_C(1000000000), 9u, 1764460800u, true, "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefg", 0, "d388cf81c8b00d147f61b4c65eb20501cae1ceb3518847c3178a514e1c1eb7de"},
+    {"UQAUjNZhp-jVzHVqDJ_2NkjXZbRJdhVIDW_ZDXZMMO-601TV", UINT64_C(1000000000), 9u, 1764460800u, true, "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefgh", 0, "3cbcdc2812b441a625d053b75f9f89d34a53c341d8e82420741ed6486f290641"},
+    {"EQDUKpnNsS_gVxZSuyIcsfBLlv549Mc-t_cHfwLo0vH2eUZ5", UINT64_C(18446744073709551615), 10u, 1764460800u, true, "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abc", 0, "cb7ec809bfed1b3946faa679788ed0fcd2456eaf3fc157a4e68e6dcae5eae1a7"},
+    {"EQDUKpnNsS_gVxZSuyIcsfBLlv549Mc-t_cHfwLo0vH2eUZ5", UINT64_C(18446744073709551615), 10u, 1764460800u, true, "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcd", 0, "e688946bfdf104a786ce30be95556e70a7c2e11c02971c1de0e37c0bd427bc68"},
+    {"EQDUKpnNsS_gVxZSuyIcsfBLlv549Mc-t_cHfwLo0vH2eUZ5", UINT64_C(5), 11u, 1764460800u, true, "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~!\"#$%&'()*+,-./0123456789:", 0, "f548f2311140589f37a1639b6372ae1ae7b4992148daeb1c67871233e5fff2d1"},
+    {"UQBjZfSchT4QhDmHCbd8XnUmBhwbnE7GVVwBKfUmCZ352WIU", UINT64_C(50000000), 12u, 1764460800u, true, "deposit id 4417 \"x\" \\ ~", 0, "715257f56426f68819d059778e865d2d3a66247caf7f71bdd86040eab120b0ab"}};

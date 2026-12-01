@@ -100,11 +100,16 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
     return;
   }
 
-  const bool claims_transfer = msg->has_to_address || msg->has_amount ||
-                               msg->has_seqno || msg->has_expire_at ||
-                               msg->has_bounce || msg->has_memo;
-  char recipient[70];
-  if (claims_transfer && !ton_verify_transfer(msg, recipient)) {
+  /* A 32-byte raw_tx is the WalletV4R2 signing-cell hash. When the host also
+   * sends transfer fields, rebuild that cell from them and refuse unless its
+   * hash is raw_tx: every field reviewed below is then bound to what gets
+   * signed. Any other request stays blind-only behind AdvancedMode, and its
+   * unbound fields are never shown. */
+  const bool claims_transfer =
+      msg->has_raw_tx && msg->raw_tx.size == 32 &&
+      (msg->has_to_address || msg->has_amount || msg->has_seqno ||
+       msg->has_expire_at || msg->has_bounce || msg->has_memo);
+  if (claims_transfer && !ton_verify_transfer(msg)) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("TON transfer fields do not match signed hash"));
     layoutHome();
@@ -134,26 +139,35 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
   }
 
   if (claims_transfer) {
+    /* Verified above. The full friendly address is shown as sent: its
+     * workchain and account hash are what was hashed, and its CRC and
+     * mainnet tag were checked. Bounce is shown on its own screen. */
     char amount[40];
+    char contact[70];
     ton_formatAmount(amount, sizeof(amount), msg->amount);
-    if (!contact_book_confirm_address("ton:-239", recipient) ||
+    if (!ton_contact_address(msg->to_address, contact) ||
+        !contact_book_confirm_address("ton:-239", contact) ||
+        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Transfer",
+                 "Send %s to\n%s", amount, msg->to_address) ||
+        (msg->has_memo && msg->memo[0] &&
+         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Memo",
+                  "%s", msg->memo)) ||
         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Fees",
                  "Fees are additional. Send mode 3 ignores action errors.") ||
-        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Transfer",
-                 "Send %s to\n%s?", amount, recipient) ||
         !confirm(ButtonRequestType_ButtonRequest_SignTx, "TON WalletV4R2",
                  "Seqno: %lu\nExpires: %lu\nBounce: %s",
                  (unsigned long)msg->seqno, (unsigned long)msg->expire_at,
-                 (!msg->has_bounce || msg->bounce) ? "yes" : "no") ||
-        (msg->has_memo && msg->memo[0] &&
-         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Memo",
-                  "%s", msg->memo))) {
+                 (!msg->has_bounce || msg->bounce) ? "yes" : "no")) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled, "Signing cancelled");
       layoutHome();
       return;
     }
   } else {
+    /* Never render to_address/amount here: they are unbound to the signed
+     * bytes, so a hostile host can show one recipient on the OLED and get a
+     * completely different transaction signed. Name only what the device can
+     * actually verify -- how many bytes it is about to sign. */
     char blind_msg[48];
     snprintf(blind_msg, sizeof(blind_msg), "Sign %u-byte TON transaction?",
              (unsigned)msg->raw_tx.size);

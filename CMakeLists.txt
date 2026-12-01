@@ -32,9 +32,10 @@ else()
   option(KK_ZCASH_PRIVACY "Build Zcash privacy support" ON)
 endif()
 
-# Monero ships in regular builds only, never Bitcoin-only. The emulator
-# research overlay (tools/monero-feasibility) reuses the Monero message names
-# with its own schema, so a research build leaves the signer schema out.
+# The full device and emulator expose the streamed Monero signer; never in
+# Bitcoin-only builds. The emulator research overlay (tools/monero-feasibility)
+# reuses the Monero message names with its own schema, so a research build
+# leaves the signer schema out.
 if(KK_BITCOIN_ONLY OR KK_MONERO_EMULATOR_RESEARCH)
   set(KK_MONERO OFF)
 else()
@@ -241,12 +242,17 @@ if(NOT ${KK_EMULATOR})
   # leaves less than the configured margin. See tools/firmware/keepkey.ld.
   add_compile_options(-fstack-usage)
 
-  # Link-time optimisation for the firmware image (about -26 KB): objects carry
-  # LTO IR plus normal code and only the firmware link uses the IR. Never in a
+  # Link-time optimisation for the firmware image: objects carry LTO IR plus
+  # normal code and only the firmware link uses the IR. Never in a
   # bootloader-tools build, so the bootloader and updater images do not change.
   if(NOT KK_BUILD_BOOTLOADER_TOOLS)
-    add_compile_options($<$<COMPILE_LANGUAGE:C>:-flto> $<$<COMPILE_LANGUAGE:C>:-ffat-lto-objects>
-                        $<$<COMPILE_LANGUAGE:CXX>:-flto> $<$<COMPILE_LANGUAGE:CXX>:-ffat-lto-objects>)
+    option(KK_FIRMWARE_LTO "Optimize the device firmware at link time" ON)
+    if(KK_FIRMWARE_LTO)
+      # Shared archives also supply device tools that use ordinary machine code.
+      add_compile_options($<$<COMPILE_LANGUAGE:C>:-flto> $<$<COMPILE_LANGUAGE:C>:-ffat-lto-objects>
+                          $<$<COMPILE_LANGUAGE:CXX>:-flto> $<$<COMPILE_LANGUAGE:CXX>:-ffat-lto-objects>)
+      set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fno-lto")
+    endif()
   endif()
 
   # Dummy empty libraries for stack smashing protection support, since we

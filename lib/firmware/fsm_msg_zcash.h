@@ -1101,6 +1101,13 @@ void fsm_msgZcashSignPCZT(const ZcashSignPCZT* msg) {
     return;
   }
 
+  if (!zcash_branch_supported(branch_id)) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Unknown consensus branch"));
+    layoutHome();
+    return;
+  }
+
   /* Transparent-only: the sighash commits to the empty bundle digests, which
    * the device supplies itself. Refuse, never replace, a host claim of any
    * other bundle. */

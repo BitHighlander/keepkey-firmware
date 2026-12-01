@@ -26,10 +26,12 @@
 #include "keepkey/firmware/authenticator.h"
 #include "keepkey/firmware/passkey.h"
 
-/* 20, not 18: alpha builds wrote 18 (clear-sign identity) and 19 (PIN-KDF),
- * so those numbers stay burned and are refused, never parsed as passkeys. */
+/* 21 is V20's layout under a number older firmware refuses: a signed downgrade
+ * must not load the wallet while ignoring its duress PIN and PIN failure
+ * limit. Alpha builds wrote 18 (clear-sign identity) and 19 (PIN-KDF), so
+ * those numbers stay burned and are refused, never parsed as passkeys. */
 #define STORAGE_VERSION \
-  20 /* Must add case fallthrough in storage_fromFlash after increment*/
+  21 /* Must add case fallthrough in storage_fromFlash after increment*/
 
 /* The highest storage version written by any firmware that has SHIPPED in a
  * signed release.
@@ -107,8 +109,9 @@ bool storage_isBitcoinOnlyTooNew(void);
 ///        The bytes remain untouched until an explicit wipe.
 bool storage_isFirmwareTooOld(void);
 
-/// \brief Clear storage key and storage key fingerprint.
-void storage_clearKeys(void);
+/// \brief Commit a duress wipe before clearing wallet storage and session
+/// state.
+void storage_duressWipe(void);
 
 /// \brief Reset session states.
 /// \param clear_pin whether to clear the pin as well.
@@ -163,12 +166,20 @@ bool storage_isPinCorrect(const char* pin);
 /// \return true iff the privided wipe code is correct.
 bool storage_isWipeCodeCorrect(const char* wipe_code);
 
+/// Check a proposed ordinary PIN for collision without ending the session.
+bool storage_matchesWipeCode(const char* wipe_code);
+
 bool storage_hasPin(void);
 void storage_setPin(const char* pin);
 void session_cachePin(const char* pin);
 bool session_isPinCached(void);
 bool storage_hasWipeCode(void);
 void storage_setWipeCode(const char* wipe_code);
+#define PIN_FAILURE_LIMIT_MAX 16u
+void storage_setPinFailureLimit(uint8_t limit);
+// Device display only. Zero means the attempt limit is off.
+unsigned storage_pinAttemptsRemaining(void);
+void storage_recordWrongPin(void);
 void storage_resetPinFails(void);
 void storage_increasePinFails(void);
 uint32_t storage_getPinFails(void);
@@ -229,10 +240,18 @@ void storage_getPasskeyData(PasskeyStorage* data);
 void storage_setPasskeyData(const PasskeyStorage* data);
 bool storage_getPasskeySlot(size_t index, PasskeyCredential* credential);
 bool storage_hasPasskeySlot(const uint8_t rp_hash[32], const uint8_t id[64]);
+bool storage_hasPasskeyUser(const uint8_t rp_id_hash[32],
+                            const uint8_t* user_id, size_t user_id_length);
 bool storage_isPasskeyRetired(const uint8_t id[64]);
 bool storage_hasPasskeyPin(void);
 bool storage_storePasskeySlot(const PasskeyCredential* credential);
 bool storage_deletePasskeySlot(size_t index, const PasskeyCredential* expected);
+/// Truncate an RP ID for display as CTAP 2.1 section 6.8.7 specifies.
+void storage_truncatePasskeyRpId(const uint8_t* rp_id, size_t rp_id_length,
+                                 uint8_t stored[PASSKEY_RP_ID_MAX],
+                                 uint8_t* stored_length);
+/// Record the RP ID on slots that match its hash and do not have one yet.
+bool storage_fillPasskeyRpId(const uint8_t* rp_id, size_t rp_id_length);
 
 /// Return the active stateless-credential generation, creating and persisting
 /// one through the checked RNG path on first use. Version-1 U2F handles remain

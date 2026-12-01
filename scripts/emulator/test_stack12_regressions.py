@@ -1,5 +1,6 @@
 """Hive consent and validation through the disposable emulator transport."""
 import os
+import re
 import struct
 
 import common
@@ -151,3 +152,40 @@ class TestStack12Hive(common.KeepKeyTest):
                 self.assertIsInstance(cancelled, proto.Failure)
                 self.assertEqual(cancelled.code, types.Failure_ActionCancelled)
             self.assertEqual(self.walk(request).signature, baseline.signature)
+
+    def test_account_create_shows_every_new_key_and_index(self):
+        """The new account's name, the device account index its keys come
+        from, all four keys in full and the fee with its payer are shown, and
+        the signed authorities are the keys shown."""
+        index = 5
+        keys = self.client.call_raw(hive.HiveGetPublicKeys(account_index=index))
+        self.assertIsInstance(keys, hive.HivePublicKeys)
+        request, response_type = requests()[1]
+        request.address_n[3] = 0x80000000 + index
+        request.fee_amount = 3000
+        signed = self.walk(request)
+        self.assertIsInstance(signed, response_type)
+        order, text = [], []
+        for title, body in self.screens:
+            title = re.sub(r" \d+/\d+$", "", title)
+            if not order or order[-1] != title:
+                order.append(title)
+                text.append("")
+            text[-1] += body
+        self.assertEqual(order, ["Create Hive Account", "Owner Key", "Active Key",
+                                 "Posting Key", "Memo Key", "Creation Fee"])
+        self.assertEqual(text[1:5], [keys.owner_key, keys.active_key,
+                                     keys.posting_key, keys.memo_key])
+        squeeze = lambda s: re.sub(r"\s", "", s)
+        self.assertEqual(squeeze(text[0]), squeeze(
+            "Create @bob secured by KeepKey? All keys from Hive account 5."))
+        self.assertEqual(squeeze(text[5]), squeeze("Fee: 3.000 HIVE paid by @alice"))
+        tx = signed.serialized_tx
+        at = 0
+        for role in (0, 1, 4, 3):  # owner, active, posting, memo
+            path = [0x80000030, 0x8000000d, 0x80000000 + role,
+                    0x80000000 + index, 0x80000000]
+            raw = self.client.call_raw(hive.HiveGetPublicKey(address_n=path))
+            found = tx.find(raw.raw_public_key, at)
+            self.assertGreaterEqual(found, 0)
+            at = found + 33

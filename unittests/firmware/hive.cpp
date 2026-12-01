@@ -1,7 +1,12 @@
 extern "C" {
 #include "keepkey/board/font.h"
 #include "keepkey/board/layout.h"
+#include "keepkey/board/memory.h"
+#include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/hive.h"
+#include "keepkey/firmware/storage.h"
+#include "trezor/crypto/curves.h"
+#include "trezor/crypto/memzero.h"
 #include "trezor/crypto/secp256k1.h"
 }
 
@@ -9,6 +14,7 @@ extern "C" {
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -1155,4 +1161,356 @@ TEST(Hive, AccountCreateFeeUsesTheWireAssetSymbol) {
       resp.serialized_tx.bytes + fee_offset,
       resp.serialized_tx.bytes + fee_offset + HIVE_ASSET_LEN);
   EXPECT_EQ(expected_fee, actual_fee);
+}
+
+// ── Handler screens ─────────────────────────────────────────────────────────
+// These drive the real fsm handlers and capture every confirm screen, so the
+// wording a user approves (and that Desktop mirrors) is pinned exactly.
+
+bool kkconfirm_preload(int, int);
+int kkconfirm_drain(void);
+void kkconfirm_capture_start(void);
+std::vector<std::string> kkconfirm_capture_finish(void);
+std::vector<std::string> kkconfirm_captured_titles(void);
+void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
+
+namespace {
+
+class HiveScreens : public ::testing::Test {
+ protected:
+  std::vector<uint8_t> flash = std::vector<uint8_t>(FLASH_TOTAL_SIZE, 0xff);
+  uint8_t* previous = nullptr;
+  std::vector<std::string> screens, titles;
+
+  void SetUp() override {
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
+    previous = emulator_flash_base;
+    emulator_flash_base = flash.data();
+    storage_init();
+    LoadDevice load = {};
+    load.has_mnemonic = true;
+    strcpy(load.mnemonic, "all all all all all all all all all all all all");
+    storage_loadDevice(&load);
+  }
+  void TearDown() override {
+    kkconfirm_drain();
+    storage_wipe();
+    storage_reset();
+    emulator_flash_base = previous;
+  }
+
+  // Approve exactly `n` screens; any other count fails the drain check.
+  template <typename Run>
+  void approve(int n, Run run) {
+    ASSERT_TRUE(kkconfirm_preload(n, 0));
+    kkconfirm_capture_start();
+    fsm_test_clearLastFailure();
+    run();
+    screens = kkconfirm_capture_finish();
+    titles = kkconfirm_captured_titles();
+    EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+    EXPECT_EQ(0, kkconfirm_drain()) << "screen count differs from " << n;
+  }
+
+  // Accept `yes` screens, then refuse the next one. The handler must stop
+  // right there: ActionCancelled, no further screen, and nothing written but
+  // ButtonRequests and that Failure (so no signed response).
+  template <typename Run>
+  void refuse_after(int yes, Run run) {
+    ASSERT_TRUE(kkconfirm_preload(yes, 1));
+    std::vector<MessageType> written;
+    kk_test_set_message_hook(
+        [&](MessageType id, const void*) { written.push_back(id); });
+    kkconfirm_capture_start();
+    fsm_test_clearLastFailure();
+    run();
+    kk_test_set_message_hook({});
+    screens = kkconfirm_capture_finish();
+    titles = kkconfirm_captured_titles();
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_EQ((size_t)yes + 1, screens.size()) << "shown after the refusal";
+    EXPECT_EQ(0, kkconfirm_drain()) << "screen count differs from " << yes + 1;
+    for (MessageType id : written)
+      EXPECT_TRUE(id == MessageType_MessageType_ButtonRequest ||
+                  id == MessageType_MessageType_Failure)
+          << "wrote message type " << id;
+  }
+
+  static HiveSignAccountUpdate account_update(uint32_t account) {
+    HiveSignAccountUpdate msg = {};
+    const uint32_t path[5] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK,
+                              HIVE_ROLE_OWNER, 0x80000000u | account,
+                              0x80000000u};
+    msg.address_n_count = 5;
+    memcpy(msg.address_n, path, sizeof(path));
+    msg.has_account = true;
+    strcpy(msg.account, "alice");
+    msg.has_ref_block_num = msg.has_ref_block_prefix = msg.has_expiration =
+        true;
+    msg.ref_block_num = 1;
+    msg.ref_block_prefix = 2;
+    msg.expiration = 3;
+    return msg;
+  }
+
+  void sign_ops(const std::vector<uint8_t>& tx, uint32_t role,
+                uint32_t account) {
+    static HiveSignOperations msg;
+    msg = {};
+    const uint32_t path[5] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK, role,
+                              0x80000000u | account, 0x80000000u};
+    msg.address_n_count = 5;
+    memcpy(msg.address_n, path, sizeof(path));
+    msg.has_serialized_tx = true;
+    msg.serialized_tx.size = tx.size();
+    memcpy(msg.serialized_tx.bytes, tx.data(), tx.size());
+    fsm_msgHiveSignOperations(&msg);
+  }
+
+  int count(const std::string& title) const {
+    int n = 0;
+    for (const auto& t : titles) n += t == title;
+    return n;
+  }
+  std::string body(const std::string& title) const {
+    for (size_t i = 0; i < titles.size(); i++)
+      if (titles[i] == title) return screens[i];
+    return "<no screen titled " + title + ">";
+  }
+};
+
+std::vector<uint8_t> savings_op(uint32_t type, const std::string& from,
+                                const std::string& to) {
+  std::vector<uint8_t> op;
+  append_varint(op, type);
+  append_string(op, from);
+  if (type == HIVE_OP_TRANSFER_FROM_SAVINGS) append_u32_le(op, 7);
+  append_string(op, to);
+  append_asset(op, 1500, 3, "HBD");
+  append_string(op, "");
+  return op;
+}
+
+}  // namespace
+
+// F9-1: account_update installs single-key owner/active/posting authorities
+// and a new memo key, dropping every app grant and co-signer. The screens
+// must say all of that and name the KeepKey account whose keys go in.
+TEST_F(HiveScreens, AccountUpdateSaysEveryKeyAndGrantIsReplaced) {
+  HDNode root = {};
+  ASSERT_TRUE(storage_getRootNode(SECP256K1_NAME, true, &root));
+  char keys[4][64];
+  ASSERT_TRUE(hive_getPublicKeys(&root, 3, keys[0], 64, keys[1], 64, keys[2],
+                                 64, keys[3], 64));
+  memzero(&root, sizeof(root));
+
+  HiveSignAccountUpdate msg = account_update(3);
+  approve(3, [&] { fsm_msgHiveSignAccountUpdate(&msg); });
+  const std::vector<std::string> expected = {
+      "Replace ALL keys of @alice with KeepKey account 3 keys?",
+      "Owner, active, posting and memo keys are replaced. All app grants and "
+      "other keys are removed.",
+      keys[0]};
+  EXPECT_EQ(expected, screens);
+  const std::vector<std::string> expected_titles = {
+      "Update Hive Account", "Update Hive Account", "Owner Key"};
+  EXPECT_EQ(expected_titles, titles);
+}
+
+// F9-1: each warning screen gates signing. Refusing either one cancels
+// before the owner-key screen and nothing is signed.
+TEST_F(HiveScreens, AccountUpdateRefusedWarningSignsNothing) {
+  for (int yes : {0, 1}) {
+    SCOPED_TRACE(yes);
+    HiveSignAccountUpdate msg = account_update(3);
+    refuse_after(yes, [&] { fsm_msgHiveSignAccountUpdate(&msg); });
+    EXPECT_EQ(0, count("Owner Key"));
+  }
+  // Control: the refused screen is the second warning, not the owner key.
+  EXPECT_EQ("Owner, active, posting and memo keys are replaced. All app "
+            "grants and other keys are removed.",
+            screens.back());
+}
+
+// F9-5: a comment op with an existing permlink edits that post, so the
+// screen cannot promise a new one.
+TEST_F(HiveScreens, TopLevelCommentSaysCreateOrEdit) {
+  approve(7, [&] {
+    sign_ops(wrap_ops({comment_op("alice", "perm")}), HIVE_ROLE_POSTING, 0);
+  });
+  EXPECT_EQ("Create or edit post by @alice?", body("Post"));
+}
+
+// F9-6: savings with to != from pays another account. A warning names the
+// full recipient; a transfer within one's own savings gets no warning.
+TEST_F(HiveScreens, SavingsToAnotherAccountIsWarned) {
+  for (uint32_t type : {(uint32_t)HIVE_OP_TRANSFER_TO_SAVINGS,
+                        (uint32_t)HIVE_OP_TRANSFER_FROM_SAVINGS}) {
+    SCOPED_TRACE(type);
+    approve(3, [&] {
+      sign_ops(wrap_ops({savings_op(type, "alice", "bobbybobbybobby1")}),
+               HIVE_ROLE_ACTIVE, 0);
+    });
+    EXPECT_EQ(1, count("To Another Account"));
+    EXPECT_EQ("Funds go to @bobbybobbybobby1,\nnot to @alice.",
+              body("To Another Account"));
+
+    approve(2, [&] {
+      sign_ops(wrap_ops({savings_op(type, "alice", "alice")}), HIVE_ROLE_ACTIVE,
+               0);
+    });
+    EXPECT_EQ(0, count("To Another Account"));
+
+    // A recipient that only shares a prefix is another account.
+    approve(3, [&] {
+      sign_ops(wrap_ops({savings_op(type, "alice", "alice1")}),
+               HIVE_ROLE_ACTIVE, 0);
+    });
+    EXPECT_EQ("Funds go to @alice1,\nnot to @alice.",
+              body("To Another Account"));
+  }
+}
+
+// F9-6: refusing "To Another Account" cancels; the transaction is never
+// offered for signing.
+TEST_F(HiveScreens, SavingsToAnotherAccountRefusedSignsNothing) {
+  for (uint32_t type : {(uint32_t)HIVE_OP_TRANSFER_TO_SAVINGS,
+                        (uint32_t)HIVE_OP_TRANSFER_FROM_SAVINGS}) {
+    SCOPED_TRACE(type);
+    refuse_after(1, [&] {
+      sign_ops(wrap_ops({savings_op(type, "alice", "bob")}), HIVE_ROLE_ACTIVE,
+               0);
+    });
+    EXPECT_EQ("To Another Account", titles.back());
+    EXPECT_EQ(0, count("Sign Transaction"));
+  }
+}
+
+// F9-7: the order expiry is a UTC date/time, not a raw Unix integer, and
+// still fits one screen at the latest u32 time.
+TEST_F(HiveScreens, LimitOrderExpiryIsUtcDateTime) {
+  approve(3, [&] {
+    sign_ops(wrap_ops({limit_order_create_op("alice", 42, 1500, "HIVE", 400,
+                                             "HBD", true, 1700003600)}),
+             HIVE_ROLE_ACTIVE, 0);
+  });
+  EXPECT_EQ("Order #42\nFill or kill\nExpires 2023-11-14 23:13:20 UTC",
+            body("Order Terms"));
+
+  approve(3, [&] {
+    sign_ops(wrap_ops({limit_order_create_op("alice", 4294967295u, 1500, "HIVE",
+                                             400, "HBD", false, 0xFFFFFFFFu)}),
+             HIVE_ROLE_ACTIVE, 0);
+  });
+  EXPECT_EQ("Order #4294967295\nRests on book\nExpires 2106-02-07 06:28:15 UTC",
+            body("Order Terms"));
+}
+
+// F9-7: the role screens of message and operation signing name the account
+// index of the signing key, not just its role.
+TEST_F(HiveScreens, SigningScreensNameTheAccountIndex) {
+  HiveSignMessage msg = {};
+  const uint32_t path[5] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK,
+                            HIVE_ROLE_POSTING, 0x80000005u, 0x80000000u};
+  msg.address_n_count = 5;
+  memcpy(msg.address_n, path, sizeof(path));
+  msg.has_message = true;
+  msg.message.size = 5;
+  memcpy(msg.message.bytes, "login", 5);
+  approve(2, [&] { fsm_msgHiveSignMessage(&msg); });
+  EXPECT_EQ("Signing with posting key of account 5", body("Sign Hive Message"));
+
+  std::vector<uint8_t> claim;
+  append_varint(claim, HIVE_OP_CLAIM_REWARD_BALANCE);
+  append_string(claim, "alice");
+  append_asset(claim, 1234, 3, "HIVE");
+  append_asset(claim, 5678, 3, "HBD");
+  append_asset(claim, 90123456, 6, "VESTS");
+  approve(3, [&] { sign_ops(wrap_ops({claim}), HIVE_ROLE_POSTING, 5); });
+  EXPECT_EQ("Sign 1 Hive operation with the posting key of account 5?",
+            body("Sign Transaction"));
+  // Claimed VESTS are labelled as VESTS, never converted.
+  EXPECT_EQ("@alice claims\n90.123456 VESTS", screens[1]);
+}
+
+// F9-7: power-down and delegation amounts are VESTS on the wire and on the
+// screen. The device has no trusted VESTS->HP ratio, so it never converts.
+TEST_F(HiveScreens, VestingAmountsAreLabelledVests) {
+  std::vector<uint8_t> power_down;
+  append_varint(power_down, HIVE_OP_WITHDRAW_VESTING);
+  append_string(power_down, "alice");
+  append_asset(power_down, 5000000, 6, "VESTS");
+  approve(2, [&] { sign_ops(wrap_ops({power_down}), HIVE_ROLE_ACTIVE, 0); });
+  EXPECT_EQ("Power down\n5 VESTS\nfrom @alice", body("Power Down"));
+
+  std::vector<uint8_t> delegate;
+  append_varint(delegate, HIVE_OP_DELEGATE_VESTING_SHARES);
+  append_string(delegate, "alice");
+  append_string(delegate, "bob");
+  append_asset(delegate, 1000000, 6, "VESTS");
+  approve(2, [&] { sign_ops(wrap_ops({delegate}), HIVE_ROLE_ACTIVE, 0); });
+  EXPECT_EQ("@alice delegates\n1 VESTS\nto @bob", body("Delegate"));
+}
+
+// F9-7: a paged field shows "Title k/N" for k = 1..N in order, each page is
+// one physical screen (the confirm layer never re-pages it, which would nest
+// a second counter), and the pages together are the whole field.
+TEST_F(HiveScreens, PagedFieldCountersAreExact) {
+  struct Case {
+    std::string body;
+    std::string title;  // "Post Body" or "Post Body Hex"
+  };
+  std::string spaced, wide, utf8;
+  for (int i = 0; i < 60; i++) spaced += "a  bb   WWW    ";
+  for (int i = 0; i < 400; i++) wide += (i % 7 == 6) ? ' ' : 'W';
+  for (int i = 0; i < 300; i++) utf8 += "\xc3\xa9";
+  for (const Case& c : {Case{spaced, "Post Body"}, Case{wide, "Post Body"},
+                        Case{utf8, "Post Body Hex"}}) {
+    std::vector<uint8_t> op;
+    append_varint(op, HIVE_OP_COMMENT);
+    append_string(op, "");
+    append_string(op, "hive-100");
+    append_string(op, "alice");
+    append_string(op, "perm");
+    append_string(op, "");
+    append_string(op, c.body);
+    append_string(op, "");
+    const std::vector<uint8_t> tx = wrap_ops({op});
+
+    // First pass learns N from the screens themselves; the exact-count
+    // approve() below then proves no extra or missing screen.
+    ASSERT_TRUE(kkconfirm_preload(200, 0));
+    kkconfirm_capture_start();
+    sign_ops(tx, HIVE_ROLE_POSTING, 0);
+    kkconfirm_capture_finish();
+    const auto first_titles = kkconfirm_captured_titles();
+    kkconfirm_drain();
+
+    approve((int)first_titles.size(),
+            [&] { sign_ops(tx, HIVE_ROLE_POSTING, 0); });
+    std::vector<size_t> pages;
+    for (size_t i = 0; i < titles.size(); i++)
+      if (titles[i].rfind(c.title + " ", 0) == 0) pages.push_back(i);
+    ASSERT_GT(pages.size(), 1u);
+    std::string joined;
+    for (size_t k = 0; k < pages.size(); k++) {
+      EXPECT_EQ(c.title + " " + std::to_string(k + 1) + "/" +
+                    std::to_string(pages.size()),
+                titles[pages[k]]);
+      EXPECT_EQ(pages[0] + k, pages[k]) << "pages are not consecutive";
+      joined += screens[pages[k]];
+    }
+    if (c.title == "Post Body") {
+      EXPECT_EQ(c.body, joined);
+    } else {
+      std::string hex;
+      char byte[3];
+      for (unsigned char ch : c.body) {
+        snprintf(byte, sizeof(byte), "%02x", ch);
+        hex += byte;
+      }
+      EXPECT_EQ(hex, joined);
+    }
+  }
 }

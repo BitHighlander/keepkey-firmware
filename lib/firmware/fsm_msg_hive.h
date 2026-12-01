@@ -341,24 +341,33 @@ void fsm_msgHiveSignAccountCreate(const HiveSignAccountCreate* msg) {
   }
 
   uint8_t keys[4][33];
-  char owner_stm[64];
-  HDNode* node = hive_prepare_account_keys(
-      msg->address_n, msg->address_n_count, msg->has_chain_id,
-      msg->chain_id.bytes, keys, owner_stm);
+  char key_stm[64];
+  HDNode* node = hive_prepare_account_keys(msg->address_n, msg->address_n_count,
+                                           msg->has_chain_id,
+                                           msg->chain_id.bytes, keys, key_stm);
   if (!node) return;
 
-  if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-               "Create Hive Account",
-               "Create @%s secured by KeepKey?\n\nAll keys from your device.",
-               msg->new_account_name)) {
+  // Show the host-chosen account index the new keys come from; the device
+  // cannot tell whether that index is already in use on-chain.
+  if (!confirm(
+          ButtonRequestType_ButtonRequest_ConfirmOutput, "Create Hive Account",
+          "Create @%s secured by KeepKey?\n\nAll keys from Hive account %u.",
+          msg->new_account_name, (unsigned)(msg->address_n[3] & 0x7FFFFFFFu))) {
     hive_account_cancel(node, keys);
     return;
   }
 
-  if (!confirm(ButtonRequestType_ButtonRequest_Other, "Owner Key", "%s",
-               owner_stm)) {
-    hive_account_cancel(node, keys);
-    return;
+  // Every authority the new account gets, in full; keys[] order is owner,
+  // active, posting, memo.
+  const char* const key_titles[4] = {"Owner Key", "Active Key", "Posting Key",
+                                     "Memo Key"};
+  for (int i = 0; i < 4; i++) {
+    if (!hive_getPublicKey(keys[i], key_stm, sizeof(key_stm)) ||
+        !confirm_bytes(ButtonRequestType_ButtonRequest_Other, key_titles[i],
+                       (const uint8_t*)key_stm, strlen(key_stm))) {
+      hive_account_cancel(node, keys);
+      return;
+    }
   }
 
   char fee_str[32];
@@ -408,12 +417,17 @@ void fsm_msgHiveSignAccountUpdate(const HiveSignAccountUpdate* msg) {
       msg->chain_id.bytes, keys, owner_stm);
   if (!node) return;
 
-  // Install the derived role keys; the same owner key signs this update.
+  // The update writes single-key owner, active and posting authorities and a
+  // new memo key: every app grant (account_auth), co-signer and extra key on
+  // the account is dropped. Say so, and name the key set being installed.
   if (!confirm(ButtonRequestType_ButtonRequest_ProtectCall,
                "Update Hive Account",
-               "Use KeepKey keys for @%s?\n"
-               "The signing owner key stays authorized.",
-               msg->account)) {
+               "Replace ALL keys of @%s with KeepKey account %u keys?",
+               msg->account, (unsigned)(msg->address_n[3] & 0x7FFFFFFFu)) ||
+      !confirm(ButtonRequestType_ButtonRequest_ProtectCall,
+               "Update Hive Account",
+               "Owner, active, posting and memo keys are replaced. All app "
+               "grants and other keys are removed.")) {
     hive_account_cancel(node, keys);
     return;
   }
@@ -543,7 +557,8 @@ void fsm_msgHiveSignMessage(const HiveSignMessage* msg) {
   // Page the FULL message (72-char ASCII pages) so no trailing content is ever
   // truncated behind a benign-looking prefix, and name the signing key.
   if (!confirm(ButtonRequestType_ButtonRequest_ProtectCall, "Sign Hive Message",
-               "Signing with %s key", role_label) ||
+               "Signing with %s key of account %u", role_label,
+               (unsigned)(msg->address_n[3] & 0x7FFFFFFFu)) ||
       !hive_confirm_slice(ButtonRequestType_ButtonRequest_ProtectCall,
                           "Hive Message", msg->message.bytes,
                           (uint16_t)msg->message.size)) {
@@ -705,7 +720,10 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
     return;
   }
 
-  static HiveParsedTx parsed;  // slices borrow from the static msg buffer
+  /* On the stack, not static: 7.17 has ~120 B of SRAM above the 16 KiB
+   * stack/heap reserve and this is ~740 B. The handler's chain stays far
+   * below the deepest one (Solana). Slices borrow from the decoded msg. */
+  HiveParsedTx parsed;
   const char* parse_err = hive_parseOperations(
       msg->serialized_tx.bytes, msg->serialized_tx.size, &parsed);
   if (parse_err) {
@@ -777,8 +795,9 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
                         op->parent_author_len);
         approved =
             op->is_top_level
+                // Same op for a new post and an edit of an existing one.
                 ? confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Post",
-                          "Create post by @%s?", name)
+                          "Create or edit post by @%s?", name)
                 : confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                           "Comment", "Reply by @%s to @%s?", name, parent);
         if (approved) {
@@ -871,12 +890,17 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
         if (approved) {
           // Order id and fill_or_kill decide whether an unfilled order rests
           // on the book or is discarded, so they get their own screen rather
-          // than being crowded off the first one.
-          approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                             "Order Terms", "Order #%u\n%s\nExpires %u",
-                             (unsigned)op->req_id,
-                             op->flag ? "Fill or kill" : "Rests on book",
-                             (unsigned)op->expiration);
+          // than being crowded off the first one. Expiry is the signed Unix
+          // time as a UTC date to the second.
+          unsigned year, month, day;
+          const uint32_t secs = op->expiration % 86400u;
+          erc7730_civil_from_days(op->expiration / 86400u, &year, &month, &day);
+          approved = confirm(
+              ButtonRequestType_ButtonRequest_ConfirmOutput, "Order Terms",
+              "Order #%u\n%s\nExpires %04u-%02u-%02u %02u:%02u:%02u UTC",
+              (unsigned)op->req_id, op->flag ? "Fill or kill" : "Rests on book",
+              year, month, day, (unsigned)(secs / 3600u),
+              (unsigned)(secs / 60u % 60u), (unsigned)(secs % 60u));
         }
         break;
       }
@@ -943,6 +967,13 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
         approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                            deposit ? "Savings Deposit" : "Savings Withdraw",
                            "%s\nfrom @%s\nto @%s", amount, name, target);
+        // to != from pays another account, not the user's own savings.
+        if (approved && (op->target_len != op->acct_len ||
+                         memcmp(op->target, op->acct, op->acct_len) != 0)) {
+          approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                             "To Another Account",
+                             "Funds go to @%s,\nnot to @%s.", target, name);
+        }
         if (approved && op->detail_len > 0) {
           approved =
               hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
@@ -1012,9 +1043,10 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
   }
 
   if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "Sign Transaction",
-               "Sign %u Hive operation%s with the %s key?",
+               "Sign %u Hive operation%s with the %s key of account %u?",
                (unsigned)parsed.num_ops, parsed.num_ops == 1 ? "" : "s",
-               parsed.needs_active ? "active" : "posting")) {
+               parsed.needs_active ? "active" : "posting",
+               (unsigned)(msg->address_n[3] & 0x7FFFFFFFu))) {
     memzero(node, sizeof(*node));
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();

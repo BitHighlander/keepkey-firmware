@@ -1010,6 +1010,7 @@ class AutoLockProgress : public ::testing::Test {
 // the firmware thread. No background reader may race the matrix shuffle/wipe.
 struct PinResponder {
   std::string pin;
+  std::vector<std::string> subsequent_pins;
   bool pending = false;
   int answers = 0;
   int polls = 0;
@@ -1038,6 +1039,8 @@ struct PinResponder {
       }
       if (!pending) return;
       pending = false;
+      if (answers > 0 && size_t(answers) <= subsequent_pins.size())
+        pin = subsequent_pins[answers - 1];
       const std::string matrix = get_pin_matrix();
       PinMatrixAck ack = {};
       for (size_t i = 0; i < pin.size(); ++i) {
@@ -1057,11 +1060,13 @@ struct PinResponder {
                      &ack);
     });
   }
-  void finish(int expected) {
+  void finish(int expected, int expected_confirmations = -1) {
     kk_test_set_poll_hook({});
     kk_test_set_message_hook({});
     EXPECT_EQ(expected, answers);
-    EXPECT_EQ(approve_confirmation ? 1 : 0, confirmations);
+    EXPECT_EQ(expected_confirmations >= 0 ? expected_confirmations
+                                          : approve_confirmation ? 1 : 0,
+              confirmations);
     EXPECT_FALSE(watchdog);
   }
   ~PinResponder() {
@@ -1069,6 +1074,330 @@ struct PinResponder {
     kk_test_set_message_hook({});
   }
 };
+
+TEST(Fsm, DuressPinEnrollmentAndWipe) {
+  kk_test_board_init();
+  fsm_init();
+  ScopedFlash flash;
+  storage_setMnemonic("all all all all all all all all all all all all");
+  storage_setPin("1234");
+  storage_commit();
+  auto expect_private = [] {
+    fsm_msgGetFeatures(nullptr);
+    size_t size = 0;
+    const auto* features =
+        reinterpret_cast<const Features*>(fsm_test_responseArena(&size));
+    ASSERT_GE(size, sizeof(*features));
+    EXPECT_FALSE(features->has_wipe_code_protection);
+  };
+  expect_private();
+  ChangeWipeCode change = {};
+  for (const char* candidate : {"1234", "4321"}) {
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
+    PinResponder host("1234", true);
+    host.subsequent_pins = {candidate, candidate};
+    receiveMessage(MessageType_MessageType_ChangeWipeCode,
+                   ChangeWipeCode_fields, &change);
+    host.finish(3);
+    EXPECT_EQ(std::string(candidate) != "1234", storage_hasWipeCode());
+  }
+  storage_init();
+  expect_private();
+  ASSERT_TRUE(storage_hasWipeCode());
+  Ping ping = {};
+  ping.has_pin_protection = ping.pin_protection = true;
+  for (const char* pin : {"7777", "1234", "4321"}) {
+    session_clear(true);
+    PinResponder host(pin);
+    receiveMessage(MessageType_MessageType_Ping, Ping_fields, &ping);
+    host.finish(1);
+    EXPECT_EQ(std::string(pin) != "4321", storage_isInitialized());
+  }
+  storage_init();
+  EXPECT_FALSE(storage_hasPin());
+  EXPECT_FALSE(storage_isInitialized());
+  EXPECT_FALSE(storage_hasWipeCode());
+}
+
+TEST(Fsm, DuressPinClearRequiresApprovalAndPinInBothStates) {
+  kk_test_board_init();
+  fsm_init();
+  ScopedFlash flash;
+  storage_setMnemonic("all all all all all all all all all all all all");
+  storage_setPin("1234");
+  storage_setWipeCode("4321");
+  storage_commit();
+  ChangeWipeCode clear = {};
+  clear.has_remove = clear.remove = true;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
+    PinResponder host(attempt == 0 ? "1111" : "1234", true);
+    receiveMessage(MessageType_MessageType_ChangeWipeCode,
+                   ChangeWipeCode_fields, &clear);
+    host.finish(1);
+    storage_init();
+    EXPECT_EQ(attempt == 0, storage_hasWipeCode());
+    EXPECT_TRUE(storage_isInitialized());
+  }
+}
+
+TEST(Fsm, DuressPinInterruptedEraseRecoversBeforeWalletSelection) {
+  kk_test_board_init();
+  fsm_init();
+  // Snapshots of flash at the write boundary and during each sector erase.
+  constexpr char intent[] = "KK-DURESS-WIPE1";
+  for (unsigned phase = 0; phase < 5; ++phase) {
+    SCOPED_TRACE(phase);
+    ScopedFlash flash;
+    storage_setMnemonic("all all all all all all all all all all all all");
+    storage_setPin("1234");
+    storage_commit();
+    const Allocation active = storage_getLocation();
+    const Allocation marker = next_storage(active);
+    const Allocation journal = next_storage(marker);
+    auto bytes = [](Allocation sector) {
+      return reinterpret_cast<uint8_t*>(flash_write_helper(sector));
+    };
+    std::memcpy(bytes(journal) + STORAGE_SECTOR_LEN - sizeof(intent), intent,
+                phase == 0 ? sizeof(intent) / 2 : sizeof(intent));
+    if (phase == 2) std::memset(bytes(active), 0xff, STORAGE_SECTOR_LEN / 2);
+    if (phase >= 3) {
+      std::memset(bytes(active), 0xff, STORAGE_SECTOR_LEN);
+      std::memset(bytes(marker), 0xff, STORAGE_SECTOR_LEN / 2);
+    }
+    if (phase == 4) {
+      std::memset(bytes(marker), 0xff, STORAGE_SECTOR_LEN);
+      std::memset(bytes(journal) + STORAGE_SECTOR_LEN - 4, 0xff, 4);
+    }
+    for (int boot = 0; boot < 2; ++boot) {
+      storage_init();
+      EXPECT_EQ(phase == 0, storage_hasPin());
+      EXPECT_EQ(phase == 0, storage_isInitialized());
+    }
+  }
+}
+
+class PinFailureLimit : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    kk_test_board_init();
+    fsm_init();
+    timer_set_poll_driven(true);
+  }
+  void TearDown() override { timer_set_poll_driven(false); }
+  void seed() {
+    storage_setMnemonic("all all all all all all all all all all all all");
+    storage_setPin("1234");
+    storage_commit();
+  }
+  void configure(unsigned limit, const char* pin = "1234") {
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
+    // Reauthenticating on the last try asks for the button once more.
+    const int confirms = storage_pinAttemptsRemaining() == 1 ? 2 : 1;
+    PinResponder host(pin, true);
+    SetPinFailureLimit request = {};
+    request.attempts = limit;
+    receiveMessage(MessageType_MessageType_SetPinFailureLimit,
+                   SetPinFailureLimit_fields, &request);
+    host.finish(1, confirms);
+  }
+  // `press` answers the button confirm that guards the last attempt.
+  void enter(const char* pin, bool press = true) {
+    session_clear(true);
+    const bool last = storage_pinAttemptsRemaining() == 1;
+    PinResponder host(pin, press);
+    Ping ping = {};
+    ping.has_pin_protection = ping.pin_protection = true;
+    receiveMessage(MessageType_MessageType_Ping, Ping_fields, &ping);
+    host.finish(last && !press ? 0 : 1, last && press ? 1 : 0);
+  }
+};
+
+TEST_F(PinFailureLimit, LockedFeaturesIdenticalAcrossLimitsAndWrongEntries) {
+  ScopedFlash flash;
+  seed();
+  auto features = [] {
+    fsm_msgGetFeatures(nullptr);
+    size_t size = 0;
+    const void* response = fsm_test_responseArena(&size);
+    std::vector<uint8_t> bytes(Features_size);
+    pb_ostream_t stream = pb_ostream_from_buffer(bytes.data(), bytes.size());
+    EXPECT_TRUE(pb_encode(&stream, Features_fields, response));
+    bytes.resize(stream.bytes_written);
+    return bytes;
+  };
+  storage_init();
+  const auto baseline = features();
+  for (unsigned limit : {0u, 2u, PIN_FAILURE_LIMIT_MAX}) {
+    configure(limit);
+    storage_init();
+    EXPECT_EQ(baseline, features());
+    enter("5555");
+    EXPECT_EQ(FailureType_Failure_PinInvalid, fsm_test_lastFailureCode());
+    EXPECT_EQ(baseline, features());
+  }
+}
+
+TEST_F(PinFailureLimit, CancelledPinAndInvalidLimitLeavePolicyIntact) {
+  ScopedFlash flash;
+  seed();
+  configure(1);
+  storage_init();
+  SetPinFailureLimit bad = {};
+  bad.attempts = PIN_FAILURE_LIMIT_MAX + 1;
+  receiveMessage(MessageType_MessageType_SetPinFailureLimit,
+                 SetPinFailureLimit_fields, &bad);
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+  ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr, 0));
+  Ping ping = {};
+  ping.has_pin_protection = ping.pin_protection = true;
+  receiveMessage(MessageType_MessageType_Ping, Ping_fields, &ping);
+  EXPECT_EQ(FailureType_Failure_PinCancelled, fsm_test_lastFailureCode());
+  EXPECT_TRUE(storage_isInitialized());
+  storage_init();
+  enter("5555");
+  EXPECT_FALSE(storage_isInitialized());
+}
+
+TEST_F(PinFailureLimit, CorrectPinAtBoundaryResetsVerifiedFailures) {
+  ScopedFlash flash;
+  seed();
+  configure(2);
+  EXPECT_EQ(2u, storage_pinAttemptsRemaining());
+  EXPECT_FALSE(storage_hasWipeCode());
+  enter("5555");
+  storage_init();
+  EXPECT_EQ(1u, storage_pinAttemptsRemaining());
+  enter("1234");
+  EXPECT_EQ(2u, storage_pinAttemptsRemaining());
+  EXPECT_TRUE(storage_isInitialized());
+  storage_init();
+  // Power loss after precharging the existing backoff counter but before
+  // checking a submitted PIN cannot consume a verified failure.
+  storage_increasePinFails();
+  storage_init();
+  enter("5555");
+  EXPECT_TRUE(storage_isInitialized());
+  storage_init();
+  enter("5555");
+  EXPECT_FALSE(storage_isInitialized());
+  storage_init();
+  EXPECT_EQ(0u, storage_pinAttemptsRemaining());
+  EXPECT_FALSE(storage_hasPin());
+  EXPECT_FALSE(storage_isInitialized());
+}
+
+// A PIN attempt is a host message. Without the button, the attempt that would
+// erase the wallet is never taken, however often the host asks.
+TEST_F(PinFailureLimit, LastAttemptNeedsTheButton) {
+  ScopedFlash flash;
+  seed();
+  configure(2);
+  enter("5555", false);  // not the last attempt: no button involved
+  EXPECT_EQ(FailureType_Failure_PinInvalid, fsm_test_lastFailureCode());
+  EXPECT_EQ(1u, storage_pinAttemptsRemaining());
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 1));
+    enter("5555", false);
+    EXPECT_EQ(FailureType_Failure_PinCancelled, fsm_test_lastFailureCode());
+    EXPECT_EQ(1u, storage_pinAttemptsRemaining());
+    EXPECT_TRUE(storage_isInitialized());
+  }
+  enter("5555");
+  EXPECT_FALSE(storage_isInitialized());
+}
+
+TEST_F(PinFailureLimit, ClearLeavesDuressPinAndNoLimit) {
+  ScopedFlash flash;
+  seed();
+  storage_setWipeCode("4321");
+  storage_commit();
+  configure(1);
+  configure(0);
+  storage_init();
+  enter("5555");
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_TRUE(storage_hasWipeCode());
+  enter("4321");
+  EXPECT_FALSE(storage_isInitialized());
+}
+
+TEST_F(PinFailureLimit, UnauthorizedChangeCannotArmPolicy) {
+  ScopedFlash flash;
+  seed();
+  configure(1, "5555");
+  storage_init();
+  enter("5555");
+  EXPECT_TRUE(storage_isInitialized());
+  configure(1);
+  enter("5555");
+  EXPECT_FALSE(storage_isInitialized());
+}
+
+// Rewrites the PIN failure limit and count in the active record (flag bits
+// 21..25 and 26..30) and re-seals its CRC, as flash tampering would.
+static void tamperPinFailureBits(uint32_t limit, uint32_t count) {
+  char* record = (char*)flash_write_helper(storage_getLocation());
+  uint32_t flags;
+  memcpy(&flags, record + 48, sizeof(flags));
+  flags = (flags & ~(0x3ffu << 21)) | (limit << 21) | (count << 26);
+  memcpy(record + 48, &flags, sizeof(flags));
+  const uint32_t crc = calc_crc32(record + 4, (2572 - 4) / 4);
+  memcpy(record + 2576, &crc, sizeof(crc));
+}
+
+// F9-9: a stored state at or past the limit, or a limit firmware never
+// writes, is the limit reached. It used to load as "off".
+TEST_F(PinFailureLimit, ImpossibleStoredStateWipesAtBoot) {
+  const uint32_t cases[][2] = {
+      {3, 3}, {3, 7}, {PIN_FAILURE_LIMIT_MAX, PIN_FAILURE_LIMIT_MAX},
+      {PIN_FAILURE_LIMIT_MAX + 1, 0}, {31, 31}, {0, 4}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(testing::Message() << c[0] << "/" << c[1]);
+    ScopedFlash flash;
+    seed();
+    configure(3);
+    tamperPinFailureBits(c[0], c[1]);
+    storage_init();
+    EXPECT_FALSE(storage_isInitialized());
+    EXPECT_FALSE(storage_hasPin());
+    EXPECT_EQ(0u, storage_pinAttemptsRemaining());
+    storage_init();
+    EXPECT_FALSE(storage_isInitialized());
+  }
+}
+
+// States firmware does write never reach the new path.
+TEST_F(PinFailureLimit, ReachableStoredStatesLoadUnchanged) {
+  ScopedFlash flash;
+  seed();
+  storage_init();  // fresh PIN, limit off
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(0u, storage_pinAttemptsRemaining());
+  configure(3);
+  tamperPinFailureBits(3, 2);  // valid count below the limit
+  storage_init();
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(1u, storage_pinAttemptsRemaining());
+  tamperPinFailureBits(PIN_FAILURE_LIMIT_MAX, PIN_FAILURE_LIMIT_MAX - 1);
+  storage_init();
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(1u, storage_pinAttemptsRemaining());
+  tamperPinFailureBits(3, 0);
+  storage_init();
+  enter("5555");
+  storage_init();
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(2u, storage_pinAttemptsRemaining());
+  enter("1234");  // a correct PIN resets the streak
+  storage_init();
+  EXPECT_TRUE(storage_isInitialized());
+  EXPECT_EQ(3u, storage_pinAttemptsRemaining());
+}
 
 // Locks a PIN-protected session by idling, then unlocks it with a protected
 // Ping answered with `pin`.
@@ -4465,8 +4794,8 @@ TEST(Fsm, PinChangeCancellationAndMismatchSendExactlyOneFailure) {
       ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_PinMatrixAck,
                                      second, sizeof(second)));
     } else {
-      ASSERT_TRUE(
-          kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr, 0));
+      ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr,
+                                     0));
     }
     ChangePin change = {};
     receiveMessage(MessageType_MessageType_ChangePin, ChangePin_fields,
@@ -4479,6 +4808,48 @@ TEST(Fsm, PinChangeCancellationAndMismatchSendExactlyOneFailure) {
               fsm_test_lastFailureCode());
     EXPECT_TRUE(storage_isInitialized());
     EXPECT_FALSE(storage_hasPin());
+    GetFeatures request = {};
+    receiveMessage(MessageType_MessageType_GetFeatures, GetFeatures_fields,
+                   &request);
+    EXPECT_EQ(std::vector<uint16_t>{MessageType_MessageType_Features},
+              kkconfirm_readResponseIds());
+  }
+}
+
+TEST(Fsm, RecoveryPinCancellationSendsExactlyOneFailure) {
+  kk_test_board_init();
+  fsm_init();
+  // Establish the client's UDP return address before the first PIN request.
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  for (int cancel_at : {1, 2}) {
+    SCOPED_TRACE(cancel_at);
+    ScopedFlash flash;
+    ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+    if (cancel_at == 2) {
+      const uint8_t first[] = {0x0a, 0x01, '1'};
+      ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_PinMatrixAck,
+                                     first, sizeof(first)));
+    }
+    ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr, 0));
+
+    RecoveryDevice recovery = {};
+    recovery.has_word_count = true;
+    recovery.word_count = 12;
+    recovery.has_pin_protection = recovery.pin_protection = true;
+    receiveMessage(MessageType_MessageType_RecoveryDevice,
+                   RecoveryDevice_fields, &recovery);
+    std::vector<uint16_t> expected(cancel_at,
+                                   MessageType_MessageType_PinMatrixRequest);
+    expected.push_back(MessageType_MessageType_Failure);
+    EXPECT_EQ(expected, kkconfirm_readResponseIds());
+    EXPECT_EQ(FailureType_Failure_PinCancelled, fsm_test_lastFailureCode());
+    EXPECT_FALSE(storage_hasPin());
+    EXPECT_FALSE(storage_isInitialized());
+    EXPECT_FALSE(setup_isArmed());
+    setup_arm(SETUP_RECOVERY);
+    EXPECT_FALSE(setup_isArmed()) << "cancel left a staged recovery";
+
     GetFeatures request = {};
     receiveMessage(MessageType_MessageType_GetFeatures, GetFeatures_fields,
                    &request);
@@ -4964,6 +5335,131 @@ TEST(Fsm, PasskeyDeleteRecoversTheVerifiedPendingRecord) {
   storage_init();
   EXPECT_FALSE(storage_getPasskeySlot(0, &reread));
   EXPECT_TRUE(storage_isPasskeyRetired(credential.credential_id));
+}
+
+TEST(Fsm, LegacyPasskeyDeleteBeforeFirstUseStaysRetiredAfterReboot) {
+  ScopedFlash flash;
+  rng_health_force_verdict(true);
+  PasskeyStorage passkeys;
+  storage_getPasskeyData(&passkeys);
+  passkeys.version = 1;
+  for (int i = 0; i < 2; ++i) {
+    passkeys.credentials[i].occupied = 1;
+    memset(passkeys.credentials[i].rp_id_hash, 0x30 + i, 32);
+    memset(passkeys.credentials[i].credential_id, 0x40 + i, 64);
+  }
+  const PasskeyCredential deleted = passkeys.credentials[0];
+  const PasskeyCredential kept = passkeys.credentials[1];
+  storage_setPasskeyData(&passkeys);
+  storage_init();
+
+  ASSERT_TRUE(storage_deletePasskeySlot(0, &deleted));
+  storage_init();
+
+  PasskeyStorage after;
+  storage_getPasskeyData(&after);
+  EXPECT_EQ(PASSKEY_STORAGE_VERSION, after.version);
+  EXPECT_EQ(1, after.legacy_credentials_enabled);
+  EXPECT_TRUE(storage_isPasskeyRetired(deleted.credential_id));
+  EXPECT_FALSE(storage_isPasskeyRetired(kept.credential_id));
+  PasskeyCredential reread;
+  EXPECT_FALSE(storage_getPasskeySlot(0, &reread));
+  ASSERT_TRUE(storage_getPasskeySlot(1, &reread));
+  EXPECT_EQ(0, memcmp(&reread, &kept, sizeof(reread)));
+}
+
+namespace {
+// Writes the pre-version-4 slot tail: a 48-byte name over user_name and rp_id.
+void SetOldLayoutName(PasskeyCredential* credential, const char* name) {
+  uint8_t* tail =
+      reinterpret_cast<uint8_t*>(credential) + offsetof(PasskeyCredential, user_name);
+  memset(tail, 0, 48);
+  memcpy(tail, name, strlen(name));
+  credential->rp_id_length = 0x77;  // formerly reserved
+}
+// 14 ASCII bytes, then a two-byte character across the 15-byte limit.
+const char kLongName[] = "abcdefghijklmn\xc3\xa9 and more after it";
+}  // namespace
+
+TEST(Fsm, PasskeyV3RecordMovesToV4KeepingRetiredIdsAndGeneration) {
+  ScopedFlash flash;
+  PasskeyStorage old_format;
+  storage_getPasskeyData(&old_format);
+  old_format.version = 3;
+  memset(old_format.credential_generation, 0x23,
+         sizeof(old_format.credential_generation));
+  old_format.legacy_credentials_enabled = 1;
+  memset(old_format.retired_ids[0], 0x5a, PASSKEY_RETIRED_ID_SIZE);
+  old_format.credentials[0].occupied = 1;
+  old_format.credentials[0].resident_only = 1;
+  memset(old_format.credentials[0].credential_id, 0x44, 64);
+  SetOldLayoutName(&old_format.credentials[0], kLongName);
+  old_format.credentials[1].occupied = 1;
+  SetOldLayoutName(&old_format.credentials[1], "short");
+  storage_setPasskeyData(&old_format);
+
+  storage_init();
+  PasskeyStorage upgraded;
+  storage_getPasskeyData(&upgraded);
+  EXPECT_EQ(4, upgraded.version);
+  EXPECT_EQ(0, memcmp(old_format.credential_generation,
+                      upgraded.credential_generation,
+                      sizeof(upgraded.credential_generation)));
+  EXPECT_EQ(1, upgraded.legacy_credentials_enabled);
+  EXPECT_EQ(0, memcmp(old_format.retired_ids, upgraded.retired_ids,
+                      sizeof(upgraded.retired_ids)));
+  EXPECT_EQ(1, upgraded.credentials[0].resident_only);
+  EXPECT_EQ(0, memcmp(old_format.credentials[0].credential_id,
+                      upgraded.credentials[0].credential_id, 64));
+  EXPECT_STREQ("abcdefghijklmn", upgraded.credentials[0].user_name);
+  EXPECT_STREQ("short", upgraded.credentials[1].user_name);
+  const uint8_t empty[PASSKEY_RP_ID_MAX] = {};
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(0, upgraded.credentials[i].rp_id_length);
+    EXPECT_EQ(0, memcmp(empty, upgraded.credentials[i].rp_id, sizeof(empty)));
+  }
+
+  /* Committing the converted record and booting again changes nothing. */
+  storage_commit();
+  storage_init();
+  PasskeyStorage again;
+  storage_getPasskeyData(&again);
+  EXPECT_EQ(0, memcmp(&upgraded, &again, sizeof(again)));
+}
+
+TEST(Fsm, PasskeyV1RecordMovesToV4ThroughTheGenerationHelper) {
+  ScopedFlash flash;
+  rng_health_force_verdict(true);
+  PasskeyStorage passkeys;
+  storage_getPasskeyData(&passkeys);
+  passkeys.version = 1;
+  for (int i = 0; i < 2; ++i) {
+    passkeys.credentials[i].occupied = 1;
+    memset(passkeys.credentials[i].rp_id_hash, 0x30 + i, 32);
+    memset(passkeys.credentials[i].credential_id, 0x40 + i, 64);
+    SetOldLayoutName(&passkeys.credentials[i], kLongName);
+  }
+  storage_setPasskeyData(&passkeys);
+  storage_init();
+
+  PasskeyStorage loaded;
+  storage_getPasskeyData(&loaded);
+  EXPECT_EQ(1, loaded.version);  // migrated by the first credential operation
+  EXPECT_STREQ("abcdefghijklmn", loaded.credentials[1].user_name);
+  EXPECT_EQ(0, loaded.credentials[1].rp_id_length);
+
+  /* Delete before first use: the P1 path, now through the v4 layout. */
+  const PasskeyCredential deleted = loaded.credentials[0];
+  const PasskeyCredential kept = loaded.credentials[1];
+  ASSERT_TRUE(storage_deletePasskeySlot(0, &deleted));
+  storage_init();
+  PasskeyStorage after;
+  storage_getPasskeyData(&after);
+  EXPECT_EQ(4, after.version);
+  EXPECT_EQ(1, after.legacy_credentials_enabled);
+  EXPECT_TRUE(storage_isPasskeyRetired(deleted.credential_id));
+  EXPECT_FALSE(storage_isPasskeyRetired(kept.credential_id));
+  EXPECT_EQ(0, memcmp(&after.credentials[1], &kept, sizeof(kept)));
 }
 
 TEST(Fsm, StorageKeepsTheOldRecordWhenStagingIsCut) {
