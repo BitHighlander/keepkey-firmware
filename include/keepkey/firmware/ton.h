@@ -65,6 +65,11 @@ void ton_formatAmount(char* buf, size_t len, uint64_t amount);
  */
 bool ton_signTx(const HDNode* node, const TonSignTx* msg, TonSignedTx* resp);
 
+/* Rebuild the supported WalletV4R2 single-transfer signing cell from the
+ * transfer fields (mainnet friendly to_address, amount, seqno, expire_at,
+ * bounce, memo) and check that its hash is raw_tx. */
+bool ton_verify_transfer(const TonSignTx* msg);
+
 /**
  * Sign an arbitrary message with raw Ed25519 (no domain separation).
  *

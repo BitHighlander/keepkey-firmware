@@ -64,6 +64,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       solana.cpp
       thorchain.cpp
       tron.cpp
+      ton.cpp
       hive.cpp)
 
   # Native and Python tests share the corpus in the pinned Python dependency.
