@@ -91,6 +91,25 @@ class GitleaksAllowlists(unittest.TestCase):
             ("unittests/firmware/eip712_corpus.json", 3, "generic-api-key"),
         ])
 
+    def test_erc7730_vector_token_does_not_exempt_credentials(self):
+        credential = "synthetic_" + "39oG97AmQf6SvR8kT2uZhP0cE5jW4xBn"
+        token = "8292bb45bf1ee4d1" + "40127049757c2e0ff06317ed"
+        script = ('TOKEN = "0x' + token + '"   # the transfer\'s token\n'
+                  'API_KEY = "' + credential + '"\n')
+        header = ('  {"token_transfer", "' + token + '",\n'
+                  '  {"api_key", "' + credential + '",\n')
+        actual = self.scan({
+            "scripts/erc7730/gen_embedded_vectors.py": script,
+            "unittests/firmware/erc7730_embedded_vectors.h": header,
+            "outside.py": script,
+        })
+        self.assertEqual(actual, [
+            ("outside.py", 1, "generic-api-key"),
+            ("outside.py", 2, "generic-api-key"),
+            ("scripts/erc7730/gen_embedded_vectors.py", 2, "generic-api-key"),
+            ("unittests/firmware/erc7730_embedded_vectors.h", 2, "generic-api-key"),
+        ])
+
     def monero_reference(self):
         root = Path(__file__).resolve().parents[1]
         return json.loads((root / "tools/monero-feasibility/evidence/"

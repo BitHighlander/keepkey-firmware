@@ -156,6 +156,18 @@ paths = ['''(^|/)unittests/firmware/eip712_corpus\.json$''']
 regexTarget = "line"
 regexes = ['''^\s*"(?:token|baseInputToken|buyToken|inputToken|makerToken|outputToken|sellToken|takerToken)"\s*:\s*"0x[0-9a-fA-F]{40}"\s*,?\s*$''']
 
+# The embedded ERC-7730 vectors name one public token contract (the token of
+# the Safe transfer vectors). Exact address, exact line, exact files.
+[[allowlists]]
+description = "Public token contract address in the embedded ERC-7730 vectors"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)scripts/erc7730/gen_embedded_vectors\.py$''',
+         '''(^|/)unittests/firmware/erc7730_embedded_vectors\.h$''']
+regexTarget = "line"
+regexes = ['''^[[:space:]]*TOKEN = "0x8292bb45bf1ee4d140127049757c2e0ff06317ed"[[:space:]]+# the transfer's token$''',
+           '''^[[:space:]]*\{"token_transfer", "8292bb45bf1ee4d140127049757c2e0ff06317ed",$''']
+
 # Monero exceptions require an exact public value AND an exact path AND the
 # generic entropy rule. Never ignore the research directory or whole JSON
 # lines: a compact vector line may also contain an unrelated real credential.
