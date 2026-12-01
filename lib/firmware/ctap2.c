@@ -788,7 +788,7 @@ static void make_credential(const uint8_t* request, size_t request_length,
   const bool replacing =
       resident &&
       storage_hasPasskeyUser(rp_id_hash, user_id.data, user_id.length);
-  if (!(replacing ? ctap2_confirm_replace(rp_id, user_name)
+  if (!(replacing ? ctap2_confirm_replace(rp_id)
                   : ctap2_request_user_presence(rp_id, true))) {
     write_error(ctap2_user_presence_was_cancelled()
                     ? CTAP2_ERR_KEEPALIVE_CANCEL

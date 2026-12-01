@@ -56,8 +56,8 @@ void ctap2_handle(const uint8_t* request, size_t request_length,
 
 bool ctap2_request_user_presence(const char* rp_id, bool registration);
 bool ctap2_user_presence_was_cancelled(void);
-/* Hold prompts naming the site (rpId) and account. */
-bool ctap2_confirm_replace(const char* rp_id, const char* user_name);
+/* Hold prompts naming the site (rpId). */
+bool ctap2_confirm_replace(const char* rp_id);
 bool ctap2_confirm_delete(const PasskeyCredential* slot);
 
 #ifdef EMULATOR

@@ -1353,7 +1353,7 @@ TEST_F(U2FWait, LegacyPinTokenBindsToItsFirstRpAndExpires) {
 }
 
 // Audit v9 F9-8: re-registering a site's account replaced it silently.
-TEST_F(U2FWait, ReplacingAPasskeyWarnsWithTheSiteAndAccount) {
+TEST_F(U2FWait, ReplacingAPasskeyWarnsWithTheSite) {
   ctap2_init();
   uint8_t token[32] = {};
   pin_exchange(3, "1234", 0, CTAP2_OK, token);
@@ -1385,7 +1385,7 @@ TEST_F(U2FWait, ReplacingAPasskeyWarnsWithTheSiteAndAccount) {
                 .at(0));
   ASSERT_EQ(1u, u2f_dialogs.size());
   EXPECT_EQ("Replace Passkey", u2f_dialogs[0].first);
-  EXPECT_EQ("Hold to replace the passkey for alice on example.com.",
+  EXPECT_EQ("Hold to replace your passkey for example.com.",
             u2f_dialogs[0].second);
   ASSERT_TRUE(storage_getPasskeySlot(0, &slot));
   EXPECT_EQ(0, memcmp(&first, &slot, sizeof(slot))) << "replaced on cancel";
@@ -1395,8 +1395,7 @@ TEST_F(U2FWait, ReplacingAPasskeyWarnsWithTheSiteAndAccount) {
   ASSERT_EQ(CTAP2_OK,
             ctap_call(registration_request("example.com", token)).at(0));
   ASSERT_EQ(1u, u2f_dialogs.size());
-  EXPECT_EQ("Hold to replace your passkey for example.com.",
-            u2f_dialogs[0].second);
+  EXPECT_EQ("Replace Passkey", u2f_dialogs[0].first);
   ASSERT_TRUE(storage_getPasskeySlot(0, &slot));
   EXPECT_NE(0, memcmp(first.credential_id, slot.credential_id,
                       sizeof(slot.credential_id)));
