@@ -255,6 +255,120 @@ bool ton_signTx(const HDNode* node, const TonSignTx* msg, TonSignedTx* resp) {
   return true;
 }
 
+/* Ordinary level-zero cells only. The supported transfer has at most one
+ * reference per cell and a bounded (120-byte) comment; no exotic cells,
+ * plugins, arbitrary send modes, extra currencies or recipient StateInit are
+ * inferred. */
+typedef struct {
+  uint8_t data[128];
+  size_t bits;
+} TonBits;
+
+static void ton_bits(TonBits* cell, uint64_t value, unsigned bits) {
+  for (unsigned i = bits; i > 0; i--) {
+    if ((value >> (i - 1)) & 1)
+      cell->data[cell->bits / 8] |= (uint8_t)(0x80 >> (cell->bits % 8));
+    cell->bits++;
+  }
+}
+
+/* Text comment: a zero 32-bit opcode, then the bytes. Nothing if empty. */
+static void ton_comment(TonBits* cell, const char* memo, size_t len) {
+  if (!len) return;
+  cell->bits += 32;
+  for (size_t i = 0; i < len; i++) ton_bits(cell, (uint8_t)memo[i], 8);
+}
+
+static void ton_cell_hash(const TonBits* cell, const uint8_t* ref,
+                          uint16_t ref_depth, uint8_t out[32]) {
+  uint8_t repr[164] = {0};
+  const size_t bytes = (cell->bits + 7) / 8;
+  repr[0] = ref ? 1 : 0;
+  repr[1] = (uint8_t)(cell->bits / 8 + bytes);
+  memcpy(repr + 2, cell->data, bytes);
+  if (cell->bits % 8) repr[1 + bytes] |= (uint8_t)(0x80 >> (cell->bits % 8));
+  size_t len = 2 + bytes;
+  if (ref) {
+    repr[len++] = (uint8_t)(ref_depth >> 8);
+    repr[len++] = (uint8_t)ref_depth;
+    memcpy(repr + len, ref, 32);
+    len += 32;
+  }
+  sha256_Raw(repr, len, out);
+}
+
+static bool ton_decode_recipient(const char* address, uint8_t raw[36]) {
+  if (strlen(address) != 48) return false;
+  for (size_t i = 0; i < 12; i++) {
+    uint32_t word = 0;
+    for (size_t j = 0; j < 4; j++) {
+      char c = address[i * 4 + j];
+      if (c == '+') c = '-';
+      if (c == '/') c = '_';
+      const char* p = strchr(base64_url_alphabet, c);
+      if (!p) return false;
+      word = (word << 6) | (uint32_t)(p - base64_url_alphabet);
+    }
+    raw[i * 3] = (uint8_t)(word >> 16);
+    raw[i * 3 + 1] = (uint8_t)(word >> 8);
+    raw[i * 3 + 2] = (uint8_t)word;
+  }
+  /* Testnet-friendly addresses are not eligible for this mainnet adapter. */
+  return (raw[0] == 0x11 || raw[0] == 0x51) &&
+         (raw[1] == 0 || raw[1] == 0xff) &&
+         ton_crc16(raw, 34) == ((uint16_t)raw[34] << 8 | raw[35]);
+}
+
+bool ton_verify_transfer(const TonSignTx* msg) {
+  uint8_t address[36];
+  if (!msg || !msg->has_raw_tx || msg->raw_tx.size != 32 ||
+      !msg->has_to_address || !msg->has_amount || !msg->has_expire_at ||
+      !msg->has_seqno || !ton_decode_recipient(msg->to_address, address))
+    return false;
+  int32_t workchain = address[1] == 0xff ? -1 : 0;
+  if (msg->has_workchain && msg->workchain != workchain) return false;
+  const size_t memo_len = msg->has_memo ? strlen(msg->memo) : 0;
+  if (memo_len > 120) return false;
+  /* The text review cannot safely render control bytes or invisible Unicode. */
+  for (size_t i = 0; i < memo_len; i++)
+    if ((uint8_t)msg->memo[i] < 0x20 || (uint8_t)msg->memo[i] > 0x7e)
+      return false;
+
+  TonBits internal = {{0}, 0};
+  /* int_msg_info$0, ihr_disabled, bounce, bounced=0, src addr_none$00,
+   * dest addr_std$10 without anycast; then workchain and account. */
+  ton_bits(&internal, (2u | (!msg->has_bounce || msg->bounce)) << 6 | 4, 9);
+  for (size_t i = 1; i < 34; i++) ton_bits(&internal, address[i], 8);
+  unsigned amount_bytes = 0;
+  for (uint64_t n = msg->amount; n; n >>= 8) amount_bytes++;
+  ton_bits(&internal, amount_bytes, 4); /* grams: VarUInteger 16 */
+  ton_bits(&internal, msg->amount, amount_bytes * 8);
+  /* Zero bits: no other currencies (1), IHR and forward fees (4 + 4),
+   * created_lt (64), created_at (32), no StateInit (1). */
+  internal.bits += 106;
+  const size_t body_bits = memo_len ? 32 + 8 * memo_len : 0;
+  const bool body_ref = internal.bits + 1 + body_bits > 1023;
+  ton_bits(&internal, body_ref, 1);
+  uint8_t body_hash[32], internal_hash[32], hash[32];
+  if (body_ref) {
+    TonBits body = {{0}, 0};
+    ton_comment(&body, msg->memo, memo_len);
+    ton_cell_hash(&body, NULL, 0, body_hash);
+  } else {
+    ton_comment(&internal, msg->memo, memo_len);
+  }
+  ton_cell_hash(&internal, body_ref ? body_hash : NULL, 0, internal_hash);
+  /* The signed WalletV4R2 cell: wallet_id, valid_until, seqno, op 0 and send
+   * mode 3 (pay gas separately, ignore action errors). The sender's
+   * StateInit (is_deploy) travels in the unsigned external message, so it is
+   * not part of this hash. */
+  TonBits wallet = {{0}, 0};
+  ton_bits(&wallet, (uint64_t)V4R2_WALLET_ID << 32 | msg->expire_at, 64);
+  ton_bits(&wallet, (uint64_t)msg->seqno << 16 | 3, 48);
+  ton_cell_hash(&wallet, internal_hash, body_ref ? 1 : 0, hash);
+  return memcmp(hash, msg->raw_tx.bytes, 32) == 0;
+}
+
 /**
  * Sign an arbitrary message with raw Ed25519.
  *
