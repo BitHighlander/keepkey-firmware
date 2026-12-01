@@ -140,6 +140,11 @@ bool zcash_tx_version_supported(uint32_t version, uint32_t version_group_id);
  * and refuse value entering the Orchard pool (ZIP 258). */
 bool zcash_branch_has_ironwood(uint32_t branch_id);
 
+/* The consensus branches a v5/v6 transaction is signed for: NU5, NU6, NU6.1,
+ * NU6.2 and the Ironwood ones. The branch id is in every sighash, so an
+ * unknown one is a signature for some other chain: refused. */
+bool zcash_branch_supported(uint32_t branch_id);
+
 /* Orchard v6 binds the empty Ironwood digest; a host digest is accepted only
  * if it equals that, else the device would sign a different sighash. */
 bool zcash_v6_orchard_ironwood_digest_valid(bool present, size_t size,
