@@ -4357,6 +4357,88 @@ TEST(Solana, HostLookupAccountsMustMatchTheSignedIndexes) {
   }
 }
 
+/* A v0 SystemTransfer to the first loaded account, then these lookups. */
+struct SolLookup {
+  uint8_t table; /* fill byte of the table key */
+  std::vector<uint8_t> writable, readonly;
+};
+static std::vector<uint8_t> v0_with_lookups(
+    const std::vector<SolLookup>& lookups) {
+  std::vector<uint8_t> raw = v0_transfer(2, 3, -1);
+  raw.back() = (uint8_t)lookups.size(); /* replaces the empty table count */
+  for (const SolLookup& l : lookups) {
+    raw.insert(raw.end(), 32, l.table);
+    raw.push_back((uint8_t)l.writable.size());
+    raw.insert(raw.end(), l.writable.begin(), l.writable.end());
+    raw.push_back((uint8_t)l.readonly.size());
+    raw.insert(raw.end(), l.readonly.begin(), l.readonly.end());
+  }
+  return raw;
+}
+
+/* The runtime loads every table's writable slots, then every table's
+ * read-only ones, one account per slot, and refuses a message that loads an
+ * account twice or a lookup that loads nothing. A slot named twice (writable
+ * and read-only, twice in a list, or by two lookups of one table) would have
+ * two host keys claim one account: refused, like an empty lookup. */
+TEST(Solana, HostLookupSlotsFollowTheRuntimeOrder) {
+  struct Case {
+    const char* name;
+    std::vector<SolLookup> lookups;
+    SolanaTxReview want;
+  };
+  const Case cases[] = {
+      {"writable then read-only (control)",
+       {{0xA1, {0, 2}, {1}}},
+       SOL_TX_REVIEW_OPAQUE},
+      {"one table in two lookups, distinct slots (control)",
+       {{0xA1, {0}, {}}, {0xA1, {}, {1}}},
+       SOL_TX_REVIEW_OPAQUE},
+      {"same index of two tables (control)",
+       {{0xA1, {0}, {}}, {0xB2, {0}, {}}},
+       SOL_TX_REVIEW_OPAQUE},
+      {"slot writable and read-only", {{0xA1, {0}, {0}}}, SOL_TX_REVIEW_MALFORMED},
+      {"slot twice as writable", {{0xA1, {0, 0}, {}}}, SOL_TX_REVIEW_MALFORMED},
+      {"slot twice as read-only",
+       {{0xA1, {0}, {5, 5}}},
+       SOL_TX_REVIEW_MALFORMED},
+      {"slot named by two lookups of one table",
+       {{0xA1, {0}, {}}, {0xB2, {1}, {}}, {0xA1, {}, {0}}},
+       SOL_TX_REVIEW_MALFORMED},
+      {"lookup that loads nothing",
+       {{0xA1, {0}, {}}, {0xB2, {}, {}}},
+       SOL_TX_REVIEW_MALFORMED},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    const std::vector<uint8_t> raw = v0_with_lookups(c.lookups);
+    size_t n = 0;
+    for (const SolLookup& l : c.lookups)
+      n += l.writable.size() + l.readonly.size();
+    std::vector<uint8_t> keys;
+    for (size_t i = 0; i < n; i++) keys.insert(keys.end(), 32, (uint8_t)(0x60 + i));
+    SolanaParsedTx tx;
+    EXPECT_EQ(c.want, solana_inspectTxWithHostLut(raw.data(), raw.size(),
+                                                  keys.data(), SOL_PUBKEY_SIZE,
+                                                  n, &tx));
+    /* Attested keys meet the same slot rules (they verify otherwise). */
+    EXPECT_EQ(c.want == SOL_TX_REVIEW_MALFORMED,
+              SOL_TX_REVIEW_MALFORMED ==
+                  solana_inspectTxWithTrustedLut(
+                      raw.data(), raw.size(),
+                      (const uint8_t (*)[SOL_PUBKEY_SIZE])keys.data(), n,
+                      &tx));
+  }
+  /* Without host keys a lookup that loads nothing is refused too; a real one
+   * stays a blind sign (control). */
+  std::vector<uint8_t> raw = v0_with_lookups({{0xA1, {0}, {}}, {0xB2, {}, {}}});
+  SolanaParsedTx tx;
+  EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  raw = v0_with_lookups({{0xA1, {0}, {}}});
+  EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw.data(), raw.size(), &tx));
+}
+
 /* A PYUSD transfer as wallets build it: the recipient's Token-2022 account is
  * created first. Every instruction decodes (mint, amount in the signed
  * decimals, destination), but on the 7.17 line a Token-2022 instruction keeps

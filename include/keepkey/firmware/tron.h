@@ -77,6 +77,13 @@ typedef struct {
  * out->memo points into raw. */
 TronTxType tron_parseRawTx(const uint8_t* raw, size_t len, TronParsedTx* out);
 
+/* What a blind sign can still state from raw_data: the expiration (ms), the
+ * single contract's owner address, and the Permission_id it signs under (0
+ * when absent). False when any of them is missing, repeated or malformed. */
+bool tron_parseEnvelope(const uint8_t* raw, size_t len, uint64_t* expiration,
+                        uint8_t owner[TRON_RAW_ADDRESS_SIZE],
+                        uint64_t* permission_id);
+
 /* Vote `index` (< tx->vote_count) of a parsed TRON_TX_VOTE_WITNESS. */
 bool tron_voteAt(const TronParsedTx* tx, uint8_t index,
                  uint8_t address[TRON_RAW_ADDRESS_SIZE], uint64_t* count);

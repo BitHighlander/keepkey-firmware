@@ -1005,6 +1005,12 @@ bool zcash_branch_has_ironwood(uint32_t branch_id) {
   return branch_id == 0x37A5165B || branch_id == 0x77190AD9;
 }
 
+bool zcash_branch_supported(uint32_t branch_id) {
+  return branch_id == 0xC2D6D0B4 || branch_id == 0xC8E71055 ||
+         branch_id == 0x4DEC4DF0 || branch_id == 0x5437F330 ||
+         zcash_branch_has_ironwood(branch_id);
+}
+
 bool zcash_v6_orchard_ironwood_digest_valid(bool present, size_t size,
                                             const uint8_t* digest) {
   if (!present) return true;
