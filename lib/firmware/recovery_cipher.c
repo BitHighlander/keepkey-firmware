@@ -121,17 +121,16 @@ void recovery_cipher_abort(void) { setup_abort(); }
 /* Rejects a word that decodes to no BIP-39 word. The device names the word
  * and shows the letters it decoded -- the entry screen already showed them --
  * while the host learns only the word number. The caller has already aborted
- * the ceremony. */
+ * the ceremony. One stack buffer serves both, so no static RAM is added. */
 static void reject_non_word(uint32_t word_num, const char* letters) {
-  static CONFIDENTIAL char warning[48];
   char msg[64];
   snprintf(msg, sizeof(msg),
            "Word not found in BIP39 wordlist (word %" PRIu32 ")", word_num);
   fsm_sendFailure(FailureType_Failure_SyntaxError, msg);
-  snprintf(warning, sizeof(warning),
-           "Word %" PRIu32 " \"%s\" is not a BIP-39 word", word_num, letters);
-  layout_warning_static(warning);
-  memzero(warning, sizeof(warning));
+  snprintf(msg, sizeof(msg), "Word %" PRIu32 " \"%s\" is not a BIP-39 word",
+           word_num, letters);
+  layout_warning_static(msg);
+  memzero(msg, sizeof(msg));
 }
 
 /// Formats the passed word to show position in mnemonic as well as characters
@@ -727,7 +726,7 @@ void recovery_cipher_finalize(void) {
   /* Attempt to autocomplete each word */
   uint32_t words_committed = 0;
   uint32_t bad_word_num = 0;
-  static CONFIDENTIAL char bad_word_letters[CURRENT_WORD_BUF];
+  char bad_word_letters[CURRENT_WORD_BUF];
   memzero(bad_word_letters, sizeof(bad_word_letters));
   char* tok = strtok(mnemonic, " ");
 
