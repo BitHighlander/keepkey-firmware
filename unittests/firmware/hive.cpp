@@ -14,6 +14,7 @@ extern "C" {
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -1171,6 +1172,7 @@ int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_captured_titles(void);
+void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
 
 namespace {
 
@@ -1209,6 +1211,47 @@ class HiveScreens : public ::testing::Test {
     titles = kkconfirm_captured_titles();
     EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
     EXPECT_EQ(0, kkconfirm_drain()) << "screen count differs from " << n;
+  }
+
+  // Accept `yes` screens, then refuse the next one. The handler must stop
+  // right there: ActionCancelled, no further screen, and nothing written but
+  // ButtonRequests and that Failure (so no signed response).
+  template <typename Run>
+  void refuse_after(int yes, Run run) {
+    ASSERT_TRUE(kkconfirm_preload(yes, 1));
+    std::vector<MessageType> written;
+    kk_test_set_message_hook(
+        [&](MessageType id, const void*) { written.push_back(id); });
+    kkconfirm_capture_start();
+    fsm_test_clearLastFailure();
+    run();
+    kk_test_set_message_hook({});
+    screens = kkconfirm_capture_finish();
+    titles = kkconfirm_captured_titles();
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_EQ((size_t)yes + 1, screens.size()) << "shown after the refusal";
+    EXPECT_EQ(0, kkconfirm_drain()) << "screen count differs from " << yes + 1;
+    for (MessageType id : written)
+      EXPECT_TRUE(id == MessageType_MessageType_ButtonRequest ||
+                  id == MessageType_MessageType_Failure)
+          << "wrote message type " << id;
+  }
+
+  static HiveSignAccountUpdate account_update(uint32_t account) {
+    HiveSignAccountUpdate msg = {};
+    const uint32_t path[5] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK,
+                              HIVE_ROLE_OWNER, 0x80000000u | account,
+                              0x80000000u};
+    msg.address_n_count = 5;
+    memcpy(msg.address_n, path, sizeof(path));
+    msg.has_account = true;
+    strcpy(msg.account, "alice");
+    msg.has_ref_block_num = msg.has_ref_block_prefix = msg.has_expiration =
+        true;
+    msg.ref_block_num = 1;
+    msg.ref_block_prefix = 2;
+    msg.expiration = 3;
+    return msg;
   }
 
   void sign_ops(const std::vector<uint8_t>& tx, uint32_t role,
@@ -1262,18 +1305,7 @@ TEST_F(HiveScreens, AccountUpdateSaysEveryKeyAndGrantIsReplaced) {
                                  64, keys[3], 64));
   memzero(&root, sizeof(root));
 
-  HiveSignAccountUpdate msg = {};
-  const uint32_t path[5] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK,
-                            HIVE_ROLE_OWNER, 0x80000003u, 0x80000000u};
-  msg.address_n_count = 5;
-  memcpy(msg.address_n, path, sizeof(path));
-  msg.has_account = true;
-  strcpy(msg.account, "alice");
-  msg.has_ref_block_num = msg.has_ref_block_prefix = msg.has_expiration = true;
-  msg.ref_block_num = 1;
-  msg.ref_block_prefix = 2;
-  msg.expiration = 3;
-
+  HiveSignAccountUpdate msg = account_update(3);
   approve(3, [&] { fsm_msgHiveSignAccountUpdate(&msg); });
   const std::vector<std::string> expected = {
       "Replace ALL keys of @alice with KeepKey account 3 keys?",
@@ -1284,6 +1316,21 @@ TEST_F(HiveScreens, AccountUpdateSaysEveryKeyAndGrantIsReplaced) {
   const std::vector<std::string> expected_titles = {
       "Update Hive Account", "Update Hive Account", "Owner Key"};
   EXPECT_EQ(expected_titles, titles);
+}
+
+// F9-1: each warning screen gates signing. Refusing either one cancels
+// before the owner-key screen and nothing is signed.
+TEST_F(HiveScreens, AccountUpdateRefusedWarningSignsNothing) {
+  for (int yes : {0, 1}) {
+    SCOPED_TRACE(yes);
+    HiveSignAccountUpdate msg = account_update(3);
+    refuse_after(yes, [&] { fsm_msgHiveSignAccountUpdate(&msg); });
+    EXPECT_EQ(0, count("Owner Key"));
+  }
+  // Control: the refused screen is the second warning, not the owner key.
+  EXPECT_EQ("Owner, active, posting and memo keys are replaced. All app "
+            "grants and other keys are removed.",
+            screens.back());
 }
 
 // F9-5: a comment op with an existing permlink edits that post, so the
@@ -1322,6 +1369,21 @@ TEST_F(HiveScreens, SavingsToAnotherAccountIsWarned) {
     });
     EXPECT_EQ("Funds go to @alice1,\nnot to @alice.",
               body("To Another Account"));
+  }
+}
+
+// F9-6: refusing "To Another Account" cancels; the transaction is never
+// offered for signing.
+TEST_F(HiveScreens, SavingsToAnotherAccountRefusedSignsNothing) {
+  for (uint32_t type : {(uint32_t)HIVE_OP_TRANSFER_TO_SAVINGS,
+                        (uint32_t)HIVE_OP_TRANSFER_FROM_SAVINGS}) {
+    SCOPED_TRACE(type);
+    refuse_after(1, [&] {
+      sign_ops(wrap_ops({savings_op(type, "alice", "bob")}), HIVE_ROLE_ACTIVE,
+               0);
+    });
+    EXPECT_EQ("To Another Account", titles.back());
+    EXPECT_EQ(0, count("Sign Transaction"));
   }
 }
 
