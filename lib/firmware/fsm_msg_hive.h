@@ -332,24 +332,33 @@ void fsm_msgHiveSignAccountCreate(const HiveSignAccountCreate* msg) {
   }
 
   uint8_t keys[4][33];
-  char owner_stm[64];
-  HDNode* node = hive_prepare_account_keys(
-      msg->address_n, msg->address_n_count, msg->has_chain_id,
-      msg->chain_id.bytes, keys, owner_stm);
+  char key_stm[64];
+  HDNode* node = hive_prepare_account_keys(msg->address_n, msg->address_n_count,
+                                           msg->has_chain_id,
+                                           msg->chain_id.bytes, keys, key_stm);
   if (!node) return;
 
-  if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-               "Create Hive Account",
-               "Create @%s secured by KeepKey?\n\nAll keys from your device.",
-               msg->new_account_name)) {
+  // Show the host-chosen account index the new keys come from; the device
+  // cannot tell whether that index is already in use on-chain.
+  if (!confirm(
+          ButtonRequestType_ButtonRequest_ConfirmOutput, "Create Hive Account",
+          "Create @%s secured by KeepKey?\n\nAll keys from Hive account %u.",
+          msg->new_account_name, (unsigned)(msg->address_n[3] & 0x7FFFFFFFu))) {
     hive_account_cancel(node, keys);
     return;
   }
 
-  if (!confirm(ButtonRequestType_ButtonRequest_Other, "Owner Key", "%s",
-               owner_stm)) {
-    hive_account_cancel(node, keys);
-    return;
+  // Every authority the new account gets, in full; keys[] order is owner,
+  // active, posting, memo.
+  const char* const key_titles[4] = {"Owner Key", "Active Key", "Posting Key",
+                                     "Memo Key"};
+  for (int i = 0; i < 4; i++) {
+    if (!hive_getPublicKey(keys[i], key_stm, sizeof(key_stm)) ||
+        !confirm_bytes(ButtonRequestType_ButtonRequest_Other, key_titles[i],
+                       (const uint8_t*)key_stm, strlen(key_stm))) {
+      hive_account_cancel(node, keys);
+      return;
+    }
   }
 
   char fee_str[32];

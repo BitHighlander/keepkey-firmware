@@ -16,6 +16,8 @@ extern "C" {
 }
 
 #include "gtest/gtest.h"
+#include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -24,6 +26,9 @@ bool kkconfirm_preload(int, int);
 int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
+std::vector<std::string> kkconfirm_captured_titles(void);
+bool kkconfirm_readResponse(uint16_t expected, const pb_field_t* fields,
+                            void* result);
 
 static HiveSignTx transfer_request() {
   HiveSignTx msg = {};
@@ -602,4 +607,121 @@ TEST(Hive, DeriveRawKeyRefusesNonHivePaths) {
     EXPECT_FALSE(hive_deriveRawKey(&root, role, 0x80000000u, key)) << role;
   }
   EXPECT_FALSE(hive_deriveRawKey(&root, HIVE_ROLE_OWNER, 0u, key));
+}
+
+// account_create shows the new account's name, the device account index its
+// keys come from, every key it gets (owner, active, posting, memo) in full,
+// and the fee with its payer; the signed bytes carry exactly those keys.
+// Rejecting the last key screen cancels.
+TEST(Hive, AccountCreateShowsEveryNewKeyInFull) {
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  HiveScopedFlash flash;
+  LoadDevice load = {};
+  load.has_mnemonic = true;
+  strcpy(load.mnemonic, "all all all all all all all all all all all all");
+  storage_loadDevice(&load);
+
+  const uint32_t index = 7;
+  HDNode root = {};
+  ASSERT_TRUE(storage_getRootNode(SECP256K1_NAME, true, &root));
+  char owner[64], active[64], memo[64], posting[64];
+  ASSERT_TRUE(hive_getPublicKeys(&root, index, owner, 64, active, 64, memo, 64,
+                                 posting, 64));
+  uint8_t raw[4][33];
+  const uint32_t roles[4] = {HIVE_ROLE_OWNER, HIVE_ROLE_ACTIVE,
+                             HIVE_ROLE_POSTING, HIVE_ROLE_MEMO};
+  for (int i = 0; i < 4; i++)
+    ASSERT_TRUE(
+        hive_deriveRawKey(&root, roles[i], 0x80000000u | index, raw[i]));
+  memzero(&root, sizeof(root));
+
+  HiveSignAccountCreate msg = {};
+  const uint32_t path[5] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK,
+                            HIVE_ROLE_OWNER, 0x80000000u | index, 0x80000000u};
+  msg.address_n_count = 5;
+  memcpy(msg.address_n, path, sizeof(path));
+  msg.has_creator = msg.has_new_account_name = true;
+  strcpy(msg.creator, "alice");
+  strcpy(msg.new_account_name, "bob");
+  msg.has_ref_block_num = msg.has_ref_block_prefix = msg.has_expiration = true;
+  msg.ref_block_num = 1;
+  msg.ref_block_prefix = 2;
+  msg.expiration = 3;
+  msg.has_fee_amount = true;
+  msg.fee_amount = 3000;
+
+  // Generous budget: every screen used must consume exactly one decision.
+  const int budget = 40;
+  ASSERT_TRUE(kkconfirm_preload(budget, 0));
+  kkconfirm_capture_start();
+  fsm_test_clearLastFailure();
+  fsm_msgHiveSignAccountCreate(&msg);
+  const auto bodies = kkconfirm_capture_finish();
+  const auto titles = kkconfirm_captured_titles();
+  EXPECT_EQ(0, fsm_test_lastFailureCode());
+  HiveSignedAccountCreate resp = {};
+  ASSERT_TRUE(kkconfirm_readResponse(
+      MessageType_MessageType_HiveSignedAccountCreate,
+      HiveSignedAccountCreate_fields, &resp));
+  ASSERT_EQ(titles.size(), bodies.size());
+  EXPECT_EQ(2 * (budget - (int)bodies.size()), kkconfirm_drain());
+
+  // Group pages ("Title 1/2") under their screen title, in order.
+  std::vector<std::string> order;
+  std::vector<std::string> text;
+  for (size_t i = 0; i < titles.size(); i++) {
+    std::string title = titles[i];
+    const size_t space = title.rfind(' ');
+    if (space != std::string::npos &&
+        title.find('/', space) != std::string::npos)
+      title.resize(space);
+    if (order.empty() || order.back() != title) {
+      order.push_back(title);
+      text.emplace_back();
+    }
+    text.back() += bodies[i];
+  }
+  const std::vector<std::string> expected_order = {
+      "Create Hive Account", "Owner Key", "Active Key",
+      "Posting Key",         "Memo Key",  "Creation Fee"};
+  ASSERT_EQ(expected_order, order);
+  // Key pages are exact slices of the key: the whole key, never shortened.
+  EXPECT_EQ(owner, text[1]);
+  EXPECT_EQ(active, text[2]);
+  EXPECT_EQ(posting, text[3]);
+  EXPECT_EQ(memo, text[4]);
+  // Prose pages may break at a space; compare without whitespace.
+  auto squeeze = [](std::string s) {
+    s.erase(std::remove_if(s.begin(), s.end(), ::isspace), s.end());
+    return s;
+  };
+  EXPECT_EQ(squeeze("Create @bob secured by KeepKey? All keys from Hive "
+                    "account 7."),
+            squeeze(text[0]));
+  EXPECT_EQ(squeeze("Fee: 3.000 HIVE paid by @alice"), squeeze(text[5]));
+
+  // The signed authorities are the keys shown, in the shown roles.
+  ASSERT_TRUE(resp.has_serialized_tx);
+  const std::string tx((const char*)resp.serialized_tx.bytes,
+                       resp.serialized_tx.size);
+  size_t at = 0;
+  for (int i = 0; i < 4; i++) {
+    SCOPED_TRACE(i);
+    const size_t found = tx.find(std::string((const char*)raw[i], 33), at);
+    ASSERT_NE(std::string::npos, found);
+    at = found + 33;
+  }
+
+  // Rejecting the memo key, the last key shown, cancels the creation.
+  size_t memo_screen = 0;
+  while (memo_screen < titles.size() &&
+         titles[memo_screen].compare(0, 8, "Memo Key") != 0)
+    memo_screen++;
+  ASSERT_LT(memo_screen, titles.size());
+  ASSERT_TRUE(kkconfirm_preload((int)memo_screen, 1));
+  fsm_test_clearLastFailure();
+  fsm_msgHiveSignAccountCreate(&msg);
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(0, kkconfirm_drain());
 }
