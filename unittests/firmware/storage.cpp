@@ -1493,3 +1493,106 @@ TEST(Storage, V17UpgradesToV20WithSecretsPreserved) {
   EXPECT_EQ(0, memcmp(reloaded.storage.encrypted_sec, v17.storage.encrypted_sec,
                       sizeof(v17.storage.encrypted_sec)));
 }
+
+/* F9-9: the PIN failure limit and count live in V20/V21 flag bits 21..30.
+ * Firmware stores either 0/0 (off) or count < limit <= MAX. Any other value
+ * must load as the limit reached, never be reset to off. */
+namespace {
+bool pinLimitReached(const Storage &s) {
+  return s.pub.pin_failure_limit &&
+         s.pub.confirmed_failures >= s.pub.pin_failure_limit;
+}
+void setPinFailureBits(std::vector<char> &flash, uint32_t bits) {
+  uint32_t flags;
+  memcpy(&flags, flash.data() + 48, sizeof(flags));
+  flags = (flags & ~(0x3ffu << 21)) | (bits << 21);
+  memcpy(flash.data() + 48, &flags, sizeof(flags));
+}
+}  // namespace
+
+TEST(Storage, PinFailureLimitFailsClosed) {
+  struct Case {
+    bool has_pin;
+    uint32_t limit, count;
+    bool reached;
+  };
+  const uint32_t max = PIN_FAILURE_LIMIT_MAX;
+  const Case cases[] = {
+      {true, 0, 0, false},        // off; every pre-rc8 record
+      {true, 1, 0, false},        // valid, below the limit
+      {true, 3, 2, false},        // valid, one try left
+      {true, max, max - 1, false},
+      {true, 3, 3, true},         // count == limit
+      {true, 3, 9, true},         // count > limit
+      {true, max, 31, true},
+      {true, max + 1, 0, true},   // invalid limit
+      {true, 31, 31, true},
+      {true, 0, 1, true},         // a count with the limit off
+      {false, 3, 9, false},       // no PIN: nothing to count
+      {false, 31, 0, false},
+  };
+  for (const Case &c : cases) {
+    SCOPED_TRACE(testing::Message() << c.has_pin << " " << c.limit << "/"
+                                    << c.count);
+    ConfigFlash start = {};
+    start.storage.version = STORAGE_VERSION;
+    start.storage.pub.has_pin = c.has_pin;
+    std::vector<char> flash(STORAGE_SECTOR_LEN, 0);
+    storage_writeV20(flash.data(), flash.size(), &start);
+    setPinFailureBits(flash, c.limit | (c.count << 5));
+    ConfigFlash loaded = {};
+    storage_readV20(&loaded, flash.data(), flash.size());
+    EXPECT_EQ(c.reached, pinLimitReached(loaded.storage));
+    if (!c.reached && c.has_pin) {
+      EXPECT_EQ(c.limit, loaded.storage.pub.pin_failure_limit);
+      EXPECT_EQ(c.count, loaded.storage.pub.confirmed_failures);
+    }
+    if (!c.has_pin) {
+      EXPECT_EQ(0u, loaded.storage.pub.pin_failure_limit);
+      EXPECT_EQ(0u, loaded.storage.pub.confirmed_failures);
+    }
+    // The reached state survives a rewrite, so a cut before the wipe
+    // finishes cannot turn it into "off" either.
+    if (c.reached) {
+      std::vector<char> again(STORAGE_SECTOR_LEN, 0);
+      storage_writeV20(again.data(), again.size(), &loaded);
+      ConfigFlash reloaded = {};
+      storage_readV20(&reloaded, again.data(), again.size());
+      EXPECT_TRUE(pinLimitReached(reloaded.storage));
+    }
+  }
+}
+
+/* Older layouts never carried the limit: whatever their reserved bits hold,
+ * an upgraded PIN wallet loads with the limit off, never reached. A V20
+ * record from 7.16.0 or a pre-rc8 RC has zeros there and loads off too. */
+TEST(Storage, UpgradedRecordsNeverLoadAReachedPinLimit) {
+  struct Layout {
+    uint32_t version;
+    void (*write)(char *, size_t, const ConfigFlash *);
+    uint32_t bits;
+  };
+  const Layout layouts[] = {
+      {15, storage_writeV11, 0x3ff}, {16, storage_writeV16, 0x3ff},
+      {17, storage_writeV17, 0x3ff}, {17, storage_writeV17, 0},
+      {20, storage_writeV20, 0},
+  };
+  for (const Layout &l : layouts) {
+    SCOPED_TRACE(testing::Message() << l.version << " bits " << l.bits);
+    ConfigFlash start = {};
+    memcpy(start.meta.magic, "stor", 4);
+    start.storage.version = l.version;
+    start.storage.encrypted_sec_version = l.version;
+    start.storage.pub.has_pin = true;
+    storage_resetPolicies(&start.storage);
+    std::vector<char> flash(STORAGE_SECTOR_LEN, 0);
+    l.write(flash.data(), flash.size(), &start);
+    setPinFailureBits(flash, l.bits);
+    SessionState session = {};
+    ConfigFlash loaded = {};
+    EXPECT_EQ(SUS_Updated, storage_fromFlash(&session, &loaded, flash.data()));
+    EXPECT_TRUE(loaded.storage.pub.has_pin);
+    EXPECT_EQ(0u, loaded.storage.pub.pin_failure_limit);
+    EXPECT_EQ(0u, loaded.storage.pub.confirmed_failures);
+  }
+}

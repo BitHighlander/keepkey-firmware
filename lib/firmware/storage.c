@@ -1519,12 +1519,20 @@ void storage_readStorageV20(Storage* storage, const char* ptr, size_t len) {
   if (len < V20_STORAGE_LEN) return;
   storage_readStorageV17(storage, ptr, len);
   const uint32_t flags = read_u32_le(ptr + 4);
-  const uint8_t limit = (flags >> 21) & 31u;
-  const uint8_t count = (flags >> 26) & 31u;
-  const bool valid =
-      storage->pub.has_pin && limit <= PIN_FAILURE_LIMIT_MAX && count < limit;
-  storage->pub.pin_failure_limit = valid ? limit : 0;
-  storage->pub.confirmed_failures = valid ? count : 0;
+  uint8_t limit = (flags >> 21) & 31u;
+  uint8_t count = (flags >> 26) & 31u;
+  /* 0/0 is off (all records before rc8 wrote zeros here) and a wallet without
+   * a PIN has nothing to count. Otherwise firmware only stores count < limit
+   * <= MAX, so any other value is tampering: load it as a reached limit, which
+   * storage_init() wipes, never as off (KEEPKEY-250, audit v9 F9-9). */
+  if (!storage->pub.has_pin) {
+    limit = count = 0;
+  } else if ((limit || count) &&
+             (limit > PIN_FAILURE_LIMIT_MAX || count >= limit)) {
+    limit = count = 1;
+  }
+  storage->pub.pin_failure_limit = limit;
+  storage->pub.confirmed_failures = count;
   memcpy(&storage->pub.passkeys, ptr + PASSKEY_STORAGE_OFF,
          sizeof(storage->pub.passkeys));
   storage_validatePasskeyData(&storage->pub.passkeys);
@@ -2004,6 +2012,16 @@ void storage_init(void) {
       storage_reset();
       storage_readMeta(&shadow_config.meta, flash, STORAGE_SECTOR_LEN);
       break;
+  }
+
+  /* A record loaded with its PIN failure limit reached gets what reaching it
+   * at a wrong PIN gets: commit (as the attempt does), then the duress wipe,
+   * which re-runs this init on the erased storage. */
+  const uint8_t limit = shadow_config.storage.pub.pin_failure_limit;
+  if (limit && shadow_config.storage.pub.confirmed_failures >= limit) {
+    storage_commit();
+    storage_duressWipe();
+    return;
   }
 
   if (!storage_hasPin()) {

@@ -33,6 +33,11 @@ finish erasure before selecting a wallet record. The wallet is stored as
 version 21, which firmware before 7.17.0-rc8 refuses to load, so a signed
 downgrade cannot run the wallet without this policy.
 
+Firmware only ever stores the limit off (zero limit, zero count) or a count
+below a limit of 1 through 16. A PIN-protected record holding anything else,
+which only flash tampering can produce, loads as the limit reached and is
+wiped at boot the same way, never treated as off.
+
 ## Hardware acceptance
 
 On disposable devices, compare the locked USB transcript, OLED, latency and
