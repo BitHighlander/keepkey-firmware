@@ -1,0 +1,316 @@
+"""Regression checks for the worst-case stack depth gate."""
+
+import io
+import json
+from pathlib import Path
+import re
+import unittest
+from contextlib import redirect_stdout
+
+from check_stack_depth import (Failure, analyse, parse_disassembly, report)
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG = json.loads((ROOT / "tools" / "stack-depth.json").read_text())
+
+
+def disasm(text):
+    """Turn '<name> @addr' headers and 'addr: insn ops' lines into objdump text."""
+    out = []
+    for line in text.strip().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        header = re.fullmatch(r"([0-9a-f]+) <(.+)>:", line)
+        if header:
+            out += ["", line]
+        else:
+            addr, rest = line.split(":", 1)
+            mnemonic, _, ops = rest.strip().partition(" ")
+            out.append(f" {addr}:\t{mnemonic}\t{ops.strip()}".rstrip("\t"))
+    return out
+
+
+def functions(text):
+    return {int(m.group(1), 16): [m.group(2)]
+            for m in re.finditer(r"^\s*([0-9a-f]+) <(.+)>:$", text, re.M)}
+
+
+def config(**overrides):
+    base = {
+        "entry": "main", "margin": 0, "report_roots": ["fsm_msg*"],
+        "interrupts": {"roots": [], "exception_frames": 0},
+        "indirect": {}, "not_called": {},
+    }
+    base.update(overrides)
+    return base
+
+
+def run(text, cfg, stored=(), available=100000, dynamic=None):
+    by_addr = parse_disassembly(disasm(text), functions(text), dynamic=dynamic)
+    return analyse(by_addr, set(stored), cfg, available)
+
+
+class FrameScan(unittest.TestCase):
+    def peak(self, body, dynamic=None):
+        text = "1000 <f>:\n" + body
+        by_addr = parse_disassembly(disasm(text), functions(text),
+                                    dynamic=dynamic)
+        f = by_addr[0x1000]
+        if f.error:
+            raise Failure(f.error)
+        return f
+
+    def test_push_and_sub_sum(self):
+        f = self.peak("""
+            1000: push {r4, r5, r6, lr}
+            1002: sub.w sp, sp, #1024
+            1006: bl 2000 <g>
+            100a: add.w sp, sp, #1024
+            100e: pop {r4, r5, r6, pc}
+        """)
+        self.assertEqual(f.peak, 1040)
+        self.assertEqual(f.calls, [(1040, 0x2000)])
+
+    def test_code_after_a_mid_function_return_keeps_the_frame(self):
+        f = self.peak("""
+            1000: push {r4, lr}
+            1002: sub sp, #8
+            1004: cbz r0, 100c <f+0xc>
+            1006: add sp, #8
+            1008: pop {r4, pc}
+            100c: bl 2000 <g>
+            1010: add sp, #8
+            1012: pop {r4, pc}
+        """)
+        self.assertEqual(f.calls, [(16, 0x2000)])
+
+    def test_tail_call_after_the_epilogue_runs_at_entry_depth(self):
+        f = self.peak("""
+            1000: push {r4, lr}
+            1002: sub sp, #64
+            1004: add sp, #64
+            1006: ldmia.w sp!, {r4, lr}
+            100a: b.w 2000 <g>
+            100e: bl 3000 <h>
+        """)
+        self.assertEqual(f.branches, [(0, 0x2000)])
+        self.assertEqual(f.calls, [(72, 0x3000)])
+
+    def test_frame_pointer_restore(self):
+        f = self.peak("""
+            1000: push {r4, r7, lr}
+            1002: add r7, sp, #4
+            1004: mov sl, sp
+            1006: sub sp, #104
+            1008: bl 2000 <g>
+            100c: mov sp, sl
+            100e: bl 3000 <h>
+            1012: subs r7, #4
+            1014: mov sp, r7
+            1016: pop {r4, r7, pc}
+        """)
+        self.assertEqual(f.peak, 116)
+        self.assertEqual(f.calls, [(116, 0x2000), (12, 0x3000)])
+
+    def test_unknown_sp_writes_are_errors_not_guesses(self):
+        for body in ("1000: sub.w sp, sp, r3",
+                     "1000: mov sp, r5",
+                     "1000: it eq\n1002: addeq sp, #8",
+                     "1000: ldr.w pc, [r3, #4]"):
+            with self.subTest(body=body):
+                with self.assertRaises(Failure):
+                    self.peak(body)
+
+    def test_declared_dynamic_frame_is_charged_its_bound(self):
+        f = self.peak("""
+            1000: push {r4, r5, r6, r7, lr}
+            1002: add r7, sp, #12
+            1004: sub.w r5, sp, r0
+            1008: mov sp, r5
+            100a: bl 2000 <g>
+            100e: sub.w r4, r7, #12
+            1012: mov sp, r4
+            1014: pop {r4, r5, r6, r7, pc}
+        """, dynamic={"f": 256})
+        self.assertEqual(f.calls, [(276, 0x2000)])
+
+
+CHAIN = """
+1000 <main>:
+1000: push {r4, lr}
+1002: bl 1100 <exec>
+1006: pop {r4, pc}
+1100 <exec>:
+1100: push {r3, lr}
+1102: bl 1200 <usbPoll>
+1106: pop {r3, pc}
+1200 <usbPoll>:
+1200: push {r4, lr}
+1202: bl 1300 <handle_usb_rx>
+1206: pop {r4, pc}
+1300 <handle_usb_rx>:
+1300: push {r4, lr}
+1302: sub sp, #96
+1304: blx r3
+1306: add sp, #96
+1308: pop {r4, pc}
+1400 <fsm_msgSignTx>:
+1400: push {r4, lr}
+1402: sub.w sp, sp, #4000
+1406: bl 1500 <confirm>
+140a: add.w sp, sp, #4000
+140e: pop {r4, pc}
+1500 <confirm>:
+1500: push {r4, lr}
+1502: sub sp, #200
+1504: bl 1200 <usbPoll>
+1508: add sp, #200
+150a: pop {r4, pc}
+1600 <fsm_msgPing>:
+1600: push {r4, lr}
+1602: pop {r4, pc}
+"""
+HANDLERS = {0x1400, 0x1600}
+DISPATCH = {"handle_usb_rx": {"targets": ["fsm_msg*"]}}
+GUARD = {"decode_buffer": {"set_by": [["handle_usb_rx", "fsm_msg*"]]}}
+
+
+class CallGraph(unittest.TestCase):
+    def test_nested_poll_is_charged_once_through_the_guard(self):
+        result = run(CHAIN, config(indirect=DISPATCH, flags=GUARD), HANDLERS)
+        # main 8 + exec 8 + usbPoll 8 + handle_usb_rx 104, then the handler
+        # 4008 + confirm 208 + a nested usbPoll 8 + handle_usb_rx 104.
+        self.assertEqual(result["thread"], 8 + 8 + 8 + 104 + 4008 + 208 + 8 + 104)
+        total, name, offset, _ = result["roots"][0]
+        self.assertEqual((name, offset, total),
+                         ("fsm_msgSignTx", 128, result["thread"]))
+
+    def test_recursion_without_a_guard_fails(self):
+        with self.assertRaisesRegex(Failure, "unbounded call cycle"):
+            run(CHAIN, config(indirect=DISPATCH), HANDLERS)
+
+    def test_unwired_indirect_call_fails(self):
+        with self.assertRaisesRegex(Failure, "handle_usb_rx makes an indirect call"):
+            run(CHAIN, config(flags=GUARD), HANDLERS)
+
+    def test_stored_function_pointer_must_be_wired(self):
+        with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
+            run(CHAIN, config(indirect={"handle_usb_rx": {
+                "targets": ["fsm_msgSignTx"]}}, flags=GUARD), HANDLERS)
+
+    def test_bounded_recursion(self):
+        text = """
+            1000 <main>:
+            1000: push {r4, lr}
+            1002: bl 1100 <walk>
+            1006: pop {r4, pc}
+            1100 <walk>:
+            1100: push {r4, r5, r6, lr}
+            1102: bl 1100 <walk>
+            1106: pop {r4, r5, r6, pc}
+        """
+        result = run(text, config(recursion=[
+            {"function": "walk", "max_depth": 3}]))
+        self.assertEqual(result["thread"], 8 + 3 * 16)
+
+    def test_halting_function_is_not_charged(self):
+        text = """
+            1000 <main>:
+            1000: push {r4, lr}
+            1002: bl 1100 <__stack_chk_fail>
+            1006: pop {r4, pc}
+            1100 <__stack_chk_fail>:
+            1100: sub.w sp, sp, #2048
+            1104: b.n 1104 <__stack_chk_fail+0x4>
+        """
+        result = run(text, config(halts={"functions": ["__stack_chk_fail"]}))
+        self.assertEqual(result["thread"], 8)
+
+    def test_gate_fails_when_headroom_is_below_the_margin(self):
+        cfg = config(indirect=DISPATCH, flags=GUARD, margin=1024,
+                     interrupts={"roots": [], "exception_frames": 104})
+        worst = run(CHAIN, cfg, HANDLERS)["worst"]
+        for available, passes in ((worst + 1024, True), (worst + 1023, False)):
+            with self.subTest(available=available):
+                result = run(CHAIN, cfg, HANDLERS, available=available)
+                with redirect_stdout(io.StringIO()):
+                    self.assertIs(report(result, 1024, 10), passes)
+
+
+class ShippedConfig(unittest.TestCase):
+    """Recursion bounds in tools/stack-depth.json follow the source limits."""
+
+    def bound(self, function):
+        return next(r["max_depth"] for r in CONFIG["recursion"]
+                    if r["function"] == function)
+
+    def define(self, path, name):
+        text = (ROOT / path).read_text()
+        return int(re.search(rf"#define {name} (\d+)", text).group(1))
+
+    def test_limits_match_source(self):
+        self.assertEqual(self.bound("skip_value"),
+                         self.define("lib/firmware/ctap2_cbor.c",
+                                     "CBOR_MAX_NESTING") + 1)
+        self.assertEqual(self.bound("erc7730_abi_node_dynamic"),
+                         self.define("include/keepkey/firmware/erc7730_abi.h",
+                                     "ERC7730_ABI_MAX_DEPTH") + 1)
+        self.assertEqual(self.bound("complete_frame"),
+                         self.define("include/keepkey/firmware/eip712_stream.h",
+                                     "EIP712_MAX_DEPTH") + 1)
+
+    def test_nanopb_bounds_cover_the_deepest_message(self):
+        protos = sorted((ROOT / "deps" / "device-protocol").glob("*.proto"))
+        if not protos:
+            self.skipTest("deps/device-protocol is not checked out")
+        depth = proto_nesting(protos)
+        for function in ("pb_dec_submessage", "pb_enc_submessage"):
+            self.assertGreaterEqual(self.bound(function), depth, function)
+        for function in ("pb_field_set_to_default",
+                         "pb_check_proto3_default_value"):
+            self.assertGreaterEqual(self.bound(function), depth + 1, function)
+
+
+def proto_nesting(paths):
+    """Longest chain of message-typed fields; recursive messages fail."""
+    fields = {}
+    for path in paths:
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
+        text = re.sub(r"//.*", "", text)
+        scope = []
+        for tok in re.finditer(
+                r"(message|enum|oneof|extend|service)\s+([\w.]+)\s*\{|\}|"
+                r"([\w.]+)\s+\w+\s*=\s*\d+", text):
+            if tok.group(1):
+                scope.append((tok.group(1), tok.group(2)))
+                if tok.group(1) == "message":
+                    fields[".".join(n for k, n in scope if k == "message")] = []
+            elif tok.group(0) == "}":
+                scope.pop()
+            elif scope and scope[-1][0] in ("message", "oneof"):
+                fields[".".join(n for k, n in scope if k == "message")].append(
+                    tok.group(3))
+
+    def resolve(owner, name):
+        parts = owner.split(".")
+        while True:
+            candidate = ".".join(parts + [name])
+            if candidate in fields or not parts:
+                return candidate if candidate in fields else None
+            parts.pop()
+
+    memo = {}
+
+    def depth(message, seen=()):
+        if message in seen:
+            raise AssertionError("recursive message " + message)
+        if message not in memo:
+            memo[message] = max([1 + depth(t, seen + (message,)) for t in (
+                resolve(message, f) for f in fields[message]) if t] or [0])
+        return memo[message]
+
+    return max(depth(m) for m in fields)
+
+
+if __name__ == "__main__":
+    unittest.main()
