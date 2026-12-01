@@ -944,24 +944,42 @@ bool ctap2_request_user_presence(const char* rp_id, bool registration) {
                                 registration ? "Selected" : "Reset");
 }
 
-bool ctap2_confirm_delete(const char* user_name, const uint8_t id[64]) {
-  char account[PASSKEY_USER_NAME_MAX];
+bool ctap2_confirm_replace(const char* rp_id) {
+  const char* title = "Replace Passkey";
+  return wait_for_ctap_presence(
+      layoutU2FDialog(true, title, "Hold to replace your passkey for %s.",
+                      rp_id),
+      title, rp_id);
+}
+
+bool ctap2_confirm_delete(const PasskeyCredential* slot) {
+  char account[PASSKEY_USER_NAME_MAX], site[PASSKEY_RP_ID_MAX + 1];
   size_t i = 0;
-  for (; i < sizeof(account) - 1 && user_name[i]; ++i) {
-    const unsigned char c = (unsigned char)user_name[i];
+  for (; i < sizeof(account) - 1 && slot->user_name[i]; ++i) {
+    const unsigned char c = (unsigned char)slot->user_name[i];
     account[i] = c >= 0x20 && c <= 0x7e ? c : '?';
   }
   account[i] = 0;
+  /* rp_id is a display copy CTAP 2.1 may have shortened (or not yet learned);
+   * name the site only when it is the whole rpId the credential is bound to.
+   * Then it passed copy_rp_id(), so it is printable ASCII. */
   uint8_t digest[32];
+  sha256_Raw(slot->rp_id, slot->rp_id_length, digest);
+  const bool whole = slot->rp_id_length &&
+                     memcmp(digest, slot->rp_id_hash, sizeof(digest)) == 0;
+  memcpy(site, slot->rp_id, slot->rp_id_length);
+  site[slot->rp_id_length] = 0;
+  const char* place = whole ? site : "a site not stored in full";
   char fingerprint[9];
-  sha256_Raw(id, 64, digest);
+  sha256_Raw(slot->credential_id, sizeof(slot->credential_id), digest);
   data2hex(digest, 4, fingerprint);
   const char* title = "Delete Passkey";
-  bool fits = layoutU2FDialog(true, title, "Hold to delete %s (%s).",
-                              account[0] ? account : "passkey", fingerprint);
+  bool fits =
+      layoutU2FDialog(true, title, "Hold to delete %s (%s) for %s.",
+                      account[0] ? account : "passkey", fingerprint, place);
   if (!fits)
-    fits =
-        layoutU2FDialog(true, title, "Hold to delete passkey %s.", fingerprint);
+    fits = layoutU2FDialog(true, title, "Hold to delete passkey %s for %s.",
+                           fingerprint, place);
   return wait_for_ctap_presence(fits, title, "Confirmed");
 }
 

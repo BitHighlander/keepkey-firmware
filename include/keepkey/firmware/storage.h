@@ -226,6 +226,8 @@ void storage_getPasskeyData(PasskeyStorage* data);
 void storage_setPasskeyData(const PasskeyStorage* data);
 bool storage_getPasskeySlot(size_t index, PasskeyCredential* credential);
 bool storage_hasPasskeySlot(const uint8_t rp_hash[32], const uint8_t id[64]);
+bool storage_hasPasskeyUser(const uint8_t rp_id_hash[32],
+                            const uint8_t* user_id, size_t user_id_length);
 bool storage_isPasskeyRetired(const uint8_t id[64]);
 bool storage_hasPasskeyPin(void);
 bool storage_storePasskeySlot(const PasskeyCredential* credential);

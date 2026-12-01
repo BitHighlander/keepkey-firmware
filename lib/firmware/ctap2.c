@@ -124,8 +124,10 @@ static bool still_open(uint32_t started, uint32_t window_ms) {
 }
 
 static void expire_windows(void) {
-  if (pin_token_valid && pin_token_scoped &&
-      !still_open(pin_token_started, CTAP2_SESSION_MS))
+  /* Legacy getPINToken tokens too (Audit v9 F9-8), which used to live until
+   * power-off: CTAP 2.0 platforms fetch a token right before each operation,
+   * and 30 s is CTAP 2.1's default initial usage time limit. */
+  if (pin_token_valid && !still_open(pin_token_started, CTAP2_SESSION_MS))
     clear_pin_token();
   if (key_agreement.valid && !still_open(key_agreement.started, 30000))
     clear_key_agreement();
@@ -423,12 +425,10 @@ static uint8_t verify_pin_uv(const uint8_t* request, size_t request_length,
       !(pin_permissions & permission) ||
       (pin_token_scoped && pin_token_channel != transport_channel))
     return CTAP2_ERR_PIN_AUTH_INVALID;
-  if (pin_token_has_rp) {
-    uint8_t hash[32];
-    sha256_Raw((const uint8_t*)rp_id, strlen(rp_id), hash);
-    if (memcmp(hash, pin_token_rp_hash, sizeof(hash)) != 0)
-      return CTAP2_ERR_PIN_AUTH_INVALID;
-  }
+  uint8_t hash[32];
+  sha256_Raw((const uint8_t*)rp_id, strlen(rp_id), hash);
+  if (pin_token_has_rp && memcmp(hash, pin_token_rp_hash, sizeof(hash)) != 0)
+    return CTAP2_ERR_PIN_AUTH_INVALID;
   if (!storage_hasPasskeyPin()) {
     clear_pin_token(); /* a token never outlives the PIN that issued it */
     return CTAP2_ERR_PIN_AUTH_INVALID;
@@ -438,6 +438,12 @@ static uint8_t verify_pin_uv(const uint8_t* request, size_t request_length,
   bool matches = equal16(expected, auth.data);
   memzero(expected, sizeof(expected));
   if (!matches) return CTAP2_ERR_PIN_AUTH_INVALID;
+  /* As CTAP 2.1 makeCredential/getAssertion do: a token issued without a
+   * permissions RP ID (legacy getPINToken) binds to the first RP it serves. */
+  if (!pin_token_has_rp) {
+    memcpy(pin_token_rp_hash, hash, sizeof(hash));
+    pin_token_has_rp = true;
+  }
   *verified = true;
   return CTAP2_OK;
 }
@@ -778,7 +784,12 @@ static void make_credential(const uint8_t* request, size_t request_length,
       return;
     }
   }
-  if (!ctap2_request_user_presence(rp_id, true)) {
+  /* Storing overwrites this user's passkey for the RP: say so first. */
+  const bool replacing =
+      resident &&
+      storage_hasPasskeyUser(rp_id_hash, user_id.data, user_id.length);
+  if (!(replacing ? ctap2_confirm_replace(rp_id)
+                  : ctap2_request_user_presence(rp_id, true))) {
     write_error(ctap2_user_presence_was_cancelled()
                     ? CTAP2_ERR_KEEPALIVE_CANCEL
                     : CTAP2_ERR_USER_ACTION_TIMEOUT,
@@ -1451,7 +1462,7 @@ static uint8_t delete_managed_credential(const uint8_t id[64]) {
         (pin_token_has_rp && memcmp(slot.rp_id_hash, pin_token_rp_hash,
                                     sizeof(slot.rp_id_hash)) != 0))
       continue;
-    if (!ctap2_confirm_delete(slot.user_name, slot.credential_id))
+    if (!ctap2_confirm_delete(&slot))
       return ctap2_user_presence_was_cancelled() ? CTAP2_ERR_KEEPALIVE_CANCEL
                                                  : CTAP2_ERR_OPERATION_DENIED;
 

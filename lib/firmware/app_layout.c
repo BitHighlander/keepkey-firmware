@@ -891,6 +891,15 @@ void layout_address(const char* address, QRSize qr_size) {
   }
 }
 
+#ifdef EMULATOR
+/* Tests read the exact text of FIDO prompts here. */
+__attribute__((weak)) void emulator_u2f_dialog(const char* title,
+                                               const char* body) {
+  (void)title;
+  (void)body;
+}
+#endif
+
 bool layoutU2FDialog(bool request, const char* title, const char* body, ...) {
   char strbuf[BODY_CHAR_MAX];
 
@@ -911,6 +920,9 @@ bool layoutU2FDialog(bool request, const char* title, const char* body, ...) {
   // approval the user could not fully read.
   bool fits = written >= 0 && (size_t)written < BODY_CHAR_MAX &&
               confirm_body_fits(strbuf, BODY_WIDTH);
+#ifdef EMULATOR
+  emulator_u2f_dialog(title, strbuf);
+#endif
 
   layout_standard_notification(title, strbuf,
                                request ? NOTIFICATION_REQUEST_NO_ANIMATION
