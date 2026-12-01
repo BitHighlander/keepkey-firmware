@@ -338,8 +338,8 @@ void fsm_msgHiveSignAccountCreate(const HiveSignAccountCreate* msg) {
                                            msg->chain_id.bytes, keys, key_stm);
   if (!node) return;
 
-  // The host picks the device account index the new keys come from; show it
-  // so the user can tell a fresh index from one already in use.
+  // Show the host-chosen account index the new keys come from; the device
+  // cannot tell whether that index is already in use on-chain.
   if (!confirm(
           ButtonRequestType_ButtonRequest_ConfirmOutput, "Create Hive Account",
           "Create @%s secured by KeepKey?\n\nAll keys from Hive account %u.",
