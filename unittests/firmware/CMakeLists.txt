@@ -139,6 +139,24 @@ if(${KK_ZCASH_PRIVACY})
   list(APPEND sources zcash.cpp)
 endif()
 
+# The parser fuzz targets, each with its entry point renamed, replayed over
+# fuzzer/corpus by parser_fuzz_replay.cpp. Plus regression tests for behavior
+# those parsers had no test for.
+if(NOT ${KK_BITCOIN_ONLY})
+  foreach(parser hive_parseOperations tron_parseRawTx solana_inspectTx
+                 solana_inspectTxWithHostLut)
+    set(harness ${CMAKE_SOURCE_DIR}/fuzzer/firmware/${parser}.cpp)
+    list(APPEND sources ${harness})
+    set_property(SOURCE ${harness} APPEND PROPERTY COMPILE_DEFINITIONS
+                 LLVMFuzzerTestOneInput=kk_fuzz_${parser})
+  endforeach()
+  list(APPEND sources parser_fuzz_replay.cpp hive_regressions.cpp
+       solana_key_limits.cpp)
+  set_property(SOURCE parser_fuzz_replay.cpp APPEND PROPERTY
+               COMPILE_DEFINITIONS
+               KK_FUZZ_CORPUS_DIR="${CMAKE_SOURCE_DIR}/fuzzer/corpus")
+endif()
+
 include_directories(
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/lib/firmware

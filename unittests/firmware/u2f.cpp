@@ -1077,6 +1077,38 @@ TEST_F(U2FWait, RegistrationAndSignInRequireAFreshUninterruptedHold) {
   EXPECT_EQ(CTAP2_OK, explicit_sign_in("example.com", credential));
 }
 
+// Audit v9 F9-11: with every discoverable slot taken, a new resident passkey
+// is refused with KEY_STORE_FULL after the hold, and no stored one changes.
+// Freeing a slot lets the same registration in.
+TEST_F(U2FWait, ResidentRegistrationWithEverySlotTakenIsKeyStoreFull) {
+  ctap2_init();
+  uint8_t token[32] = {};
+  pin_exchange(3, "1234", 0, CTAP2_OK, token);
+  pin_exchange(5, "1234", 0, CTAP2_OK, token);
+  const char* rps[PASSKEY_MAX_DISCOVERABLE_CREDENTIALS] = {
+      "a.example", "b.example", "c.example", "d.example"};
+  PasskeyCredential stored[PASSKEY_MAX_DISCOVERABLE_CREDENTIALS];
+  for (size_t i = 0; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
+    stored[i] = fixture_credential(rps[i], true);
+    ASSERT_TRUE(storage_storePasskeySlot(&stored[i]));
+  }
+
+  hold_for_ctap();
+  EXPECT_EQ(CTAP2_ERR_KEY_STORE_FULL,
+            ctap_call(registration_request("example.com", token)).at(0));
+  EXPECT_TRUE(poll_script.empty());
+  for (size_t i = 0; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
+    PasskeyCredential slot;
+    ASSERT_TRUE(storage_getPasskeySlot(i, &slot));
+    EXPECT_EQ(0, memcmp(&slot, &stored[i], sizeof(slot))) << i;
+    EXPECT_TRUE(can_use_credential(stored[i])) << i;
+  }
+
+  ASSERT_TRUE(storage_deletePasskeySlot(0, &stored[0]));
+  PasskeyCredential replacement;
+  register_into_freed_slot("example.com", token, &replacement);
+}
+
 TEST_F(U2FWait, PasskeyHoldAnimatesImmediatelyAndResetsOnRelease) {
   ctap2_init();
   const auto credential = fixture_credential("example.com", true);
