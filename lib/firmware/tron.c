@@ -47,8 +47,8 @@ bool tron_pathLabel(char* out, size_t len, const uint32_t* address_n,
   if ((address_n[2] & 0x80000000) == 0) return false;
   if (address_n[3] != 0 || address_n[4] != 0) return false;
 
-  int n = snprintf(out, len, "TRON Account #%" PRIu32,
-                   address_n[2] & 0x7fffffff);
+  int n =
+      snprintf(out, len, "TRON Account #%" PRIu32, address_n[2] & 0x7fffffff);
   if (n < 0 || (size_t)n >= len) {
     out[0] = '\0';
     return false;
