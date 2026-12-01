@@ -66,6 +66,8 @@
      "_why": "one call per decimal digit of a uint64_t, lib/board/util.c"},
     {"function": "hasher_Raw", "max_depth": 2,
      "_why": "hasher_Final() of a double hash finishes with one hasher_Raw() of a single hash, whose hasher_Final() does not recurse"},
+    {"function": "storage_init", "max_depth": 2,
+     "_why": "A record that loads with its PIN failure limit reached is wiped at boot: storage_init() -> storage_duressWipe() -> storage_init() on the erased storage (lib/firmware/storage.c). The erased record has no PIN, and a PIN-less record always loads its limit as 0/0, so the second init cannot wipe again: one level."},
     {"function": "random32", "max_depth": 2,
      "_why": "reset_rng() discards one random32() after re-enabling a hung RNG (lib/rand/rng.c). Charged one level. An RNG that never recovers recurses without limit: a hardware-fault path, not one a host can drive."}
   ],
