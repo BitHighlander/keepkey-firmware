@@ -27,6 +27,7 @@ extern "C" {
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -247,6 +248,7 @@ size_t count(uint8_t cmd, uint8_t err) {
 
 int failures;
 std::string failure_text;
+std::vector<std::pair<std::string, std::string>> u2f_dialogs;
 
 struct U2FWait : ::testing::Test {
   std::vector<uint8_t> flash = std::vector<uint8_t>(FLASH_TOTAL_SIZE, 0xff);
@@ -269,6 +271,7 @@ struct U2FWait : ::testing::Test {
     button_up = false;
     failures = 0;
     failure_text.clear();
+    u2f_dialogs.clear();
     set_msg_failure_handler(+[](FailureType, const char* text) {
       failures++;
       failure_text = text;
@@ -307,6 +310,10 @@ extern "C" void emulatorPoll(void) {
 }
 
 extern "C" bool emulator_button_up(void) { return button_up; }
+
+extern "C" void emulator_u2f_dialog(const char* title, const char* body) {
+  u2f_dialogs.emplace_back(title, body);
+}
 
 extern "C" void emulator_u2f_tx(const U2FHID_FRAME* f) {
   if (f->type & TYPE_INIT) {
@@ -986,7 +993,9 @@ uint8_t explicit_sign_in(const char* rp, const PasskeyCredential& credential) {
 }
 
 std::vector<uint8_t> registration_request(const char* rp,
-                                           const uint8_t token[32]) {
+                                           const uint8_t token[32],
+                                           const char* name = nullptr,
+                                           uint8_t user = 1) {
   uint8_t request[256] = {CTAP2_CMD_MAKE_CREDENTIAL};
   uint8_t client_hash[32] = {}, auth[32];
   hmac_sha256(token, 32, client_hash, sizeof(client_hash), auth);
@@ -1000,10 +1009,13 @@ std::vector<uint8_t> registration_request(const char* rp,
   cbor_encode_text(&e, "id", 2);
   cbor_encode_text(&e, rp, strlen(rp));
   cbor_encode_uint(&e, 3);
-  cbor_encode_map(&e, 1);
+  cbor_encode_map(&e, name ? 2 : 1);
   cbor_encode_text(&e, "id", 2);
-  const uint8_t user = 1;
   cbor_encode_bytes(&e, &user, 1);
+  if (name) {
+    cbor_encode_text(&e, "name", 4);
+    cbor_encode_text(&e, name, strlen(name));
+  }
   cbor_encode_uint(&e, 4);
   cbor_encode_array(&e, 1);
   cbor_encode_map(&e, 2);
@@ -1285,4 +1297,157 @@ TEST_F(U2FWait, CredentialListsRespectTheAdvertisedBound) {
   assertion.insert(assertion.end(), {3, 0x89});
   assertion.insert(assertion.end(), 9, 0xa0);
   EXPECT_EQ(CTAP2_ERR_LIMIT_EXCEEDED, ctap_call(assertion).at(0));
+}
+
+namespace {
+// Without the fix under test the request reaches a hold prompt; this Cancel
+// ends that prompt so the test fails instead of waiting.
+std::vector<uint8_t> refused_before_prompt(const std::vector<uint8_t>& request) {
+  button_up = true;
+  poll_script.push_back(
+      [] { send_main(MessageType_MessageType_Cancel, nullptr, 0); });
+  u2f_dialogs.clear();
+  const auto response = ctap_call(request);
+  EXPECT_TRUE(u2f_dialogs.empty()) << "prompted: " << u2f_dialogs[0].second;
+  poll_script.clear();
+  return response;
+}
+
+std::string fingerprint(const PasskeyCredential& credential) {
+  uint8_t digest[32];
+  sha256_Raw(credential.credential_id, sizeof(credential.credential_id), digest);
+  char hex[9];
+  snprintf(hex, sizeof(hex), "%02X%02X%02X%02X", digest[0], digest[1],
+           digest[2], digest[3]);
+  return hex;
+}
+}  // namespace
+
+// Audit v9 F9-8: a legacy getPINToken token had no RP and no expiry.
+TEST_F(U2FWait, LegacyPinTokenBindsToItsFirstRpAndExpires) {
+  ctap2_init();
+  uint8_t token[32] = {};
+  pin_exchange(3, "1234", 0, CTAP2_OK, token);
+  pin_exchange(5, "1234", 0, CTAP2_OK, token);
+  PasskeyCredential credential;
+  register_into_freed_slot("example.com", token, &credential);
+  ASSERT_FALSE(HasFatalFailure());
+  EXPECT_EQ(CTAP2_ERR_PIN_AUTH_INVALID,
+            refused_before_prompt(registration_request("example.org", token))
+                .at(0));
+  hold_for_ctap();
+  EXPECT_EQ(CTAP2_OK,
+            ctap_call(registration_request("example.com", token, nullptr, 2))
+                .at(0));
+
+  pin_exchange(5, "1234", 0, CTAP2_OK, token);
+  advance_ctap_time(29000);
+  hold_for_ctap();
+  EXPECT_EQ(CTAP2_OK,
+            ctap_call(registration_request("example.org", token)).at(0));
+  pin_exchange(5, "1234", 0, CTAP2_OK, token);
+  advance_ctap_time(30000);
+  EXPECT_EQ(CTAP2_ERR_PIN_AUTH_INVALID,
+            refused_before_prompt(registration_request("example.org", token))
+                .at(0));
+}
+
+// Audit v9 F9-8: re-registering a site's account replaced it silently.
+TEST_F(U2FWait, ReplacingAPasskeyWarnsWithTheSiteAndAccount) {
+  ctap2_init();
+  uint8_t token[32] = {};
+  pin_exchange(3, "1234", 0, CTAP2_OK, token);
+  pin_exchange(5, "1234", 0, CTAP2_OK, token);
+  hold_for_ctap();
+  ASSERT_EQ(CTAP2_OK,
+            ctap_call(registration_request("example.com", token, "alice"))
+                .at(0));
+  ASSERT_EQ(1u, u2f_dialogs.size());
+  EXPECT_EQ("Create Passkey", u2f_dialogs[0].first);
+  PasskeyCredential first, slot;
+  ASSERT_TRUE(storage_getPasskeySlot(0, &first));
+
+  // Another account on the same site is a new passkey.
+  hold_for_ctap();
+  u2f_dialogs.clear();
+  ASSERT_EQ(CTAP2_OK,
+            ctap_call(registration_request("example.com", token, "bob", 2))
+                .at(0));
+  ASSERT_EQ(1u, u2f_dialogs.size());
+  EXPECT_EQ("Create Passkey", u2f_dialogs[0].first);
+
+  button_up = true;
+  poll_script.push_back(
+      [] { send_main(MessageType_MessageType_Cancel, nullptr, 0); });
+  u2f_dialogs.clear();
+  EXPECT_EQ(CTAP2_ERR_KEEPALIVE_CANCEL,
+            ctap_call(registration_request("example.com", token, "alice"))
+                .at(0));
+  ASSERT_EQ(1u, u2f_dialogs.size());
+  EXPECT_EQ("Replace Passkey", u2f_dialogs[0].first);
+  EXPECT_EQ("Hold to replace the passkey for alice on example.com.",
+            u2f_dialogs[0].second);
+  ASSERT_TRUE(storage_getPasskeySlot(0, &slot));
+  EXPECT_EQ(0, memcmp(&first, &slot, sizeof(slot))) << "replaced on cancel";
+
+  hold_for_ctap();
+  u2f_dialogs.clear();
+  ASSERT_EQ(CTAP2_OK,
+            ctap_call(registration_request("example.com", token)).at(0));
+  ASSERT_EQ(1u, u2f_dialogs.size());
+  EXPECT_EQ("Hold to replace your passkey for example.com.",
+            u2f_dialogs[0].second);
+  ASSERT_TRUE(storage_getPasskeySlot(0, &slot));
+  EXPECT_NE(0, memcmp(first.credential_id, slot.credential_id,
+                      sizeof(slot.credential_id)));
+  EXPECT_FALSE(storage_getPasskeySlot(2, &slot));
+}
+
+// Audit v9 F9-8: the delete prompt named the account but not the site.
+TEST_F(U2FWait, DeletePromptNamesTheWholeSite) {
+  ctap2_init();
+  ctap2_set_transport_channel(kCid);
+  uint8_t token[32] = {};
+  pin_exchange(3, "1234", 0, CTAP2_OK, token);
+  const std::string widest = "abcdefghijklmnopqrstuvwxyz12.com";
+  ASSERT_EQ(32u, widest.size());
+  const std::string long_rp = "login.myfidousingwebsite.hostingprovider.net";
+  const char* rps[] = {"example.com", widest.c_str(), long_rp.c_str(),
+                       "example.org"};
+  PasskeyStorage storage;
+  storage_getPasskeyData(&storage);
+  for (size_t i = 0; i < 4; ++i) {
+    storage.credentials[i] = fixture_credential(rps[i], true);
+    if (i < 3)  // the last one's rpId is not known yet
+      storage_truncatePasskeyRpId(reinterpret_cast<const uint8_t*>(rps[i]),
+                                  strlen(rps[i]),
+                                  storage.credentials[i].rp_id,
+                                  &storage.credentials[i].rp_id_length);
+  }
+  storage_setPasskeyData(&storage);
+
+  pin_exchange(9, "1234", 4, CTAP2_OK, token);
+  const std::string expected[] = {
+      "Hold to delete QA account (" + fingerprint(storage.credentials[0]) +
+          ") for example.com.",
+      " for " + widest + ".",
+      "Hold to delete QA account (" + fingerprint(storage.credentials[2]) +
+          ") for a site not stored in full.",
+      "Hold to delete QA account (" + fingerprint(storage.credentials[3]) +
+          ") for a site not stored in full.",
+  };
+  for (size_t i = 0; i < 4; ++i) {
+    SCOPED_TRACE(rps[i]);
+    hold_for_ctap();
+    u2f_dialogs.clear();
+    ASSERT_EQ(CTAP2_OK,
+              management(6, token, delete_params(storage.credentials[i])).at(0));
+    ASSERT_FALSE(u2f_dialogs.empty());
+    EXPECT_EQ("Delete Passkey", u2f_dialogs.back().first);
+    const std::string& body = u2f_dialogs.back().second;
+    if (i == 1)  // the widest site may drop the account name to fit
+      EXPECT_EQ(expected[i], body.substr(body.size() - expected[i].size()));
+    else
+      EXPECT_EQ(expected[i], body);
+  }
 }

@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "keepkey/firmware/passkey.h"
+
 #define CTAP2_CMD_MAKE_CREDENTIAL 0x01
 #define CTAP2_CMD_GET_ASSERTION 0x02
 #define CTAP2_CMD_GET_INFO 0x04
@@ -54,7 +56,9 @@ void ctap2_handle(const uint8_t* request, size_t request_length,
 
 bool ctap2_request_user_presence(const char* rp_id, bool registration);
 bool ctap2_user_presence_was_cancelled(void);
-bool ctap2_confirm_delete(const char* user_name, const uint8_t id[64]);
+/* Hold prompts naming the site (rpId) and account. */
+bool ctap2_confirm_replace(const char* rp_id, const char* user_name);
+bool ctap2_confirm_delete(const PasskeyCredential* slot);
 
 #ifdef EMULATOR
 /// Test-only visibility into the confidential ClientPIN ECDH lifecycle.

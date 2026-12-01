@@ -787,25 +787,41 @@ bool storage_hasPasskeyPin(void) {
   return shadow_config.storage.pub.passkeys.pin_set != 0;
 }
 
+/* The slot holding this RP's credential for this user, or
+ * PASSKEY_MAX_DISCOVERABLE_CREDENTIALS. */
+static size_t findPasskeyUser(const uint8_t rp_id_hash[32],
+                              const uint8_t* user_id, size_t user_id_length) {
+  const PasskeyStorage* storage = &shadow_config.storage.pub.passkeys;
+  size_t i = 0;
+  for (; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
+    const PasskeyCredential* slot = &storage->credentials[i];
+    if (slot->occupied &&
+        memcmp(slot->rp_id_hash, rp_id_hash, sizeof(slot->rp_id_hash)) == 0 &&
+        slot->user_id_length == user_id_length &&
+        memcmp(slot->user_id, user_id, user_id_length) == 0)
+      break;
+  }
+  return i;
+}
+
+bool storage_hasPasskeyUser(const uint8_t rp_id_hash[32],
+                            const uint8_t* user_id, size_t user_id_length) {
+  return findPasskeyUser(rp_id_hash, user_id, user_id_length) <
+         PASSKEY_MAX_DISCOVERABLE_CREDENTIALS;
+}
+
 bool storage_storePasskeySlot(const PasskeyCredential* credential) {
   if (!credential || credential->user_id_length > PASSKEY_USER_ID_MAX ||
       btc_only_locked || firmware_too_old)
     return false;
   PasskeyStorage* storage = &shadow_config.storage.pub.passkeys;
-  size_t target = PASSKEY_MAX_DISCOVERABLE_CREDENTIALS;
-  for (size_t i = 0; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
-    const PasskeyCredential* slot = &storage->credentials[i];
-    if (slot->occupied &&
-        memcmp(slot->rp_id_hash, credential->rp_id_hash,
-               sizeof(slot->rp_id_hash)) == 0 &&
-        slot->user_id_length == credential->user_id_length &&
-        memcmp(slot->user_id, credential->user_id, slot->user_id_length) == 0) {
-      target = i;
-      break;
-    }
-    if (!slot->occupied && target == PASSKEY_MAX_DISCOVERABLE_CREDENTIALS)
-      target = i;
-  }
+  /* Replaces this user's credential for the RP; makeCredential warned. */
+  size_t target = findPasskeyUser(credential->rp_id_hash, credential->user_id,
+                                  credential->user_id_length);
+  for (size_t i = 0; target == PASSKEY_MAX_DISCOVERABLE_CREDENTIALS &&
+                     i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS;
+       ++i)
+    if (!storage->credentials[i].occupied) target = i;
   if (!migratePasskeyRecord() || !retirePasskey(storage, target)) return false;
   storage->credentials[target] = *credential;
   storage_commit();
