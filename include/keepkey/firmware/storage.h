@@ -33,14 +33,14 @@
 #define STORAGE_VERSION \
   21 /* Must add case fallthrough in storage_fromFlash after increment*/
 
-/* The highest storage version that has actually SHIPPED to users. A signed
- * upgrade must never wipe, and the way that breaks is a release whose
- * STORAGE_VERSION sits BELOW a version already in the field: every such device
- * then reads its blob as an unknown future format and resets. Lowering this
- * number is the exact edit that turns every upgrade in the field into a silent
- * wipe, so it must be an explicit, reviewed act rather than a side effect.
- * v7.14.1 shipped storage V17. */
-#define STORAGE_VERSION_LAST_SHIPPED 17
+/* The highest storage version written by any SIGNED, PUBLISHED release.
+ * Lowering STORAGE_VERSION below it would make every device that ran that
+ * release refuse its own wallet as written by newer firmware, so it is
+ * static-asserted in storage.c. Raise it in the release commit of any release
+ * that bumps STORAGE_VERSION; never lower it.
+ *   v7.10.0 .. v7.14.2  wrote 17
+ *   v7.16.0             wrote 20 (signed and published 2026-10-28) */
+#define STORAGE_VERSION_LAST_SHIPPED 20
 
 /* A seed CREATED under bitcoin-only firmware is stamped with a version in a
  * reserved band (base + the normal version). Multi-chain firmware that knows
@@ -53,6 +53,11 @@
 #define STORAGE_VERSION_BTC_ONLY_BASE 10000
 #define STORAGE_VERSION_BTC_ONLY \
   (STORAGE_VERSION_BTC_ONLY_BASE + STORAGE_VERSION)
+
+/* The same floor for the bitcoin-only band. v7.14.3 (the only bitcoin-only
+ * release) stamped the seeds it created 10017; no later bitcoin-only build has
+ * shipped. Static-asserted in storage.c. */
+#define STORAGE_VERSION_BTC_ONLY_LAST_SHIPPED 10017
 #define STORAGE_RETRIES 3
 
 #define RANDOM_SALT_LEN 32
