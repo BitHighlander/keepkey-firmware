@@ -864,7 +864,7 @@ TEST(Storage, BitcoinOnlyBandMigrates) {
   // The shipped in-band version (10017) migrates to V20, never refused.
   memset(flash, 0, sizeof(flash));
   memcpy(flash, "stor", 4);
-  uint32_t older = STORAGE_VERSION_BTC_ONLY_BASE + STORAGE_VERSION_LAST_SHIPPED;
+  uint32_t older = STORAGE_VERSION_BTC_ONLY_LAST_SHIPPED;
   memcpy(flash + 44, &older,
          4);  // test host is little-endian, matches read_u32_le
   memset(&session, 0, sizeof(session));
@@ -2048,6 +2048,39 @@ TEST(Storage, Version17RoundTripPreservesUnsignedFieldsAndAbsentSecrets) {
   EXPECT_FALSE(restored.pub.authdata_encrypted);
 }
 
+/* Every storage version a signed, published release wrote (read from the
+ * release tags): the floors must cover each one, and each must still load. */
+TEST(Storage, ShippedVersionsAreAtOrBelowFloorAndLoad) {
+  struct Shipped {
+    const char *release;
+    uint32_t version;
+  };
+  const Shipped normal[] = {{"v7.14.2", 17}, {"v7.16.0", 20}};
+  const Shipped bitcoin_only[] = {{"v7.14.3 bitcoin-only", 10017}};
+
+  static char flash[STORAGE_SECTOR_LEN];
+  const auto load = [](uint32_t version) {
+    memset(flash, 0, sizeof(flash));
+    memcpy(flash, "stor", 4);
+    for (size_t i = 0; i < sizeof(version); ++i)
+      flash[44 + i] = static_cast<char>(version >> (8 * i));
+    SessionState session = {};
+    ConfigFlash shadow = {};
+    return storage_fromFlash(&session, &shadow, flash);
+  };
+
+  for (const Shipped &s : normal) {
+    EXPECT_GE(STORAGE_VERSION_LAST_SHIPPED, s.version) << s.release;
+    EXPECT_EQ(SUS_Updated, load(s.version)) << s.release;
+  }
+  for (const Shipped &s : bitcoin_only) {
+    EXPECT_GE(STORAGE_VERSION_BTC_ONLY_LAST_SHIPPED, s.version) << s.release;
+    EXPECT_EQ(BITCOIN_ONLY ? SUS_Updated : SUS_BitcoinOnlyLocked,
+              load(s.version))
+        << s.release;
+  }
+}
+
 TEST(Storage, NewerStorageVersionRefusedNotWiped) {
   static char flash[STORAGE_SECTOR_LEN];
   memset(flash, 0, sizeof(flash));
@@ -2084,7 +2117,7 @@ TEST(Storage, NewerStorageVersionRefusedNotWiped) {
  * normal and the bitcoin-only band. */
 TEST(Storage, WritesV21AndRefusesBurnedVersions) {
   EXPECT_EQ(STORAGE_VERSION, 21);
-  EXPECT_EQ(STORAGE_VERSION_LAST_SHIPPED, 17);
+  EXPECT_EQ(STORAGE_VERSION_LAST_SHIPPED, 20);
   static char flash[STORAGE_SECTOR_LEN];
   memset(flash, 0, sizeof(flash));
   memcpy(flash, "stor", 4);

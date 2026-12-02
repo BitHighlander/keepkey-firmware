@@ -1143,6 +1143,69 @@ TEST(Fsm, DuressPinClearRequiresApprovalAndPinInBothStates) {
   }
 }
 
+// An empty device can hold a PIN, but a duress PIN there guards nothing.
+TEST(Fsm, DuressPinNeedsAWallet) {
+  kk_test_board_init();
+  fsm_init();
+  ScopedFlash flash;
+  storage_setPin("1234");
+  storage_commit();
+  ASSERT_FALSE(storage_isInitialized());
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  PinResponder host("1234", true);
+  host.subsequent_pins = {"4321", "4321"};
+  ChangeWipeCode change = {};
+  receiveMessage(MessageType_MessageType_ChangeWipeCode, ChangeWipeCode_fields,
+                 &change);
+  host.finish(0, 0);
+  EXPECT_EQ(FailureType_Failure_NotInitialized, fsm_test_lastFailureCode());
+  EXPECT_FALSE(storage_hasWipeCode());
+}
+
+// Earlier 7.17 builds let an empty device hold a duress PIN. Setup must not
+// carry it into the new wallet, where it could equal the PIN just chosen.
+TEST(Fsm, SetupDropsADuressPinFromBeforeSetup) {
+  kk_test_board_init();
+  fsm_init();
+  for (const char* pin : {"4321", ""}) {
+    SCOPED_TRACE(pin);
+    ScopedFlash flash;
+    storage_setPin("1234");
+    storage_setWipeCode("4321");
+    storage_commit();
+    ASSERT_FALSE(storage_isInitialized());
+    ASSERT_TRUE(storage_hasWipeCode());
+
+    setup_abort();
+    ASSERT_TRUE(setup_stage(false, "english", "new", 0, 0, false));
+    {
+      PinResponder host(pin);
+      host.subsequent_pins = {pin};
+      ASSERT_TRUE(setup_stagePin(*pin != '\0'));
+      host.finish(*pin ? 2 : 0);
+    }
+    setup_arm(SETUP_RECOVERY);
+    ASSERT_TRUE(setup_commit(SETUP_RECOVERY,
+                             "all all all all all all all all all all all all",
+                             /*imported=*/false));
+    storage_init();
+    EXPECT_TRUE(storage_isInitialized());
+    EXPECT_EQ(*pin != '\0', storage_hasPin());
+    EXPECT_FALSE(storage_hasWipeCode());
+    if (!*pin) continue;
+
+    // The new PIN unlocks the new wallet; it does not erase it.
+    session_clear(true);
+    PinResponder host(pin);
+    Ping ping = {};
+    ping.has_pin_protection = ping.pin_protection = true;
+    receiveMessage(MessageType_MessageType_Ping, Ping_fields, &ping);
+    host.finish(1);
+    EXPECT_TRUE(storage_isInitialized());
+  }
+}
+
 TEST(Fsm, DuressPinInterruptedEraseRecoversBeforeWalletSelection) {
   kk_test_board_init();
   fsm_init();
