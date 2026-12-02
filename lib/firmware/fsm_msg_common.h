@@ -521,6 +521,8 @@ void fsm_msgChangePin(ChangePin* msg) {
 // cppcheck-suppress constParameterPointer -- protobuf dispatcher ABI is mutable
 void fsm_msgChangeWipeCode(ChangeWipeCode* msg) {
   CHECK_STORAGE_WRITABLE
+  /* A duress PIN guards a wallet. Setup starts without one (setup_commit). */
+  CHECK_INITIALIZED
 
   const bool removal = msg->has_remove && msg->remove;
   if (!storage_hasPin()) {
