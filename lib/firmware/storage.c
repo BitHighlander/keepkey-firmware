@@ -244,6 +244,9 @@ enum StorageVersion {
 // bitcoin-only wallet would become loadable by multi-chain firmware.
 _Static_assert(STORAGE_VERSION < STORAGE_VERSION_BTC_ONLY_BASE,
                "storage version must stay below the bitcoin-only band");
+_Static_assert(STORAGE_VERSION_BTC_ONLY >=
+                   STORAGE_VERSION_BTC_ONLY_LAST_SHIPPED,
+               "the bitcoin-only stamp went below one that already shipped");
 
 static enum StorageVersion version_from_int(uint32_t version) {
 #define STORAGE_VERSION_LAST(VAL)        \
