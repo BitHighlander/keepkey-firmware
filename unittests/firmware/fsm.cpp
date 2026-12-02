@@ -1275,25 +1275,32 @@ class PinFailureLimit : public ::testing::Test {
 TEST_F(PinFailureLimit, LockedFeaturesIdenticalAcrossLimitsAndWrongEntries) {
   ScopedFlash flash;
   seed();
-  auto features = [] {
+  // Features.pin_failures reports the wrong entries (the same count for any
+  // limit); apart from it nothing may tell the limits apart.
+  auto features = [](uint32_t failures) {
     fsm_msgGetFeatures(nullptr);
     size_t size = 0;
-    const void* response = fsm_test_responseArena(&size);
+    Features response;
+    memcpy(&response, fsm_test_responseArena(&size), sizeof(response));
+    EXPECT_TRUE(response.has_pin_failures);
+    EXPECT_EQ(failures, response.pin_failures);
+    response.has_pin_failures = false;
+    response.pin_failures = 0;
     std::vector<uint8_t> bytes(Features_size);
     pb_ostream_t stream = pb_ostream_from_buffer(bytes.data(), bytes.size());
-    EXPECT_TRUE(pb_encode(&stream, Features_fields, response));
+    EXPECT_TRUE(pb_encode(&stream, Features_fields, &response));
     bytes.resize(stream.bytes_written);
     return bytes;
   };
   storage_init();
-  const auto baseline = features();
+  const auto baseline = features(0);
   for (unsigned limit : {0u, 2u, PIN_FAILURE_LIMIT_MAX}) {
     configure(limit);
     storage_init();
-    EXPECT_EQ(baseline, features());
+    EXPECT_EQ(baseline, features(0));
     enter("5555");
     EXPECT_EQ(FailureType_Failure_PinInvalid, fsm_test_lastFailureCode());
-    EXPECT_EQ(baseline, features());
+    EXPECT_EQ(baseline, features(1));
   }
 }
 
