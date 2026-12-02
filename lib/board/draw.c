@@ -141,16 +141,16 @@ bool draw_char_with_shift(Canvas* canvas, DrawableParams* p, uint16_t* x_shift,
  * OUTPUT
  *     none
  */
-static bool draw_string_walk(Canvas* canvas, const Font* font,
-                             const char* str_write, const DrawableParams* p,
-                             uint16_t width, uint16_t line_height,
-                             bool measure) {
+static const char* draw_string_walk(Canvas* canvas, const Font* font,
+                                    const char* str_write,
+                                    const DrawableParams* p, uint16_t width,
+                                    uint16_t line_height, bool measure) {
   uint16_t sepPixels =
       0;  // font char separation pixels for large font (pin font)
 
   if (!canvas) {
     /* Nothing was placed. If there was anything to place, it was dropped. */
-    return *str_write == '\0';
+    return str_write;
   }
 
   if (font == get_pin_font()) {
@@ -226,20 +226,37 @@ static bool draw_string_walk(Canvas* canvas, const Font* font,
   /* The loop exits either because the string ran out or because a glyph no
    * longer fit. Those are the same exit, so the only honest completeness
    * signal is whether anything is left: a non-NUL here means characters were
-   * dropped without an ellipsis and without any other trace. */
-  return *str_write == '\0';
+   * dropped without an ellipsis and without any other trace. Return where
+   * placement stopped. */
+  return str_write;
 }
+
+#ifdef EMULATOR
+/* Tests read which strings reached the display, and how much of each. */
+__attribute__((weak)) void emulator_drawn_string(const char* str,
+                                                 size_t placed) {
+  (void)str;
+  (void)placed;
+}
+#endif
 
 void draw_string(Canvas* canvas, const Font* font, const char* str_write,
                  const DrawableParams* p, uint16_t width,
                  uint16_t line_height) {
+#ifdef EMULATOR
+  const char* rest =
+      draw_string_walk(canvas, font, str_write, p, width, line_height, false);
+  emulator_drawn_string(str_write, (size_t)(rest - str_write));
+#else
   (void)draw_string_walk(canvas, font, str_write, p, width, line_height, false);
+#endif
 }
 
 bool draw_string_fits(Canvas* canvas, const Font* font, const char* str_write,
                       const DrawableParams* p, uint16_t width,
                       uint16_t line_height) {
-  return draw_string_walk(canvas, font, str_write, p, width, line_height, true);
+  return *draw_string_walk(canvas, font, str_write, p, width, line_height,
+                           true) == '\0';
 }
 
 /*
