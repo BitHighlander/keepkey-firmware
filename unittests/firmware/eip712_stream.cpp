@@ -3541,6 +3541,7 @@ const std::vector<SafeDeployment> kSafeFallbackHandlers = {
     {"2f870a80647BbC554F3a0EBD093f11B4d2a7492A", "1.3.0 zksync", kZkSync},
     {"fd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99", "1.4.1", kEveryChain},
     {"9301E98DD367135f21bdF66f342A249c9D5F9069", "1.4.1 zksync", kZkSync},
+    {"3EfCBb83A4A7AfcB4F68D501E2c2203a38be77f4", "1.5.0", kEveryChain},
 };
 
 // The 1.4.1 Safe singleton (not SafeL2): Safe's, but not an L2 singleton.
@@ -3827,6 +3828,83 @@ TEST(Eip712Stream, SafeTxL2MigrationNeedsSafesOwnArguments) {
       }
     }
   }
+}
+
+// Permit2 stores expiration 0 as block.timestamp when the call runs, which
+// for a queued SafeTx may be long after it is signed.
+TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
+  Bytes permit = fromHex("87517c45");
+  permit.resize(132, 0);
+  permit[35] = 1;
+  permit[67] = 2;
+  permit[99] = 3;
+  Bytes dated = permit;
+  dated[128] = 0x65;  // 0x65000000: 2023
+  char date[40];
+  eip712_format_utc(0x65000000, date, sizeof(date));
+  for (bool batched : {false, true}) {
+    for (bool zero : {true, false}) {
+      SCOPED_TRACE(batched);
+      SCOPED_TRACE(zero);
+      const Bytes& call = zero ? permit : dated;
+      std::vector<std::string> titles, bodies;
+      if (batched) {
+        const MsRun r = signMultiSend(multiSendCall(packedCall(kUsdc, call)));
+        ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+        titles = r.titles;
+        bodies = r.bodies;
+      } else {
+        ASSERT_EQ(walkSafeTx(call, false, 400, &titles, &bodies),
+                  EIP712_REQ_DONE);
+      }
+      const std::vector<std::string> said =
+          screensTitled(titles, bodies, "Permit2 approval");
+      ASSERT_EQ(said.size(), 1u);
+      const std::string until =
+          squeezed(std::string("3 base units until ") +
+                   (zero ? "the end of the block that executes it" : date));
+      ASSERT_GE(said[0].size(), until.size());
+      EXPECT_EQ(said[0].substr(said[0].size() - until.size()), until);
+    }
+  }
+}
+
+// setApprovalForAll names its collection: two in one batch with the same
+// operator read differently.
+TEST(Eip712Stream, OperatorApprovalNamesTheCollection) {
+  Bytes call = approveCall(0, 0);
+  const Bytes selector = fromHex("a22cb465");
+  std::copy(selector.begin(), selector.end(), call.begin());
+  call[67] = 1;
+  char op[41], dai[41], usdc[41];
+  ethereum_address_checksum(call.data() + 16, op, false, 1);
+  ethereum_address_checksum(fromHex(kDai).data(), dai, false, 1);
+  ethereum_address_checksum(fromHex(kUsdc).data(), usdc, false, 1);
+  const std::string lead =
+      std::string("Authorize 0x") + op + " for ALL items in ";
+  const std::string in_dai = squeezed(lead + "collection 0x" + dai);
+  const std::string in_usdc = squeezed(lead + "collection 0x" + usdc);
+
+  Bytes calls = packedCall(kDai, call);
+  append(&calls, packedCall(kUsdc, call));
+  const MsRun r = signMultiSend(multiSendCall(calls));
+  ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+  EXPECT_EQ(screensTitled(r.titles, r.bodies, "Operator approval"),
+            (std::vector<std::string>{in_dai, in_usdc}));
+
+  // The whole SafeTx data: SafeTx.to is the collection.
+  std::vector<std::string> titles, bodies;
+  ASSERT_EQ(walkSafeTx(call, false, 400, &titles, &bodies, -1, false, kDai),
+            EIP712_REQ_DONE);
+  EXPECT_EQ(screensTitled(titles, bodies, "Operator approval"),
+            std::vector<std::string>{in_dai});
+
+  // `to` not read yet: pointed at, not guessed.
+  ASSERT_EQ(
+      walkSafeTx(call, false, 400, &titles, &bodies, -1, false, kDai, TO_LAST),
+      EIP712_REQ_DONE);
+  EXPECT_EQ(screensTitled(titles, bodies, "Operator approval"),
+            std::vector<std::string>{squeezed(lead + "this collection")});
 }
 
 TEST(Eip712Stream, DecliningASafeLibraryScreenSignsNothing) {
