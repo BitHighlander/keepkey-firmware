@@ -3,11 +3,18 @@ extern "C" {
 #include "keepkey/board/layout.h"
 #include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/app_layout.h"
+#include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/home_sm.h"
+#include "trezor/crypto/ecdsa.h"
+#include "trezor/crypto/secp256k1.h"
+#include "trezor/crypto/sha2.h"
 }
 #include "gtest/gtest.h"
 #include "kkconfirm_driver.h"
 #include "test_board.h"
+#include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <string>
 #include <vector>
 extern "C" {
@@ -556,3 +563,156 @@ TEST(AppConfirm, EveryAddressScreenDrawsTheWholeAddress) {
     EXPECT_EQ(c.address, address_text);
   }
 }
+
+#if !BITCOIN_ONLY
+/* Alpha only: the contact book, and sends that name their recipient in a
+ * sentence. The address, or the chain a contact belongs to, sits beside other
+ * words, so no drawn string is a piece of it. Instead the text of the
+ * screens, titles aside, must hold every value whole. */
+namespace {
+/* Certifies a one-contact book with a throwaway key and loads its proof, as a
+ * host does ahead of a send. */
+bool load_contact(const std::string& network, const std::string& address,
+                  const std::string& label) {
+  std::string entry;
+  entry += static_cast<char>(network.size());
+  entry += network;
+  entry += static_cast<char>(CONTACT_BOOK_DEST_ADDRESS_TEXT);
+  entry += static_cast<char>(address.size());
+  entry += address;
+  entry += static_cast<char>(label.size());
+  entry += label;
+
+  ContactBookManifest manifest = {};
+  manifest.revision = 1;
+  manifest.count = 1;
+  const std::string leaf = "KKABLEAF" + entry;
+  sha256_Raw(reinterpret_cast<const uint8_t*>(leaf.data()), leaf.size(),
+             manifest.root);
+
+  uint8_t signed_bytes[46], digest[32], key[32], pubkey[33], sig[64];
+  memset(key, 0x42, sizeof(key));
+  contact_book_manifest_bytes(&manifest, signed_bytes);
+  sha256_Raw(signed_bytes, sizeof(signed_bytes), digest);
+  ecdsa_get_public_key33(&secp256k1, key, pubkey);
+  if (ecdsa_sign_digest(&secp256k1, key, digest, sig, NULL, NULL) != 0) {
+    return false;
+  }
+
+  std::string proof("KKABPRF1");
+  proof.append(reinterpret_cast<const char*>(signed_bytes) + 8, 38);
+  proof.append(reinterpret_cast<const char*>(pubkey), sizeof(pubkey));
+  proof.append(reinterpret_cast<const char*>(sig), sizeof(sig));
+  proof += entry;
+  proof.append(2, '\0'); /* index 0, depth 0 */
+  return contact_book_process_proof(
+      reinterpret_cast<const uint8_t*>(proof.data()), proof.size(), pubkey);
+}
+
+struct ValueCase {
+  const char* path;
+  bool (*show)(const char*, const char*);
+  std::string first, second;
+};
+
+/* ClearsignAttestorSign certifying a book: fsm_msg_clearsign_attestor.h. */
+bool confirm_contact_entry(const char* label, const char* network) {
+  return confirm(ButtonRequestType_ButtonRequest_SignTx, "Certify Contact",
+                 "%s\n%s", label, network);
+}
+bool confirm_contact_destination(const char*, const char* address) {
+  return confirm(ButtonRequestType_ButtonRequest_SignTx, "Destination", "%s",
+                 address);
+}
+/* The name page ahead of a send to a certified contact: contact_book.c. */
+bool confirm_contact_on_send(const char* label, const char* network) {
+  const char* address = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+  return load_contact(network, address, label) &&
+         contact_book_confirm_address(network, address);
+}
+/* fsm_msg_osmosis.h, thorchain.c and ethereum.c. */
+bool confirm_osmosis_recipient(const char*, const char* address) {
+  return confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                       "Send To", (const uint8_t*)address, strlen(address));
+}
+bool confirm_swap_destination(const char*, const char* address) {
+  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Thorchain swap", "Confirm to %s", address);
+}
+bool confirm_swap_aggregator(const char*, const char* address) {
+  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Thorchain swap", "DEX aggregator %s", address);
+}
+bool confirm_typed_data_signer(const char*, const char* address) {
+  return confirm(ButtonRequestType_ButtonRequest_SignTx, "Sign Typed Data",
+                 "Sign with address %s?", address);
+}
+}  // namespace
+
+TEST(AppConfirm, EveryAlphaOnlyAddressScreenDrawsTheWholeValue) {
+  AddressScreenGuard guard;
+  /* Labels are printable ASCII without '%'; networks are CAIP-2 text. */
+  std::string printable;
+  for (char c = 0x21; c < 0x7f; c++) {
+    if (c != '%') printable += c;
+  }
+  const char* const kNetwork =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-";
+  const std::string label =
+      widest("", printable.c_str(), CONTACT_BOOK_LABEL_MAX);
+  const std::string network =
+      widest("keepkey:", kNetwork, CONTACT_BOOK_NETWORK_MAX);
+
+  const std::vector<ValueCase> cases = {
+      {"contact book entry", confirm_contact_entry, label, network},
+      {"contact book destination, longest text", confirm_contact_destination,
+       "", widest("", printable.c_str(), CONTACT_BOOK_DESTINATION_MAX)},
+      {"contact book destination, Monero", confirm_contact_destination, "",
+       widest("4", kBase58, 95)},
+      {"certified contact on a send", confirm_contact_on_send, label, network},
+      {"certified contact on a Solana send", confirm_contact_on_send, "Alice",
+       "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"},
+      {"OsmosisMsgSend recipient", confirm_osmosis_recipient, "",
+       widest("osmo1", kBech32, 63)},
+      {"THORChain swap destination", confirm_swap_destination, "",
+       widest("bc1p", kBech32, 62)},
+      {"THORChain swap aggregator", confirm_swap_aggregator, "",
+       widest("0x", kHex, 42)},
+      {"EIP-712 signer", confirm_typed_data_signer, "",
+       widest("0x", kHex, 42)},
+  };
+
+  for (const ValueCase& c : cases) {
+    SCOPED_TRACE(c.path);
+    ASSERT_TRUE(kkconfirm_preload(12, 0));
+    drawn.clear();
+    drawn_all_complete = true;
+    drawn_capture = true;
+    kkconfirm_capture_start();
+    const bool shown = c.show(c.first.c_str(), c.second.c_str());
+    drawn_capture = false;
+    kkconfirm_capture_finish();
+    const std::vector<std::string> titles = kkconfirm_captured_titles();
+    kkconfirm_drain();
+    contact_book_clear();
+    ASSERT_TRUE(shown);
+
+    EXPECT_TRUE(drawn_all_complete);
+    /* Titles are drawn in capitals. */
+    std::vector<std::string> drawn_titles;
+    for (std::string title : titles) {
+      std::transform(title.begin(), title.end(), title.begin(), ::toupper);
+      drawn_titles.push_back(title);
+    }
+    std::string text;
+    for (const Drawn& d : drawn) {
+      if (std::find(drawn_titles.begin(), drawn_titles.end(), d.text) ==
+          drawn_titles.end()) {
+        text += d.text;
+      }
+    }
+    EXPECT_NE(std::string::npos, text.find(c.first)) << text;
+    EXPECT_NE(std::string::npos, text.find(c.second)) << text;
+  }
+}
+#endif
