@@ -5356,6 +5356,128 @@ TEST(Eip712Stream, CertifiedRestWalkRepeatsNothingTheFirstWalkShowed) {
   eip712_stream_abort();
 }
 
+// Alpha only: the Safe review fixes under a certified definition. The first
+// field walk says each screen once, in the fixed wording; the later field
+// walks and the last walk never say it again.
+namespace {
+Bytes g_once_call;
+const char* g_once_to;
+uint8_t g_once_operation;
+uint32_t g_once_chain;
+
+// The domain {chainId, verifyingContract}, then the whole SafeTx.
+Bytes safeOnceValue(const std::vector<uint32_t>& path) {
+  if (path[0] == 0) {
+    if (path[1] == 1) return Bytes(20, 1);
+    Bytes chain(32, 0);
+    chain[30] = static_cast<uint8_t>(g_once_chain >> 8);
+    chain[31] = static_cast<uint8_t>(g_once_chain);
+    return chain;
+  }
+  switch (path[1]) {
+    case 0:
+      return fromHex(g_once_to);
+    case 2:
+      return g_once_call;
+    case 3:
+      return Bytes{g_once_operation};
+    case 7:  // gasToken
+    case 8:  // refundReceiver
+      return Bytes(20, 0);
+    default:
+      return word(0);
+  }
+}
+}  // namespace
+
+TEST(Eip712Stream, CertifiedSafeTxSaysTheReviewFixesOnce) {
+  std::map<std::string, Struct> types;
+  const Field address = mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS);
+  const Field u256 =
+      mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+  addMember(types["EIP712Domain"], "chainId", u256);
+  addMember(types["EIP712Domain"], "verifyingContract", address);
+  Struct& tx = types["SafeTx"];
+  addMember(tx, "to", address);
+  addMember(tx, "value", u256);
+  addMember(tx, "data", mk(EthereumTypedDataStructAck_EthereumDataType_BYTES));
+  addMember(tx, "operation",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 1));
+  addMember(tx, "safeTxGas", u256);
+  addMember(tx, "baseGas", u256);
+  addMember(tx, "gasPrice", u256);
+  addMember(tx, "gasToken", address);
+  addMember(tx, "refundReceiver", address);
+  addMember(tx, "nonce", u256);
+
+  // Permit2 approve(token 1, spender 2, amount 3, expiration 0).
+  Bytes permit = fromHex("87517c45");
+  permit.resize(132, 0);
+  permit[35] = 1;
+  permit[67] = 2;
+  permit[99] = 3;
+  // setApprovalForAll(operator, true), sent to the collection (SafeTx.to).
+  Bytes operator_call = approveCall(0, 0);
+  const Bytes selector = fromHex("a22cb465");
+  std::copy(selector.begin(), selector.end(), operator_call.begin());
+  operator_call[67] = 1;
+  char dai[41];
+  ethereum_address_checksum(fromHex(kDai).data(), dai, false, 1);
+  // migrateFromV111(1.4.1 SafeL2, the 1.5.0 handler), delegatecalled on Base.
+  ASSERT_STREQ(kSafeFallbackHandlers.back().what, "1.5.0");
+  const Bytes migrate = abiCall(
+      "d9a20812",
+      {kSafeL2Singletons[3].address, kSafeFallbackHandlers.back().address});
+
+  struct Case {
+    const Bytes* call;
+    const char* to;
+    uint8_t operation;
+    uint32_t chain;
+    const char* title;
+    std::string tail;
+  };
+  const Case cases[] = {
+      {&permit, kUsdc, 0, 1, "Permit2 approval",
+       "3 base units until the end of the block that executes it"},
+      {&operator_call, kDai, 0, 1, "Operator approval",
+       std::string("for ALL items in collection 0x") + dai},
+      {&migrate, kSafeToL2Migrations[0].address, 1, 8453, "Safe migration",
+       kToL2MigrationText},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.title);
+    g_once_call = *c.call;
+    g_once_to = c.to;
+    g_once_operation = c.operation;
+    g_once_chain = c.chain;
+    const std::vector<Phase> phases =
+        certifiedWalk("SafeTx", types, safeOnceValue, 3);
+    ASSERT_EQ(phases.size(), 4u);
+    const std::vector<std::string> said =
+        screensTitled(phases[1].titles, phases[1].bodies, c.title);
+    ASSERT_EQ(said.size(), 1u);
+    const std::string tail = squeezed(c.tail);
+    ASSERT_GE(said[0].size(), tail.size());
+    EXPECT_EQ(said[0].substr(said[0].size() - tail.size()), tail);
+    EXPECT_TRUE(
+        screensTitled(phases[1].titles, phases[1].bodies, "Delegatecall")
+            .empty());
+    for (size_t i = 2; i < phases.size(); i++) {
+      EXPECT_TRUE(
+          screensTitled(phases[i].titles, phases[i].bodies, c.title).empty())
+          << "field walk " << i;
+      EXPECT_EQ(phases[i].message_hash, phases[1].message_hash);
+    }
+    const Rest rest = restWalk(types, safeOnceValue);
+    EXPECT_TRUE(screensTitled(rest.titles, rest.bodies, c.title).empty());
+    ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+    EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32),
+              phases[1].message_hash);
+    eip712_stream_abort();
+  }
+}
+
 // setup()'s module call is recognised only as Safe's SafeToL2Setup calling
 // setupToL2 with Safe's SafeL2, each pinned on the transaction's chain
 // (safe-deployments 685f22be). zkSync's own deployments count only on 324.
