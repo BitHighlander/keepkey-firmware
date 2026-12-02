@@ -301,3 +301,52 @@ TEST(AppConfirm, NanoAddressScreenNeverClipsLabelOrAddress) {
   EXPECT_EQ("Account", shown.titles[0]);
   EXPECT_EQ(widest, shown.bodies[1]);
 }
+
+/* GetPublicKey's xpub screen: an account label on one title row, the key on
+ * three rows below it. m/44'/0'/0' of the twelve-word test seed fits;
+ * m/44'/0'/8' needs a fourth row, below the display. */
+const char* const kXpubAccount0 =
+    "xpub6D1weXBcFAo8CqBbpP4TbH5sxQH8ZkqC5pDEvJ95rNNBZC9zrKmZP2fXMuve7ZRBe18pW"
+    "QQsGg68jkq24mZchHwYENd8cCiSb71u3KD4AFH";
+const char* const kXpubAccount8 =
+    "xpub6D1weXBcFAo8aKnpwZtz36ssJTpCWgtTR3JnfpLYrkAYDiRxho62HnZYNDMzAyyqWoL"
+    "Dj5pryRLzxWYqoekoMq3CSXucJ5SNwCumMQhMFoy";
+
+TEST(AppConfirm, XpubScreenNeverClipsLabelOrKey) {
+  AddressScreenGuard guard;
+  EXPECT_TRUE(layout_xpub_fits("Bitcoin Account #0", kXpubAccount0));
+  EXPECT_TRUE(layout_xpub_fits("", kXpubAccount0));
+  EXPECT_FALSE(layout_xpub_fits("Bitcoin Account #8", kXpubAccount8));
+  EXPECT_FALSE(layout_xpub_fits("", kXpubAccount8));
+  /* A label must end before the confirm icon, on one row. */
+  const char* path = "m/44'/0'/2147483647'/2147483647'/2147483647'";
+  EXPECT_FALSE(layout_xpub_fits(path, kXpubAccount0));
+  EXPECT_FALSE(
+      layout_xpub_fits("Bitcoin Account #0\nAddress #0", kXpubAccount0));
+
+  Shown shown =
+      showAddress("Bitcoin Account #0", kXpubAccount0, 1, confirm_xpub);
+  ASSERT_EQ(1u, shown.titles.size());
+  EXPECT_EQ("Bitcoin Account #0", shown.titles[0]);
+  EXPECT_EQ(kXpubAccount0, shown.bodies[0]);
+
+  /* The label, then the key on as many pages as it needs. */
+  for (const char* label : {"Bitcoin Account #8", path, ""}) {
+    SCOPED_TRACE(label);
+    const size_t label_screens = label[0] ? 1 : 0;
+    shown = showAddress(label, kXpubAccount8, label_screens + 2, confirm_xpub);
+    ASSERT_EQ(label_screens + 2, shown.titles.size());
+    if (label_screens) {
+      EXPECT_EQ(label == path ? "Derivation" : "Account", shown.titles[0]);
+      EXPECT_EQ(label, shown.bodies[0]);
+    }
+    EXPECT_EQ("Extended Public Key 1/2", shown.titles[label_screens]);
+    EXPECT_EQ("Extended Public Key 2/2", shown.titles[label_screens + 1]);
+    EXPECT_EQ(kXpubAccount8,
+              shown.bodies[label_screens] + shown.bodies[label_screens + 1]);
+  }
+
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_FALSE(confirm_xpub("Bitcoin Account #8", kXpubAccount8));
+  EXPECT_EQ(0, kkconfirm_drain());
+}

@@ -245,21 +245,6 @@ bool confirm_load_device(bool is_node) {
 }
 
 /*
- * confirm_xpub() - Show extended public key confirmation
- *
- * INPUT
- *      - xpub: xpub to display as string
- * OUTPUT
- *     true/false of confirmation
- *
- */
-bool confirm_xpub(const char* node_str, const char* xpub) {
-  return confirm_address_with_custom_layout(
-      &layout_xpub_notification, ButtonRequestType_ButtonRequest_Address,
-      node_str, "%s", xpub);
-}
-
-/*
  * The QR-beside-text address layouts hold one title row ending before the
  * confirm icon and a few address rows below it. When either would not fit,
  * these show the same information on screens of its own instead, where
@@ -269,20 +254,39 @@ bool confirm_xpub(const char* node_str, const char* xpub) {
  */
 
 /* desc names an account (or is a raw BIP-32 path): it gets its own screen,
- * titled "Derivation" for a path and "Account" otherwise, then the address,
- * then its QR. With no desc, skip the label screen rather than ask the user
- * to approve an empty one. */
-static bool confirm_account_address_paged(const char* desc,
-                                          const char* address) {
+ * titled "Derivation" for a path and "Account" otherwise, then the value
+ * under title, then (for an address) its QR. With no desc, skip the label
+ * screen rather than ask the user to approve an empty one. */
+static bool confirm_account_paged(const char* desc, const char* title,
+                                  const char* value, bool qr) {
   if (desc && desc[0] != '\0' &&
       !confirm(ButtonRequestType_ButtonRequest_Address,
                strncmp(desc, "m/", 2) == 0 ? "Derivation" : "Account", "%s",
                desc)) {
     return false;
   }
-  return confirm(ButtonRequestType_ButtonRequest_Address, "Address", "%s",
-                 address) &&
-         confirm_qr("Address QR", address);
+  return confirm(ButtonRequestType_ButtonRequest_Address, title, "%s", value) &&
+         (!qr || confirm_qr("Address QR", value));
+}
+
+/*
+ * confirm_xpub() - Show extended public key confirmation. A key the xpub
+ * layout cannot hold whole, or an account label that would wrap or reach the
+ * confirm icon, is paged like an address that does not fit.
+ *
+ * INPUT
+ *      - xpub: xpub to display as string
+ * OUTPUT
+ *     true/false of confirmation
+ *
+ */
+bool confirm_xpub(const char* node_str, const char* xpub) {
+  if (layout_xpub_fits(node_str, xpub)) {
+    return confirm_address_with_custom_layout(
+        &layout_xpub_notification, ButtonRequestType_ButtonRequest_Address,
+        node_str, "%s", xpub);
+  }
+  return confirm_account_paged(node_str, "Extended Public Key", xpub, false);
 }
 
 /* desc names the address's role in a transaction ("Validator address"): it
@@ -360,7 +364,7 @@ bool confirm_ethereum_address(const char* desc, const char* address) {
         &layout_ethereum_address_notification,
         ButtonRequestType_ButtonRequest_Address, desc, "%s", address);
   }
-  return confirm_account_address_paged(desc, address);
+  return confirm_account_paged(desc, "Address", address, true);
 }
 
 /*
@@ -381,7 +385,7 @@ bool confirm_nano_address(const char* desc, const char* address) {
         &layout_nano_address_notification,
         ButtonRequestType_ButtonRequest_Address, desc, "%s", address);
   }
-  return confirm_account_address_paged(desc, address);
+  return confirm_account_paged(desc, "Address", address, true);
 }
 
 /* confirm_qr() - Show desc and a QR code of data, without text. */

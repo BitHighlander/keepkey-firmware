@@ -392,6 +392,9 @@ void layout_notification_no_title_no_bold(const char* title, const char* body,
   layout_notification_no_title(title, body, type, false);
 }
 
+#define XPUB_BODY_Y (TOP_MARGIN_FOR_THREE_LINES + ADDRESS_XPUB_TOP_MARGIN)
+#define XPUB_WIDTH (TRANSACTION_WIDTH - 25)
+
 /*
  * layout_xpub_notification() - Display extended public address (xpub)
  * notification
@@ -422,10 +425,10 @@ void layout_xpub_notification(const char* desc, const char* xpub,
   }
 
   /* Determine vertical alignment and body width */
-  sp.y = TOP_MARGIN_FOR_THREE_LINES + ADDRESS_XPUB_TOP_MARGIN;
+  sp.y = XPUB_BODY_Y;
   sp.x = LEFT_MARGIN;
   sp.color = BODY_COLOR;
-  draw_string(canvas, xpub_font, xpub, &sp, TRANSACTION_WIDTH - 25,
+  draw_string(canvas, xpub_font, xpub, &sp, XPUB_WIDTH,
               font_height(xpub_font) + BODY_FONT_LINE_PADDING);
 
   layout_notification_icon(type, &sp);
@@ -435,7 +438,6 @@ void layout_xpub_notification(const char* desc, const char* xpub,
  * (Cosmos, Osmosis, Ethereum, Nano): the title and the address share a
  * column beside it. The title has exactly one row, in the band the confirm
  * icon occupies; the address wraps below it within a fixed width. */
-#define ADDRESS_TEXT_X (LEFT_MARGIN + 65)
 #define ADDRESS_TITLE_ICON_GAP 4 /* kept between title and confirm icon */
 
 #define COSMOS_ADDRESS_WIDTH 140
@@ -456,49 +458,60 @@ static uint16_t cosmos_address_body_y(void) {
   return KEEPKEY_DISPLAY_HEIGHT - 3 * row + BODY_FONT_LINE_PADDING;
 }
 
-/* True when address renders whole in a body that starts at y and wraps at
- * width, replaying the layout's own draw_string() call. A row that would
+/* True when address renders whole in a body that starts at (x, y) and wraps
+ * at width, replaying the layout's own draw_string() call. A row that would
  * fall below the display is dropped with no marker, while the QR beside it
  * still encodes the full address. */
-static bool address_body_fits(const char* address, uint16_t y, uint16_t width) {
+static bool address_body_fits(const char* address, uint16_t x, uint16_t y,
+                              uint16_t width) {
   if (!address) return false;
   const Font* font = get_body_font();
   DrawableParams sp = {0};
-  sp.x = ADDRESS_TEXT_X;
+  sp.x = x;
   sp.y = y;
   sp.color = BODY_COLOR;
   return draw_string_fits(layout_get_canvas(), font, address, &sp, width,
                           font_height(font) + BODY_FONT_LINE_PADDING);
 }
 
-/* True when desc renders on that one title row: no line break, and its full
- * width ends before the confirm icon in the top-right corner, in both its
- * static and its animated (confirming) form. A longer title would run under the
- * icon, clip at the display edge, or wrap onto the address. */
-bool layout_address_title_fits(const char* desc) {
+/* True when desc renders on one title row starting at x: no line break, and
+ * its full width ends before the confirm icon in the top-right corner, in both
+ * its static and its animated (confirming) form. A longer title would run under
+ * the icon, clip at the display edge, or wrap onto the address. */
+bool layout_title_fits_before_icon(const char* desc, uint32_t x) {
   if (!desc || strchr(desc, '\n')) return false;
   uint32_t icon_x = get_confirm_icon_frame()->x;
   const VariantAnimation* confirming = get_confirming_animation();
   for (int i = 0; i < confirming->count; i++) {
     if (confirming->frames[i].x < icon_x) icon_x = confirming->frames[i].x;
   }
-  if (icon_x < ADDRESS_TEXT_X + ADDRESS_TITLE_ICON_GAP) return false;
+  if (icon_x < x + ADDRESS_TITLE_ICON_GAP) return false;
   return calc_str_width(get_title_font(), desc) <=
-         icon_x - ADDRESS_TEXT_X - ADDRESS_TITLE_ICON_GAP;
+         icon_x - x - ADDRESS_TITLE_ICON_GAP;
+}
+
+/* layout_xpub_notification() has one title row, beside the confirm icon,
+ * and three key rows below it: the fourth row a long xpub needs falls below
+ * the display. An empty desc draws no title. */
+bool layout_xpub_fits(const char* desc, const char* xpub) {
+  return (desc[0] == '\0' ||
+          layout_title_fits_before_icon(desc, LEFT_MARGIN)) &&
+         address_body_fits(xpub, LEFT_MARGIN, XPUB_BODY_Y, XPUB_WIDTH);
 }
 
 bool layout_cosmos_address_body_fits(const char* address) {
-  return address_body_fits(address, cosmos_address_body_y(),
+  return address_body_fits(address, ADDRESS_TEXT_X, cosmos_address_body_y(),
                            COSMOS_ADDRESS_WIDTH);
 }
 
 bool layout_osmosis_address_body_fits(const char* address) {
-  return address_body_fits(address, OSMOSIS_ADDRESS_BODY_Y,
+  return address_body_fits(address, ADDRESS_TEXT_X, OSMOSIS_ADDRESS_BODY_Y,
                            OSMOSIS_ADDRESS_WIDTH);
 }
 
 bool layout_nano_address_body_fits(const char* address) {
-  return address_body_fits(address, NANO_ADDRESS_BODY_Y, NANO_ADDRESS_WIDTH);
+  return address_body_fits(address, ADDRESS_TEXT_X, NANO_ADDRESS_BODY_Y,
+                           NANO_ADDRESS_WIDTH);
 }
 
 /*
@@ -589,7 +602,8 @@ void layout_osmosis_address_notification(const char* desc, const char* address,
 
 /* A 48-character TON address often needs a third row here. */
 bool layout_ethereum_address_body_fits(const char* address) {
-  return address_body_fits(address, ETH_ADDRESS_BODY_Y, ETH_ADDRESS_WIDTH);
+  return address_body_fits(address, ADDRESS_TEXT_X, ETH_ADDRESS_BODY_Y,
+                           ETH_ADDRESS_WIDTH);
 }
 
 /*

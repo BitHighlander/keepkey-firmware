@@ -23,6 +23,7 @@
 #include "keepkey/board/canvas.h"
 #include "keepkey/board/resources.h"
 #include "keepkey/board/draw.h"
+#include "keepkey/board/layout.h"
 
 #include <stdint.h>
 
@@ -112,7 +113,13 @@ void layout_xpub_notification(const char* desc, const char* xpub,
                               NotificationType type);
 bool layout_address_fits_one_line(const char* address);
 bool layout_address_description_fits(const char* desc, const char* address);
-bool layout_address_title_fits(const char* desc);
+/* x of the title and address beside the QR code in the Cosmos, Osmosis,
+ * Ethereum and Nano address layouts. */
+#define ADDRESS_TEXT_X (LEFT_MARGIN + 65)
+bool layout_title_fits_before_icon(const char* desc, uint32_t x);
+#define layout_address_title_fits(desc) \
+  layout_title_fits_before_icon((desc), ADDRESS_TEXT_X)
+bool layout_xpub_fits(const char* desc, const char* xpub);
 bool layout_ethereum_address_body_fits(const char* address);
 bool layout_cosmos_address_body_fits(const char* address);
 bool layout_osmosis_address_body_fits(const char* address);
