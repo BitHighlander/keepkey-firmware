@@ -76,6 +76,12 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
   /* Security settings */
   resp->has_pin_protection = true;
   resp->pin_protection = storage_hasPin();
+  /* Failed PIN attempts, readable without the PIN, so a host can warn about
+     the 2^N second wait before it asks for one. */
+  if (resp->pin_protection) {
+    resp->has_pin_failures = true;
+    resp->pin_failures = storage_getPinFails();
+  }
   resp->has_passphrase_protection = true;
   resp->passphrase_protection = storage_getPassphraseProtected();
   /* Enrollment is private, including protobuf field presence. */
