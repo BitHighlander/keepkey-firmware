@@ -1,4 +1,5 @@
 extern "C" {
+#include "keepkey/board/font.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/app_layout.h"
@@ -9,6 +10,10 @@ extern "C" {
 #include "test_board.h"
 #include <string>
 #include <vector>
+extern "C" {
+/* After the C++ headers: it defines isprint() as a macro. */
+#include "keepkey/board/confirm_sm.h"
+}
 
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
@@ -300,4 +305,216 @@ TEST(AppConfirm, NanoAddressScreenNeverClipsLabelOrAddress) {
   ASSERT_EQ(3u, shown.titles.size());
   EXPECT_EQ("Account", shown.titles[0]);
   EXPECT_EQ(widest, shown.bodies[1]);
+}
+
+/* GetPublicKey's xpub screen: an account label on one title row, the key on
+ * three rows below it. m/44'/0'/0' of the twelve-word test seed fits;
+ * m/44'/0'/8' needs a fourth row, below the display. */
+const char* const kXpubAccount0 =
+    "xpub6D1weXBcFAo8CqBbpP4TbH5sxQH8ZkqC5pDEvJ95rNNBZC9zrKmZP2fXMuve7ZRBe18pW"
+    "QQsGg68jkq24mZchHwYENd8cCiSb71u3KD4AFH";
+const char* const kXpubAccount8 =
+    "xpub6D1weXBcFAo8aKnpwZtz36ssJTpCWgtTR3JnfpLYrkAYDiRxho62HnZYNDMzAyyqWoL"
+    "Dj5pryRLzxWYqoekoMq3CSXucJ5SNwCumMQhMFoy";
+
+TEST(AppConfirm, XpubScreenNeverClipsLabelOrKey) {
+  AddressScreenGuard guard;
+  EXPECT_TRUE(layout_xpub_fits("Bitcoin Account #0", kXpubAccount0));
+  EXPECT_TRUE(layout_xpub_fits("", kXpubAccount0));
+  EXPECT_FALSE(layout_xpub_fits("Bitcoin Account #8", kXpubAccount8));
+  EXPECT_FALSE(layout_xpub_fits("", kXpubAccount8));
+  /* A label must end before the confirm icon, on one row. */
+  const char* path = "m/44'/0'/2147483647'/2147483647'/2147483647'";
+  EXPECT_FALSE(layout_xpub_fits(path, kXpubAccount0));
+  EXPECT_FALSE(
+      layout_xpub_fits("Bitcoin Account #0\nAddress #0", kXpubAccount0));
+
+  Shown shown =
+      showAddress("Bitcoin Account #0", kXpubAccount0, 1, confirm_xpub);
+  ASSERT_EQ(1u, shown.titles.size());
+  EXPECT_EQ("Bitcoin Account #0", shown.titles[0]);
+  EXPECT_EQ(kXpubAccount0, shown.bodies[0]);
+
+  /* The label, then the key on as many pages as it needs. */
+  for (const char* label : {"Bitcoin Account #8", path, ""}) {
+    SCOPED_TRACE(label);
+    const size_t label_screens = label[0] ? 1 : 0;
+    shown = showAddress(label, kXpubAccount8, label_screens + 2, confirm_xpub);
+    ASSERT_EQ(label_screens + 2, shown.titles.size());
+    if (label_screens) {
+      EXPECT_EQ(label == path ? "Derivation" : "Account", shown.titles[0]);
+      EXPECT_EQ(label, shown.bodies[0]);
+    }
+    EXPECT_EQ("Extended Public Key 1/2", shown.titles[label_screens]);
+    EXPECT_EQ("Extended Public Key 2/2", shown.titles[label_screens + 1]);
+    EXPECT_EQ(kXpubAccount8,
+              shown.bodies[label_screens] + shown.bodies[label_screens + 1]);
+  }
+
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_FALSE(confirm_xpub("Bitcoin Account #8", kXpubAccount8));
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
+/* Every address and public-key screen a host can ask for, fed the longest
+ * value of each shape spelled in its widest glyphs, plus real ones. Whatever
+ * screens it takes, every string reaches the display whole, and the text
+ * drawn on them spells the complete address. */
+namespace {
+struct Drawn {
+  size_t screen;
+  std::string text;
+};
+bool drawn_capture;
+bool drawn_all_complete;
+std::vector<Drawn> drawn;
+}  // namespace
+
+extern "C" void emulator_drawn_string(const char* str, size_t placed) {
+  if (!drawn_capture) return;
+  if (str[placed] != '\0') drawn_all_complete = false;
+  const std::string text(str, placed);
+  const size_t screen = kkconfirm_captured_titles().size();
+  for (auto d = drawn.rbegin(); d != drawn.rend() && d->screen == screen; ++d) {
+    if (d->text == text) return; /* the same screen, redrawn */
+  }
+  drawn.push_back({screen, text});
+}
+
+namespace {
+std::string widest(const std::string& prefix, const char* alphabet,
+                   size_t length) {
+  char wide = alphabet[0];
+  for (const char* c = alphabet; *c; c++) {
+    if (font_get_char(get_body_font(), *c)->width >
+        font_get_char(get_body_font(), wide)->width) {
+      wide = *c;
+    }
+  }
+  return prefix + std::string(length - prefix.size(), wide);
+}
+
+const char* const kBase58 =
+    "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const char* const kRipple58 =
+    "rpshnaf39wBUDNEGHJKLM4PQRST7VWXYZ2bcdeCg65jkm8oFqi1tuvAxyz";
+const char* const kBech32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const char* const kHex = "0123456789abcdefABCDEF";
+const char* const kBase64Url =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const char* const kNano = "13456789abcdefghijkmnopqrstuwxyz";
+
+typedef bool (*AddressConfirm)(const char*, const char*);
+
+bool confirm_standard(const char* desc, const char* key) {
+  return confirm(ButtonRequestType_ButtonRequest_Address, desc, "%s", key);
+}
+bool confirm_hive_key(const char* desc, const char* key) {
+  return confirm_bytes(ButtonRequestType_ButtonRequest_Address, desc,
+                       (const uint8_t*)key, strlen(key)) &&
+         confirm_qr(desc, key);
+}
+
+struct AddressCase {
+  const char* path;
+  AddressConfirm show;
+  std::string desc, address;
+};
+}  // namespace
+
+TEST(AppConfirm, EveryAddressScreenDrawsTheWholeAddress) {
+  AddressScreenGuard guard;
+  const std::vector<AddressCase> cases = {
+      /* Bitcoin family, Monero, and signer addresses: confirm_address(). */
+      {"GetAddress p2pkh", confirm_address, "Bitcoin Account #0\nAddress #0",
+       widest("1", kBase58, 34)},
+      {"GetAddress multisig", confirm_address, "Multisig (15 of 15)",
+       widest("3", kBase58, 35)},
+      {"GetAddress p2tr", confirm_address,
+       "\x01 Bitcoin Account #2147483647\nChange Address #2147483647",
+       widest("bc1p", kBech32, 62)},
+      {"GetAddress p2wsh", confirm_address, "",
+       "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3"},
+      {"GetAddress cashaddr p2sh32", confirm_address,
+       "Bitcoin Cash Account #2147483647\nAddress #2147483647",
+       widest("p", kBech32, 61)},
+      {"GetAddress Zcash transparent", confirm_address,
+       "Zcash Account #0\nAddress #0", widest("t1", kBase58, 35)},
+      {"MoneroGetAddress integrated", confirm_address,
+       "Monero Account #2147483647\nSubaddress 2147483647/2147483647",
+       widest("4", kBase58, 106)},
+      {"Ethereum SignMessage signer", confirm_address, "Confirm Signer",
+       widest("0x", kHex, 42)},
+      /* Account chains: confirm_ethereum_address(). */
+      {"EthereumGetAddress", confirm_ethereum_address, "Ethereum Account #0",
+       widest("0x", kHex, 42)},
+      {"EthereumGetAddress raw path", confirm_ethereum_address,
+       "m/44'/60'/2147483647'/0/0", widest("0x", kHex, 42)},
+      {"TonGetAddress", confirm_ethereum_address, "TON Account #0",
+       widest("", kBase64Url, 48)},
+      {"TronGetAddress", confirm_ethereum_address, "TRON Account #0",
+       widest("T", kBase58, 34)},
+      {"SolanaGetAddress", confirm_ethereum_address, "Solana",
+       widest("", kBase58, 44)},
+      {"RippleGetAddress", confirm_ethereum_address, "Ripple Account #0",
+       widest("r", kRipple58, 35)},
+      {"CosmosGetAddress", confirm_ethereum_address, "Cosmos Account #0",
+       widest("cosmos1", kBech32, 45)},
+      {"OsmosisGetAddress", confirm_ethereum_address, "Osmosis Account #0",
+       widest("osmo1", kBech32, 43)},
+      {"ThorchainGetAddress", confirm_ethereum_address, "THORChain Account #0",
+       widest("thor1", kBech32, 43)},
+      {"MayachainGetAddress", confirm_ethereum_address, "MAYAChain Account #0",
+       widest("maya1", kBech32, 43)},
+      {"TendermintGetAddress", confirm_ethereum_address,
+       "Secret Account #2147483647", widest("secret1", kBech32, 45)},
+      {"TendermintGetAddress Binance", confirm_ethereum_address,
+       "Binance Account #0", widest("bnb1", kBech32, 42)},
+      /* Staking roles: the Cosmos and Osmosis layouts. */
+      {"CosmosMsgRedelegate", confirm_cosmos_address,
+       "Validator source address", widest("cosmosvaloper1", kBech32, 52)},
+      {"OsmosisMsgRedelegate", confirm_osmosis_address,
+       "Validator Source Address", widest("osmovaloper1", kBech32, 50)},
+      {"NanoGetAddress", confirm_nano_address, "Nano Account #2147483647",
+       widest("nano_", kNano, 65)},
+      /* Keys. */
+      {"GetPublicKey", confirm_xpub, "Bitcoin Account #0",
+       widest("xpub", kBase58, 111)},
+      /* m/44'/0'/8' of the twelve-word test seed: a real key one row too
+       * long for the xpub screen. */
+      {"GetPublicKey real", confirm_xpub, "Bitcoin Account #8",
+       "xpub6D1weXBcFAo8aKnpwZtz36ssJTpCWgtTR3JnfpLYrkAYDiRxho62HnZYNDMzAyyqWoL"
+       "Dj5pryRLzxWYqoekoMq3CSXucJ5SNwCumMQhMFoy"},
+      {"EosGetPublicKey", confirm_standard, "EOS Account #2147483647",
+       widest("EOS", kBase58, 53)},
+      {"HiveGetPublicKey", confirm_hive_key, "Hive Posting Key",
+       widest("STM", kBase58, 53)},
+#if ZCASH_PRIVACY
+      {"ZcashDisplayAddress", confirm_zcash_address,
+       "Zcash #2147483647 Orchard", widest("u1", kBech32, 106)},
+#endif
+  };
+
+  for (const AddressCase& c : cases) {
+    SCOPED_TRACE(c.path);
+    ASSERT_TRUE(kkconfirm_preload(12, 0));
+    drawn.clear();
+    drawn_all_complete = true;
+    drawn_capture = true;
+    kkconfirm_capture_start();
+    const bool shown = c.show(c.desc.c_str(), c.address.c_str());
+    drawn_capture = false;
+    kkconfirm_capture_finish();
+    kkconfirm_drain();
+    ASSERT_TRUE(shown);
+
+    EXPECT_TRUE(drawn_all_complete);
+    std::string address_text;
+    for (const Drawn& d : drawn) {
+      if (!d.text.empty() && c.address.find(d.text) != std::string::npos) {
+        address_text += d.text;
+      }
+    }
+    EXPECT_EQ(c.address, address_text);
+  }
 }
