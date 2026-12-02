@@ -487,7 +487,7 @@ pin_kdf_version_t storage_activePinKdfVersion(bool v15_16_trans,
 #if STORAGE_PIN_KDF_V19
   if (pin_kdf_v2) return PIN_KDF_V19;
 #else
-  /* the flag cannot round-trip in V17; see STORAGE_PIN_KDF_V19 */
+  /* the committed V20 record cannot carry the flag; see STORAGE_PIN_KDF_V19 */
   (void)pin_kdf_v2;
 #endif
   return v15_16_trans ? PIN_KDF_V16 : PIN_KDF_V15;
@@ -541,7 +541,8 @@ pintest_t storage_isPinCorrect_impl(const char* pin, uint8_t wrapped_key[64],
 
   if (ret == PIN_GOOD) {
     /* The v19 rewrap is gated because the flag that records it only survives a
-     * round trip in storage version 19, and this firmware writes version 17.
+     * round trip through storage_writeV19()/storage_readV19(), and this
+     * firmware commits the V20 record, which has no such flag.
      * Rewrapping without persisting the flag would wrap the key with v19
      * parameters and then read it back as v15/v16 on the next boot -- a silent,
      * permanent lockout of a wallet whose flash is otherwise intact. Whichever
@@ -2472,6 +2473,18 @@ void storage_commit(void) {
 
   /* Set before serializing, or find_active_storage() misses the commit. */
   memcpy(shadow_config.meta.magic, STORAGE_MAGIC_STR, STORAGE_MAGIC_LEN);
+  /* The record written here must carry every flag the next boot needs to
+   * unwrap the storage key. V20 has no pin_kdf_v2 bit: only
+   * storage_writeStorageV19() writes it, and storage_fromFlash() reads this
+   * record back with storage_readV20(), which never sets it. With the v19 PIN
+   * KDF on, the first correct PIN would rewrap the key with v19 parameters,
+   * this write would drop the flag, and after a reboot the key would be
+   * unwrapped as v16: every PIN would fail. Turning the gate on needs a new
+   * storage version whose writer and reader both carry the flag, used here
+   * and in storage_fromFlash(); change this guard in that same commit. */
+#if STORAGE_PIN_KDF_V19
+#error "STORAGE_PIN_KDF_V19 is on but the committed record drops pin_kdf_v2"
+#endif
   storage_writeV20(flash_temp, sizeof(flash_temp), &shadow_config);
 
   const Allocation pending = next_storage(next_storage(storage_location));

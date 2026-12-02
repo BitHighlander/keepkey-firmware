@@ -1580,6 +1580,16 @@ TEST(Storage, PinKdfV2FlagIsVersionedInV19) {
   memset(&end, 0xCC, sizeof(end));
   storage_readV20(&end, (const char *)&flash[0], flash.size());
   EXPECT_FALSE(end.storage.pub.pin_kdf_v2);
+
+  // storage_commit() writes with storage_writeV20(), which drops the flag
+  // whatever reads it back. That is why storage_commit() refuses to compile
+  // with STORAGE_PIN_KDF_V19 on: if this ever fails, the record carries the
+  // flag and that guard is what needs changing.
+  std::fill(flash.begin(), flash.end(), 0);
+  storage_writeV20((char *)&flash[0], flash.size(), &start);
+  memset(&end, 0, sizeof(end));
+  storage_readV19(&end, (const char *)&flash[0], flash.size());
+  EXPECT_FALSE(end.storage.pub.pin_kdf_v2);
 }
 
 // The wallet lockout this branch fixes lived on the serialize/reboot boundary:

@@ -40,10 +40,11 @@ above.
 
 | Version | State |
 |---|---|
-| 17 | **Last shipped storage version.** Same as shipped v7.14.1/7.15. |
+| 17 | Shipped by v7.10.0 to v7.14.2. |
 | 18 | **Burned.** An alpha clear-sign identity layout wrote this number. It is never reused. |
 | 19 | **Burned.** An alpha PIN-KDF layout wrote this number. The rewrap remains disabled behind `STORAGE_PIN_KDF_V19 == 0`. |
-| 20 | **7.16 release candidate.** Stores passkey state in V17's reserved area and scrubs the retired identity block. It must not ship until the bootloader security-epoch and exact-candidate V17→V20 hardware gates pass. |
+| 20 | **Last shipped storage version** (`STORAGE_VERSION_LAST_SHIPPED`): the signed v7.16.0 release wrote it. Stores passkey state in V17's reserved area and scrubs the retired identity block. |
+| 21 | **Current.** V20's layout under a number older firmware refuses, so a signed downgrade cannot load the wallet while ignoring its duress PIN and PIN failure limit. |
 
 Internal devices that ran the old alpha V18 or V19 formats can be wiped by
 other builds exactly per §0. Those numbers remain in `storage_versions.inc` so

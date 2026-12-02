@@ -43,7 +43,7 @@ invalidates both resident and non-discoverable/U2F credentials.
 Writing V20 is a one-way storage migration: firmware that only understands V17
 will wipe on downgrade by design. This feature therefore must not ship until
 the bootloader security epoch refuses such a downgrade before firmware starts.
-`STORAGE_VERSION_LAST_SHIPPED` remains 17 until the signed 7.16 release commit.
+`STORAGE_VERSION_LAST_SHIPPED` is 20 since the signed v7.16.0 release.
 
 ## Intentional limits
 

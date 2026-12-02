@@ -53,6 +53,18 @@ version 16 is wiped on upgrade. That gap was found by mutation-testing the
 assert rather than by reading it.
 
 `STORAGE_VERSION_LAST_SHIPPED` lives in `include/keepkey/firmware/storage.h`.
+It is 20, the version the signed v7.16.0 release wrote (v7.10.0 to v7.14.2
+wrote 17). Versions 18 and 19 were only ever written by alpha builds and
+unpublished candidates; they are burned and refused.
+
+The bitcoin-only band has its own floor,
+`STORAGE_VERSION_BTC_ONLY_LAST_SHIPPED` (10017, stamped by v7.14.3), with its
+own `_Static_assert`.
+
+A third compile-time check sits in `storage_commit()`: an `#error` if
+`STORAGE_PIN_KDF_V19` is turned on while the committed record (V20) cannot
+carry the `pin_kdf_v2` flag. Without the flag a v19-wrapped storage key is
+read back as v16 after a reboot and every PIN fails.
 
 ## Auditing a change that touches storage
 

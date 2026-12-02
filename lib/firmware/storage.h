@@ -129,10 +129,13 @@ typedef enum {
 
 /* Gate for the storage-version-19 PIN KDF.
  *
- * 0 = implemented, tested, and NOT reachable from flash. This firmware writes
- * storage version 17, and the flag that records a v19 wrap only round-trips in
- * version 19, so persisting a v19 wrap here would lock the wallet out on the
- * next boot.
+ * 0 = implemented, tested, and NOT reachable from flash. storage_commit()
+ * writes the V20 record (under storage version 21) and storage_fromFlash()
+ * reads it back with storage_readV20(). Neither carries pin_kdf_v2, the flag
+ * that records a v19 wrap: only storage_writeV19()/storage_readV19() do, and
+ * version 19 is burned. A v19 wrap persisted here would be read back as v16
+ * and every PIN would fail after the next boot, so storage_commit() refuses
+ * to compile with this gate on (see the #error there).
  *
  * Do not flip this to 1 on its own. Version 19 is a one-way migration: any
  * device that boots firmware writing it can no longer be downgraded without
