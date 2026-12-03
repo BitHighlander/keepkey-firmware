@@ -13,9 +13,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Plan steps per call (a V4 swap with a fee is two). 997 of the 1,000 calls
- * in the D-021 sample need at most 6. */
-#define UR_MAX_STEPS 6
+/* Plan steps per call (a V4 swap with a fee is two). The widest calls in the
+ * D-021 sample that decode need 7; a limit of 6 left two of them unread. */
+#define UR_MAX_STEPS 8
 /* Distinct non-zero V4 hook contracts per call; each is shown. */
 #define UR_MAX_HOOKS 3
 /* PathKeys per V4 swap. */
