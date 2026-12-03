@@ -148,7 +148,6 @@ void fsm_msgNanoSignTx(NanoSignTx* msg);
 void fsm_msgRippleSignTx(RippleSignTx* msg);
 void fsm_msgRippleGetAddress(const RippleGetAddress* msg);
 
-
 void fsm_msgCosmosGetAddress(const CosmosGetAddress* msg);
 void fsm_msgCosmosSignTx(const CosmosSignTx* msg);
 void fsm_msgCosmosMsgAck(const CosmosMsgAck* msg);
