@@ -146,6 +146,13 @@ add_definitions(-DUSE_NEM=0)
 # Groestlcoin was dropped in 7.17: no coin uses Groestl hashing any more.
 add_definitions(-DUSE_GROESTL=0)
 
+# Session caches, sized for the RAM budget (trezor-crypto defaults: 10 and 4).
+# One seed entry is the active mnemonic + passphrase; a second passphrase in
+# the same session recomputes the seed. options.h takes these sizes only when
+# the USE_ macro is already defined, so each group is set together.
+add_definitions(-DUSE_BIP32_CACHE=1 -DBIP32_CACHE_SIZE=5 -DBIP32_CACHE_MAXDEPTH=8)
+add_definitions(-DUSE_BIP39_CACHE=1 -DBIP39_CACHE_SIZE=1)
+
 # trezor-crypto's rand.c tests only whether this macro is defined.  A value of
 # zero therefore did not disable anything; it excluded the library's insecure
 # test LCG by definedness.  Use the upstream spelling so that intent is clear,
