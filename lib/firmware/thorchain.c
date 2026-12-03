@@ -535,12 +535,8 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
                  ? THORCHAIN_MEMO_CONFIRMED
                  : THORCHAIN_MEMO_CANCELLED;
     }
-    // This is a swap, set up destination and limit
-    // The dest may be blank which means swap to self
-    const char* dest =
-        (nfields > 2 && fields[2][0] != '\0') ? fields[2] : "self";
-    const char* limit =
-        (nfields > 3 && fields[3][0] != '\0') ? fields[3] : "none";
+    const char* dest = nfields > 2 ? fields[2] : "";
+    const char* limit = nfields > 3 ? fields[3] : "";
     const char* affiliate =
         (nfields > 4 && fields[4][0] != '\0') ? fields[4] : NULL;
     const bool has_fee = (nfields > 5 && fields[5][0] != '\0');
@@ -570,7 +566,11 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
       return THORCHAIN_MEMO_CANCELLED;
     }
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "Thorchain swap", "Confirm to %s", dest)) {
+                 "Thorchain swap", "%s%s",
+                 nfields <= 2
+                     ? "Destination field omitted"
+                     : (*dest ? "Confirm to " : "Destination field empty"),
+                 dest)) {
       return THORCHAIN_MEMO_CANCELLED;
     }
     /* A plain decimal limit is an amount of the output asset in THORChain's
@@ -582,7 +582,11 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
             ? confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                       "Thorchain swap", "%s", limit_str)
             : confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                      "Thorchain swap", "Confirm limit %s", limit);
+                      "Thorchain swap", "%s%s",
+                      nfields <= 3
+                          ? "Limit field omitted"
+                          : (*limit ? "Confirm limit " : "Limit field empty"),
+                      limit);
     if (!ok) {
       return THORCHAIN_MEMO_CANCELLED;
     }

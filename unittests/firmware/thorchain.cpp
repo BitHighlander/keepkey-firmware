@@ -743,7 +743,7 @@ TEST(Thorchain, MemoSwapLimitIsShownAsTheMinimumReceived) {
       {"=:ETH.ETH:0xdest:0100:kk:30", "Confirm limit 0100"},
       {"=:ETH.ETH:0xdest:18446744073709551616:kk:30",
        "Confirm limit 18446744073709551616"},
-      {"=:ETH.ETH:0xdest::kk:30", "Confirm limit none"},
+      {"=:ETH.ETH:0xdest::kk:30", "Limit field empty"},
       // MAYA-chain outputs keep the raw limit, in any case spelling.
       {"=:MAYA.CACAO:maya13d4tzmehhmt4r8w9s4n0g0lw7h3ggpyv95f55k:123:kk:30",
        "Confirm limit 123"},
@@ -781,7 +781,7 @@ TEST(Thorchain, MemoSwapNoChainAssetPair) {
 }
 
 // Empty limit field must NOT shift the affiliate into the limit slot: it
-// must still take 4 screens (limit "none" + separate affiliate screen).
+// must still take 4 screens (empty limit + separate affiliate screen).
 // The old strtok tokenizer collapsed the empty field and displayed the
 // affiliate ("kk") as the limit in 3 screens.
 TEST(Thorchain, MemoSwapEmptyLimitDoesNotShift) {
@@ -791,7 +791,7 @@ TEST(Thorchain, MemoSwapEmptyLimitDoesNotShift) {
   EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED, result);
   ASSERT_EQ(4u, shown.size());
   EXPECT_EQ("Confirm to 0xdest", shown[1]);
-  EXPECT_EQ("Confirm limit none", shown[2]);
+  EXPECT_EQ("Limit field empty", shown[2]);
   EXPECT_EQ("Affiliate fee 75 bps to kk", shown[3]);
 
   // v7.16.0's case: an omitted limit before affiliate `t` (strtok used to
@@ -799,7 +799,7 @@ TEST(Thorchain, MemoSwapEmptyLimitDoesNotShift) {
   shown = memoScreens("=:ETH.ETH:0xdest::t:10", 4, &result);
   EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED, result);
   ASSERT_EQ(4u, shown.size());
-  EXPECT_EQ("Confirm limit none", shown[2]);
+  EXPECT_EQ("Limit field empty", shown[2]);
   EXPECT_EQ("Affiliate fee 10 bps to t", shown[3]);
 }
 
@@ -829,11 +829,26 @@ TEST(Thorchain, MemoSwapAffiliateNoFee) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
-// Missing dest and limit: still 3 screens ("self" / "none")
-TEST(Thorchain, MemoSwapMinimal) {
-  ASSERT_TRUE(kkconfirm_preload(3, 0));
-  EXPECT_TRUE(parseMemo("SWAP:ETH.ETH"));
-  EXPECT_EQ(0, kkconfirm_drain());
+TEST(Thorchain, SwapDistinguishesOmittedEmptyAndLiteralFields) {
+  struct Review {
+    const char* memo;
+    const char* dest;
+    const char* limit;
+  };
+  const Review cases[] = {
+      {"SWAP:ETH.ETH", "Destination field omitted", "Limit field omitted"},
+      {"SWAP:ETH.ETH:self", "Confirm to self", "Limit field omitted"},
+      {"SWAP:ETH.ETH:self:none", "Confirm to self", "Confirm limit none"},
+      {"SWAP:ETH.ETH::", "Destination field empty", "Limit field empty"},
+  };
+  for (const auto& review : cases) {
+    ThorchainMemoResult result = THORCHAIN_MEMO_UNPARSED;
+    auto shown = memoScreens(review.memo, 3, &result);
+    ASSERT_EQ(THORCHAIN_MEMO_CONFIRMED, result) << review.memo;
+    ASSERT_EQ(3u, shown.size());
+    EXPECT_EQ(review.dest, shown[1]);
+    EXPECT_EQ(review.limit, shown[2]);
+  }
 }
 
 // Rejecting a screen aborts the whole confirmation
