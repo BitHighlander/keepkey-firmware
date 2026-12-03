@@ -897,6 +897,8 @@ static void zcash_final_gate(void) {
 
   /* Transparent sigs are released only at this final gate. */
   if (signing_session_arena.zcash.has_pending_transparent) {
+    _Static_assert(sizeof(ZcashTransparentSigned) <= sizeof(msg_resp),
+                   "ZcashTransparentSigned must fit the response arena");
     ZcashTransparentSigned* t_resp = (ZcashTransparentSigned*)msg_resp;
     memcpy(t_resp, &signing_session_arena.zcash.pending_transparent,
            sizeof(ZcashTransparentSigned));
@@ -1807,7 +1809,7 @@ void fsm_msgZcashTransparentInput(const ZcashTransparentInput* msg) {
   }
 
   /* Bound the index before use: a host can keep sending inputs past the
-   * declared count, which would write past the 8-element array. */
+   * declared count, which would write past the input array. */
   if (msg->index >= signing_session_arena.zcash.n_transparent_inputs ||
       msg->index >= ZCASH_MAX_TRANSPARENT_INPUTS ||
       signing_session_arena.zcash.current_transparent_input >=
