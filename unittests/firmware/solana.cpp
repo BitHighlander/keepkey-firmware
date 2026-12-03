@@ -4474,9 +4474,10 @@ TEST(Solana, RealPyusdToken2022TransferWithAccountCreateDecodes) {
   EXPECT_STREQ(amount, "605446.589474 tokens");
 }
 
-/* 16 instructions are retained and reviewed; a 17th makes the message opaque
- * (still signable under AdvancedMode). */
-TEST(Solana, SixteenInstructionsAreReviewed) {
+/* SOL_MAX_INSTRUCTIONS are retained and reviewed; one more makes the message
+ * opaque (still signable under AdvancedMode). */
+TEST(Solana, InstructionsUpToTheLimitAreReviewed) {
+  ASSERT_EQ(SOL_MAX_INSTRUCTIONS, 24);
   for (int n : {SOL_MAX_INSTRUCTIONS, SOL_MAX_INSTRUCTIONS + 1}) {
     SCOPED_TRACE(n);
     std::vector<uint8_t> raw = {1, 0, 1, 3};
@@ -4491,10 +4492,10 @@ TEST(Solana, SixteenInstructionsAreReviewed) {
     }
     SolanaParsedTx tx;
     const SolanaTxReview r = solana_inspectTx(raw.data(), raw.size(), &tx);
-    if (n == 16) {
+    if (n == SOL_MAX_INSTRUCTIONS) {
       ASSERT_EQ(r, SOL_TX_REVIEW_VERIFIED);
-      ASSERT_EQ(tx.num_instructions, 16);
-      EXPECT_EQ(tx.instructions[15].lamports, 16u);
+      ASSERT_EQ(tx.num_instructions, n);
+      EXPECT_EQ(tx.instructions[n - 1].lamports, (uint64_t)n);
     } else {
       EXPECT_EQ(r, SOL_TX_REVIEW_OPAQUE);
       EXPECT_EQ(tx.num_instructions, 0);
