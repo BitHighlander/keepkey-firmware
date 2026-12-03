@@ -629,7 +629,7 @@ TEST(Tron, ParseTrc20TransferWithMemo) {
 
 TEST(Tron, RejectWrongSelector) {
   auto data = trc20Calldata(tronAddr(0x22), 42, false);
-  data[0] = 0x09; /* approve(address,uint256) = 0x095ea7b3... not transfer */
+  data[0] = 0x09; /* 0x09059cbb: neither transfer nor approve (0x095ea7b3) */
   auto raw = rawTx(contractMsg(31, TRIGGER_URL,
                                triggerContractValue(tronAddr(0x11),
                                                     tronAddr(0x33), data)),
@@ -1523,6 +1523,11 @@ TEST(Tron, StakeAndVoteBoundariesFailClosed) {
     auto receiver = stakeValue(1000000, 1);
     putBytesField(receiver, 4, tronAddr(0x22)); /* not a V2 field */
     EXPECT_EQ(TRON_TX_UNVERIFIED, parseOnly(type, url, receiver));
+    /* Stake and Unstake have the same fields: only the type says which, and
+     * it must agree with its own type URL. */
+    const char* other = type == 54 ? UNFREEZE_URL : FREEZE_URL;
+    EXPECT_EQ(TRON_TX_UNVERIFIED,
+              parseOnly(type, other, stakeValue(1000000, 1)));
   }
   /* FreezeBalanceContract (v1, type 11) is not decoded. */
   EXPECT_EQ(TRON_TX_UNVERIFIED,
@@ -1535,10 +1540,35 @@ TEST(Tron, StakeAndVoteBoundariesFailClosed) {
     TronParsedTx parsed;
     const TronTxType type =
         tron_parseRawTx(raw.data(), raw.size() - cut, &parsed);
-    /* Dropping only trailing timestamp/expiration fields is legal. */
+    /* Dropping the whole trailing timestamp field is legal. */
     if (type != TRON_TX_UNVERIFIED) {
       EXPECT_EQ(TRON_TX_VOTE_WITNESS, type);
       EXPECT_EQ(7, parsed.vote_count) << "cut=" << cut;
+    }
+  }
+
+  /* The cuts above break the framing around the contract before the vote
+   * parser runs. Cut the vote list itself and rebuild the framing: only a cut
+   * on a vote boundary is a (shorter) vote list, anything else is refused. */
+  const auto full = voteValue(3, 5);
+  std::vector<size_t> ends; /* value length after 0..3 votes */
+  for (size_t n = 0; n <= 3; n++) ends.push_back(voteValue(n, 5).size());
+  for (size_t len = ends[0]; len < full.size(); len++) {
+    SCOPED_TRACE(len);
+    const std::vector<uint8_t> cutv(full.begin(), full.begin() + len);
+    const auto cut_raw = rawTx(contractMsg(4, VOTE_URL, cutv), nullptr, 0);
+    TronParsedTx parsed;
+    const TronTxType type =
+        tron_parseRawTx(cut_raw.data(), cut_raw.size(), &parsed);
+    size_t votes = 0;
+    for (size_t n = 1; n <= 3; n++) {
+      if (ends[n] == len) votes = n;
+    }
+    if (votes == 0) {
+      EXPECT_EQ(TRON_TX_UNVERIFIED, type);
+    } else {
+      ASSERT_EQ(TRON_TX_VOTE_WITNESS, type);
+      EXPECT_EQ(votes, (size_t)parsed.vote_count);
     }
   }
 }
