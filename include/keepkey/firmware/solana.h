@@ -389,9 +389,11 @@ SolanaTxReview solana_inspectTxWithHostLut(const uint8_t* raw, size_t raw_len,
                                            const uint8_t* keys, size_t stride,
                                            size_t num_keys, SolanaParsedTx* tx);
 
-/* `key` is one of tx's host-resolved (unverified) lookup-table keys. Keys are
- * unique across the message, so a match means the screen shows a key KeepKey
- * did not read from the signed bytes. */
+/* `key` is one of tx's host-resolved (unverified) lookup-table keys. Account
+ * keys are unique across the message, so a matching account is one KeepKey
+ * did not read from the signed bytes. A key carried in instruction data (a
+ * new owner or authority) that equals one is marked too: the match is by
+ * value, and errs toward the warning. */
 bool solana_isHostLutKey(const SolanaParsedTx* tx,
                          const uint8_t key[SOL_PUBKEY_SIZE]);
 

@@ -604,17 +604,18 @@ TEST(Solana, ParseTxTooShort) {
 
 /* #550 boundary regressions, requested by independent review before PR #557
  * merged (and only added afterward, in round 4's remediation, per #583).
- * tx->accounts[] has exactly SOL_MAX_ACCOUNTS(32) entries; num_accounts must
+ * tx->accounts[] has exactly SOL_MAX_ACCOUNTS entries; num_accounts must
  * never be stored or used as a loop bound, whether it's a small overage
- * (33..255, which would read past accounts[31] as a uint16_t loop bound) or a
+ * (up to 255, which would read past the array as a uint16_t loop bound) or a
  * value that silently wraps to a small/zero uint8_t (256, 512, ...), which
  * would have reintroduced the original signer-check bypass this fix closed.
  * A key list that is not all there is MALFORMED. */
 TEST(Solana, RejectsAccountCountsAboveTheLimitOrWrapping) {
   /* Header (1 signer, 0 readonly signed, 1 readonly unsigned), then the
-   * compact-u16 account count: 33, 256 (0x80 0x02) and 512 (0x80 0x04). */
+   * compact-u16 account count: one past the limit, 256 (0x80 0x02) and 512
+   * (0x80 0x04). */
   const std::vector<std::vector<uint8_t>> counts = {
-      {33}, {0x80, 0x02}, {0x80, 0x04}};
+      {SOL_MAX_ACCOUNTS + 1}, {0x80, 0x02}, {0x80, 0x04}};
   for (const auto& count : counts) {
     std::vector<uint8_t> raw = {1, 0, 1};
     raw.insert(raw.end(), count.begin(), count.end());
@@ -2619,6 +2620,27 @@ TEST(Solana, AtaCreateClassicStillVerified) {
   len = build_ata_then_transfer_tx(raw, 0, false); /* legacy empty data */
   EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_VERIFIED);
   EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_ATA_CREATE);
+}
+
+/* The ATA program creates the account under the token program it is given,
+ * SPL Token or Token-2022, so both read the same; any other program in that
+ * slot is not the canonical form. */
+TEST(Solana, AtaCreateUnderEitherTokenProgramIsVerified) {
+  uint8_t raw[1024];
+  build_ata_then_transfer_tx(raw, 1, true);
+  const size_t token_key = 4 + 5 * 32, ix_count = 4 + 8 * 32;
+  raw[ix_count] = 1; /* keep only the create: 1 + 1 + 6 accounts + 2 data */
+  const size_t len = ix_count + 1 + 10;
+  SolanaParsedTx tx;
+  EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_VERIFIED);
+
+  memcpy(raw + token_key, SOL_TOKEN_2022_PROGRAM, 32);
+  EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_VERIFIED);
+  ASSERT_EQ(tx.num_instructions, 1);
+  EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_ATA_CREATE);
+
+  memset(raw + token_key, 0x77, 32);
+  EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_OPAQUE);
 }
 
 /* RecoverNested (2) and anything else stays unknown: different accounts and
