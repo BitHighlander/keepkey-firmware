@@ -40,8 +40,6 @@
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/cosmos.h"
 #include "keepkey/firmware/crypto.h"
-#include "keepkey/firmware/eos.h"
-#include "keepkey/firmware/eos-contracts.h"
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_workflow.h"
@@ -92,7 +90,6 @@
 #include "messages-ethereum.pb.h"
 #include "messages-cosmos.pb.h"
 #include "messages-osmosis.pb.h"
-#include "messages-eos.pb.h"
 #include "messages-nano.pb.h"
 #include "messages-ripple.pb.h"
 #include "messages-thorchain.pb.h"
@@ -498,8 +495,8 @@ bool fsm_workflowInProgress(void) {
       erc7730_workflow_active(erc7730_workflow_state()) ||
       tendermint_signingIsInited(TENDERMINT_SIGNING_COSMOS) ||
       tendermint_signingIsInited(TENDERMINT_SIGNING_GENERIC) ||
-      osmosis_signingIsInited() || eos_signingIsInited() ||
-      thorchain_signingIsInited() || mayachain_signingIsInited()) {
+      osmosis_signingIsInited() || thorchain_signingIsInited() ||
+      mayachain_signingIsInited()) {
     return true;
   }
 #endif
@@ -649,10 +646,6 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       if (!osmosis_signingIsInited())
         return reject_stale_continuation("Osmosis signing not in progress");
       return true;
-    case MessageType_MessageType_EosTxActionAck:
-      if (!eos_signingIsInited())
-        return reject_stale_continuation("EOS signing not in progress");
-      return true;
     case MessageType_MessageType_ThorchainMsgAck:
       if (!thorchain_signingIsInited())
         return reject_stale_continuation("Signing not in progress");
@@ -695,7 +688,6 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_NanoSignTx:
         case MessageType_MessageType_CosmosSignTx:
         case MessageType_MessageType_OsmosisSignTx:
-        case MessageType_MessageType_EosSignTx:
         case MessageType_MessageType_RippleSignTx:
         case MessageType_MessageType_ThorchainSignTx:
         case MessageType_MessageType_MayachainSignTx:
@@ -853,7 +845,6 @@ static void abort_signing_engines(void) {
   osmosis_signAbort();
   thorchain_signAbort();
   mayachain_signAbort();
-  eos_signingAbort();
 #if ZCASH_PRIVACY
   zcash_signing_abort();
 #endif
@@ -887,7 +878,7 @@ void fsm_msgClearSession(ClearSession* msg) {
   fsm_abort_workflows();
   session_clear(/*clear_pin=*/true);
   /* Several abort routines -- Tendermint, Osmosis, THORChain, MAYAChain,
-     EOS, Nano -- only clear state and touch no layout, so without
+     Nano -- only clear state and touch no layout, so without
      this the approval screen of the transaction just cancelled stays on the
      OLED, describing an operation that no longer exists.
 
@@ -908,7 +899,6 @@ void fsm_msgClearSession(ClearSession* msg) {
 #if !BITCOIN_ONLY
 #include "fsm_msg_ethereum.h"
 #include "fsm_msg_nano.h"
-#include "fsm_msg_eos.h"
 #include "fsm_msg_cosmos.h"
 #include "fsm_msg_osmosis.h"
 #include "fsm_msg_ripple.h"
@@ -927,7 +917,6 @@ void fsm_msgClearSession(ClearSession* msg) {
 // variant, so a caller shared by both variants links in either.
 void ethereum_signing_abort(void) {}
 void tendermint_signAbort(void) {}
-void eos_signingAbort(void) {}
 void signed_metadata_clear_signers(void) {}
 #endif  // !BITCOIN_ONLY
 #if MONERO_SIGNING
