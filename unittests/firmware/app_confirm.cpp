@@ -485,8 +485,6 @@ TEST(AppConfirm, EveryAddressScreenDrawsTheWholeAddress) {
       {"GetPublicKey real", confirm_xpub, "Bitcoin Account #8",
        "xpub6D1weXBcFAo8aKnpwZtz36ssJTpCWgtTR3JnfpLYrkAYDiRxho62HnZYNDMzAyyqWoL"
        "Dj5pryRLzxWYqoekoMq3CSXucJ5SNwCumMQhMFoy"},
-      {"EosGetPublicKey", confirm_standard, "EOS Account #2147483647",
-       widest("EOS", kBase58, 53)},
       {"HiveGetPublicKey", confirm_hive_key, "Hive Posting Key",
        widest("STM", kBase58, 53)},
 #if ZCASH_PRIVACY

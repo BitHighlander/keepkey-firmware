@@ -457,12 +457,6 @@ bool isEthereumLike(const char* coin_name) {
   return false;
 }
 
-static bool isEOS(const char* coin_name) {
-  if (strcmp(coin_name, "EOS") == 0) return true;
-
-  return false;
-}
-
 static bool isRipple(const char* coin_name) {
   if (strcmp(coin_name, "Ripple") == 0) return true;
 
@@ -474,9 +468,6 @@ bool isAccountBased(const char* coin_name) {
     return true;
   }
   if (isEthereumLike(coin_name)) {
-    return true;
-  }
-  if (isEOS(coin_name)) {
     return true;
   }
   if (isRipple(coin_name)) {

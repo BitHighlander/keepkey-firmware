@@ -27,9 +27,6 @@ if(NOT ${KK_BITCOIN_ONLY})
   list(APPEND sources
       eip712.c
       eip712_stream.c
-      eos.c
-      eos-contracts/eosio.system.c
-      eos-contracts/eosio.token.c
       ethereum.c
       ethereum_contracts.c
       erc7730_abi.c

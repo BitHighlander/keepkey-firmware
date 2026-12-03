@@ -38,9 +38,6 @@ if(NOT ${KK_BITCOIN_ONLY})
   list(APPEND sources
       coins.cpp
       cosmos.cpp
-      eos.cpp
-      eos_authorization.cpp
-      eos_authorization_probe.c
       ethereum.cpp
       hive_transfer.cpp
       eip712_stream.cpp
