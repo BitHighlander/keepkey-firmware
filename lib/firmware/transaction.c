@@ -999,17 +999,17 @@ uint32_t tx_serialize_footer(const TxStruct* tx, uint8_t* out) {
 }
 
 uint32_t tx_serialize_footer_hash(TxStruct* tx) {
-  hasher_Update(&(tx->hasher), (const uint8_t*)&(tx->lock_time), 4);
-  if (tx->overwintered) {
-    hasher_Update(&(tx->hasher), (const uint8_t*)&(tx->expiry), 4);
-    hasher_Update(&(tx->hasher), (const uint8_t*)"\x00", 1);  // nJoinSplit
-    return 9;
+  uint8_t footer[19];
+  /* Funding transactions with additional Zcash components supply the full
+   * tail after lock_time through TXEXTRADATA. Transparent transactions with
+   * an empty tail use the same canonical footer as wire serialization. */
+  if (tx->overwintered && tx->extra_data_len) {
+    hasher_Update(&tx->hasher, (const uint8_t*)&tx->lock_time, 4);
+    return 4;
   }
-  if (tx->is_decred) {
-    hasher_Update(&(tx->hasher), (const uint8_t*)&(tx->expiry), 4);
-    return 8;
-  }
-  return 4;
+  uint32_t len = tx_serialize_footer(tx, footer);
+  hasher_Update(&tx->hasher, footer, len);
+  return len;
 }
 
 uint32_t tx_serialize_output(TxStruct* tx, const TxOutputBinType* output,

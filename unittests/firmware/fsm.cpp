@@ -32,6 +32,7 @@ extern "C" {
 #include "keepkey/firmware/pin_sm.h"
 #include "keepkey/firmware/reset.h"
 #include "keepkey/firmware/signing.h"
+#include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/contact_book.h"
@@ -4414,6 +4415,89 @@ TEST(Fsm, MissingEosCommonTerminatesSigning) {
   EXPECT_FALSE(eos_signingIsInited());
 }
 #endif
+
+// Exercise the funding-transaction exchange up to the first output review.
+// Both input amounts must be authenticated before the output shape is known.
+TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
+  kk_test_board_init();
+  fsm_init();
+  HDNode root = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
+  for (const char* name : {"Bitcoin", "Litecoin", "BitcoinCash", "BitcoinGold",
+                           "BitcoinSV", "Zcash"}) {
+    const CoinType* coin = coinByName(name);
+    if (!coin) continue;  // Bitcoin-only build.
+    for (int scenario = 0; scenario < 3; ++scenario) {
+      SCOPED_TRACE(std::string(name) + " scenario " + std::to_string(scenario));
+      SignTx start = {};
+      start.inputs_count = 2;
+      start.outputs_count = 1;
+      if (strcmp(name, "Zcash") == 0) {
+        start.has_overwintered = start.overwintered = true;
+        start.version = 4;
+      }
+      signing_init(&start, coin, &root);
+      for (unsigned index = 0; index < 2; ++index) {
+        TransactionType current = {}, meta = {}, ancestor = {}, funding = {};
+        current.inputs_count = ancestor.inputs_count =
+            funding.bin_outputs_count = 1;
+        meta.inputs_cnt = meta.outputs_cnt = meta.version = 1;
+        auto& spend = current.inputs[0];
+        spend.script_type = !coin->force_bip143 && coin->segwit
+                                ? InputScriptType_SPENDWITNESS
+                                : InputScriptType_SPENDADDRESS;
+        spend.address_n_count = 1;
+        spend.address_n[0] = index;
+        spend.prev_hash.size = 32;
+        spend.has_amount = true;
+        spend.amount = 10000 + index;
+        auto& prev = ancestor.inputs[0];
+        prev.prev_hash.size = 32;
+        prev.prev_index = 0xffffffffU;
+        auto& output = funding.bin_outputs[0];
+        output.amount = spend.amount;
+        if (spend.script_type == InputScriptType_SPENDADDRESS) {
+          HDNode child = root;
+          ASSERT_TRUE(hdnode_private_ckd(&child, index));
+          hdnode_fill_public_key(&child);
+          uint8_t hash[20];
+          ecdsa_get_pubkeyhash(child.public_key, HASHER_SHA2_RIPEMD, hash);
+          output.script_pubkey.size = compile_script_sig(
+              coin->address_type, hash, output.script_pubkey.bytes);
+          ASSERT_EQ(25u, output.script_pubkey.size);
+        } else {
+          size_t len = 0;
+          ASSERT_TRUE(fill_input_script_pubkey(
+              coin, &root, &spend, output.script_pubkey.bytes, &len,
+              sizeof(output.script_pubkey.bytes)));
+          output.script_pubkey.size = len;
+        }
+        TxStruct parent = {};
+        const bool sapling_parent = start.overwintered && index == 1;
+        meta.version = sapling_parent ? 4 : 1;
+        tx_init(&parent, 1, 1, meta.version, 0, 0, 0, HASHER_SHA2D,
+                sapling_parent, sapling_parent ? 0x892f2085U : 0);
+        ASSERT_NE(0u, tx_serialize_input_hash(&parent, &prev));
+        ASSERT_NE(0u, tx_serialize_output_hash(&parent, &output));
+        tx_hash_final(&parent, spend.prev_hash.bytes, true);
+        if (index == 1 && scenario == 1) ++spend.amount;
+        if (index == 1 && scenario == 2) ++meta.lock_time;
+        signing_txack(&current);
+        signing_txack(&meta);
+        signing_txack(&ancestor);
+        signing_txack(&funding);
+        ASSERT_EQ(index == 0 || scenario == 0, signing_is_active());
+        if (index == 1 && scenario != 0) {
+          EXPECT_STREQ(scenario == 1 ? "Input amount does not match prevout"
+                                     : "Encountered invalid prevhash 2",
+                       fsm_test_lastFailureMessage());
+        }
+      }
+      signing_abort();
+    }
+  }
+}
 
 TEST(Fsm, LowLevelPinRevocationTerminatesSigning) {
   fsm_init();

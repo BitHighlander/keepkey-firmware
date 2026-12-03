@@ -1142,6 +1142,20 @@ static bool signing_check_input(TxInputType* txinput) {
   return true;
 }
 
+/* A single BIP143 input commits to its own amount. With multiple inputs,
+ * fee approval needs independent evidence for every amount, even if some
+ * inputs are Taproot and others are signed by a different participant. */
+static void request_amount_proof(const TxInputType* txinput) {
+  if (inputs_count == 1) {
+    to_spend = txinput->amount;
+    authorized_bip143_in = txinput->amount;
+    phase1_request_next_input();
+    return;
+  }
+  memcpy(&input, txinput, sizeof(input));
+  send_req_2_prev_meta();
+}
+
 // check if the hash of the prevtx matches
 static bool signing_check_prevtx_hash(void) {
   uint8_t hash[32];
@@ -1710,7 +1724,6 @@ void signing_txack(TransactionType* tx) {
 
       if (tx->inputs[0].script_type == InputScriptType_SPENDMULTISIG ||
           tx->inputs[0].script_type == InputScriptType_SPENDADDRESS) {
-        memcpy(&input, tx->inputs, sizeof(TxInputType));
 #if !ENABLE_SEGWIT_NONSEGWIT_MIXING
         // don't mix segwit and non-segwit inputs
         if (idx1 > 0 && to.is_segwit == true) {
@@ -1723,24 +1736,11 @@ void signing_txack(TransactionType* tx) {
 #endif
 
         if (coin->force_bip143 || overwintered) {
-          if (!tx->inputs[0].has_amount) {
-            fsm_sendFailure(FailureType_Failure_SyntaxError,
-                            _("Expected input with amount"));
-            signing_abort();
-            return;
-          }
-          if (to_spend + tx->inputs[0].amount < to_spend) {
-            fsm_sendFailure(FailureType_Failure_SyntaxError,
-                            _("Value overflow"));
-            signing_abort();
-            return;
-          }
-          to_spend += tx->inputs[0].amount;
-          authorized_bip143_in += tx->inputs[0].amount;
-          phase1_request_next_input();
+          request_amount_proof(&tx->inputs[0]);
         } else {
           // remember the first non-segwit input -- this is the first input
           // we need to sign during phase2
+          memcpy(&input, tx->inputs, sizeof(input));
           if (next_nonsegwit_input == 0xffffffff) next_nonsegwit_input = idx1;
           send_req_2_prev_meta();
         }
@@ -1766,11 +1766,6 @@ void signing_txack(TransactionType* tx) {
           signing_abort();
           return;
         }
-        if (to_spend + tx->inputs[0].amount < to_spend) {
-          fsm_sendFailure(FailureType_Failure_SyntaxError, _("Value overflow"));
-          signing_abort();
-          return;
-        }
         if (!to.is_segwit) {
           tx_weight += TXSIZE_SEGWIT_OVERHEAD + to.inputs_len;
         }
@@ -1788,12 +1783,8 @@ void signing_txack(TransactionType* tx) {
 #else
         to.is_segwit = true;
 #endif
-        to_spend += tx->inputs[0].amount;
-        authorized_bip143_in += tx->inputs[0].amount;
 
-        /* The amount is not checked against a previous transaction for this
-         * script type, so it belongs in the digest: two requests over the
-         * same outpoints that claim different amounts are different inputs. */
+        /* Preserve the duplicate-payment warning across signing sessions. */
         txin_dgst_addto(tx->inputs[0].prev_hash.bytes,
                         sizeof(tx->inputs[0].prev_hash.bytes));
         txin_dgst_addto((const uint8_t*)&tx->inputs[0].prev_index,
@@ -1801,7 +1792,7 @@ void signing_txack(TransactionType* tx) {
         txin_dgst_addto((const uint8_t*)&tx->inputs[0].amount,
                         sizeof(tx->inputs[0].amount));
 
-        phase1_request_next_input();
+        request_amount_proof(&tx->inputs[0]);
       } else {
         fsm_sendFailure(FailureType_Failure_SyntaxError,
                         _("Wrong input script type"));
@@ -1823,9 +1814,31 @@ void signing_txack(TransactionType* tx) {
         signing_abort();
         return;
       }
-      tx_init(&tp, tx->inputs_cnt, tx->outputs_cnt, tx->version, tx->lock_time,
-              tx->expiry, tx->extra_data_len, curve->hasher_sign, overwintered,
-              version_group_id);
+      /* Decode the funding transaction in its own format. Its version can
+       * differ from the transaction being signed. ZIP-244 txids require a
+       * different digest and cannot be authenticated by this serializer. */
+      const bool zcash_format = strcmp(coin->coin_name, "Komodo") == 0 ||
+                                strcmp(coin->coin_name, "Zcash") == 0 ||
+                                strcmp(coin->coin_name, "Zcash Testnet") == 0;
+      const uint32_t prev_version =
+          zcash_format ? tx->version & 0x7fffffffU : tx->version;
+      const bool prev_overwintered =
+          zcash_format && (prev_version == 3 || prev_version == 4);
+      if (zcash_format && !prev_overwintered &&
+          (prev_version > 4 || tx->overwintered ||
+           (tx->version & 0x80000000U))) {
+        fsm_sendFailure(FailureType_Failure_SyntaxError,
+                        _("Unsupported previous transaction format"));
+        signing_abort();
+        return;
+      }
+      uint32_t prev_group = tx->version_group_id;
+      if (prev_overwintered && !tx->has_version_group_id) {
+        prev_group = prev_version == 3 ? 0x03c48270U : 0x892f2085U;
+      }
+      tx_init(&tp, tx->inputs_cnt, tx->outputs_cnt, prev_version, tx->lock_time,
+              tx->expiry, tx->extra_data_len, curve->hasher_sign,
+              prev_overwintered, prev_group);
       if (coin->decred) {
         tp.version |= (DECRED_SERIALIZE_NO_WITNESS << 16);
         tp.is_decred = true;
@@ -1840,7 +1853,11 @@ void signing_txack(TransactionType* tx) {
       }
       return;
     case STAGE_REQUEST_2_PREV_INPUT:
-      if (!signing_validate_input(&tx->inputs[0])) {
+      /* Historical inputs are serialized, never signed or fee-accounted. */
+      if (tx->inputs_count != 1 || tx->inputs[0].prev_hash.size != 32) {
+        fsm_sendFailure(FailureType_Failure_SyntaxError,
+                        _("Invalid previous transaction input"));
+        signing_abort();
         return;
       }
       progress = (idx1 * progress_step + idx2 * progress_meta_step) >>
@@ -1860,6 +1877,12 @@ void signing_txack(TransactionType* tx) {
       }
       return;
     case STAGE_REQUEST_2_PREV_OUTPUT:
+      if (tx->bin_outputs_count != 1) {
+        fsm_sendFailure(FailureType_Failure_SyntaxError,
+                        _("Expected previous output"));
+        signing_abort();
+        return;
+      }
       if (!signing_validate_bin_output(&tx->bin_outputs[0])) {
         return;
       }
@@ -1885,6 +1908,12 @@ void signing_txack(TransactionType* tx) {
           signing_abort();
           return;
         }
+        if (input.has_amount && input.amount != tx->bin_outputs[0].amount) {
+          fsm_sendFailure(FailureType_Failure_SyntaxError,
+                          _("Input amount does not match prevout"));
+          signing_abort();
+          return;
+        }
         /* BIP-341 commits to every input's amount and scriptPubKey. For a
            mixed legacy+Taproot transaction the host must provide the legacy
            amount, and it must describe the actual prevout rather than an
@@ -1892,8 +1921,7 @@ void signing_txack(TransactionType* tx) {
         if (coin->has_taproot && coin->taproot && input.has_amount) {
           uint8_t expected_script[64];
           size_t expected_script_len = 0;
-          if (input.amount != tx->bin_outputs[0].amount ||
-              !fill_input_script_pubkey(coin, &root, &input, expected_script,
+          if (!fill_input_script_pubkey(coin, &root, &input, expected_script,
                                         &expected_script_len,
                                         sizeof(expected_script)) ||
               expected_script_len != tx->bin_outputs[0].script_pubkey.size ||
@@ -1904,6 +1932,10 @@ void signing_txack(TransactionType* tx) {
             signing_abort();
             return;
           }
+        }
+        if (coin->force_bip143 || overwintered ||
+            is_segwit_input_script_type(&input)) {
+          authorized_bip143_in += tx->bin_outputs[0].amount;
         }
         to_spend += tx->bin_outputs[0].amount;
       }
