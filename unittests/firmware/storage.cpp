@@ -411,7 +411,7 @@ TEST(Storage, SetPolicy) {
   EXPECT_EQ(storage.pub.policies[3].enabled, true);
 }
 
-// AdvancedMode is the blind-sign gate (ethereum.c, eos.c, solana.c). It lives
+// AdvancedMode is the blind-sign gate (ethereum.c, solana.c). It lives
 // in the PUBLIC storage section, which has no authenticated integrity against
 // physical flash modification -- the same reason RC18 refused to persist
 // clear-sign trust anchors there. So it is session-scoped: never written, and

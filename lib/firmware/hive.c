@@ -210,7 +210,7 @@ static void append_tx_footer(uint8_t** buf, const uint8_t* end) {
 /*
  * Graphene canonical-signature rule (identical to EOS/Steem): high bit of
  * both r and s must be clear. hived rejects non-canonical compact sigs, so
- * signing must retry until canonical — same predicate as eos_is_canonic.
+ * signing must retry until canonical — the Graphene canonical encoding.
  */
 static int hive_is_canonic(uint8_t v, uint8_t signature[64]) {
   (void)v;

@@ -17,7 +17,6 @@ extern "C" {
 #include "trezor/crypto/nist256p1.h"
 #include "keepkey/firmware/bip85.h"
 #include "keepkey/firmware/coins.h"
-#include "keepkey/firmware/eos.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/ethereum_contracts/thortx.h"
@@ -275,16 +274,10 @@ static void expectSigningSessionsCleared(bool initialize) {
   std::strcpy(mayachain.chain_id, "mayachain-mainnet-v1");
   ASSERT_TRUE(mayachain_signTxInit(&node, &mayachain));
 
-  uint8_t eos_chain_id[32] = {};
-  EosTxHeader eos_header = {};
-  uint32_t eos_path[8] = {};
-  eos_signingInit(eos_chain_id, 1, &eos_header, &node, eos_path, 0);
-
   ASSERT_TRUE(tendermint_signingIsInited(TENDERMINT_SIGNING_GENERIC));
   ASSERT_TRUE(osmosis_signingIsInited());
   ASSERT_TRUE(thorchain_signingIsInited());
   ASSERT_TRUE(mayachain_signingIsInited());
-  ASSERT_TRUE(eos_signingIsInited());
 
   if (initialize) {
     kk_test_board_init();
@@ -298,7 +291,6 @@ static void expectSigningSessionsCleared(bool initialize) {
   EXPECT_FALSE(osmosis_signingIsInited());
   EXPECT_FALSE(thorchain_signingIsInited());
   EXPECT_FALSE(mayachain_signingIsInited());
-  EXPECT_FALSE(eos_signingIsInited());
 }
 
 TEST(Fsm, AbortWorkflowsClearsEveryObservableSigningSession) {
@@ -2776,52 +2768,6 @@ TEST(Fsm, Erc7730ChunkRefusedWithoutAdvancedModeEndsTheWorkflow) {
   }
 }
 
-TEST_F(AutoLockProgress, EosDataProgressRenewsButEmptyChunksDoNot) {
-  signing_abort();
-  storage_reset();
-  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
-  struct RestorePolicy {
-    ~RestorePolicy() { storage_setPolicy("AdvancedMode", false); }
-  } restore;
-  HDNode node = {};
-  node.curve = &secp256k1_info;
-  uint8_t chain_id[32] = {};
-  EosTxHeader header = {};
-  uint32_t path[8] = {};
-  eos_signingInit(chain_id, 1, &header, &node, path, 0);
-  ASSERT_TRUE(eos_signingIsInited());
-  storage_setAutoLockDelayMs(STORAGE_MIN_SCREENSAVER_TIMEOUT);
-  leave_home();
-  EosTxActionAck ack = {};
-  ack.has_common = ack.has_unknown = true;
-  ack.common.has_account = ack.common.has_name = true;
-  ack.common.account = 0x1111;
-  ack.common.name = 0x2222;
-  ack.common.authorization_count = 1;
-  ack.common.authorization[0].has_actor = true;
-  ack.common.authorization[0].actor = 0x3333;
-  ack.common.authorization[0].has_permission = true;
-  ack.common.authorization[0].permission = 0x4444;
-  ack.unknown.has_data_size = ack.unknown.has_data_chunk = true;
-  ack.unknown.data_size = 256;
-  ack.unknown.data_chunk.size = 1;
-  for (int i = 0; i < 2; ++i) {
-    increment_idle_time(STORAGE_MIN_SCREENSAVER_TIMEOUT - 1);
-    receiveMessage(MessageType_MessageType_EosTxActionAck,
-                   EosTxActionAck_fields, &ack);
-    toggle_screensaver();
-    ASSERT_TRUE(eos_signingIsInited());
-  }
-  ack.unknown.data_chunk.size = 0;
-  increment_idle_time(STORAGE_MIN_SCREENSAVER_TIMEOUT - 1);
-  receiveMessage(MessageType_MessageType_EosTxActionAck, EosTxActionAck_fields,
-                 &ack);
-  ASSERT_TRUE(eos_signingIsInited());
-  increment_idle_time(1);
-  toggle_screensaver();
-  EXPECT_FALSE(eos_signingIsInited());
-  EXPECT_EQ(SCREENSAVER, home_get_state());
-}
 #endif
 
 // Drive the real protobuf dispatch at the old deadline. Each initial request
@@ -3248,16 +3194,6 @@ TEST_F(AutoLockProgress, MayachainContinuationDefersAndMalformedAckTerminates) {
   increment_idle_time(1);
   toggle_screensaver();
   EXPECT_EQ(SCREENSAVER, home_get_state());
-}
-
-TEST_F(AutoLockProgress, EosStartDefersButPollingDoesNot) {
-  EosSignTx start = {};
-  start.has_chain_id = start.has_header = start.has_num_actions = true;
-  start.chain_id.size = 32;
-  start.num_actions = 2;
-  expectStartDefersButPollingDoesNot(MessageType_MessageType_EosSignTx,
-                                     EosSignTx_fields, &start,
-                                     eos_signingIsInited);
 }
 
 #endif
@@ -4393,28 +4329,20 @@ TEST(Fsm, SessionClearDropsTheContactProof) {
 }
 #endif
 
-#if !BITCOIN_ONLY
-TEST(Fsm, MissingEosCommonTerminatesSigning) {
+TEST(Fsm, RetiredEosIsAbsentFromCoinTableAndWireMap) {
   fsm_init();
-
-  HDNode root = {};
-  uint8_t chain_id[32] = {};
-  EosTxHeader header = {};
-  uint32_t path[8] = {};
-  eos_signingInit(chain_id, 1, &header, &root, path, 0);
-  ASSERT_TRUE(eos_signingIsInited());
-
-  EosTxActionAck missing = {};
-  fsm_msgEosTxActionAck(&missing);
-  EXPECT_FALSE(eos_signingIsInited());
-
-  EosTxActionAck stale = {};
-  stale.has_common = true;
-  stale.has_transfer = true;
-  fsm_msgEosTxActionAck(&stale);
-  EXPECT_FALSE(eos_signingIsInited());
+  EXPECT_EQ(nullptr, coinByName("EOS"));
+  EXPECT_FALSE(isAccountBased("EOS"));
+  for (auto type : {MessageType_MessageType_EosGetPublicKey,
+                    MessageType_MessageType_EosSignTx,
+                    MessageType_MessageType_EosTxActionAck,
+                    MessageType_MessageType_EosPublicKey,
+                    MessageType_MessageType_EosTxActionRequest,
+                    MessageType_MessageType_EosSignedTx}) {
+    EXPECT_EQ(nullptr, message_fields(NORMAL_MSG, type, IN_MSG));
+    EXPECT_EQ(nullptr, message_fields(NORMAL_MSG, type, OUT_MSG));
+  }
 }
-#endif
 
 // Exercise the funding-transaction exchange up to the first output review.
 // Both input amounts must be authenticated before the output shape is known.

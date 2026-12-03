@@ -1,6 +1,6 @@
 # Only tests that build against BOTH firmware variants belong here. The
 # multi-chain suites are appended below under NOT KK_BITCOIN_ONLY -- the merge
-# had leaked eight of them (binance, coins, cosmos, eos, ethereum, nano, ripple,
+# had leaked seven of them (binance, coins, cosmos, ethereum, nano, ripple,
 # solana) into this unconditional list as well, so the bitcoin-only build
 # compiled them anyway and died on ethereum_address_checksum, which is compiled
 # out of that image. recovery.cpp was also listed twice.
@@ -43,9 +43,6 @@ if(NOT ${KK_BITCOIN_ONLY})
       coins.cpp
       cosmos.cpp
       eip712.cpp
-      eos.cpp
-      eos_authorization.cpp
-      eos_authorization_probe.c
       ethereum.cpp
       hive_transfer.cpp
       eip712_stream.cpp

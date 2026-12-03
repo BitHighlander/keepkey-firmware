@@ -746,7 +746,7 @@ bool confirm_omni(ButtonRequestType button_request, const char* title,
 
 bool confirm_data(ButtonRequestType button_request, const char* title,
                   const uint8_t* data, uint32_t size) {
-  /* OP_RETURN bytes and EOS memo bytes are committed to in full. Route both
+  /* OP_RETURN bytes are committed to in full. Review them
    * through the length-delimited pager so embedded NULs, non-ASCII data, and
    * tails beyond the first screen cannot disappear from the approval flow. */
   return confirm_bytes(button_request, title, data, size);
