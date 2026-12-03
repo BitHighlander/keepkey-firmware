@@ -1,11 +1,68 @@
 extern "C" {
 #include "keepkey/firmware/eos.h"
+#include "keepkey/firmware/eos-contracts/eosio.system.h"
 #include "messages-eos.pb.h"
 }
 
 #include "gtest/gtest.h"
 
 #include <string>
+#include <vector>
+
+bool kkconfirm_preload(int nYes, int nNo);
+int kkconfirm_drain();
+void kkconfirm_capture_start();
+std::vector<std::string> kkconfirm_capture_finish();
+std::vector<std::string> kkconfirm_captured_titles();
+
+TEST(EOS, StakeReviewMatchesOwnershipFlag) {
+  EosActionCommon common = {};
+  common.account = EOS_eosio;
+  common.name = EOS_DelegateBW;
+  EosActionDelegate action = {};
+  action.has_sender = action.has_receiver = true;
+  action.sender = EOS_eosio;
+  action.receiver = EOS_eosio_token;
+  action.has_cpu_quantity = action.has_net_quantity = true;
+  action.cpu_quantity.amount = 1;
+  action.net_quantity.amount = 2;
+  action.cpu_quantity.symbol = action.net_quantity.symbol = 0x534f4500;
+  for (bool present : {false, true}) {
+    for (bool flag : {false, true}) {
+      action.has_transfer = present;
+      action.transfer = flag;
+      ASSERT_TRUE(kkconfirm_preload(0, 1));
+      kkconfirm_capture_start();
+      EXPECT_FALSE(eos_compileActionDelegate(&common, &action));
+      const auto screens = kkconfirm_capture_finish();
+      const auto titles = kkconfirm_captured_titles();
+      ASSERT_EQ(1u, screens.size());
+      ASSERT_EQ(1u, titles.size());
+      EXPECT_EQ(present && flag ? "Transfer Stake" : "Delegate", titles[0]);
+      std::string verb =
+          present && flag ? "Permanently transfer " : "Delegate ";
+      EXPECT_EQ(verb + "1 EOS CPU and 2 EOS NET from eosio to eosio.token?",
+                screens[0]);
+      EXPECT_EQ(0, kkconfirm_drain());
+    }
+  }
+
+  EosActionUndelegate undelegate = {};
+  undelegate.has_sender = undelegate.has_receiver = true;
+  undelegate.sender = action.sender;
+  undelegate.receiver = action.receiver;
+  undelegate.has_cpu_quantity = undelegate.has_net_quantity = true;
+  undelegate.cpu_quantity = action.cpu_quantity;
+  undelegate.net_quantity = action.net_quantity;
+  common.name = EOS_UndelegateBW;
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  kkconfirm_capture_start();
+  EXPECT_FALSE(eos_compileActionUndelegate(&common, &undelegate));
+  const auto screens = kkconfirm_capture_finish();
+  ASSERT_EQ(1u, screens.size());
+  EXPECT_NE(std::string::npos, screens[0].find("1 EOS CPU and 2 EOS NET"));
+  EXPECT_EQ(0, kkconfirm_drain());
+}
 
 TEST(EOS, UnknownActionsRequireAdvancedMode) {
   EXPECT_FALSE(eos_unknownActionPolicyAllows(false));
