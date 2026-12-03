@@ -37,10 +37,11 @@
 /* KKSOLSW1: max attested lookup-table accounts per tx; more than this is not
    meaningfully reviewable. */
 #define SOL_MAX_LUT_ACCOUNTS 8
-/* 16: a DEX trade that wraps and unwraps SOL runs to 9 (PumpSwap buy, Jupiter
- * swaps sampled 2026-10-29). Each slot costs sizeof(SolanaParsedInstruction)
- * of stack in the sign handlers. */
-#define SOL_MAX_INSTRUCTIONS 16
+/* 24: a DEX trade that wraps and unwraps SOL runs to 9 (PumpSwap buy, Jupiter
+ * swaps sampled 2026-10-29); the rest is room for batches (a token send to a
+ * new recipient is two instructions). Each slot costs
+ * sizeof(SolanaParsedInstruction) of stack in the sign handlers. */
+#define SOL_MAX_INSTRUCTIONS 24
 #define SOL_LAMPORTS_DIVISOR 1000000000ULL
 #define SOL_MAX_TOKEN_DECIMALS 18
 #define SOL_MAX_DISPLAY_DECIMALS 9
