@@ -167,8 +167,9 @@ static __attribute__((noinline)) bool seeded_account_matches(
   if (base_index >= tx->num_required_sigs ||
       memcmp(base, tx->accounts[base_index], SOL_PUBKEY_SIZE) != 0)
     return false;
+  /* The display can drop spaces when wrapping the seed. */
   for (size_t i = 0; i < length; i++)
-    if (seed[i] < 0x20 || seed[i] > 0x7e) return false;
+    if (seed[i] < 0x21 || seed[i] > 0x7e) return false;
   uint8_t preimage[3 * SOL_PUBKEY_SIZE], derived[SOL_PUBKEY_SIZE];
   memcpy(preimage, base, SOL_PUBKEY_SIZE);
   memcpy(preimage + SOL_PUBKEY_SIZE, seed, length);
@@ -2529,7 +2530,8 @@ static void intent_address(const IntentSrc* src, const uint8_t* key,
                            const char* label, char* out, size_t len) {
   if (src->refer_to_details) {
     const size_t n = strlen(label);
-    snprintf(out, len, "%s", n > 0 && n <= 11 ? label : "see details");
+    const bool use_label = n > 0 && n <= 11 && !strpbrk(label, "0123456789");
+    snprintf(out, len, "%s", use_label ? label : "see details");
   } else {
     review_b58(key, out, len);
   }
