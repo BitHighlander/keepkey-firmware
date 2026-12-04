@@ -4604,7 +4604,71 @@ std::vector<uint8_t> v1_transfer_with_fee(uint64_t fee) {
   raw.insert(raw.begin() + kTransferConfig, value.begin(), value.end());
   return raw;
 }
+
+// Each variant changes only one setting in the same config and instruction
+// layout. Both captured messages start with a CU and a loaded-account limit.
+const struct {
+  uint32_t units;
+  uint32_t loaded_bytes;
+  uint32_t heap_bytes;
+} v1_settings_cases[] = {
+    {150, 1048576, 32768},
+    {150, 2097152, 32768},
+    {150, 1048576, 65536},
+    {0, 1048576, 32768},
+};
+
+void set_v1_execution_settings(std::vector<uint8_t>& raw, size_t offset,
+                                uint32_t units, uint32_t loaded_bytes,
+                                uint32_t heap_bytes) {
+  raw[4] |= 16;
+  raw.erase(raw.begin() + offset, raw.begin() + offset + 8);
+  std::vector<uint8_t> settings;
+  for (uint32_t value : {units, loaded_bytes, heap_bytes}) {
+    for (int shift = 0; shift < 32; shift += 8)
+      settings.push_back(value >> shift);
+  }
+  raw.insert(raw.begin() + offset, settings.begin(), settings.end());
+}
 }  // namespace
+
+TEST(SolanaV1, ReadsOnlyPresentExecutionSettings) {
+  for (bool fee : {false, true}) {
+    for (uint8_t mask = 0; mask < 8; mask++) {
+      for (bool zero : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << fee << "/" << unsigned(mask)
+                                         << "/" << zero);
+        auto raw = solana_unhex(kV1TransferHex);
+        raw[4] = (mask << 2) | (fee ? 3 : 0);
+        raw.erase(raw.begin() + kTransferConfig, raw.begin() + kTransferHeader);
+        std::vector<uint8_t> config;
+        if (fee) put_le64(config, 0x8765432101234567ULL);
+        const uint32_t values[] = {0x12345678, 0x89abcdef, 0xfedcba98};
+        for (uint8_t i = 0; i < 3; i++) {
+          if (!(mask & (1u << i))) continue;
+          for (int shift = 0; shift < 32; shift += 8)
+            config.push_back(zero ? 0 : values[i] >> shift);
+        }
+        raw.insert(raw.begin() + kTransferConfig, config.begin(), config.end());
+        SolanaParsedTx tx;
+        ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+                  solana_inspectTx(raw.data(), raw.size(), &tx));
+        uint32_t value;
+        for (uint8_t i = 0; i < 3; i++) {
+          const bool present = (mask & (1u << i)) != 0;
+          value = 1;
+          EXPECT_EQ(present, solana_v1Setting(&tx, i + 2, &value));
+          EXPECT_EQ(present ? (zero ? 0u : values[i]) : 1u, value);
+        }
+        for (uint8_t bit : {0, 1, 5, 32})
+          EXPECT_FALSE(solana_v1Setting(&tx, bit, &value));
+      }
+    }
+  }
+  SolanaParsedTx legacy = {};
+  uint32_t value;
+  EXPECT_FALSE(solana_v1Setting(&legacy, 2, &value));
+}
 
 TEST(SolanaV1, RealSystemTransfer) {
   const auto raw = solana_unhex(kV1TransferHex);
@@ -4614,7 +4678,9 @@ TEST(SolanaV1, RealSystemTransfer) {
   EXPECT_TRUE(tx.is_v1);
   EXPECT_FALSE(tx.has_priority_fee);
   EXPECT_EQ(0u, tx.priority_fee_lamports);
-  EXPECT_EQ(150u, tx.compute_unit_limit);
+  uint32_t limit;
+  ASSERT_TRUE(solana_v1Setting(&tx, 2, &limit));
+  EXPECT_EQ(150u, limit);
   ASSERT_EQ(4, tx.num_accounts);
   EXPECT_EQ(4, tx.num_static_accounts);
   EXPECT_EQ(0, memcmp(tx.accounts, raw.data() + kV1Keys, 4 * SOL_PUBKEY_SIZE));
@@ -4638,7 +4704,9 @@ TEST(SolanaV1, PriorityFeeIsATotalInLamports) {
               solana_inspectTx(raw.data(), raw.size(), &tx));
     EXPECT_TRUE(tx.has_priority_fee);
     EXPECT_EQ(fee, tx.priority_fee_lamports);
-    EXPECT_EQ(150u, tx.compute_unit_limit);
+    uint32_t limit;
+    ASSERT_TRUE(solana_v1Setting(&tx, 2, &limit));
+    EXPECT_EQ(150u, limit);
     uint64_t total = 1;
     bool show = false;
     ASSERT_TRUE(solana_reviewPriorityFee(&tx, 200000, &total, &show));
@@ -4655,7 +4723,9 @@ TEST(SolanaV1, RealUnknownProgramAndTransfer) {
   ASSERT_EQ(5, tx.num_accounts);
   EXPECT_EQ(0, memcmp(tx.accounts, raw.data() + kV1Keys, 5 * SOL_PUBKEY_SIZE));
   EXPECT_EQ(26u, tx.priority_fee_lamports);
-  EXPECT_EQ(251u, tx.compute_unit_limit);
+  uint32_t limit;
+  ASSERT_TRUE(solana_v1Setting(&tx, 2, &limit));
+  EXPECT_EQ(251u, limit);
   ASSERT_EQ(2, tx.num_instructions);
   const auto& action = tx.instructions[0];
   EXPECT_EQ(SOL_INSTR_UNKNOWN, action.type);
@@ -4808,7 +4878,9 @@ TEST(SolanaV1, ComputeBudgetInstructionsAreNoOps) {
       for (int i = 0; i < count; ++i)
         EXPECT_EQ(SOL_INSTR_UNKNOWN, tx.instructions[i].type);
       EXPECT_EQ(123u, tx.priority_fee_lamports);
-      EXPECT_EQ(150u, tx.compute_unit_limit);
+      uint32_t limit;
+      ASSERT_TRUE(solana_v1Setting(&tx, 2, &limit));
+      EXPECT_EQ(150u, limit);
       if (count == 1 && len == 9) {
         SolanaInstrSchema s = {};
         memcpy(s.program_id, SOL_COMPUTE_BUDGET_PROGRAM, 32);
@@ -4868,8 +4940,30 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
   ASSERT_GE(pages.size(), 3u);
   EXPECT_EQ("Action for Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h",
             pages[0].body);
-  EXPECT_EQ("Network fee up to 0.000005026 SOL\nCompute unit limit 251",
+  EXPECT_EQ("Network fee up to 0.000005026 SOL\nCompute unit limit 251\n"
+            "Loaded account data limit 1048576 bytes",
             pages[2].body);
+
+  constexpr size_t config = kV1Keys + 5 * SOL_PUBKEY_SIZE;
+  for (const auto& settings : v1_settings_cases) {
+    auto variant = raw;
+    set_v1_execution_settings(variant, config + 8, settings.units,
+                              settings.loaded_bytes, settings.heap_bytes);
+    ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+              solana_inspectTx(variant.data(), variant.size(), &tx));
+    ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+    pages.clear();
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                         "Test", "12345678", true, collect,
+                                         &pages));
+    ASSERT_GE(pages.size(), 3u);
+    EXPECT_EQ("Network fee up to 0.000005026 SOL\nCompute unit limit " +
+                  std::to_string(settings.units) +
+                  "\nLoaded account data limit " +
+                  std::to_string(settings.loaded_bytes) + " bytes\nHeap size " +
+                  std::to_string(settings.heap_bytes) + " bytes",
+              pages[2].body);
+  }
 
   // The same action alone matches the runtime tier, too.
   raw[40] = 1;
@@ -5302,16 +5396,33 @@ TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
        "FW6zUqn4iKRaeopwwhwsquTY6ABWLLgjxtrC3VPnaWBf. Cannot verify contents.",
        "Transfer from\n" + payer,
        "Send 0.000001064 SOL to 3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT?",
-       "Fee payer\n" + payer, "Priority fee\n0.000000026 SOL\nCompute unit limit 251", blind,
+       "Fee payer\n" + payer,
+       "Priority fee\n0.000000026 SOL\nCompute unit limit 251\n",
+       "Loaded account data limit 1048576 bytes", blind,
        final_confirm});
 }
 
-// With no priority fee there is no fee screen, so the limit gets its own.
-TEST_F(SolanaNativeReview, V1LimitShownWithoutPriorityFee) {
-  check(solana_unhex(kV1TransferHex), SOL_TX_REVIEW_VERIFIED,
-        {"Transfer from\n" + payer,
-         "Send 0.000114379 SOL to ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49?",
-         "Compute unit limit 150", final_confirm});
+TEST_F(SolanaNativeReview, V1SettingsShownWithoutPriorityFee) {
+  const auto original = solana_unhex(kV1TransferHex);
+  const std::string send =
+      "Send 0.000114379 SOL to ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49?";
+  for (const auto& settings : v1_settings_cases) {
+    auto raw = original;
+    set_v1_execution_settings(raw, kTransferConfig, settings.units,
+                              settings.loaded_bytes, settings.heap_bytes);
+    check(raw, SOL_TX_REVIEW_VERIFIED,
+          {"Transfer from\n" + payer, send,
+           "Compute unit limit " + std::to_string(settings.units) +
+               "\nLoaded account data limit " +
+               std::to_string(settings.loaded_bytes) + " bytes\nHeap size " +
+               std::to_string(settings.heap_bytes) + " bytes",
+           final_confirm});
+  }
+  auto raw = original;
+  raw[4] = 0;
+  raw.erase(raw.begin() + kTransferConfig, raw.begin() + kTransferHeader);
+  check(raw, SOL_TX_REVIEW_VERIFIED,
+        {"Transfer from\n" + payer, send, final_confirm});
 }
 
 TEST_F(SolanaNativeReview, TokenAuthoritiesAndRawAmounts) {

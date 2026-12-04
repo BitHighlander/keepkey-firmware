@@ -211,7 +211,7 @@ typedef struct {
   bool lut_unverified;
   bool is_v1;
   bool has_priority_fee;
-  uint32_t compute_unit_limit;
+  const uint8_t* v1_message;      /* validated message, same lifetime as data */
   uint64_t priority_fee_lamports; /* v1 total, independent of the CU limit */
 } SolanaParsedTx;
 
@@ -503,6 +503,12 @@ bool solana_lut_accounts_certified(const uint8_t* raw_tx, size_t raw_len,
  * default_limit is used only for legacy/v0 without a CU limit instruction. */
 bool solana_reviewPriorityFee(const SolanaParsedTx* tx, uint64_t default_limit,
                               uint64_t* lamports, bool* show);
+
+/* Read a present v1 u32 setting (config bit index 2, 3, or 4). */
+bool solana_v1Setting(const SolanaParsedTx* tx, uint8_t bit, uint32_t* out);
+
+/* Append the signed v1 settings to a NUL-terminated review body. */
+bool solana_appendV1Settings(const SolanaParsedTx* tx, char* body, size_t len);
 
 /* ceil(price * min(limit, SOL_MAX_COMPUTE_UNITS) / 1e6) lamports; false on
  * > UINT64_MAX (refuse). */

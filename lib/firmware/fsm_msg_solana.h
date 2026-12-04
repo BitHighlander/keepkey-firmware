@@ -74,6 +74,22 @@ static bool solana_confirm_inline_key(const char* title, const char* label,
                  label, address);
 }
 
+static __attribute__((noinline)) bool solana_confirm_v1_settings(
+    const SolanaParsedTx* tx, uint64_t lamports) {
+  /* Room for the fee and three settings at their maximum decimal widths. */
+  char body[160];
+  static const char fee_prefix[] = "Priority fee\n";
+  body[0] = '\0';
+  if (lamports != 0) {
+    memcpy(body, fee_prefix, sizeof(fee_prefix) - 1);
+    solana_formatAmount(body + sizeof(fee_prefix) - 1,
+                        sizeof(body) - (sizeof(fee_prefix) - 1), lamports);
+  }
+  return solana_appendV1Settings(tx, body, sizeof(body)) &&
+         (!body[0] || confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                              "Fee", "%s", body));
+}
+
 /* Priority fee (ceil(cu_price * cu_limit / 1e6) lamports) is charged even on
  * failure, and CU fields show no units, so disclose the MAXIMUM fee in SOL
  * (the derived default limit when none is set; never an understatement). */
@@ -103,12 +119,7 @@ static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
     return false;
   }
   if (determined && !show) {
-    /* No priority fee, but a v1 limit is still signed and shown nowhere
-     * else. */
-    return !tx->is_v1 || tx->compute_unit_limit == 0 ||
-           confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
-                   "Compute unit limit %lu",
-                   (unsigned long)tx->compute_unit_limit);
+    return !tx->is_v1 || solana_confirm_v1_settings(tx, 0);
   }
   if (fee_payer) {
     char payer_str[SOL_ADDR_STR_LEN];
@@ -123,18 +134,11 @@ static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
         ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
         "Priority fee could not be determined from this transaction.");
   }
+  if (tx->is_v1) return solana_confirm_v1_settings(tx, lamports);
   char fee_str[40];
   solana_formatAmount(fee_str, sizeof(fee_str), lamports);
-  /* v1 carries its limit in the header, not in an instruction screen: a
-   * limit too low for the work fails the transaction and still pays this. */
-  if (tx->is_v1 && tx->compute_unit_limit != 0) {
-    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
-                   "Priority fee\n%s\nCompute unit limit %lu", fee_str,
-                   (unsigned long)tx->compute_unit_limit);
-  }
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
-                 tx->is_v1 ? "Priority fee\n%s" : "Max priority fee\n%s",
-                 fee_str);
+                 "Max priority fee\n%s", fee_str);
 }
 
 static bool solana_confirm_additional_accounts(
