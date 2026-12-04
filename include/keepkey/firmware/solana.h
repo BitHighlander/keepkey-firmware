@@ -60,6 +60,7 @@
 #define SOL_SYS_CREATE_ACCOUNT 0
 #define SOL_SYS_ASSIGN 1
 #define SOL_SYS_TRANSFER 2
+#define SOL_SYS_CREATE_ACCOUNT_WITH_SEED 3
 #define SOL_SYS_ADVANCE_NONCE 4
 #define SOL_SYS_WITHDRAW_NONCE 5
 #define SOL_SYS_INITIALIZE_NONCE 6
@@ -82,12 +83,14 @@
 #define SOL_TOKEN_SYNC_NATIVE_IX 17
 
 /* Stake program instruction indices */
+#define SOL_STAKE_INITIALIZE_IX 0
 #define SOL_STAKE_AUTHORIZE_IX 1
 #define SOL_STAKE_DELEGATE_IX 2
 #define SOL_STAKE_SPLIT_IX 3
 #define SOL_STAKE_WITHDRAW_IX 4
 #define SOL_STAKE_DEACTIVATE_IX 5
 #define SOL_STAKE_MERGE_IX 7
+#define SOL_STAKE_INITIALIZE_CHECKED_IX 9
 
 /* Vote program instruction indices */
 #define SOL_VOTE_AUTHORIZE_IX 1
@@ -148,6 +151,9 @@ typedef enum {
   SOL_INSTR_COMPUTE_BUDGET_UNIT_PRICE,
   SOL_INSTR_COMPUTE_BUDGET_LOADED_ACCOUNTS_SIZE,
   SOL_INSTR_MEMO,
+  SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED,
+  SOL_INSTR_STAKE_INITIALIZE,
+  SOL_INSTR_STAKE_INITIALIZE_CHECKED,
   SOL_INSTR_UNKNOWN,
 } SolanaInstrType;
 
@@ -416,6 +422,9 @@ bool solana_signerInTx(const uint8_t* pubkey, const SolanaParsedTx* tx);
 /* True when the 32-byte key appears anywhere in msg. */
 bool solana_messageCarriesKey(const uint8_t* msg, size_t len,
                               const uint8_t pubkey[SOL_PUBKEY_SIZE]);
+
+/* Read a u64 from an already length-checked instruction field. */
+uint64_t solana_instructionU64(const uint8_t* field);
 
 /* Format SOL amount */
 void solana_formatAmount(char* buf, size_t len, uint64_t lamports);

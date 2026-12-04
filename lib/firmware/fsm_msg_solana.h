@@ -180,6 +180,72 @@ static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
                  (unsigned long long)pi->amount);
 }
 
+static bool solana_confirm_seeded_account(const SolanaParsedTx* tx,
+                                          const SolanaParsedInstruction* pi,
+                                          const char* title) {
+  const uint8_t* seed = pi->data + 44;
+  const size_t length = pi->data_len - 92;
+  const uint8_t* amounts = seed + length;
+  const uint8_t* owner = amounts + 16;
+  char sol[32];
+  solana_formatAmount(sol, sizeof(sol), solana_instructionU64(amounts));
+  if (!solana_confirm_account(title, "Fund from",
+                              tx->accounts[pi->acct_indices[0]]) ||
+      !solana_confirm_account(title, "Create account",
+                              tx->accounts[pi->acct_indices[1]]) ||
+      !solana_confirm_inline_key(title, "Base", pi->data + 4) ||
+      !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+               "Seed: \"%.*s\"", (int)length, (const char*)seed) ||
+      !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+               "Fund with %s", sol) ||
+      !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+               "Space %llu bytes",
+               (unsigned long long)solana_instructionU64(amounts + 8)))
+    return false;
+  const char* name;
+  if (memcmp(owner, SOL_SYSTEM_PROGRAM, SOL_PUBKEY_SIZE) == 0)
+    name = "System";
+  else if (memcmp(owner, SOL_STAKE_PROGRAM, SOL_PUBKEY_SIZE) == 0)
+    name = "Stake";
+  else if (memcmp(owner, SOL_TOKEN_PROGRAM, SOL_PUBKEY_SIZE) == 0)
+    name = "SPL Token";
+  else if (memcmp(owner, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) == 0)
+    name = "Token-2022";
+  else
+    return solana_confirm_inline_key(title, "Owner program", owner);
+  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                 "Owner program: %s", name);
+}
+
+static bool solana_confirm_stake_initialize(const SolanaParsedTx* tx,
+                                            const SolanaParsedInstruction* pi,
+                                            const char* title) {
+  const bool checked = pi->type == SOL_INSTR_STAKE_INITIALIZE_CHECKED;
+  const uint8_t* slots = pi->acct_indices;
+  if (!solana_confirm_account(title, "Initialize stake account",
+                              tx->accounts[slots[0]]))
+    return false;
+  if (checked) {
+    if (!solana_confirm_account(title, "Staker", tx->accounts[slots[2]]) ||
+        !solana_confirm_account(title, "Withdrawer", tx->accounts[slots[3]]))
+      return false;
+  } else if (!solana_confirm_inline_key(title, "Staker", pi->data + 4) ||
+             !solana_confirm_inline_key(title, "Withdrawer", pi->data + 36)) {
+    return false;
+  }
+  static const uint8_t no_lockup[48] = {0};
+  if (checked || memcmp(pi->data + 68, no_lockup, sizeof(no_lockup)) == 0)
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                   "No lockup");
+  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                 "Lockup Unix timestamp: %lld",
+                 (long long)(int64_t)solana_instructionU64(pi->data + 68)) &&
+         confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                 "Lockup epoch: %llu",
+                 (unsigned long long)solana_instructionU64(pi->data + 76)) &&
+         solana_confirm_inline_key(title, "Lockup custodian", pi->data + 84);
+}
+
 static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                                       const SolanaSignTx* msg, uint8_t idx) {
   const SolanaParsedInstruction* pi = &tx->instructions[idx];
@@ -198,6 +264,9 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
                      "Send %s to %s?", amount_str, to_str);
     }
+
+    case SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED:
+      return solana_confirm_seeded_account(tx, pi, title);
 
     case SOL_INSTR_SYSTEM_CREATE_ACCOUNT: {
       if (!solana_confirm_account(title, "Fund from", pi->from)) return false;
@@ -421,6 +490,10 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
     case SOL_INSTR_TOKEN_SYNC_NATIVE:
       return solana_confirm_account(title, "Sync wrapped SOL account",
                                     pi->from);
+
+    case SOL_INSTR_STAKE_INITIALIZE:
+    case SOL_INSTR_STAKE_INITIALIZE_CHECKED:
+      return solana_confirm_stake_initialize(tx, pi, title);
 
     case SOL_INSTR_STAKE_DELEGATE: {
       /* A host could substitute another stake account of the same authority. */

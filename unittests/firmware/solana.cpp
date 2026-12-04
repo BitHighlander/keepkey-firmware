@@ -5231,3 +5231,249 @@ TEST(Solana, Token2022AtaDoesNotDescribeAnSplWrap) {
            "mint\nSo11111111111111111111111111111111111111112";
   }));
 }
+
+namespace {
+std::vector<uint8_t> one_instruction(const uint8_t* program, int accounts,
+                                     const std::vector<uint8_t>& data) {
+  uint8_t raw[640];
+  size_t len =
+      build_single_instr_tx(raw, program, accounts, data.data(), data.size());
+  return {raw, raw + len};
+}
+
+void expect_undecoded(const std::vector<uint8_t>& raw) {
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(1, tx.num_instructions);
+  EXPECT_EQ(SOL_INSTR_UNKNOWN, tx.instructions[0].type);
+}
+
+// Independent construction, including the account address, for the optional
+// base signer and seed boundary cases.
+std::vector<uint8_t> seeded_create(const std::string& seed,
+                                   const uint8_t* owner, unsigned accounts) {
+  std::vector<uint8_t> base(32, accounts == 3 ? 0x13 : 0x11);
+  std::vector<uint8_t> data = {3, 0, 0, 0};
+  data.insert(data.end(), base.begin(), base.end());
+  put_le64(data, seed.size());
+  data.insert(data.end(), seed.begin(), seed.end());
+  put_le64(data, 1000000000);
+  put_le64(data, 2048);
+  data.insert(data.end(), owner, owner + 32);
+  auto raw = one_instruction(SOL_SYSTEM_PROGRAM, accounts, data);
+  if (accounts >= 2) {
+    base.insert(base.end(), seed.begin(), seed.end());
+    base.insert(base.end(), owner, owner + 32);
+    sha256_Raw(base.data(), base.size(), raw.data() + 36);
+  }
+  if (accounts == 3) raw[0] = 3;
+  return raw;
+}
+}  // namespace
+
+TEST_F(SolanaNativeReview, MainnetCreateInitializeDelegate) {
+  auto raw = solana_unhex(kSeededStake);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(5, tx.num_instructions);
+  ASSERT_EQ(SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED, tx.instructions[2].type);
+  ASSERT_EQ(SOL_INSTR_STAKE_INITIALIZE, tx.instructions[3].type);
+  ASSERT_EQ(SOL_INSTR_STAKE_DELEGATE, tx.instructions[4].type);
+
+  // The payer is also the base. Re-key both and replace the derived address
+  // with SHA256(device key || "stake:4" || Stake program), computed offline.
+  const size_t base = tx.instructions[2].data - raw.data() + 4;
+  memcpy(raw.data() + base, device_key, 32);
+  memcpy(raw.data() + 4, device_key, 32);
+  const auto derived = solana_unhex(
+      "c3a12aa8d6ea92a48c63c8a4b485a8d370e3217b3ce68d4c6a1d7aa27f983d33");
+  memcpy(raw.data() + 36, derived.data(), 32);
+  const std::string stake = "EAf3Bg6ix4bKJtrfkQ1eHsdSRJHKqjRYr2mrK6dBEfZt";
+  const std::string authority = "ABBDCfxnDHRHBezNjJeRbiYfVnAhdEsXnBbNttYsM931";
+  check(raw, SOL_TX_REVIEW_VERIFIED,
+        {"Set compute unit price to 350000?",
+         "Set compute unit limit to 36380?",
+         "Fund from\n" + payer,
+         "Create account\n" + stake,
+         "Base\n" + payer,
+         "Seed: \"stake:4\"",
+         "Fund with 2.522251548 SOL",
+         "Space 200 bytes",
+         "Owner program: Stake",
+         "Initialize stake account\n" + stake,
+         "Staker\n" + authority,
+         "Withdrawer\n" + authority,
+         "Lockup Unix timestamp: 0",
+         "Lockup epoch: 0",
+         "Lockup custodian\n" + authority,
+         "Delegate stake account\n" + stake,
+         "to vote account\n48Za4qpPrYz7v7aDhPhjHZwh7ahtWkye8vjqDYEUy9iV",
+         "Fee payer\n" + payer,
+         "Max priority fee\n0.000012733 SOL",
+         final_confirm});
+}
+
+TEST_F(SolanaNativeReview, OptionalSeedBaseAndOwnerPrograms) {
+  const uint8_t unknown[32] = {0x41};
+  for (const auto& owner : std::vector<std::pair<const uint8_t*, std::string>>{
+           {SOL_SYSTEM_PROGRAM, "Owner program: System"},
+           {SOL_TOKEN_PROGRAM, "Owner program: SPL Token"},
+           {SOL_TOKEN_2022_PROGRAM, "Owner program: Token-2022"},
+           {unknown, "Owner program\n" + sol_b58(unknown)}}) {
+    const std::string seed = owner.first == unknown ? std::string(32, '~') : "";
+    auto raw = seeded_create(seed, owner.first, 3);
+    check(raw, SOL_TX_REVIEW_VERIFIED,
+          {"Fund from\n" + payer, "Create account\n" + sol_b58(raw.data() + 36),
+           "Base\n" + sol_b58(raw.data() + 68), "Seed: \"" + seed + "\"",
+           "Fund with 1.000000000 SOL", "Space 2048 bytes", owner.second,
+           final_confirm});
+  }
+}
+
+TEST(Solana, SeededCreateRequiresExactSignedFields) {
+  for (auto seed :
+       {std::string("\x1f"), std::string("\x7f"), std::string(33, 's')})
+    expect_undecoded(seeded_create(seed, SOL_STAKE_PROGRAM, 2));
+  expect_undecoded(seeded_create("s", SOL_STAKE_PROGRAM, 1));
+  auto valid = seeded_create("s", SOL_STAKE_PROGRAM, 3);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+            solana_inspectTx(valid.data(), valid.size(), &tx));
+  const auto data = tx.instructions[0].data - valid.data();
+  const auto slots = tx.instructions[0].acct_indices - valid.data();
+  auto raw = valid;
+  raw[36] ^= 1;  // derived address
+  expect_undecoded(raw);
+  raw = valid;
+  raw[data] = 11;  // TransferWithSeed is a different instruction.
+  expect_undecoded(raw);
+  raw = valid;
+  raw[data + 36 + 7] = 1;  // full u64 seed length
+  expect_undecoded(raw);
+  raw = valid;
+  raw[data - 1]++;
+  raw.push_back(0);
+  expect_undecoded(raw);
+  raw = valid;
+  raw[data - 1] = 91;
+  raw.resize(data + 91);
+  expect_undecoded(raw);
+  raw = valid;
+  raw[slots + 2] = 0;  // optional signer does not match embedded base
+  expect_undecoded(raw);
+  raw = valid;
+  raw[0] = 1;  // base exists but does not sign
+  expect_undecoded(raw);
+  raw = valid;
+  raw.insert(raw.begin() + slots + 3, 0);
+  ++raw[slots - 1];
+  expect_undecoded(raw);
+}
+
+TEST_F(SolanaNativeReview, InitializeCheckedAndLockups) {
+  auto captured = solana_unhex(kSeededStake);
+  const uint8_t* rent = captured.data() + 4 + 5 * 32;
+  auto checked = one_instruction(SOL_STAKE_PROGRAM, 4, {9, 0, 0, 0});
+  // The withdrawer is the payer, the stake account is the fourth key.
+  std::swap(checked[checked.size() - 9], checked[checked.size() - 6]);
+  memcpy(checked.data() + 36, rent, 32);
+  check(checked, SOL_TX_REVIEW_VERIFIED,
+        {"Initialize stake account\n" + sol_b58(checked.data() + 100),
+         "Staker\n" + sol_b58(checked.data() + 68), "Withdrawer\n" + payer,
+         "No lockup", final_confirm});
+  std::vector<uint8_t> data(116, 0);
+  std::fill_n(data.begin() + 4, 32, 0xab);
+  std::fill_n(data.begin() + 36, 32, 0xcd);
+  for (int field : {0, 68, 76, 84}) {
+    auto d = data;
+    if (field) d[field] = 1;
+    if (field == 68) std::fill_n(d.begin() + 69, 7, 0xff);  // -255
+    if (field == 76) d[83] = 1;                             // 2^56 + 1
+    auto raw = one_instruction(SOL_STAKE_PROGRAM, 2, d);
+    memcpy(raw.data() + 36, rent, 32);
+    std::vector<std::string> screens = {
+        "Initialize stake account\n" + payer,
+        "Staker\n" + sol_b58(d.data() + 4),
+        "Withdrawer\n" + sol_b58(d.data() + 36)};
+    if (field) {
+      screens.push_back(field == 68 ? "Lockup Unix timestamp: -255"
+                                    : "Lockup Unix timestamp: 0");
+      screens.push_back(field == 76 ? "Lockup epoch: 72057594037927937"
+                                    : "Lockup epoch: 0");
+      screens.push_back("Lockup custodian\n" + sol_b58(d.data() + 84));
+    } else
+      screens.push_back("No lockup");
+    screens.push_back(final_confirm);
+    check(raw, SOL_TX_REVIEW_VERIFIED, screens);
+  }
+}
+
+TEST(Solana, StakeInitializeRequiresCanonicalLayout) {
+  const auto captured = solana_unhex(kSeededStake);
+  for (uint8_t tag : {0, 9}) {
+    const int size = tag == 0 ? 116 : 4;
+    const int count = tag == 0 ? 2 : 4;
+    for (auto shape : std::vector<std::pair<int, int>>{{size - 1, count},
+                                                       {size + 1, count},
+                                                       {size, count - 1},
+                                                       {size, count}}) {
+      std::vector<uint8_t> data(shape.first, 0);
+      data[0] = tag;
+      auto raw = one_instruction(SOL_STAKE_PROGRAM, shape.second, data);
+      const bool canonical = shape.first == size && shape.second == count;
+      if (shape.second >= 2 && !canonical)
+        memcpy(raw.data() + 36, captured.data() + 4 + 5 * 32, 32);
+      if (tag == 9 && shape.second >= 4) raw[0] = 4;
+      expect_undecoded(raw);
+      if (canonical && tag == 9) {
+        memcpy(raw.data() + 36, captured.data() + 4 + 5 * 32, 32);
+        raw[0] = 1;
+        expect_undecoded(raw);
+      }
+    }
+  }
+}
+
+TEST(Solana, StakeSetupCannotAccompanyCertifiedSchema) {
+  const auto raw = solana_unhex(kPumpSellMessageHex);
+  const auto blob = solana_unhex(kPumpAmmSellSchemaHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  uint8_t idx;
+  ASSERT_TRUE(
+      solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+  for (auto type :
+       {SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED, SOL_INSTR_STAKE_INITIALIZE,
+        SOL_INSTR_STAKE_INITIALIZE_CHECKED}) {
+    tx.instructions[0].type = type;
+    EXPECT_FALSE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+  }
+}
+
+TEST_F(SolanaNativeReview, SignedStakeAuthoritiesKeepTheirProvenance) {
+  const auto captured = solana_unhex(kSeededStake);
+  std::vector<uint8_t> data(116, 0x33);
+  std::fill_n(data.begin(), 4, 0);
+  std::fill_n(data.begin() + 68, 16, 0);
+  auto raw = one_instruction(SOL_STAKE_PROGRAM, 2, data);
+  memcpy(raw.data() + 36, captured.data() + 4 + 5 * 32, 32);
+  raw.insert(raw.begin(), 0x80);
+  raw.push_back(1);
+  raw.insert(raw.end(), 32, 0xcd);
+  raw.insert(raw.end(), {0, 1, 0});
+  request.lut_account_count = 1;
+  request.lut_account[0].size = 32;
+  memset(request.lut_account[0].bytes, 0x33, 32);
+  const auto key = sol_b58(request.lut_account[0].bytes);
+  check(raw, SOL_TX_REVIEW_OPAQUE,
+        {"Host supplied 1 lookup table account(s). NOT verified by KeepKey.",
+         "Initialize stake account\n" + payer, "Staker\n" + key,
+         "Withdrawer\n" + key, "Lockup Unix timestamp: 0", "Lockup epoch: 0",
+         "Lockup custodian\n" + key, blind, final_confirm});
+}
