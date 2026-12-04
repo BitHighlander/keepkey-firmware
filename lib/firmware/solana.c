@@ -2738,6 +2738,9 @@ static bool review_side_effects(const SolanaParsedTx* tx,
         /* "your" only when the device key owns it; a co-signer's account
          * is named by its owner. */
         const bool mine = memcmp(pi->authority, signer, SOL_PUBKEY_SIZE) == 0;
+        const char* rent = memcmp(pi->from, signer, SOL_PUBKEY_SIZE) == 0
+                               ? "\nYou pay its rent deposit"
+                               : "";
         char acct[48], owner[48];
         review_b58(pi->to, acct, sizeof(acct));
         review_b58(pi->authority, owner, sizeof(owner));
@@ -2759,22 +2762,24 @@ static bool review_side_effects(const SolanaParsedTx* tx,
             snprintf(body, sizeof(body),
                      "Creates a temporary wSOL account, closed back to you");
           } else if (mine) {
-            snprintf(body, sizeof(body), "Creates your wSOL account\n%s", acct);
+            snprintf(body, sizeof(body), "Creates your wSOL account\n%s%s",
+                     acct, rent);
           } else {
-            snprintf(body, sizeof(body), "Creates a wSOL account\n%s\nfor\n%s",
-                     acct, owner);
+            snprintf(body, sizeof(body),
+                     "Creates a wSOL account\n%s\nfor\n%s%s", acct, owner,
+                     rent);
           }
         } else {
           char mint[48];
           review_b58(pi->mint, mint, sizeof(mint));
           if (mine) {
             snprintf(body, sizeof(body),
-                     "Creates your token account for mint\n%s", mint);
+                     "Creates your token account for mint\n%s%s", mint, rent);
           } else {
             snprintf(body, sizeof(body),
                      "Creates a token account for mint\n%s"
-                     "\nfor\n%s",
-                     mint, owner);
+                     "\nfor\n%s%s",
+                     mint, owner, rent);
           }
         }
         if (!emit(ctx, "Side effects", body, NULL, 0)) return false;
