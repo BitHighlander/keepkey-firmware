@@ -80,6 +80,12 @@ const uint8_t SOL_MEMO_PROGRAM[SOL_PUBKEY_SIZE] = {
     0x71, 0x60, 0xda, 0x38, 0x7c, 0x7c, 0x35, 0xb5, 0xdd, 0xbc, 0x92,
     0xbb, 0x81, 0xe4, 0x1f, 0xa8, 0x40, 0x41, 0x05, 0x44, 0x8d};
 
+/* SysvarRent111111111111111111111111111111111 */
+static const uint8_t SOL_RENT_SYSVAR[SOL_PUBKEY_SIZE] = {
+    0x06, 0xa7, 0xd5, 0x17, 0x19, 0x2c, 0x5c, 0x51, 0x21, 0x8c, 0xc9,
+    0x4c, 0x3d, 0x4a, 0xf1, 0x7f, 0x58, 0xda, 0xee, 0x08, 0x9b, 0xa1,
+    0xfd, 0x44, 0xe3, 0xdb, 0xd9, 0x8a, 0x00, 0x00, 0x00, 0x00};
+
 /* Circle's mainnet SPL USDC mint:
  * EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v. */
 static const SolanaKnownToken SOL_KNOWN_TOKENS[] = {{
@@ -129,6 +135,10 @@ static uint64_t read_le64(const uint8_t* p) {
          ((uint64_t)p[7] << 56);
 }
 
+uint64_t solana_instructionU64(const uint8_t* field) {
+  return read_le64(field);
+}
+
 static uint32_t read_le32(const uint8_t* p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
          ((uint32_t)p[3] << 24);
@@ -140,6 +150,33 @@ static void copy_account(uint8_t out[SOL_PUBKEY_SIZE], const SolanaParsedTx* tx,
   if (idx < num_acct_indices) {
     memcpy(out, tx->accounts[acct_indices[idx]], SOL_PUBKEY_SIZE);
   }
+}
+
+/* System CreateAccountWithSeed has a 92-byte fixed part and a seed of at
+ * most 32 bytes. Hash the raw seed without its length, and keep the hash
+ * buffer out of the per-instruction parser frame. */
+static __attribute__((noinline)) bool seeded_account_matches(
+    const SolanaParsedTx* tx, const SolanaParsedInstruction* pi,
+    uint16_t account_count) {
+  if (pi->data_len < 92 || account_count < 2 || account_count > 3) return false;
+  const uint64_t length = read_le64(pi->data + 36);
+  if (length > 32 || pi->data_len != 92 + length) return false;
+  const uint8_t* base = pi->data + 4;
+  const uint8_t* seed = pi->data + 44;
+  const uint8_t base_index = pi->acct_indices[account_count == 3 ? 2 : 0];
+  if (base_index >= tx->num_required_sigs ||
+      memcmp(base, tx->accounts[base_index], SOL_PUBKEY_SIZE) != 0)
+    return false;
+  for (size_t i = 0; i < length; i++)
+    if (seed[i] < 0x20 || seed[i] > 0x7e) return false;
+  uint8_t preimage[3 * SOL_PUBKEY_SIZE], derived[SOL_PUBKEY_SIZE];
+  memcpy(preimage, base, SOL_PUBKEY_SIZE);
+  memcpy(preimage + SOL_PUBKEY_SIZE, seed, length);
+  memcpy(preimage + SOL_PUBKEY_SIZE + length, seed + length + 16,
+         SOL_PUBKEY_SIZE);
+  sha256_Raw(preimage, 2 * SOL_PUBKEY_SIZE + length, derived);
+  return memcmp(derived, tx->accounts[pi->acct_indices[1]], SOL_PUBKEY_SIZE) ==
+         0;
 }
 
 /* allow_external_indices: v0 lookup-table accounts (index >= static list)
@@ -290,6 +327,9 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
           memcpy(pi->extra, instr_data + 20, SOL_PUBKEY_SIZE);
           copy_account(pi->from, tx, acct_indices, num_acct_indices, 0);
           copy_account(pi->to, tx, acct_indices, num_acct_indices, 1);
+        } else if (instr_type == SOL_SYS_CREATE_ACCOUNT_WITH_SEED &&
+                   seeded_account_matches(tx, pi, num_acct_indices)) {
+          pi->type = SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED;
         } else if (instr_type == SOL_SYS_ADVANCE_NONCE && data_len == 4 &&
                    num_acct_indices >= 3) {
           pi->type = SOL_INSTR_SYSTEM_ADVANCE_NONCE;
@@ -481,8 +521,19 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
                0) {
       if (data_len >= 4) {
         uint32_t stake_instr = read_le32(instr_data);
-        if (stake_instr == SOL_STAKE_DELEGATE_IX && data_len == 4 &&
-            num_acct_indices >= 6) {
+        if (stake_instr == SOL_STAKE_INITIALIZE_IX && data_len == 116 &&
+            num_acct_indices >= 2 &&
+            memcmp(tx->accounts[acct_indices[1]], SOL_RENT_SYSVAR,
+                   SOL_PUBKEY_SIZE) == 0) {
+          pi->type = SOL_INSTR_STAKE_INITIALIZE;
+        } else if (stake_instr == SOL_STAKE_INITIALIZE_CHECKED_IX &&
+                   data_len == 4 && num_acct_indices >= 4 &&
+                   acct_indices[3] < tx->num_required_sigs &&
+                   memcmp(tx->accounts[acct_indices[1]], SOL_RENT_SYSVAR,
+                          SOL_PUBKEY_SIZE) == 0) {
+          pi->type = SOL_INSTR_STAKE_INITIALIZE_CHECKED;
+        } else if (stake_instr == SOL_STAKE_DELEGATE_IX && data_len == 4 &&
+                   num_acct_indices >= 6) {
           pi->type = SOL_INSTR_STAKE_DELEGATE;
           copy_account(pi->from, tx, acct_indices, num_acct_indices, 0);
           copy_account(pi->authority, tx, acct_indices, num_acct_indices, 5);
