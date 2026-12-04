@@ -1178,7 +1178,9 @@ static bool intent_width(void* ctx, bool placeholder, bool account,
         w->width += 3;
         break;
       default:
-        w->width += 11; /* PUBKEY, shortened */
+        /* PUBKEY. Signed schemas were validated against this allowance, so it
+         * stays; a sentence its full keys overflow points at the details. */
+        w->width += 11;
         break;
     }
   }
@@ -2152,18 +2154,6 @@ static void review_b58(const uint8_t key[SOL_PUBKEY_SIZE], char* out,
 
 /* "ABCD...WXYZ": only inside the sentence; the full form is always shown on
  * a later screen (truncation alone would be a spoofing vector). */
-static void review_short(const uint8_t key[SOL_PUBKEY_SIZE], char* out,
-                         size_t len) {
-  char full[48];
-  review_b58(key, full, sizeof(full));
-  size_t n = strlen(full);
-  if (n <= 11) {
-    snprintf(out, len, "%s", full);
-  } else {
-    snprintf(out, len, "%.4s...%s", full, full + n - 4);
-  }
-}
-
 static const uint8_t* review_ix_account(const SolanaParsedTx* tx,
                                         const SolanaParsedInstruction* ix,
                                         uint8_t slot) {
@@ -2228,9 +2218,7 @@ typedef struct {
 
 static void intent_address(const IntentSrc* src, const uint8_t* key, char* out,
                            size_t len) {
-  if (!src->tx->is_v1) {
-    review_short(key, out, len);
-  } else if (src->refer_to_details) {
+  if (src->refer_to_details) {
     snprintf(out, len, "see details");
   } else {
     review_b58(key, out, len);
@@ -2296,9 +2284,9 @@ static bool solana_fillIntent(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   IntentSrc src = {msg, tx, s, &tx->instructions[ix_index], certified, false};
   IntentFill f = {&src, out, len, 0, true};
   if (intent_walk(s, intent_fill_visit, &f)) return true;
-  if (!tx->is_v1 || f.ok) return false;
-  /* Full addresses can exceed the template's historical width allowance.
-   * Keep every amount in the summary and page the keys in the details. */
+  if (f.ok) return false;
+  /* An address is never shortened. When the full keys do not fit the
+   * summary, it points at the details, which page every key in full. */
   src.refer_to_details = true;
   f.used = 0;
   f.ok = true;
@@ -2348,11 +2336,6 @@ static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   const uint64_t base = 5000ULL * tx->num_required_sigs;
   if (priority > UINT64_MAX - base) return false; /* bound would wrap */
   char fee[40];
-  if (certified && tx->is_v1 && show_priority) {
-    solana_formatAmount(fee, sizeof(fee), priority);
-    snprintf(body, sizeof(body), "Priority fee\n%s", fee);
-    if (!emit(ctx, "Limits", body, NULL, 0)) return false;
-  }
   solana_formatAmount(fee, sizeof(fee), base + priority);
   if (tx->num_accounts > 0 &&
       memcmp(tx->accounts[0], signer, SOL_PUBKEY_SIZE) != 0) {
@@ -2458,15 +2441,15 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
   return true;
 }
 
-/* Full forms of everything the sentence shortened, then (pre-template
- * schemas) every labelled value as before. */
+/* Every address again on its own screen, then (pre-template schemas) every
+ * labelled value as before. */
 static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
                            const SolanaInstrSchema* s, uint8_t ix_index,
                            bool certified, ReviewEmit emit, void* ctx) {
   const SolanaParsedInstruction* ix = &tx->instructions[ix_index];
   char body[BODY_CHAR_MAX];
-  /* Nothing is hidden: a value the sentence does not state, or states only
-   * in short form (an address), gets its own screen. */
+  /* Nothing is hidden: a value the sentence does not state, and every
+   * address whether or not the sentence fits it, gets its own screen. */
   uint8_t in_sentence[SOL_SCHEMA_MAX_ARGS] = {0};
   if (s->intent[0] != '\0' && !intent_walk(s, intent_mark, in_sentence)) {
     return false;

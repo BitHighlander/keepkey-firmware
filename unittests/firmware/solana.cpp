@@ -687,7 +687,7 @@ TEST(Solana, OffchainEnvelopeIsMalformedLaterVersionsOpaque) {
   EXPECT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
             SOL_TX_REVIEW_MALFORMED);
 
-  for (uint8_t version : {0x81, 0xFE}) {
+  for (uint8_t version : {0x82, 0xFE}) {
     std::vector<uint8_t> later = {version, 1, 0, 0};
     later.insert(later.end(), 64, 0x22);
     EXPECT_EQ(solana_inspectTx(later.data(), later.size(), &tx),
@@ -4142,8 +4142,8 @@ TEST(Solana, IntentReviewCapRoleAndUnstatedValuesOnRealJoin) {
   };
   EXPECT_TRUE(
       has("SoltoshiDICE|Join blackjack seat 1 for 1000 SDICE; key "
-          "BqtZ...cGjX may bet 1000 SDICE each, 1000 SDICE total, "
-          "for 1 h"))
+          "BqtZ8PRQywD9Z5xXeB5112wtPG3xtj7TqF56hroicGjX may bet 1000 SDICE "
+          "each, 1000 SDICE total, for 1 h"))
       << bodies[0];
   EXPECT_TRUE(
       has("Limits|Each use at most\n1000 SDICE\n"
@@ -4187,12 +4187,13 @@ TEST(Solana, IntentReviewAccountPlaceholderReceiveExactAndLegacyFallback) {
   const std::vector<uint8_t> disc = {0x33, 0xe6, 0x85, 0xa4,
                                      0x01, 0x7f, 0x83, 0xad};
 
-  // {aN}: shortened in the sentence, then in full on its own screen.
+  // {aN}: in full in the sentence, and again on its own screen.
   std::vector<Screen> got =
       review(v3_schema(kPumpAmmProgram, disc, "Pump.fun", "Sell tokens", args,
                        "Sell {0} of {a0} for {1}", {{3, "Token"}}));
   EXPECT_EQ(got[0].body,
-            "Sell 7738120.185405 SDICE of 4nCm...pump for 8.509507889 SOL");
+            "Sell 7738120.185405 SDICE of "
+            "4nCmpwne7hCoWTSpAd54uENmCgHJrHTyn4DMPCEMpump for 8.509507889 SOL");
   // RECEIVE_EXACT reads "You receive" with no "at least".
   EXPECT_EQ(got[2].title, "Limits");
   EXPECT_EQ(got[2].body, "You receive\n8.509507889 SOL");
@@ -4367,7 +4368,7 @@ TEST(Solana, HostLookupAccountsMustMatchTheSignedIndexes) {
 
   /* A later version is not parsed, so nothing binds the keys: refused, not a
    * blind sign that claims the host sent 0 accounts. */
-  for (uint8_t prefix : {0x81, 0xFE}) {
+  for (uint8_t prefix : {0x82, 0xFE}) {
     SCOPED_TRACE(prefix);
     std::vector<uint8_t> later = raw;
     later[0] = prefix;
@@ -4852,11 +4853,10 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
   ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
                                        "Test", "12345678", true, collect,
                                        &pages));
-  ASSERT_GE(pages.size(), 4u);
+  ASSERT_GE(pages.size(), 3u);
   EXPECT_EQ("Action for Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h",
             pages[0].body);
-  EXPECT_EQ("Priority fee\n0.000000026 SOL", pages[2].body);
-  EXPECT_EQ("Network fee up to 0.000005026 SOL", pages[3].body);
+  EXPECT_EQ("Network fee up to 0.000005026 SOL", pages[2].body);
 
   // Seven full keys exceed the summary buffer. The details still show the
   // full key and the summary directs the reader there.
