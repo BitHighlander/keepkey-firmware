@@ -5178,7 +5178,7 @@ TEST_F(SolanaNativeReview, AtaReviewChangesWithRentFunder) {
     check(raw, SOL_TX_REVIEW_VERIFIED,
           {"Create token account\n" + sol_b58(ata),
            "For wallet owner\n" + sol_b58(owner),
-           "Rent paid by\n" + sol_b58(funder), "Token mint\n" + sol_b58(mint),
+           "Rent, if new, paid by\n" + sol_b58(funder), "Token mint\n" + sol_b58(mint),
            final_confirm});
   }
 }
@@ -5189,7 +5189,7 @@ TEST_F(SolanaNativeReview, UncheckedMainnetTransfer) {
         {"Set compute unit limit to 8000000?",
          "Set compute unit price to 1000?", "Create token account\n" + dest,
          "For wallet owner\nBzgV3fQtas2mGfrUWgHbHozCvwdQn8dsE81ypfApdBBZ",
-         "Rent paid by\n" + payer,
+         "Rent, if new, paid by\n" + payer,
          "Token mint\nEs9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
          "Transfer from token "
          "account\n3UB1ZqSsue4zcKFtKaTNRXjwYNaHbGH4a6yYGKnkXHdr",
@@ -5301,7 +5301,7 @@ TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
        "FW6zUqn4iKRaeopwwhwsquTY6ABWLLgjxtrC3VPnaWBf. Cannot verify contents.",
        "Transfer from\n" + payer,
        "Send 0.000001064 SOL to 3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT?",
-       "Fee payer\n" + payer, "Priority fee\n0.000000026 SOL", blind,
+       "Fee payer\n" + payer, "Priority fee\n0.000000026 SOL\nCompute unit limit 251", blind,
        final_confirm});
 }
 
