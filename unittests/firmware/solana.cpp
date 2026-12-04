@@ -13,6 +13,7 @@ extern "C" {
 
 #include "clearsign_test_cert.h"
 #include "solana_real_vectors.h"
+#include "solana_v1_vectors.h"
 #include "pb_decode.h"
 #include "gtest/gtest.h"
 #include <algorithm>
@@ -642,7 +643,7 @@ TEST(Solana, OffchainEnvelopeIsMalformedLaterVersionsOpaque) {
   EXPECT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
             SOL_TX_REVIEW_MALFORMED);
 
-  for (uint8_t version : {0x81, 0xFE}) {
+  for (uint8_t version : {0x82, 0xFE}) {
     std::vector<uint8_t> later = {version, 1, 0, 0};
     later.insert(later.end(), 64, 0x22);
     EXPECT_EQ(solana_inspectTx(later.data(), later.size(), &tx),
@@ -5266,12 +5267,13 @@ TEST(Solana, HostLookupAccountsMustMatchTheSignedIndexes) {
 
   /* A later version is not parsed, so nothing binds the keys: refused, not a
    * blind sign that claims the host sent 0 accounts. */
-  for (uint8_t prefix : {0x81, 0xFE}) {
+  for (uint8_t prefix : {0x81, 0x82, 0xFE}) {
     SCOPED_TRACE(prefix);
     std::vector<uint8_t> later = raw;
     later[0] = prefix;
     EXPECT_EQ(solana_inspectTx(later.data(), later.size(), &tx),
-              SOL_TX_REVIEW_OPAQUE);
+              prefix == SOL_VERSION_1 ? SOL_TX_REVIEW_MALFORMED
+                                      : SOL_TX_REVIEW_OPAQUE);
     EXPECT_EQ(solana_inspectTxWithHostLut(later.data(), later.size(),
                                           loaded.data(), SOL_PUBKEY_SIZE, 41,
                                           &tx),
@@ -5482,4 +5484,315 @@ TEST(Solana, SignTxDecodesAJupiterSwapsLookupAccounts) {
       EXPECT_FALSE(ok);
     }
   }
+}
+
+namespace {
+// Offsets in the fixed v1 header and the four-address System transfer vector.
+constexpr size_t kV1Keys = 42;
+constexpr size_t kTransferConfig = kV1Keys + 4 * SOL_PUBKEY_SIZE;
+constexpr size_t kTransferHeader = kTransferConfig + 8;
+
+std::vector<uint8_t> v1_transfer_with_fee(uint64_t fee) {
+  auto raw = solana_unhex(kV1TransferHex);
+  raw[4] |= 3;
+  std::vector<uint8_t> value;
+  put_le64(value, fee);
+  raw.insert(raw.begin() + kTransferConfig, value.begin(), value.end());
+  return raw;
+}
+}  // namespace
+
+TEST(SolanaV1, RealSystemTransfer) {
+  const auto raw = solana_unhex(kV1TransferHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_TRUE(tx.is_v1);
+  EXPECT_FALSE(tx.has_priority_fee);
+  EXPECT_EQ(0u, tx.priority_fee_lamports);
+  EXPECT_EQ(150u, tx.compute_unit_limit);
+  ASSERT_EQ(4, tx.num_accounts);
+  EXPECT_EQ(4, tx.num_static_accounts);
+  EXPECT_EQ(0, memcmp(tx.accounts, raw.data() + kV1Keys, 4 * SOL_PUBKEY_SIZE));
+  EXPECT_EQ(0, memcmp(tx.recent_blockhash, raw.data() + 8, SOL_PUBKEY_SIZE));
+  ASSERT_EQ(1, tx.num_instructions);
+  const auto& ix = tx.instructions[0];
+  EXPECT_EQ(SOL_INSTR_SYSTEM_TRANSFER, ix.type);
+  EXPECT_EQ(114379u, ix.lamports);
+  EXPECT_EQ(0, memcmp(ix.from, tx.accounts[0], SOL_PUBKEY_SIZE));
+  EXPECT_EQ(0, memcmp(ix.to, tx.accounts[1], SOL_PUBKEY_SIZE));
+}
+
+TEST(SolanaV1, PriorityFeeIsATotalInLamports) {
+  for (uint64_t fee : {uint64_t(0), uint64_t(12345678901ULL), UINT64_MAX}) {
+    auto raw = v1_transfer_with_fee(fee);
+    // Include the optional heap size after the loaded-account size.
+    raw[4] |= 16;
+    raw.insert(raw.begin() + kTransferHeader + 8, {0, 0x80, 0, 0});
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+              solana_inspectTx(raw.data(), raw.size(), &tx));
+    EXPECT_TRUE(tx.has_priority_fee);
+    EXPECT_EQ(fee, tx.priority_fee_lamports);
+    EXPECT_EQ(150u, tx.compute_unit_limit);
+    uint64_t total = 1;
+    bool show = false;
+    ASSERT_TRUE(solana_reviewPriorityFee(&tx, 200000, &total, &show));
+    EXPECT_EQ(fee, total);
+    EXPECT_EQ(fee != 0, show);
+  }
+}
+
+TEST(SolanaV1, RealUnknownProgramAndTransfer) {
+  const auto raw = solana_unhex(kV1ActionTransferHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(5, tx.num_accounts);
+  EXPECT_EQ(0, memcmp(tx.accounts, raw.data() + kV1Keys, 5 * SOL_PUBKEY_SIZE));
+  EXPECT_EQ(26u, tx.priority_fee_lamports);
+  EXPECT_EQ(251u, tx.compute_unit_limit);
+  ASSERT_EQ(2, tx.num_instructions);
+  const auto& action = tx.instructions[0];
+  EXPECT_EQ(SOL_INSTR_UNKNOWN, action.type);
+  EXPECT_EQ(0, memcmp(action.program_id, tx.accounts[4], SOL_PUBKEY_SIZE));
+  EXPECT_EQ(2, action.num_acct_indices);
+  EXPECT_EQ(raw.data() + 226, action.acct_indices);
+  EXPECT_EQ(32, action.data_len);
+  EXPECT_EQ(raw.data() + 228, action.data);
+  EXPECT_EQ(SOL_INSTR_SYSTEM_TRANSFER, tx.instructions[1].type);
+  EXPECT_EQ(1064u, tx.instructions[1].lamports);
+}
+
+TEST(SolanaV1, RealTwoSigners) {
+  const auto raw = solana_unhex(kV1TwoSignersHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(23, tx.num_accounts);
+  EXPECT_EQ(2, tx.num_required_sigs);
+  EXPECT_EQ(1, tx.num_readonly_signed);
+  EXPECT_EQ(13, tx.num_readonly_unsigned);
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys, &tx));
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys + 32, &tx));
+  EXPECT_FALSE(solana_signerInTx(raw.data() + kV1Keys + 64, &tx));
+}
+
+TEST(SolanaV1, RealZeroInstructions) {
+  const auto raw = solana_unhex(kV1EmptyHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_EQ(0, tx.num_instructions);
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys, &tx));
+}
+
+TEST(SolanaV1, EveryTruncationIsMalformed) {
+  for (const auto& raw :
+       {solana_unhex(kV1TransferHex), v1_transfer_with_fee(100)}) {
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+              solana_inspectTx(raw.data(), raw.size(), &tx));
+    for (size_t len = 0; len < raw.size(); ++len) {
+      EXPECT_EQ(SOL_TX_REVIEW_MALFORMED, solana_inspectTx(raw.data(), len, &tx))
+          << len;
+    }
+  }
+}
+
+TEST(SolanaV1, RejectsMalformedStructure) {
+  SolanaParsedTx tx;
+  const auto original = solana_unhex(kV1TransferHex);
+  auto malformed = [&](const std::vector<uint8_t>& raw) {
+    return solana_inspectTx(raw.data(), raw.size(), &tx) ==
+           SOL_TX_REVIEW_MALFORMED;
+  };
+  auto raw = original;
+  raw.push_back(0);
+  EXPECT_TRUE(malformed(raw)) << "trailing byte";
+  for (uint8_t bit : {1, 2}) {
+    raw = original;
+    raw[4] |= bit;
+    raw.insert(raw.begin() + kTransferConfig, 4, 0);
+    EXPECT_TRUE(malformed(raw)) << "half of the priority fee";
+    raw.insert(raw.begin() + kTransferConfig, 4, 0);
+    EXPECT_TRUE(malformed(raw)) << "single fee bit with a complete u64";
+  }
+  raw = original;
+  memcpy(raw.data() + kV1Keys + 32, raw.data() + kV1Keys, 32);
+  EXPECT_TRUE(malformed(raw)) << "duplicate address";
+  raw = original;
+  raw[kTransferHeader] = raw[41];
+  EXPECT_TRUE(malformed(raw)) << "program index";
+  raw = original;
+  raw[kTransferHeader + 4] = raw[41];
+  EXPECT_TRUE(malformed(raw)) << "operand index";
+  raw = original;
+  raw[kTransferHeader + 3] = 1;
+  EXPECT_TRUE(malformed(raw)) << "high byte of data length";
+  raw = original;
+  raw[2] = raw[1];
+  EXPECT_TRUE(malformed(raw)) << "readonly payer";
+  raw = original;
+  raw[3] = raw[41];
+  EXPECT_TRUE(malformed(raw)) << "overlapping account ranges";
+  raw = original;
+  while (raw[41] <= SOL_MAX_ACCOUNTS) {
+    ++raw[41];
+    raw.insert(raw.begin() + kV1Keys, 32, raw[41]);
+  }
+  EXPECT_TRUE(malformed(raw)) << "oversized address list";
+}
+
+TEST(SolanaV1, UnknownConfigStaysOpaqueWithSigners) {
+  auto raw = solana_unhex(kV1TransferHex);
+  raw[4] |= 32;
+  raw[7] |= 128;  // bit 31
+  raw.insert(raw.begin() + kTransferHeader, 8, 0x7f);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys, &tx));
+  EXPECT_EQ(0,
+            tx.num_instructions);  // a schema cannot authorize unknown config
+  raw.pop_back();
+  EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+}
+
+TEST(SolanaV1, TooManyInstructionsStillChecksLastPayload) {
+  auto raw = solana_unhex(kV1TransferHex);
+  const std::vector<uint8_t> header(raw.begin() + kTransferHeader,
+                                    raw.begin() + kTransferHeader + 4);
+  const std::vector<uint8_t> payload(raw.begin() + kTransferHeader + 4,
+                                     raw.end());
+  raw.resize(kTransferHeader);
+  raw[40] = SOL_MAX_INSTRUCTIONS + 1;
+  for (int i = 0; i < raw[40]; i++)
+    raw.insert(raw.end(), header.begin(), header.end());
+  for (int i = 0; i < raw[40]; i++)
+    raw.insert(raw.end(), payload.begin(), payload.end());
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_EQ(0, tx.num_instructions);
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys, &tx));
+  raw[raw.size() - payload.size()] = raw[41];
+  EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+}
+
+TEST(SolanaV1, ComputeBudgetInstructionsAreNoOps) {
+  for (uint8_t tag :
+       {SOL_CB_SET_COMPUTE_UNIT_LIMIT, SOL_CB_SET_COMPUTE_UNIT_PRICE}) {
+    auto raw = v1_transfer_with_fee(123);
+    memcpy(raw.data() + kV1Keys + 64, SOL_COMPUTE_BUDGET_PROGRAM, 32);
+    raw.resize(kTransferHeader + 8);
+    const uint8_t len = tag == SOL_CB_SET_COMPUTE_UNIT_PRICE ? 9 : 5;
+    SolanaParsedTx tx;
+    for (uint8_t count : {1, 2}) {
+      raw[40] = count;
+      raw.resize(kTransferHeader + 8);
+      for (int i = 0; i < count; ++i) raw.insert(raw.end(), {2, 0, len, 0});
+      for (int i = 0; i < count; ++i) {
+        raw.push_back(tag);
+        raw.insert(raw.end(), len - 1, 0x11);
+      }
+      ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+                solana_inspectTx(raw.data(), raw.size(), &tx));
+      ASSERT_EQ(count, tx.num_instructions);
+      for (int i = 0; i < count; ++i)
+        EXPECT_EQ(SOL_INSTR_UNKNOWN, tx.instructions[i].type);
+      EXPECT_EQ(123u, tx.priority_fee_lamports);
+      EXPECT_EQ(150u, tx.compute_unit_limit);
+      if (count == 1 && len == 9) {
+        SolanaInstrSchema s = {};
+        memcpy(s.program_id, SOL_COMPUTE_BUDGET_PROGRAM, 32);
+        s.disc_len = 1;
+        s.disc[0] = tag;
+        s.num_args = 1;
+        s.args[0].type = SOL_SCHEMA_ARG_U64;
+        uint8_t idx;
+        EXPECT_FALSE(
+            solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+        EXPECT_FALSE(solana_schemaApplies(&s, &tx, &idx));
+      }
+    }
+  }
+}
+
+TEST(SolanaV1, RejectsLookupMaterial) {
+  auto raw = solana_unhex(kV1TransferHex);
+  const uint8_t keys[1][32] = {{0x55}};
+  SolanaParsedTx tx;
+  for (bool prefixed : {false, true}) {
+    if (prefixed) raw.insert(raw.begin(), 0);
+    EXPECT_EQ(
+        SOL_TX_REVIEW_MALFORMED,
+        solana_inspectTxWithTrustedLut(raw.data(), raw.size(), keys, 1, &tx));
+    EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+              solana_inspectTxWithHostLut(raw.data(), raw.size(), keys[0], 32,
+                                          1, &tx));
+  }
+}
+
+TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
+  auto raw = solana_unhex(kV1ActionTransferHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  // Test schema for the captured program and exact discriminator/argument
+  // layout.
+  const auto blob = v3_schema(raw.data() + kV1Keys + 4 * SOL_PUBKEY_SIZE,
+                              {0x71, 0xed, 0xd4, 0x0a, 0x87, 0xaf, 0x58, 0x7d},
+                              "Sample", "Action",
+                              {{SOL_SCHEMA_ARG_U64, "First", -1, 0},
+                               {SOL_SCHEMA_ARG_U64, "Second", -1, 0},
+                               {SOL_SCHEMA_ARG_U64, "Third", -1, 0}},
+                              "Action for {a0}", {{0, "Account"}});
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  uint8_t idx = 0xff;
+  ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  ASSERT_EQ(0, idx);
+  EXPECT_FALSE(
+      solana_schemaApplies(&s, &tx, &idx));  // runtime excludes transfers
+  std::vector<Screen> pages;
+  ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                       "Test", "12345678", true, collect,
+                                       &pages));
+  ASSERT_GE(pages.size(), 4u);
+  EXPECT_EQ("Action for Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h",
+            pages[0].body);
+  EXPECT_EQ("Network fee up to 0.000005026 SOL", pages[2].body);
+
+  // Seven full keys exceed the summary buffer. The details still show the
+  // full key and the summary directs the reader there.
+  strcpy(s.intent, "{a0} {a0} {a0} {a0} {a0} {a0} {a0}");
+  pages.clear();
+  ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                       "Test", "12345678", true, collect,
+                                       &pages));
+  EXPECT_EQ(
+      "see details see details see details see details see details see details "
+      "see details",
+      pages.front().body);
+  EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const Screen& page) {
+    return page.title == "Account" &&
+           page.body == "Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h";
+  }));
+
+  // The same action alone matches the runtime tier, too.
+  raw[40] = 1;
+  raw.erase(raw.begin() + 222, raw.begin() + 226);  // second header
+  raw.resize(raw.size() - 14);                      // second payload
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_TRUE(solana_schemaApplies(&s, &tx, &idx));
+  std::fill_n(raw.begin() + kV1Keys + 5 * SOL_PUBKEY_SIZE, 8, 0xff);
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_FALSE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                        "Test", "12345678", true, collect,
+                                        &pages));
 }

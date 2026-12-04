@@ -49,6 +49,7 @@
 /* Versioned transaction marker */
 #define SOL_VERSION_FLAG 0x80
 #define SOL_VERSION_MASK 0x7F
+#define SOL_VERSION_1 0x81
 
 /* Compact-u16 encoding constants */
 #define SOL_COMPACT_U16_CONTINUATION 0x80
@@ -205,6 +206,10 @@ typedef struct {
    * keys with no proof (solana_inspectTxWithHostLut): the review stays opaque
    * and every such key is marked as not verified. */
   bool lut_unverified;
+  bool is_v1;
+  bool has_priority_fee;
+  uint32_t compute_unit_limit;
+  uint64_t priority_fee_lamports; /* v1 total, independent of the CU limit */
 } SolanaParsedTx;
 
 /* Firmware review result for a Solana message */
@@ -569,6 +574,11 @@ bool solana_lut_accounts_certified(const uint8_t* raw_tx, size_t raw_len,
                                    const uint8_t* certificate,
                                    size_t certificate_len, const uint8_t* sig,
                                    size_t sig_len);
+
+/* Total priority fee and whether the native review needs a fee screen.
+ * default_limit is used only for legacy/v0 without a CU limit instruction. */
+bool solana_reviewPriorityFee(const SolanaParsedTx* tx, uint64_t default_limit,
+                              uint64_t* lamports, bool* show);
 
 /* ceil(price * min(limit, SOL_MAX_COMPUTE_UNITS) / 1e6) lamports; false on
  * > UINT64_MAX (refuse). */

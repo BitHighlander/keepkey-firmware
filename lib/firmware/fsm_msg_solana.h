@@ -51,9 +51,8 @@ static void solana_pubkeyToStr(const uint8_t key[SOL_PUBKEY_SIZE], char* out,
   size_t enc_len = out_len - mark;
   /* b58enc null-terminates and sets enc_len including the NUL */
   if (!solana_base58_encode(key, SOL_PUBKEY_SIZE, out + mark, &enc_len)) {
-    /* Fallback to hex if base58 fails (middle-ellipsis OK for raw hex) */
-    snprintf(out + mark, out_len - mark, "%02x%02x...%02x%02x", key[0], key[1],
-             key[30], key[31]);
+    /* All callers reserve space for the complete base58 encoding. */
+    snprintf(out + mark, out_len - mark, "Address unavailable");
   }
 }
 
@@ -79,33 +78,15 @@ static bool solana_confirm_contact(const uint8_t key[SOL_PUBKEY_SIZE]) {
  * (the derived default limit when none is set; never an understatement). */
 static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
                                         const uint8_t* fee_payer) {
-  uint64_t price = 0;
-  bool have_price = false;
-  uint64_t cu_limit = 0;
-  bool have_limit = false;
-  for (uint8_t i = 0; i < tx->num_instructions; i++) {
-    const SolanaParsedInstruction* pi = &tx->instructions[i];
-    if (pi->type == SOL_INSTR_COMPUTE_BUDGET_UNIT_PRICE) {
-      price = pi->extra_value;
-      have_price = true;
-    } else if (pi->type == SOL_INSTR_COMPUTE_BUDGET_UNIT_LIMIT) {
-      cu_limit = pi->extra_value;
-      have_limit = true;
-    }
-  }
-  if (!have_price || price == 0) {
-    return true; /* no priority fee to disclose */
-  }
-  const uint64_t limit =
-      have_limit ? cu_limit : solana_defaultComputeUnitLimit(tx);
-
-  /* false => fee exceeds u64 lamports: refuse, never show a wrapped value */
-  uint64_t lamports = 0;
-  if (!solana_priority_fee_lamports(price, limit, &lamports)) {
+  uint64_t lamports;
+  bool show;
+  if (!solana_reviewPriorityFee(tx, solana_defaultComputeUnitLimit(tx),
+                                &lamports, &show)) {
     (void)confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
                   "Priority fee too large to display. Refusing to sign.");
     return false;
   }
+  if (!show) return true;
   char fee_str[40];
   solana_formatAmount(fee_str, sizeof(fee_str), lamports);
   if (fee_payer) {
@@ -117,7 +98,8 @@ static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
     }
   }
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
-                 "Max priority fee\n%s", fee_str);
+                 tx->is_v1 ? "Priority fee\n%s" : "Max priority fee\n%s",
+                 fee_str);
 }
 
 static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
@@ -808,6 +790,14 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
   if (tx_review == SOL_TX_REVIEW_MALFORMED) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Malformed Solana transaction"));
+    layoutHome();
+    return;
+  }
+
+  if (parsed.is_v1 && (msg->lut_account_count || msg->has_lut_signature ||
+                       msg->has_lut_signer_key_id)) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Lookup accounts do not match transaction"));
     layoutHome();
     return;
   }
