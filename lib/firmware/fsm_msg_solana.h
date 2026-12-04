@@ -127,6 +127,13 @@ static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
   }
   char fee_str[40];
   solana_formatAmount(fee_str, sizeof(fee_str), lamports);
+  /* v1 carries its limit in the header, not in an instruction screen: a
+   * limit too low for the work fails the transaction and still pays this. */
+  if (tx->is_v1 && tx->compute_unit_limit != 0) {
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
+                   "Priority fee\n%s\nCompute unit limit %lu", fee_str,
+                   (unsigned long)tx->compute_unit_limit);
+  }
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
                  tx->is_v1 ? "Priority fee\n%s" : "Max priority fee\n%s",
                  fee_str);
@@ -654,7 +661,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       if (pi->num_acct_indices < 4) break; /* incomplete account roles */
       if (!solana_confirm_account(title, "Create token account", pi->to) ||
           !solana_confirm_account(title, "For wallet owner", pi->authority) ||
-          !solana_confirm_account(title, "Rent paid by", pi->from)) {
+          !solana_confirm_account(title, "Rent, if new, paid by", pi->from)) {
         return false;
       }
       return solana_confirm_account(title, "Token mint", pi->mint);
