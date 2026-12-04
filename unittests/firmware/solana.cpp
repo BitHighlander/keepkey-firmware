@@ -4868,7 +4868,8 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
   ASSERT_GE(pages.size(), 3u);
   EXPECT_EQ("Action for Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h",
             pages[0].body);
-  EXPECT_EQ("Network fee up to 0.000005026 SOL", pages[2].body);
+  EXPECT_EQ("Network fee up to 0.000005026 SOL\nCompute unit limit 251",
+            pages[2].body);
 
   // The same action alone matches the runtime tier, too.
   raw[40] = 1;
@@ -5303,6 +5304,14 @@ TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
        "Send 0.000001064 SOL to 3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT?",
        "Fee payer\n" + payer, "Priority fee\n0.000000026 SOL\nCompute unit limit 251", blind,
        final_confirm});
+}
+
+// With no priority fee there is no fee screen, so the limit gets its own.
+TEST_F(SolanaNativeReview, V1LimitShownWithoutPriorityFee) {
+  check(solana_unhex(kV1TransferHex), SOL_TX_REVIEW_VERIFIED,
+        {"Transfer from\n" + payer,
+         "Send 0.000114379 SOL to ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49?",
+         "Compute unit limit 150", final_confirm});
 }
 
 TEST_F(SolanaNativeReview, TokenAuthoritiesAndRawAmounts) {

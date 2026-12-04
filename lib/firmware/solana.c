@@ -2416,6 +2416,13 @@ static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   } else {
     snprintf(body, sizeof(body), "Network fee up to %s", fee);
   }
+  /* A v1 limit is in the header; too low a limit fails the transaction and
+   * still pays the fee. */
+  if (tx->is_v1 && tx->compute_unit_limit != 0) {
+    const size_t used = strlen(body);
+    snprintf(body + used, sizeof(body) - used, "\nCompute unit limit %lu",
+             (unsigned long)tx->compute_unit_limit);
+  }
   return emit(ctx, "Limits", body, NULL, 0);
 }
 
