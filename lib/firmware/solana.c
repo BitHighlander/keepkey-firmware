@@ -2466,7 +2466,8 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
           if (closed >= 0 && mine) {
             close_shown[closed] = true;
             snprintf(body, sizeof(body),
-                     "Creates a temporary wSOL account, closed back to you");
+                     "Opens your wSOL account, then closes it: all its SOL "
+                     "returns to you");
           } else if (mine) {
             snprintf(body, sizeof(body), "Creates your wSOL account\n%s%s",
                      acct, rent);
@@ -2498,12 +2499,14 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
         if (memcmp(pi->authority, signer, SOL_PUBKEY_SIZE) == 0 &&
             memcmp(pi->to, signer, SOL_PUBKEY_SIZE) == 0) {
           snprintf(body, sizeof(body),
-                   "Closes your token account\n%s\nrent back to you", acct);
+                   "Closes your token account\n%s\nall its SOL returns to you",
+                   acct);
         } else {
           char to[48];
           review_b58(pi->to, to, sizeof(to));
-          snprintf(body, sizeof(body), "Closes token account\n%s\nrent to\n%s",
-                   acct, to);
+          snprintf(body, sizeof(body),
+                   "Closes token account\n%s\nall its SOL goes to\n%s", acct,
+                   to);
         }
         if (!emit(ctx, "Side effects", body, NULL, 0)) return false;
         break;

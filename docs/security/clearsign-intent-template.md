@@ -81,10 +81,10 @@ token without a certified identity is shown in base units, with its full mint.
      <address>" when the payer is not the signer.
    - EVM adds the msg.value role line. Gas stays on the normal fee screen.
 3. **Side effects** (Solana; only when present). The word "your" and the phrase
-   "back to you" appear only when the device key is the owner or destination:
-   - "Creates a temporary wSOL account, closed back to you"
+   "returns to you" appear only when the device key is the owner or destination:
+   - "Opens your wSOL account, then closes it: all its SOL returns to you"
    - "Creates your token account for mint\n<mint>"
-   - "Closes your token account\n<acct>\nrent back to you"
+   - "Closes your token account\n<acct>\nall its SOL returns to you"
    - Otherwise the owner or destination is named in full.
    - Memos are paged as bytes.
 4. **Details.** The contract and method (EVM), then every argument the sentence
@@ -108,7 +108,7 @@ template `Sell {0} for at least {1}`:
 | Limits | You receive at least / 8.509507889 SOL |
 | Limits | Also sends 0.001000000 SOL to / DfXygSm4…DXjh (full) |
 | Limits | Network fee up to 0.001005000 SOL |
-| Side effects | Creates a temporary wSOL account, closed back to you |
+| Side effects | Opens your wSOL account, then closes it: all its SOL returns to you |
 | KeepKey ClearSign | Described by KeepKey Vault a9531b9d / certified by KeepKey |
 
 **Relay depositNative** (signed_metadata.cpp `IntentSchemaRelayDeposit…`),
