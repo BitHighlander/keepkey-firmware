@@ -270,7 +270,8 @@ static bool solana_confirm_stake_initialize(const SolanaParsedTx* tx,
 }
 
 static bool solana_confirmInstruction(const SolanaParsedTx* tx,
-                                      const SolanaSignTx* msg, uint8_t idx) {
+                                      const SolanaSignTx* msg, uint8_t idx,
+                                      bool verified_review) {
   const SolanaParsedInstruction* pi = &tx->instructions[idx];
   char title[32];
   snprintf(title, sizeof(title), "Instr %d/%d", idx + 1, tx->num_instructions);
@@ -417,11 +418,11 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
         }
       }
 
-      /* Show the x402 owner only after the device derives ATA(owner,
-       * token_program, mint) and matches the signed destination. */
+      /* Deriving the ATA can identify the recipient in a verified review.
+       * Opaque instructions may have changed the ATA's owner. */
       uint8_t recipient_owner[SOL_PUBKEY_SIZE];
       const bool recipient_verified =
-          mint_trusted &&
+          verified_review && mint_trusted &&
           !solana_isHostLutKey(solana_review_host_lut, pi->to) &&
           solana_findTokenRecipientOwner(msg, pi->program_id, pi->mint, pi->to,
                                          recipient_owner);
@@ -430,7 +431,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                                     recipient_owner)) {
           return false;
         }
-      } else if (msg && msg->token_recipient_owner_count > 0) {
+      } else if (verified_review && msg &&
+                 msg->token_recipient_owner_count > 0) {
         /* payTo does not own the signed ATA: warn, show the raw account. */
         if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Warning",
                      "Recipient owner does not match signed token account.")) {
@@ -459,7 +461,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       if (token_2022 &&
           !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
                    "Token-2022: fees may reduce receipt or token code may run. "
-                   "Exactly the amount shown leaves the sending account."))
+                   "The sending account is debited at most the amount shown."))
         return false;
 
       if (symbol) {
@@ -494,6 +496,14 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
 
     case SOL_INSTR_TOKEN_CLOSE_ACCOUNT: {
       /* Closing sweeps the ENTIRE lamport balance (invisible to the device). */
+      if (memcmp(pi->program_id, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) ==
+          0) {
+        return solana_confirm_account(title,
+                                      "Close Token-2022 account\n"
+                                      "May be a token account or a mint",
+                                      pi->from) &&
+               solana_confirm_account(title, "Send SOL balance to", pi->to);
+      }
       if (!solana_confirm_account(title, "Close token account", pi->from)) {
         return false;
       }
@@ -817,7 +827,7 @@ static bool solana_confirm_schema(const SolanaSignTx* msg, const char* alias,
    * companions only bound the priority fee shown next. */
   for (uint8_t i = 0; i < parsed->num_instructions; i++) {
     if (parsed->instructions[i].type == SOL_INSTR_MEMO &&
-        !solana_confirmInstruction(parsed, msg, i)) {
+        !solana_confirmInstruction(parsed, msg, i, false)) {
       return false;
     }
   }
@@ -829,15 +839,15 @@ static bool solana_confirm_schema(const SolanaSignTx* msg, const char* alias,
 /* Shared by SignTx and SignMessage so their security screens cannot drift.
  * msg is NULL on the SignMessage path. */
 static bool solana_confirm_native_tx(const SolanaParsedTx* parsed,
-                                     const SolanaSignTx* msg, bool show_fee) {
+                                     const SolanaSignTx* msg,
+                                     bool verified_review) {
   for (uint8_t i = 0; i < parsed->num_instructions; i++) {
-    if (!solana_confirmInstruction(parsed, msg, i)) {
+    if (!solana_confirmInstruction(parsed, msg, i, verified_review)) {
       return false;
     }
   }
-  return !show_fee ||
-         solana_confirm_priority_fee(
-             parsed, parsed->num_accounts > 0 ? parsed->accounts[0] : NULL);
+  return solana_confirm_priority_fee(
+      parsed, parsed->num_accounts > 0 ? parsed->accounts[0] : NULL);
 }
 
 /* 7.17: the host resolved the lookup-table keys with no proof. Decode the
@@ -853,7 +863,7 @@ static bool solana_confirm_host_lut_tx(const SolanaParsedTx* parsed,
     return false;
   }
   solana_review_host_lut = parsed;
-  const bool ok = solana_confirm_native_tx(parsed, msg, true);
+  const bool ok = solana_confirm_native_tx(parsed, msg, false);
   solana_review_host_lut = NULL;
   return ok;
 }
@@ -1208,7 +1218,7 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
 
     const bool reviewed = host_lut
                               ? solana_confirm_host_lut_tx(&parsed, msg)
-                              : solana_confirm_native_tx(&parsed, msg, true);
+                              : solana_confirm_native_tx(&parsed, msg, false);
     if (!reviewed) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,

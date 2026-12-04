@@ -4864,34 +4864,6 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
             pages[0].body);
   EXPECT_EQ("Network fee up to 0.000005026 SOL", pages[2].body);
 
-  // Seven full keys exceed the summary buffer. The summary names the address
-  // by its label and the details screen with that title shows the full key.
-  strcpy(s.intent, "{a0} {a0} {a0} {a0} {a0} {a0} {a0}");
-  pages.clear();
-  ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
-                                       "Test", "12345678", true, collect,
-                                       &pages));
-  EXPECT_EQ("Account Account Account Account Account Account Account",
-            pages.front().body);
-  EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const Screen& page) {
-    return page.title == "Account" &&
-           page.body == "Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h";
-  }));
-  for (const char* label : {"A longer label", "5 SOL max"}) {
-    SCOPED_TRACE(label);
-    strcpy(s.accounts[0].label, label);
-    pages.clear();
-    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
-                                         "Test", "12345678", true, collect,
-                                         &pages));
-    ASSERT_FALSE(pages.empty());
-    EXPECT_EQ(
-        "see details see details see details see details "
-        "see details see details see details",
-        pages.front().body);
-  }
-  strcpy(s.accounts[0].label, "Account");
-
   // The same action alone matches the runtime tier, too.
   raw[40] = 1;
   raw.erase(raw.begin() + 222, raw.begin() + 226);  // second header
@@ -4905,6 +4877,63 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
   EXPECT_FALSE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
                                         "Test", "12345678", true, collect,
                                         &pages));
+}
+
+TEST(Solana, IntentOverflowMarksAddressSlotsWithDuplicateLabels) {
+  const std::vector<uint8_t> disc = {66};
+  std::vector<uint8_t> data = {disc[0], 7};
+  data.insert(data.end(), SOL_PUBKEY_SIZE, 0x33);
+  uint8_t raw[256];
+  const size_t len =
+      build_single_instr_tx(raw, kPumpAmmProgram, 3, data.data(), data.size());
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+  const std::string account_a = sol_b58(tx.accounts[2]);
+  const std::string account_b = sol_b58(tx.accounts[0]);
+  const std::string argument_d = sol_b58(data.data() + 2);
+  ASSERT_NE(account_a, account_b);
+
+  for (bool overflow : {false, true}) {
+    SCOPED_TRACE(overflow);
+    // Letter assignment is independent of placeholder order and operand index.
+    const auto blob = v3_schema(
+        kPumpAmmProgram, disc, "Sample", "Action",
+        {{SOL_SCHEMA_ARG_U8, "Count", -1, 0},
+         {SOL_SCHEMA_ARG_PUBKEY, "Address label 1", -1, 0}},
+        overflow ? "{a1} to {a0} via {1} from {a1} to {a0} via {1} with {a1}"
+                 : "{a1} to {a0} via {1}",
+        {{2, "Account"}, {0, "Account"}});
+    SolanaInstrSchema schema;
+    ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+    uint8_t idx;
+    ASSERT_TRUE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                         tx.accounts[0], "Test", "12345678",
+                                         true, collect, &pages));
+    ASSERT_EQ(7u, pages.size());
+    EXPECT_EQ(overflow ? "address B to address A via address D from address B "
+                         "to address A via address D with address B"
+                       : account_b + " to " + account_a + " via " + argument_d,
+              pages[0].body);
+    EXPECT_EQ("Address label 1", pages[3].title);
+    EXPECT_EQ((overflow ? "Address D\n" : "") + argument_d, pages[3].body);
+    EXPECT_EQ("Account", pages[4].title);
+    EXPECT_EQ((overflow ? "Address A\n" : "") + account_a, pages[4].body);
+    EXPECT_EQ("Account", pages[5].title);
+    EXPECT_EQ((overflow ? "Address B\n" : "") + account_b, pages[5].body);
+
+    if (overflow) {
+      pages.clear();
+      ASSERT_TRUE(solana_schemaApplies(&schema, &tx, &idx));
+      ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                           tx.accounts[0], "Test", "12345678",
+                                           false, collect, &pages));
+      ASSERT_FALSE(pages.empty());
+      EXPECT_EQ("Test (NOT verified by KeepKey) says:\nAction", pages[0].body);
+    }
+  }
 }
 
 void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
@@ -5189,7 +5218,72 @@ TEST_F(SolanaNativeReview, ReplaceAuthority) {
          "Current authority\n" + sol_b58(raw + 36), "Authority role: 42",
          "New authority\n" + sol_b58(data.data() + 3), blind, final_confirm});
 }
+
+TEST_F(SolanaNativeReview, OpaqueTransferShowsDestinationAfterOwnerChange) {
+  request.token_recipient_owner_count = 1;
+  request.token_recipient_owner[0].size = SOL_PUBKEY_SIZE;
+  auto* owner = request.token_recipient_owner[0].bytes;
+  memcpy(owner, device_key, SOL_PUBKEY_SIZE);
+  const uint8_t mint[SOL_PUBKEY_SIZE] = {0x33};
+  uint8_t destination[SOL_PUBKEY_SIZE];
+  ASSERT_TRUE(solana_deriveAssociatedTokenAddress(owner, SOL_TOKEN_PROGRAM,
+                                                  mint, destination));
+
+  std::vector<uint8_t> raw = {1, 0, 2, 5};  // Legacy, one signer, five keys.
+  raw.insert(raw.end(), device_key, device_key + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), destination, destination + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), SOL_PUBKEY_SIZE, 0x44);  // Transfer source
+  raw.insert(raw.end(), mint, mint + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), SOL_TOKEN_PROGRAM, SOL_TOKEN_PROGRAM + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), SOL_PUBKEY_SIZE, 0xab);         // Blockhash
+  raw.insert(raw.end(), {2, 4, 2, 1, 0, 35, 6, 2, 1});  // SetAuthority (owner)
+  const uint8_t new_owner[SOL_PUBKEY_SIZE] = {0x55};
+  raw.insert(raw.end(), new_owner, new_owner + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), {4, 4, 2, 3, 1, 0, 10, 12});  // TransferChecked
+  put_le64(raw, 42);
+  raw.push_back(0);  // Decimals
+
+  const auto pages = std::vector<std::string>{
+      "Change authority on\n" + sol_b58(destination),
+      "Current authority\n" + payer,
+      "Authority role: Account owner",
+      "New authority\n" + sol_b58(new_owner),
+      "Transfer from token account\n" + sol_b58(raw.data() + 68),
+      "Token mint\n" + sol_b58(mint),
+      "Send 42 tokens to " + sol_b58(destination) + "?",
+      blind,
+      final_confirm};
+  check(raw, SOL_TX_REVIEW_OPAQUE, pages);
+  // The new owner does not derive this ATA. Opaque review is identical.
+  memcpy(owner, new_owner, SOL_PUBKEY_SIZE);
+  check(raw, SOL_TX_REVIEW_OPAQUE, pages);
+}
 }  // namespace
+
+TEST_F(SolanaNativeReview, CloseAccountNamesTokenProgramAndBalanceDestination) {
+  const uint8_t data[] = {9};
+  for (const uint8_t* program : {SOL_TOKEN_2022_PROGRAM, SOL_TOKEN_PROGRAM}) {
+    const bool token_2022 = program == SOL_TOKEN_2022_PROGRAM;
+    SCOPED_TRACE(token_2022);
+    uint8_t raw[256];
+    const size_t size =
+        build_single_instr_tx(raw, program, 3, data, sizeof(data));
+    const std::string destination = sol_b58(raw + 36);
+    if (token_2022) {
+      // The longer heading leaves the end of the key on the next OLED page.
+      constexpr size_t key_chars_on_first_page = 38;
+      check({raw, raw + size}, SOL_TX_REVIEW_VERIFIED,
+            {"Close Token-2022 account\nMay be a token account or a mint\n" +
+                 payer.substr(0, key_chars_on_first_page),
+             payer.substr(key_chars_on_first_page),
+             "Send SOL balance to\n" + destination, final_confirm});
+    } else {
+      check({raw, raw + size}, SOL_TX_REVIEW_VERIFIED,
+            {"Close token account\n" + payer, "send balance to\n" + destination,
+             final_confirm});
+    }
+  }
+}
 
 TEST_F(SolanaNativeReview, Token2022MainnetTransfer) {
   check(solana_unhex(kToken2022Transfer), SOL_TX_REVIEW_VERIFIED,
@@ -5197,8 +5291,8 @@ TEST_F(SolanaNativeReview, Token2022MainnetTransfer) {
          "Transfer from token "
          "account\n5VMsz4hzdGcoAoTuUhNMV3EdaRwnovuZUvCMaiCsikjW",
          "Token mint\nENL66PGy8d8j5KNqLtCcg4uidDUac5ibt45wbjH9REzB",
-         "Token-2022: fees may reduce receipt or token code may run. Exactly "
-         "the amount shown leaves the sending account.",
+         "Token-2022: fees may reduce receipt or token code may run. "
+         "The sending account is debited at most the amount shown.",
          "Send 31.34 tokens to 6rNfVJPdXRHKYNxinJuEdAstsD3WL2PyN2nEgvDRv1qV?",
          "Set compute unit limit to 180000?",
          "Set compute unit price to 107000?", "Fee payer\n" + payer,
@@ -5218,8 +5312,8 @@ TEST_F(SolanaNativeReview, Token2022CheckedTransferReviewsAdditionalAccounts) {
          "Current authority\n" + sol_b58(raw + 100),
          "Additional account\n" + sol_b58(raw + 132),
          "Additional account\n" + sol_b58(raw + 164),
-         "Token-2022: fees may reduce receipt or token code may run. Exactly "
-         "the amount shown leaves the sending account.",
+         "Token-2022: fees may reduce receipt or token code may run. "
+         "The sending account is debited at most the amount shown.",
          "Send 42 tokens to " + sol_b58(raw + 68) + "?", blind, final_confirm});
   }
 }
@@ -5299,8 +5393,8 @@ TEST_F(SolanaNativeReview, Token2022UsesItsOwnMintScaleAndRecipientAddress) {
         {"Transfer from token account\n" + payer,
          "Token mint\nEPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
          "Verified recipient owner\n" + sol_b58(owner),
-         "Token-2022: fees may reduce receipt or token code may run. Exactly "
-         "the amount shown leaves the sending account.",
+         "Token-2022: fees may reduce receipt or token code may run. "
+         "The sending account is debited at most the amount shown.",
          "Send 1 tokens?", final_confirm});
 }
 

@@ -2499,9 +2499,8 @@ TEST_F(SolanaSchemaSignTest, HostResolvedMintGetsNoSymbol) {
   EXPECT_EQ("Blind Sign", titles[titles.size() - 2]);
 }
 
-/* A destination the host resolved is not the signed one: an owner whose
- * associated account it is gets no "Verified recipient owner", and the
- * destination is shown marked. */
+/* The opaque review marks the host-resolved destination and ignores the
+ * supplied recipient owner. */
 TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   std::string me;
   const std::vector<uint8_t> usdc_key = sol_unhex(
@@ -2538,8 +2537,8 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   msg.token_recipient_owner[0].size = 32;
   memcpy(msg.token_recipient_owner[0].bytes, owner, 32);
 
-  /* Heading, from, known mint, owner warning, send (2 pages), blind, final. */
-  const size_t SCREENS = 8;
+  /* Heading, from, known mint, send (2 pages), blind, final. */
+  const size_t SCREENS = 7;
   ASSERT_TRUE(kkconfirm_preload(SCREENS, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
@@ -2558,7 +2557,7 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   EXPECT_EQ(std::string::npos, shown.find("Verified recipient owner"))
       << shown;
   EXPECT_EQ(std::string::npos, shown.find(sol_b58(owner))) << shown;
-  EXPECT_NE(std::string::npos,
+  EXPECT_EQ(std::string::npos,
             shown.find("Recipient owner does not match signed token account."))
       << shown;
   expect_marked_first(bodies, sol_b58(ata));

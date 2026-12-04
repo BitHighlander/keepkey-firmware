@@ -1204,9 +1204,8 @@ typedef struct {
   size_t width;
 } IntentWidth;
 
-/* Widest text each placeholder can expand to (see intent_fill_visit):
- * u64 token amount "18446744073709551615. " + a 12-char symbol = 34,
- * a short address "ABCD...WXYZ" = 11. */
+/* Validate against the widest amount expansions and keep the 11-character
+ * allowance for address fallbacks used by existing signed templates. */
 static bool intent_width(void* ctx, bool placeholder, bool account,
                          uint8_t index, const char* lit, size_t lit_len) {
   IntentWidth* w = (IntentWidth*)ctx;
@@ -1231,8 +1230,7 @@ static bool intent_width(void* ctx, bool placeholder, bool account,
         w->width += 3;
         break;
       default:
-        /* PUBKEY. Signed schemas were validated against this allowance, so it
-         * stays; a sentence its full keys overflow points at the details. */
+        /* PUBKEY */
         w->width += 11;
         break;
     }
@@ -2211,8 +2209,7 @@ static void review_b58(const uint8_t key[SOL_PUBKEY_SIZE], char* out,
   if (!b58enc(out, &enc, key, SOL_PUBKEY_SIZE)) snprintf(out, len, "?");
 }
 
-/* "ABCD...WXYZ": only inside the sentence; the full form is always shown on
- * a later screen (truncation alone would be a spoofing vector). */
+/* Resolve the instruction's account operand to its transaction key. */
 static const uint8_t* review_ix_account(const SolanaParsedTx* tx,
                                         const SolanaParsedInstruction* ix,
                                         uint8_t slot) {
@@ -2275,15 +2272,14 @@ typedef struct {
   bool refer_to_details;
 } IntentSrc;
 
-/* The fallback names the address by its own label, so the details screen
- * with that title is the one it means. Both forms fit the 11 characters a
- * template is validated against. */
+/* "address A" fits the 11-character allowance templates are validated against.
+ * Account slots come first, then argument slots in declaration order. */
+_Static_assert(SOL_SCHEMA_MAX_ACCOUNTS + SOL_SCHEMA_MAX_ARGS <= 26,
+               "Address markers must fit in A-Z");
 static void intent_address(const IntentSrc* src, const uint8_t* key,
-                           const char* label, char* out, size_t len) {
+                           uint8_t slot, char* out, size_t len) {
   if (src->refer_to_details) {
-    const size_t n = strlen(label);
-    const bool use_label = n > 0 && n <= 11 && !strpbrk(label, "0123456789");
-    snprintf(out, len, "%s", use_label ? label : "see details");
+    snprintf(out, len, "address %c", 'A' + slot);
   } else {
     review_b58(key, out, len);
   }
@@ -2302,7 +2298,7 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
     const uint8_t* key =
         review_ix_account(c->tx, c->ix, c->s->accounts[index].index);
     if (!key) return false;
-    intent_address(c, key, c->s->accounts[index].label, v, sizeof(v));
+    intent_address(c, key, index, v, sizeof(v));
   } else {
     const SolanaSchemaArg* arg = &c->s->args[index];
     const uint8_t* data = review_arg_data(c->s, c->ix, index);
@@ -2324,7 +2320,7 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
         solana_formatDuration(v, sizeof(v), read_le64(data));
         break;
       case SOL_SCHEMA_ARG_PUBKEY:
-        intent_address(c, data, arg->label, v, sizeof(v));
+        intent_address(c, data, c->s->num_accounts + index, v, sizeof(v));
         break;
       default:
         return false;
@@ -2336,10 +2332,12 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
 
 static bool solana_fillIntent(const SolanaSignTx* msg, const SolanaParsedTx* tx,
                               const SolanaInstrSchema* s, uint8_t ix_index,
-                              bool certified, char* out, size_t len) {
+                              bool certified, char* out, size_t len,
+                              bool* address_markers) {
   if (!tx || !s || !out || len == 0 || ix_index >= tx->num_instructions) {
     return false;
   }
+  *address_markers = false;
   out[0] = '\0';
   if (s->intent[0] == '\0') {
     snprintf(out, len, "%s", s->instruction_name);
@@ -2349,9 +2347,13 @@ static bool solana_fillIntent(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   IntentFill f = {&src, out, len, 0, true};
   if (intent_walk(s, intent_fill_visit, &f)) return true;
   if (f.ok) return false;
-  /* An address is never shortened. When the full keys do not fit the
-   * summary, it names them by label; the details page every key in full. */
+  /* Runtime schemas have a separate raw review with no address markers. */
+  if (!certified) {
+    snprintf(out, len, "%s", s->instruction_name);
+    return true;
+  }
   src.refer_to_details = true;
+  *address_markers = true;
   f.used = 0;
   f.ok = true;
   return intent_walk(s, intent_fill_visit, &f) && f.ok;
@@ -2512,15 +2514,25 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
   return true;
 }
 
-/* Every address again on its own screen, then (pre-template schemas) every
- * labelled value as before. */
+static bool review_address_detail(const uint8_t* key, bool address_markers,
+                                  uint8_t slot, char* out, size_t len) {
+  if (address_markers) {
+    const int prefix = snprintf(out, len, "Address %c\n", 'A' + slot);
+    if (prefix < 0 || (size_t)prefix >= len) return false;
+    out += prefix;
+    len -= (size_t)prefix;
+  }
+  return b58enc(out, &len, key, SOL_PUBKEY_SIZE);
+}
+
+/* Each address gets its own screen, as does any value outside the summary
+ * and limits. */
 static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
                            const SolanaInstrSchema* s, uint8_t ix_index,
-                           bool certified, ReviewEmit emit, void* ctx) {
+                           bool address_markers, ReviewEmit emit, void* ctx) {
   const SolanaParsedInstruction* ix = &tx->instructions[ix_index];
-  char body[BODY_CHAR_MAX];
-  /* Nothing is hidden: a value the sentence does not state, and every
-   * address whether or not the sentence fits it, gets its own screen. */
+  /* The longest value is a 47-character token amount plus newline and mint. */
+  char body[96];
   uint8_t in_sentence[SOL_SCHEMA_MAX_ARGS] = {0};
   if (s->intent[0] != '\0' && !intent_walk(s, intent_mark, in_sentence)) {
     return false;
@@ -2529,25 +2541,28 @@ static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
     const SolanaSchemaArg* arg = &s->args[a];
     if (arg->role != METADATA_ROLE_NONE) continue; /* on the limits screen */
     if (in_sentence[a] && arg->type != SOL_SCHEMA_ARG_PUBKEY) continue;
+    const uint8_t* data = review_arg_data(s, ix, a);
     if (arg->type == SOL_SCHEMA_ARG_OPAQUE32) {
-      if (!emit(ctx, arg->label, NULL, review_arg_data(s, ix, a), 32)) {
-        return false;
-      }
+      if (!emit(ctx, arg->label, NULL, data, 32)) return false;
       continue;
     }
-    SolanaSchemaTokenCache cache = {NULL, NULL};
-    char v[160];
-    if (!solana_schemaArgValue(msg, certified, tx, ix, arg,
-                               review_arg_data(s, ix, a), &cache, v,
-                               sizeof(v))) {
-      return false;
+    if (arg->type == SOL_SCHEMA_ARG_PUBKEY) {
+      if (!review_address_detail(data, address_markers, s->num_accounts + a,
+                                 body, sizeof(body)))
+        return false;
+    } else {
+      SolanaSchemaTokenCache cache = {NULL, NULL};
+      if (!solana_schemaArgValue(msg, true, tx, ix, arg, data, &cache, body,
+                                 sizeof(body)))
+        return false;
     }
-    if (!emit(ctx, arg->label, v, NULL, 0)) return false;
+    if (!emit(ctx, arg->label, body, NULL, 0)) return false;
   }
   for (uint8_t a = 0; a < s->num_accounts; a++) {
     const uint8_t* key = review_ix_account(tx, ix, s->accounts[a].index);
-    if (!key) return false;
-    review_b58(key, body, sizeof(body));
+    if (!key ||
+        !review_address_detail(key, address_markers, a, body, sizeof(body)))
+      return false;
     if (!emit(ctx, s->accounts[a].label, body, NULL, 0)) return false;
   }
   return true;
@@ -2562,8 +2577,9 @@ bool solana_buildIntentReview(const SolanaSignTx* msg, const SolanaParsedTx* tx,
     return false;
   }
   char intent[SOL_INTENT_TEXT_MAX + 1];
+  bool address_markers;
   if (!solana_fillIntent(msg, tx, s, ix_index, certified, intent,
-                         sizeof(intent))) {
+                         sizeof(intent), &address_markers)) {
     return false;
   }
   if (!certified) {
@@ -2575,7 +2591,7 @@ bool solana_buildIntentReview(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   if (!emit(ctx, s->program_name, intent, NULL, 0) ||
       !review_limits(msg, tx, s, ix_index, signer, true, emit, ctx) ||
       !review_side_effects(tx, ix_index, signer, emit, ctx) ||
-      !review_details(msg, tx, s, ix_index, true, emit, ctx)) {
+      !review_details(msg, tx, s, ix_index, address_markers, emit, ctx)) {
     return false;
   }
   return intent_emit_provenance(emit, ctx, alias, fp);
