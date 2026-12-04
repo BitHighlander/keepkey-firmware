@@ -2422,7 +2422,9 @@ static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
 static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
                                 const uint8_t signer[SOL_PUBKEY_SIZE],
                                 ReviewEmit emit, void* ctx) {
-  char body[BODY_CHAR_MAX];
+  /* Creating an account for another owner needs at most 152 bytes with
+   * two 44-character Base58 keys, the rent line, and the terminator. */
+  char body[160];
   bool close_shown[SOL_MAX_INSTRUCTIONS] = {false};
   for (uint8_t i = 0; i < tx->num_instructions; i++) {
     const SolanaParsedInstruction* pi = &tx->instructions[i];
@@ -2577,11 +2579,12 @@ static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   return true;
 }
 
-bool solana_buildIntentReview(const SolanaSignTx* msg, const SolanaParsedTx* tx,
-                              const SolanaInstrSchema* s, uint8_t ix_index,
-                              const uint8_t signer[SOL_PUBKEY_SIZE],
-                              const char* alias, const char* fp, bool certified,
-                              ReviewEmit emit, void* ctx) {
+/* Keep these review buffers out of the signing handler's frame under LTO. */
+__attribute__((noinline)) bool solana_buildIntentReview(
+    const SolanaSignTx* msg, const SolanaParsedTx* tx,
+    const SolanaInstrSchema* s, uint8_t ix_index,
+    const uint8_t signer[SOL_PUBKEY_SIZE], const char* alias, const char* fp,
+    bool certified, ReviewEmit emit, void* ctx) {
   if (!tx || !s || !signer || !emit || ix_index >= tx->num_instructions) {
     return false;
   }
