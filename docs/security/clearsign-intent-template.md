@@ -26,7 +26,7 @@ Every other argument must carry 0. Any other value rejects the schema.
   screen. Widths are counted per chain:
   - Solana: an amount is 34 (u64 + a 12-character symbol), a U64 is 20, a
     duration 24, a U8 3, and an address 11 (the sentence shows the full
-    address when it fits, and the address's label otherwise).
+    address when it fits, with a fallback described below).
   - EVM: an amount or `{v}` is 90 (a uint256 + a 10-character symbol), and a
     short address `0xabcd...1234` is 13.
 - No digits outside placeholders: every number on screen is the device's
@@ -57,10 +57,11 @@ the exact msg.value.
 ## 3. How values are shown
 
 Amounts are always exact, at full precision, and never rounded. An address is
-never shortened on Solana: the summary sentence shows it in full, or names it
-by its label when the sentence cannot hold it, and the full form always follows
-on a later screen. On EVM the summary sentence still shows a short form before
-the full one. The native mint So11…112 is shown as SOL by firmware rule. A
+never shortened on Solana. If the full address overflows the summary, the
+summary uses its label if it has 1–11 characters and no ASCII digits, or
+`see details` otherwise. The full address always follows on a later screen.
+On EVM the summary sentence still shows a short form before the full one.
+The native mint So11…112 is shown as SOL by firmware rule. A
 token without a certified identity is shown in base units, with its full mint.
 
 ## 4. Certified screen order

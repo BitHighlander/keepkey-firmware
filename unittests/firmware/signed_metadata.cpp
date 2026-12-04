@@ -2371,7 +2371,7 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   EXPECT_NE(std::string::npos, shown.find("send balance to\n" + me)) << shown;
 
   /* Control: without the keys only static operands decode. */
-  ASSERT_TRUE(kkconfirm_preload(12, 0));
+  ASSERT_TRUE(kkconfirm_preload(14, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   SolanaSignTx bare = base;
@@ -2382,10 +2382,10 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
       "Unknown instruction to program "
       "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL. Cannot verify contents.",
       bare_bodies[2]);
-  EXPECT_EQ((std::vector<std::string>{"Instr 1/8", "Instr 2/8", "Instr 3/8",
-                                      "Instr 4/8", "Instr 4/8", "Instr 5/8",
-                                      "Instr 6/8", "Instr 7/8", "Instr 8/8",
-                                      "Instr 8/8", "Blind Sign", "Solana"}),
+  EXPECT_EQ((std::vector<std::string>{
+                "Instr 1/8", "Instr 2/8", "Instr 3/8", "Instr 4/8", "Instr 4/8",
+                "Instr 5/8", "Instr 6/8", "Instr 7/8", "Instr 8/8", "Instr 8/8",
+                "Fee", "Fee", "Blind Sign", "Solana"}),
             kkconfirm_captured_titles());
   EXPECT_EQ(0, fsm_test_lastFailureCode());
   ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_SolanaSignedTx,

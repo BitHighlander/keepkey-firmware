@@ -431,7 +431,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       if (token_2022 &&
           !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
                    "Token-2022: fees may reduce receipt or token code may run. "
-                   "Exactly the amount shown leaves your account."))
+                   "Exactly the amount shown leaves the sending account."))
         return false;
 
       if (symbol) {
@@ -1178,9 +1178,9 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
       return;
     }
 
-    const bool reviewed =
-        host_lut ? solana_confirm_host_lut_tx(&parsed, msg)
-                 : solana_confirm_native_tx(&parsed, msg, parsed.is_v1);
+    const bool reviewed = host_lut
+                              ? solana_confirm_host_lut_tx(&parsed, msg)
+                              : solana_confirm_native_tx(&parsed, msg, true);
     if (!reviewed) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,

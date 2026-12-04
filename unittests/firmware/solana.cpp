@@ -4877,16 +4877,19 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
     return page.title == "Account" &&
            page.body == "Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h";
   }));
-  // A label wider than the template allowance cannot stand in.
-  strcpy(s.accounts[0].label, "A longer label");
-  pages.clear();
-  ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
-                                       "Test", "12345678", true, collect,
-                                       &pages));
-  EXPECT_EQ(
-      "see details see details see details see details see details see details "
-      "see details",
-      pages.front().body);
+  for (const char* label : {"A longer label", "5 SOL max"}) {
+    SCOPED_TRACE(label);
+    strcpy(s.accounts[0].label, label);
+    pages.clear();
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                         "Test", "12345678", true, collect,
+                                         &pages));
+    ASSERT_FALSE(pages.empty());
+    EXPECT_EQ(
+        "see details see details see details see details "
+        "see details see details see details",
+        pages.front().body);
+  }
   strcpy(s.accounts[0].label, "Account");
 
   // The same action alone matches the runtime tier, too.
@@ -5056,7 +5059,33 @@ TEST_F(SolanaNativeReview, UncheckedMainnetTransfer) {
          "To token account\n" + dest, "Current authority\n" + payer,
          "126746786 raw units (token and decimals not stated in this "
          "instruction)",
-         blind, final_confirm});
+         "Fee payer\n" + payer, "Max priority fee\n0.000001400 SOL", blind,
+         final_confirm});
+}
+
+TEST_F(SolanaNativeReview, OpaqueLegacyFeeBeforeBlindSign) {
+  std::vector<uint8_t> raw = {1, 0, 2, 5};
+  raw.insert(raw.end(), 32, 0x11);  // Payer and transfer authority.
+  raw.insert(raw.end(), 32, 0x22);  // Source token account.
+  raw.insert(raw.end(), 32, 0x33);  // Destination token account.
+  raw.insert(raw.end(), SOL_TOKEN_PROGRAM, SOL_TOKEN_PROGRAM + 32);
+  raw.insert(raw.end(), SOL_COMPUTE_BUDGET_PROGRAM,
+             SOL_COMPUTE_BUDGET_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  raw.insert(raw.end(), {3, 4, 0, 5, 2, 0x40, 0x0d, 0x03, 0});  // 200,000 CU
+  raw.insert(raw.end(), {4, 0, 9, 3});
+  put_le64(raw, 125001);                         // Micro-lamports per CU.
+  raw.insert(raw.end(), {3, 3, 1, 2, 0, 9, 3});  // Unchecked SPL transfer.
+  put_le64(raw, 42);
+  check(
+      raw, SOL_TX_REVIEW_OPAQUE,
+      {"Set compute unit limit to 200000?", "Set compute unit price to 125001?",
+       "Transfer from token account\n" + sol_b58(raw.data() + 36),
+       "To token account\n" + sol_b58(raw.data() + 68),
+       "Current authority\n" + payer,
+       "42 raw units (token and decimals not stated in this instruction)",
+       "Fee payer\n" + payer, "Max priority fee\n0.000025001 SOL", blind,
+       final_confirm});
 }
 
 TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
@@ -5129,7 +5158,7 @@ TEST_F(SolanaNativeReview, Token2022MainnetTransfer) {
          "account\n5VMsz4hzdGcoAoTuUhNMV3EdaRwnovuZUvCMaiCsikjW",
          "Token mint\nENL66PGy8d8j5KNqLtCcg4uidDUac5ibt45wbjH9REzB",
          "Token-2022: fees may reduce receipt or token code may run. Exactly "
-         "the amount shown leaves your account.",
+         "the amount shown leaves the sending account.",
          "Send 31.34 tokens to 6rNfVJPdXRHKYNxinJuEdAstsD3WL2PyN2nEgvDRv1qV?",
          "Set compute unit limit to 180000?",
          "Set compute unit price to 107000?", "Fee payer\n" + payer,
@@ -5212,7 +5241,7 @@ TEST_F(SolanaNativeReview, Token2022UsesItsOwnMintScaleAndRecipientAddress) {
          "Token mint\nEPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
          "Verified recipient owner\n" + sol_b58(owner),
          "Token-2022: fees may reduce receipt or token code may run. Exactly "
-         "the amount shown leaves your account.",
+         "the amount shown leaves the sending account.",
          "Send 1 tokens?", final_confirm});
 }
 
@@ -5338,6 +5367,20 @@ TEST_F(SolanaNativeReview, OptionalSeedBaseAndOwnerPrograms) {
            "Base\n" + sol_b58(raw.data() + 68), "Seed: \"" + seed + "\"",
            "Fund with 1.000000000 SOL", "Space 2048 bytes", owner.second,
            final_confirm});
+  }
+}
+
+TEST(Solana, SeededCreateRejectsSpaceAndAcceptsPrintableBounds) {
+  expect_undecoded(seeded_create("a b", SOL_STAKE_PROGRAM, 2));
+  for (const char* seed : {"!", "~"}) {
+    SCOPED_TRACE(seed);
+    const auto raw = seeded_create(seed, SOL_STAKE_PROGRAM, 2);
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+              solana_inspectTx(raw.data(), raw.size(), &tx));
+    ASSERT_EQ(1, tx.num_instructions);
+    EXPECT_EQ(SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED,
+              tx.instructions[0].type);
   }
 }
 
