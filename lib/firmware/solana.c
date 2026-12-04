@@ -148,18 +148,16 @@ static void copy_account(uint8_t out[SOL_PUBKEY_SIZE], const SolanaParsedTx* tx,
  * count is known. */
 static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
                                      size_t* pos_io, SolanaParsedTx* tx,
-                                     uint16_t num_accounts, bool* has_unknown,
+                                     uint16_t num_instructions,
+                                     const uint8_t* headers, bool* has_unknown,
                                      bool* force_opaque,
                                      bool allow_external_indices,
                                      uint16_t* accounts_needed) {
   size_t pos = *pos_io;
-  uint16_t num_instructions;
-  int n = read_compact_u16(raw + pos, raw_len - pos, &num_instructions);
-  if (n < 0) return -1;
-  pos += n;
-
-  if (num_instructions > SOL_MAX_INSTRUCTIONS) {
-    /* Too many to display: opaque, but keep walking for structural checks. */
+  /* v1 headers are a separate, already bounded array. For legacy/v0 the
+   * program and compact lengths are interleaved with the payload. */
+  if (num_instructions > SOL_MAX_INSTRUCTIONS || *force_opaque) {
+    /* No instruction review is possible. Still validate every payload. */
     *force_opaque = true;
     tx->num_instructions = 0;
   } else {
@@ -171,18 +169,23 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
   *accounts_needed = 0;
 
   for (uint16_t i = 0; i < num_instructions; i++) {
-    if (pos >= raw_len) return -1;
-    uint8_t program_idx = raw[pos++];
-    /* Solana invokes only static program ids, never a lookup-table key, a
-     * certified one included. */
-    if (program_idx >= num_accounts || program_idx >= tx->num_static_accounts)
-      return -1;
+    uint8_t program_idx;
+    uint16_t num_acct_indices, data_len;
+    if (headers) {
+      program_idx = headers[0];
+      num_acct_indices = headers[1];
+      data_len = (uint16_t)(headers[2] | ((uint16_t)headers[3] << 8));
+      headers += 4;
+    } else {
+      if (pos >= raw_len) return -1;
+      program_idx = raw[pos++];
+      int n = read_compact_u16(raw + pos, raw_len - pos, &num_acct_indices);
+      if (n < 0) return -1;
+      pos += n;
+    }
+    /* Solana invokes only static program ids. */
+    if (program_idx >= tx->num_static_accounts) return -1;
     bool external = false;
-
-    uint16_t num_acct_indices;
-    n = read_compact_u16(raw + pos, raw_len - pos, &num_acct_indices);
-    if (n < 0) return -1;
-    pos += n;
 
     if (pos + num_acct_indices > raw_len) return -1;
     const uint8_t* acct_indices = raw + pos;
@@ -191,16 +194,17 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
     for (uint16_t j = 0; j < num_acct_indices; j++) {
       if (acct_indices[j] >= *accounts_needed)
         *accounts_needed = (uint16_t)acct_indices[j] + 1;
-      if (acct_indices[j] >= num_accounts) {
+      if (acct_indices[j] >= tx->num_accounts) {
         if (!allow_external_indices) return -1;
         external = true;
       }
     }
 
-    uint16_t data_len;
-    n = read_compact_u16(raw + pos, raw_len - pos, &data_len);
-    if (n < 0) return -1;
-    pos += n;
+    if (!headers) {
+      int n = read_compact_u16(raw + pos, raw_len - pos, &data_len);
+      if (n < 0) return -1;
+      pos += n;
+    }
 
     if (pos + data_len > raw_len) return -1;
     const uint8_t* instr_data = raw + pos;
@@ -589,8 +593,8 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
         pi->type = SOL_INSTR_UNKNOWN;
         *has_unknown = true;
       }
-    } else if (memcmp(pi->program_id, SOL_COMPUTE_BUDGET_PROGRAM,
-                      SOL_PUBKEY_SIZE) == 0) {
+    } else if (!tx->is_v1 && memcmp(pi->program_id, SOL_COMPUTE_BUDGET_PROGRAM,
+                                    SOL_PUBKEY_SIZE) == 0) {
       if (data_len >= 1) {
         uint8_t cb_instr = instr_data[0];
         if (cb_instr == SOL_CB_REQUEST_HEAP_FRAME && data_len == 5) {
@@ -630,6 +634,21 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
 
   *pos_io = pos;
   return num_instructions;
+}
+
+static int parse_compact_instruction_section(const uint8_t* raw, size_t raw_len,
+                                             size_t* pos, SolanaParsedTx* tx,
+                                             bool* has_unknown,
+                                             bool* force_opaque,
+                                             bool allow_external_indices,
+                                             uint16_t* accounts_needed) {
+  uint16_t count;
+  int n = read_compact_u16(raw + *pos, raw_len - *pos, &count);
+  if (n < 0) return -1;
+  *pos += n;
+  return parse_instruction_section(raw, raw_len, pos, tx, count, NULL,
+                                   has_unknown, force_opaque,
+                                   allow_external_indices, accounts_needed);
 }
 
 /* ------------------------------------------------------------------ */
@@ -708,8 +727,8 @@ static SolanaTxReview solana_parseLegacyTx(const uint8_t* raw, size_t raw_len,
   pos += SOL_PUBKEY_SIZE;
 
   uint16_t accounts_needed;
-  n = parse_instruction_section(
-      raw, raw_len, &pos, tx, num_accounts, &has_unknown, &force_opaque,
+  n = parse_compact_instruction_section(
+      raw, raw_len, &pos, tx, &has_unknown, &force_opaque,
       /*allow_external_indices=*/false, &accounts_needed);
   if (n < 0) return SOL_TX_REVIEW_MALFORMED;
 
@@ -762,6 +781,68 @@ static bool solana_lookupSlotRepeats(const uint8_t* raw, size_t start,
   return false;
 }
 
+/* SIMD-0385: fixed-width header and instruction directory, then payloads.
+ * The caller has cleared tx and checked the version. */
+static SolanaTxReview solana_parseV1Tx(const uint8_t* raw, size_t raw_len,
+                                       SolanaParsedTx* tx) {
+  const size_t fixed_header = 8 + SOL_PUBKEY_SIZE + 2;
+  if (raw_len < fixed_header) return SOL_TX_REVIEW_MALFORMED;
+  tx->is_v1 = true;
+  tx->num_required_sigs = raw[1];
+  tx->num_readonly_signed = raw[2];
+  tx->num_readonly_unsigned = raw[3];
+  const uint32_t mask = read_le32(raw + 4);
+  memcpy(tx->recent_blockhash, raw + 8, SOL_PUBKEY_SIZE);
+  const uint8_t count = raw[fixed_header - 2];
+  const uint8_t num_accounts = raw[fixed_header - 1];
+  size_t pos = fixed_header;
+  if (num_accounts > SOL_MAX_ACCOUNTS || !solana_header_ok(tx, num_accounts) ||
+      (size_t)num_accounts * SOL_PUBKEY_SIZE > raw_len - pos) {
+    return SOL_TX_REVIEW_MALFORMED;
+  }
+  tx->num_accounts = tx->num_static_accounts = num_accounts;
+  for (uint8_t i = 0; i < num_accounts; i++, pos += SOL_PUBKEY_SIZE) {
+    for (uint8_t j = 0; j < i; j++) {
+      if (memcmp(tx->accounts[j], raw + pos, SOL_PUBKEY_SIZE) == 0)
+        return SOL_TX_REVIEW_MALFORMED;
+    }
+    memcpy(tx->accounts[i], raw + pos, SOL_PUBKEY_SIZE);
+  }
+
+  /* Bits 0 and 1 form one u64. Every other set bit adds one u32. */
+  if ((mask & 3u) != 0 && (mask & 3u) != 3u) return SOL_TX_REVIEW_MALFORMED;
+  if (mask & 3u) {
+    if (raw_len - pos < 8) return SOL_TX_REVIEW_MALFORMED;
+    tx->has_priority_fee = true;
+    tx->priority_fee_lamports = read_le64(raw + pos);
+    pos += 8;
+  }
+  for (uint32_t bit = 4; bit != 0; bit <<= 1) {
+    if (!(mask & bit)) continue;
+    if (raw_len - pos < 4) return SOL_TX_REVIEW_MALFORMED;
+    if (bit == 4) tx->compute_unit_limit = read_le32(raw + pos);
+    pos += 4;
+  }
+
+  size_t directory_size = (size_t)count * 4;
+  if (directory_size > raw_len - pos) return SOL_TX_REVIEW_MALFORMED;
+  const uint8_t* headers = raw + pos;
+  pos += directory_size;
+  /* Unknown configuration can affect the entire transaction. Check every
+   * payload but expose no instructions for a schema to clear-sign. */
+  bool force_opaque = (mask & ~31u) != 0;
+  bool has_unknown = false;
+  uint16_t accounts_needed;
+  if (parse_instruction_section(raw, raw_len, &pos, tx, count, headers,
+                                &has_unknown, &force_opaque, false,
+                                &accounts_needed) < 0 ||
+      pos != raw_len)
+    return SOL_TX_REVIEW_MALFORMED;
+  return tx->num_instructions == 0 || has_unknown || force_opaque
+             ? SOL_TX_REVIEW_OPAQUE
+             : SOL_TX_REVIEW_VERIFIED;
+}
+
 /* lut_keys: lut_count keys, lut_stride bytes apart. Attested (certified proof)
  * unless host_resolved; a host-resolved list only needs to fit accounts[]. */
 static SolanaTxReview solana_parseVersionedTx(
@@ -778,9 +859,14 @@ static SolanaTxReview solana_parseVersionedTx(
   if ((version_prefix & SOL_VERSION_FLAG) == 0) return SOL_TX_REVIEW_MALFORMED;
   /* 0xFF starts an off-chain message envelope, never a transaction. */
   if (version_prefix == 0xFF) return SOL_TX_REVIEW_MALFORMED;
+  if (version_prefix == SOL_VERSION_1) {
+    if (trusted_lut_count != 0) return SOL_TX_REVIEW_MALFORMED;
+    return solana_parseV1Tx(raw, raw_len, tx);
+  }
   /* A later version is not parsed (num_accounts stays 0): the fsm then
    * requires the derived key to appear in the message. */
-  if ((version_prefix & SOL_VERSION_MASK) != 0) return SOL_TX_REVIEW_OPAQUE;
+  if ((version_prefix & SOL_VERSION_MASK) != 0)
+    return host_resolved ? SOL_TX_REVIEW_MALFORMED : SOL_TX_REVIEW_OPAQUE;
 
   if (raw_len - pos < 3) return SOL_TX_REVIEW_MALFORMED;
   tx->num_required_sigs = raw[pos++];
@@ -837,10 +923,9 @@ static SolanaTxReview solana_parseVersionedTx(
   pos += SOL_PUBKEY_SIZE;
 
   uint16_t accounts_needed;
-  n = parse_instruction_section(
-      raw, raw_len, &pos, tx, num_accounts + trusted_lut_count, &has_unknown,
-      &force_opaque, /*allow_external_indices=*/!has_trusted_lut,
-      &accounts_needed);
+  n = parse_compact_instruction_section(
+      raw, raw_len, &pos, tx, &has_unknown, &force_opaque,
+      /*allow_external_indices=*/!has_trusted_lut, &accounts_needed);
   if (n < 0) return SOL_TX_REVIEW_MALFORMED;
 
   uint16_t lookup_table_count;
@@ -931,9 +1016,6 @@ SolanaTxReview solana_inspectTx(const uint8_t* raw, size_t raw_len,
   size_t msg_len;
   solana_message_slice(raw, raw_len, &msg, &msg_len);
 
-  /* Versioned Solana messages set the top bit in byte 0. Malformed v0/ALT
-   * payloads fail closed; a v0 message with no lookup tables verifies like
-   * legacy, and a lookup table or any later version keeps it opaque. */
   if (msg[0] & SOL_VERSION_FLAG) {
     return solana_parseVersionedTx(msg, msg_len, NULL, 0, 0, false, tx);
   }
@@ -972,12 +1054,6 @@ SolanaTxReview solana_inspectTxWithHostLut(const uint8_t* raw, size_t raw_len,
   const uint8_t* msg;
   size_t msg_len;
   solana_message_slice(raw, raw_len, &msg, &msg_len);
-  /* Version 0 only: a later version is not parsed, so nothing would bind the
-   * host's keys to its indexes. */
-  if (msg_len == 0 || msg[0] != SOL_VERSION_FLAG) {
-    memset(tx, 0, sizeof(*tx));
-    return SOL_TX_REVIEW_MALFORMED;
-  }
   const SolanaTxReview r =
       solana_parseVersionedTx(msg, msg_len, keys, stride, num_keys, true, tx);
   /* Decoded for the review, never verified: the keys are the host's word. */
@@ -1303,6 +1379,10 @@ static bool schema_applies(const SolanaInstrSchema* schema,
   if (!schema || !tx || !out_index) return false;
   const bool certified = signer != NULL;
   if (tx->has_lookup_tables) return false;
+  /* In v1 this program is a no-op, including when a schema names it. */
+  if (tx->is_v1 && memcmp(schema->program_id, SOL_COMPUTE_BUDGET_PROGRAM,
+                          SOL_PUBKEY_SIZE) == 0)
+    return false;
 
   bool found = false;
   uint8_t match = 0;
@@ -1459,6 +1539,25 @@ bool solana_priority_fee_lamports(uint64_t price, uint64_t limit,
   }
   *out = lamports;
   return true;
+}
+
+bool solana_reviewPriorityFee(const SolanaParsedTx* tx, uint64_t default_limit,
+                              uint64_t* lamports, bool* show) {
+  if (tx->is_v1) {
+    *lamports = tx->has_priority_fee ? tx->priority_fee_lamports : 0;
+    *show = *lamports != 0;
+    return true;
+  }
+  uint64_t price = 0, limit = default_limit;
+  for (uint8_t i = 0; i < tx->num_instructions; i++) {
+    const SolanaParsedInstruction* pi = &tx->instructions[i];
+    if (pi->type == SOL_INSTR_COMPUTE_BUDGET_UNIT_PRICE)
+      price = pi->extra_value;
+    if (pi->type == SOL_INSTR_COMPUTE_BUDGET_UNIT_LIMIT)
+      limit = pi->extra_value;
+  }
+  *show = price != 0;
+  return solana_priority_fee_lamports(price, limit, lamports);
 }
 
 void solana_formatAmount(char* buf, size_t len, uint64_t lamports) {
@@ -2124,7 +2223,19 @@ typedef struct {
   const SolanaInstrSchema* s;
   const SolanaParsedInstruction* ix;
   bool certified;
+  bool refer_to_details;
 } IntentSrc;
+
+static void intent_address(const IntentSrc* src, const uint8_t* key, char* out,
+                           size_t len) {
+  if (!src->tx->is_v1) {
+    review_short(key, out, len);
+  } else if (src->refer_to_details) {
+    snprintf(out, len, "see details");
+  } else {
+    review_b58(key, out, len);
+  }
+}
 
 static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
                               uint8_t index, const char* lit, size_t lit_len) {
@@ -2139,7 +2250,7 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
     const uint8_t* key =
         review_ix_account(c->tx, c->ix, c->s->accounts[index].index);
     if (!key) return false;
-    review_short(key, v, sizeof(v));
+    intent_address(c, key, v, sizeof(v));
   } else {
     const SolanaSchemaArg* arg = &c->s->args[index];
     const uint8_t* data = review_arg_data(c->s, c->ix, index);
@@ -2161,7 +2272,7 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
         solana_formatDuration(v, sizeof(v), read_le64(data));
         break;
       case SOL_SCHEMA_ARG_PUBKEY:
-        review_short(data, v, sizeof(v));
+        intent_address(c, data, v, sizeof(v));
         break;
       default:
         return false;
@@ -2182,8 +2293,15 @@ static bool solana_fillIntent(const SolanaSignTx* msg, const SolanaParsedTx* tx,
     snprintf(out, len, "%s", s->instruction_name);
     return true;
   }
-  const IntentSrc src = {msg, tx, s, &tx->instructions[ix_index], certified};
+  IntentSrc src = {msg, tx, s, &tx->instructions[ix_index], certified, false};
   IntentFill f = {&src, out, len, 0, true};
+  if (intent_walk(s, intent_fill_visit, &f)) return true;
+  if (!tx->is_v1 || f.ok) return false;
+  /* Full addresses can exceed the template's historical width allowance.
+   * Keep every amount in the summary and page the keys in the details. */
+  src.refer_to_details = true;
+  f.used = 0;
+  f.ok = true;
   return intent_walk(s, intent_fill_visit, &f) && f.ok;
 }
 
@@ -2222,23 +2340,19 @@ static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   }
   /* Network fee bound: base fee per signature plus the maximum priority fee
    * (1.4M-CU cap when no limit is set; never an understatement). */
-  uint64_t price = 0, limit = 1400000u;
-  for (uint8_t i = 0; i < tx->num_instructions; i++) {
-    const SolanaParsedInstruction* pi = &tx->instructions[i];
-    if (pi->type == SOL_INSTR_COMPUTE_BUDGET_UNIT_PRICE)
-      price = pi->extra_value;
-    if (pi->type == SOL_INSTR_COMPUTE_BUDGET_UNIT_LIMIT &&
-        pi->extra_value < limit) {
-      limit = pi->extra_value;
-    }
-  }
-  uint64_t priority = 0;
-  if (price && !solana_priority_fee_lamports(price, limit, &priority)) {
-    return false; /* would wrap: refuse, never show a wrong bound */
-  }
+  uint64_t priority;
+  bool show_priority;
+  if (!solana_reviewPriorityFee(tx, SOL_MAX_COMPUTE_UNITS, &priority,
+                                &show_priority))
+    return false;
   const uint64_t base = 5000ULL * tx->num_required_sigs;
   if (priority > UINT64_MAX - base) return false; /* bound would wrap */
   char fee[40];
+  if (certified && tx->is_v1 && show_priority) {
+    solana_formatAmount(fee, sizeof(fee), priority);
+    snprintf(body, sizeof(body), "Priority fee\n%s", fee);
+    if (!emit(ctx, "Limits", body, NULL, 0)) return false;
+  }
   solana_formatAmount(fee, sizeof(fee), base + priority);
   if (tx->num_accounts > 0 &&
       memcmp(tx->accounts[0], signer, SOL_PUBKEY_SIZE) != 0) {
