@@ -147,7 +147,8 @@
     },
     "coincidental_words": {
       "_why": "static functions only ever called directly, whose Thumb address a constant in the image happens to equal in some layouts (the scan counts every odd word); e.g. erc7730_capabilities.c's date[] = {{1, PATH}, {9, STRING}} is the word 0x08090201",
-      "functions": ["ct_point_to_affine", "ethereum_warnUnlimitedOrAbort",
+      "functions": ["contact_book_clear", "ct_point_to_affine",
+                    "ethereum_warnUnlimitedOrAbort",
                     "mayachain_parseConfirmMemo", "tendermint_signingIsInited"]
     }
   }
