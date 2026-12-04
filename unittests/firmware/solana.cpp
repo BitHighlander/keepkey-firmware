@@ -6470,7 +6470,7 @@ TEST_F(SolanaNativeReview, OptionalSeedBaseAndOwnerPrograms) {
            {SOL_TOKEN_PROGRAM, "Owner program: SPL Token"},
            {SOL_TOKEN_2022_PROGRAM, "Owner program: Token-2022"},
            {unknown, "Owner program\n" + sol_b58(unknown)}}) {
-    const std::string seed = owner.first == unknown ? std::string(32, '~') : "";
+    const std::string seed = owner.first == unknown ? std::string(32, '}') : "";
     auto raw = seeded_create(seed, owner.first, 3);
     check(raw, SOL_TX_REVIEW_VERIFIED,
           {"Fund from\n" + payer, "Create account\n" + sol_b58(raw.data() + 36),
@@ -6482,7 +6482,8 @@ TEST_F(SolanaNativeReview, OptionalSeedBaseAndOwnerPrograms) {
 
 TEST(Solana, SeededCreateRejectsSpaceAndAcceptsPrintableBounds) {
   expect_undecoded(seeded_create("a b", SOL_STAKE_PROGRAM, 2));
-  for (const char* seed : {"!", "~"}) {
+  expect_undecoded(seeded_create("a~b", SOL_STAKE_PROGRAM, 2));
+  for (const char* seed : {"!", "}"}) {
     SCOPED_TRACE(seed);
     const auto raw = seeded_create(seed, SOL_STAKE_PROGRAM, 2);
     SolanaParsedTx tx;

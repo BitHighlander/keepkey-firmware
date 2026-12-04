@@ -167,9 +167,10 @@ static __attribute__((noinline)) bool seeded_account_matches(
   if (base_index >= tx->num_required_sigs ||
       memcmp(base, tx->accounts[base_index], SOL_PUBKEY_SIZE) != 0)
     return false;
-  /* The display can drop spaces when wrapping the seed. */
+  /* The display can drop spaces when wrapping the seed, and its body font
+   * draws '~' as a checkmark. */
   for (size_t i = 0; i < length; i++)
-    if (seed[i] < 0x21 || seed[i] > 0x7e) return false;
+    if (seed[i] < 0x21 || seed[i] > 0x7d) return false;
   uint8_t preimage[3 * SOL_PUBKEY_SIZE], derived[SOL_PUBKEY_SIZE];
   memcpy(preimage, base, SOL_PUBKEY_SIZE);
   memcpy(preimage + SOL_PUBKEY_SIZE, seed, length);
