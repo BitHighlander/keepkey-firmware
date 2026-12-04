@@ -418,22 +418,22 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
         }
       }
 
-      /* Deriving the ATA can identify the recipient in a verified review.
-       * Opaque instructions may have changed the ATA's owner. */
+      /* An ATA match proves derivation only. SPL Token SetAuthority can
+       * reassign ownership after creation. */
       uint8_t recipient_owner[SOL_PUBKEY_SIZE];
-      const bool recipient_verified =
+      const bool recipient_matches =
           verified_review && mint_trusted &&
           !solana_isHostLutKey(solana_review_host_lut, pi->to) &&
           solana_findTokenRecipientOwner(msg, pi->program_id, pi->mint, pi->to,
                                          recipient_owner);
-      if (recipient_verified) {
-        if (!solana_confirm_account(title, "Verified recipient owner",
+      if (recipient_matches) {
+        if (!solana_confirm_account(title, "Token account derived for wallet",
                                     recipient_owner)) {
           return false;
         }
       } else if (verified_review && msg &&
                  msg->token_recipient_owner_count > 0) {
-        /* payTo does not own the signed ATA: warn, show the raw account. */
+        /* The candidate wallet did not derive the signed destination. */
         if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Warning",
                      "Recipient owner does not match signed token account.")) {
           return false;
@@ -464,26 +464,9 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                    "The sending account is debited at most the amount shown."))
         return false;
 
-      if (symbol) {
-        char amount_str[64];
-        solana_formatTokenAmount(amount_str, sizeof(amount_str), pi->amount,
-                                 symbol, pi->extra_u8);
-        if (recipient_verified) {
-          return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                         "Send %s?", amount_str);
-        }
-        char to_str[SOL_ADDR_STR_LEN];
-        solana_pubkeyToStr(pi->to, to_str, sizeof(to_str));
-        return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                       "Send %s to %s?", amount_str, to_str);
-      }
       char amount_str[64];
       solana_formatTokenAmount(amount_str, sizeof(amount_str), pi->amount,
-                               "tokens", pi->extra_u8);
-      if (recipient_verified) {
-        return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                       "Send %s?", amount_str);
-      }
+                               symbol ? symbol : "tokens", pi->extra_u8);
       char to_str[SOL_ADDR_STR_LEN];
       solana_pubkeyToStr(pi->to, to_str, sizeof(to_str));
       return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
@@ -636,7 +619,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
     case SOL_INSTR_ATA_CREATE: {
       if (pi->num_acct_indices < 4) break; /* incomplete account roles */
       if (!solana_confirm_account(title, "Create token account", pi->to) ||
-          !solana_confirm_account(title, "For wallet owner", pi->authority)) {
+          !solana_confirm_account(title, "For wallet owner", pi->authority) ||
+          !solana_confirm_account(title, "Rent paid by", pi->from)) {
         return false;
       }
       return solana_confirm_account(title, "Token mint", pi->mint);
