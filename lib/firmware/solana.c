@@ -223,6 +223,8 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
     pi->num_acct_indices =
         num_acct_indices > 255 ? 255 : (uint8_t)num_acct_indices;
 
+    memcpy(pi->program_id, tx->accounts[program_idx], SOL_PUBKEY_SIZE);
+
     if (external) {
       /* Accounts resolved via lookup tables: unverifiable on-device. */
       pi->type = SOL_INSTR_UNKNOWN;
@@ -230,8 +232,6 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
       *force_opaque = true;
       continue;
     }
-
-    memcpy(pi->program_id, tx->accounts[program_idx], SOL_PUBKEY_SIZE);
 
     /* Classify and decode */
     /* Every fixed-layout decoder below matches its data length EXACTLY, never
