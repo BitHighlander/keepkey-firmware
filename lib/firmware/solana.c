@@ -2792,8 +2792,23 @@ static bool review_side_effects(const SolanaParsedTx* tx,
         if (!emit(ctx, "Side effects", body, NULL, 0)) return false;
         break;
       }
-      case SOL_INSTR_TOKEN_CLOSE_ACCOUNT:
-        break; /* after the loop, unless paired with a wSOL create */
+      case SOL_INSTR_TOKEN_CLOSE_ACCOUNT: {
+        if (close_shown[i]) break; /* paired with an earlier wSOL create */
+        char acct[48];
+        review_b58(pi->from, acct, sizeof(acct));
+        if (memcmp(pi->authority, signer, SOL_PUBKEY_SIZE) == 0 &&
+            memcmp(pi->to, signer, SOL_PUBKEY_SIZE) == 0) {
+          snprintf(body, sizeof(body),
+                   "Closes your token account\n%s\nrent back to you", acct);
+        } else {
+          char to[48];
+          review_b58(pi->to, to, sizeof(to));
+          snprintf(body, sizeof(body), "Closes token account\n%s\nrent to\n%s",
+                   acct, to);
+        }
+        if (!emit(ctx, "Side effects", body, NULL, 0)) return false;
+        break;
+      }
       case SOL_INSTR_MEMO:
         if (!emit(ctx, "Memo", NULL, pi->data, pi->data_len)) return false;
         break;
@@ -2808,26 +2823,6 @@ static bool review_side_effects(const SolanaParsedTx* tx,
       default:
         return false; /* schema_applies admits nothing else */
     }
-  }
-  for (uint8_t i = 0; i < tx->num_instructions; i++) {
-    const SolanaParsedInstruction* pi = &tx->instructions[i];
-    if (skip[i] || pi->type != SOL_INSTR_TOKEN_CLOSE_ACCOUNT ||
-        close_shown[i]) {
-      continue;
-    }
-    char acct[48];
-    review_b58(pi->from, acct, sizeof(acct));
-    if (memcmp(pi->authority, signer, SOL_PUBKEY_SIZE) == 0 &&
-        memcmp(pi->to, signer, SOL_PUBKEY_SIZE) == 0) {
-      snprintf(body, sizeof(body),
-               "Closes your token account\n%s\nrent back to you", acct);
-    } else {
-      char to[48];
-      review_b58(pi->to, to, sizeof(to));
-      snprintf(body, sizeof(body), "Closes token account\n%s\nrent to\n%s",
-               acct, to);
-    }
-    if (!emit(ctx, "Side effects", body, NULL, 0)) return false;
   }
   return true;
 }

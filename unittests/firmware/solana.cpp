@@ -6522,8 +6522,8 @@ TEST(Solana, CertifiedWrapReviewFollowsCreateAndCloseOrder) {
       if (screen.title == "Side effects") effects.push_back(screen.body);
     }
     const std::vector<std::string> expected =
-        recreate ? std::vector<std::string>{creates, creates, closes}
-                 : std::vector<std::string>{creates, closes};
+        recreate ? std::vector<std::string>{creates, closes, creates}
+                 : std::vector<std::string>{closes, creates};
     EXPECT_EQ(expected, effects);
   }
 }
