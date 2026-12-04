@@ -2422,7 +2422,7 @@ static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
 static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
                                 const uint8_t signer[SOL_PUBKEY_SIZE],
                                 ReviewEmit emit, void* ctx) {
-  /* Creating an account for another owner needs at most 152 bytes with
+  /* Creating an account for another owner needs at most 159 bytes with
    * two 44-character Base58 keys, the rent line, and the terminator. */
   char body[160];
   bool close_shown[SOL_MAX_INSTRUCTIONS] = {false};
@@ -2440,9 +2440,9 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
          * is named by its owner. */
         const bool mine = memcmp(pi->authority, signer, SOL_PUBKEY_SIZE) == 0;
         const char* rent = memcmp(pi->from, signer, SOL_PUBKEY_SIZE) == 0
-                               ? "\nYou pay its rent deposit"
+                               ? "\nYou pay its rent deposit if new"
                                : "";
-        char acct[48], owner[48];
+        char acct[45], owner[45];
         review_b58(pi->to, acct, sizeof(acct));
         review_b58(pi->authority, owner, sizeof(owner));
         const uint8_t* program = review_ix_account(tx, pi, 5);
@@ -2450,8 +2450,13 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
             memcmp(program, SOL_TOKEN_PROGRAM, SOL_PUBKEY_SIZE) == 0 &&
             memcmp(pi->mint, SOL_NATIVE_MINT, SOL_PUBKEY_SIZE) == 0) {
           int8_t closed = -1;
-          for (uint8_t j = 0; j < tx->num_instructions; j++) {
+          for (uint8_t j = i + 1; j < tx->num_instructions; j++) {
             const SolanaParsedInstruction* c = &tx->instructions[j];
+            if (c->type == SOL_INSTR_ATA_CREATE &&
+                memcmp(c->to, pi->to, SOL_PUBKEY_SIZE) == 0) {
+              closed = -1;
+              break;
+            }
             if (c->type == SOL_INSTR_TOKEN_CLOSE_ACCOUNT &&
                 memcmp(c->from, pi->to, SOL_PUBKEY_SIZE) == 0 &&
                 memcmp(c->to, signer, SOL_PUBKEY_SIZE) == 0) {
@@ -2471,7 +2476,7 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
                      rent);
           }
         } else {
-          char mint[48];
+          char mint[45];
           review_b58(pi->mint, mint, sizeof(mint));
           if (mine) {
             snprintf(body, sizeof(body),

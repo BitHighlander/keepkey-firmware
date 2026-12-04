@@ -5151,6 +5151,35 @@ TEST_F(SolanaNativeReview, OpaqueLegacyFeeBeforeBlindSign) {
        final_confirm});
 }
 
+TEST_F(SolanaNativeReview, PriorityFeeUnknownWhenInstructionListExceedsLimit) {
+  std::vector<uint8_t> raw = {1, 0, 2, 3};
+  raw.insert(raw.end(), 32, 0x11);  // Fee payer.
+  raw.insert(raw.end(), SOL_COMPUTE_BUDGET_PROGRAM,
+             SOL_COMPUTE_BUDGET_PROGRAM + 32);
+  raw.insert(raw.end(), SOL_MEMO_PROGRAM, SOL_MEMO_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  raw.insert(raw.end(),
+             {SOL_MAX_INSTRUCTIONS + 1, 1, 0, 5, 2, 0x40, 0x0d, 0x03, 0});
+  raw.insert(raw.end(), {1, 0, 9, 3});
+  put_le64(raw, 125001);
+  for (int i = 0; i < SOL_MAX_INSTRUCTIONS - 1; ++i) {
+    raw.insert(raw.end(), {2, 0, 1, 'a'});
+  }
+  const std::vector<std::string> pages = {
+      "Fee payer\n" + payer,
+      "Priority fee could not be determined from this transaction.", blind,
+      final_confirm};
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_EQ(0, tx.num_instructions);
+  check(raw, SOL_TX_REVIEW_OPAQUE, pages);
+
+  raw.insert(raw.begin(), 0x80);
+  raw.push_back(0);  // No address table lookups.
+  check(raw, SOL_TX_REVIEW_OPAQUE, pages);
+}
+
 TEST_F(SolanaNativeReview, PriorityFeeUnknownWithUnresolvedLookupOperand) {
   std::vector<uint8_t> raw = {0x80, 1, 0, 1, 2};
   raw.insert(raw.end(), 32, 0x11);  // Fee payer.
@@ -5454,7 +5483,7 @@ TEST(Solana, Token2022AtaDoesNotDescribeAnSplWrap) {
     return screen.body ==
            "Creates your token account for "
            "mint\nSo11111111111111111111111111111111111111112"
-           "\nYou pay its rent deposit";
+           "\nYou pay its rent deposit if new";
   }));
 }
 
@@ -5494,7 +5523,50 @@ TEST(Solana, CertifiedTokenAccountReviewShowsWhenDevicePaysRent) {
     }
     const std::vector<std::string> expected = {
         "Creates a temporary wSOL account, closed back to you",
-        creates + (funder == 0 ? "\nYou pay its rent deposit" : "")};
+        creates + (funder == 0 ? "\nYou pay its rent deposit if new" : "")};
+    EXPECT_EQ(expected, effects);
+  }
+}
+
+TEST(Solana, CertifiedWrapReviewFollowsCreateAndCloseOrder) {
+  const auto raw = solana_unhex(kPumpSellMessageHex);
+  const auto blob = solana_unhex(kPumpAmmSellSchemaHex);
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(6, tx.num_instructions);
+  ASSERT_EQ(SOL_INSTR_ATA_CREATE, tx.instructions[3].type);
+  ASSERT_EQ(SOL_INSTR_TOKEN_CLOSE_ACCOUNT, tx.instructions[5].type);
+  const auto create = tx.instructions[3];
+  const auto close = tx.instructions[5];
+  const std::string account = sol_b58(create.to);
+  const std::string creates = "Creates your wSOL account\n" + account +
+                              "\nYou pay its rent deposit if new";
+  const std::string closes =
+      "Closes your token account\n" + account + "\nrent back to you";
+
+  for (bool recreate : {false, true}) {
+    SCOPED_TRACE(recreate ? "create, close, create" : "close, create");
+    tx.instructions[3] = recreate ? create : close;
+    tx.instructions[5] = recreate ? close : create;
+    tx.instructions[6] = create;
+    tx.num_instructions = recreate ? 7 : 6;
+    uint8_t idx;
+    ASSERT_TRUE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                         tx.accounts[0], "Test", "12345678",
+                                         true, collect, &pages));
+    std::vector<std::string> effects;
+    for (const auto& screen : pages) {
+      if (screen.title == "Side effects") effects.push_back(screen.body);
+    }
+    const std::vector<std::string> expected =
+        recreate ? std::vector<std::string>{creates, creates, closes}
+                 : std::vector<std::string>{creates, closes};
     EXPECT_EQ(expected, effects);
   }
 }
