@@ -2649,6 +2649,9 @@ TEST(Solana, AtaCreateUnderEitherTokenProgramIsVerified) {
 
   memset(raw + token_key, 0x77, 32);
   EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_OPAQUE);
+  // Left undecoded, so no review or companion rule reads it as a creation.
+  ASSERT_EQ(tx.num_instructions, 1);
+  EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_UNKNOWN);
 }
 
 /* RecoverNested (2) and anything else stays unknown: different accounts and

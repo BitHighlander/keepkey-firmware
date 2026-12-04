@@ -641,7 +641,10 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
                     SOL_PUBKEY_SIZE) != 0 &&
              memcmp(tx->accounts[acct_indices[5]], SOL_TOKEN_2022_PROGRAM,
                     SOL_PUBKEY_SIZE) != 0)) {
-          *force_opaque = true;
+          /* Not decoded: no review or certified companion may describe it as
+           * an account creation. */
+          pi->type = SOL_INSTR_UNKNOWN;
+          *has_unknown = true;
         }
       } else {
         pi->type = SOL_INSTR_UNKNOWN;
