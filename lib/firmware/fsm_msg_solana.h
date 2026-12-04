@@ -88,7 +88,11 @@ static bool solana_confirm_inline_key(const char* title, const char* label,
  * (the derived default limit when none is set; never an understatement). */
 static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
                                         const uint8_t* fee_payer) {
-  bool determined = true;
+  /* Legacy/v0 with parsed accounts but no exposed instructions has no fee
+   * bound. Unparsed future versions have no accounts, and v1 uses its header.
+   */
+  bool determined =
+      tx->is_v1 || tx->num_instructions != 0 || tx->num_accounts == 0;
   for (uint8_t i = 0; !tx->is_v1 && i < tx->num_instructions; i++) {
     const SolanaParsedInstruction* pi = &tx->instructions[i];
     if (pi->type == SOL_INSTR_UNKNOWN &&
