@@ -1230,7 +1230,7 @@ static bool intent_width(void* ctx, bool placeholder, bool account,
     if (!intent_literal_ok(lit, lit_len)) return false;
     w->width += lit_len;
   } else if (account) {
-    w->width += 44;
+    w->width += w->s->version == 3 ? 11 : 44;
   } else {
     switch (w->s->args[index].type) {
       case SOL_SCHEMA_ARG_LAMPORTS:
@@ -1253,7 +1253,7 @@ static bool intent_width(void* ctx, bool placeholder, bool account,
         w->width += 4;
         break;
       default:
-        w->width += 44; /* PUBKEY, in full */
+        w->width += w->s->version == 3 ? 11 : 44;
         break;
     }
   }
@@ -2522,10 +2522,14 @@ typedef struct {
   bool refer_to_details;
 } IntentSrc;
 
-static void intent_address(const IntentSrc* src, const uint8_t* key, char* out,
-                           size_t len) {
+/* The fallback names the address by its own label, so the details screen
+ * with that title is the one it means. Both forms fit the 11 characters a
+ * template is validated against. */
+static void intent_address(const IntentSrc* src, const uint8_t* key,
+                           const char* label, char* out, size_t len) {
   if (src->refer_to_details) {
-    snprintf(out, len, "see details");
+    const size_t n = strlen(label);
+    snprintf(out, len, "%s", n > 0 && n <= 11 ? label : "see details");
   } else {
     review_b58(key, out, len);
   }
@@ -2544,7 +2548,7 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
     const uint8_t* key =
         review_ix_account(c->tx, c->ix, c->s->accounts[index].index);
     if (!key) return false;
-    intent_address(c, key, v, sizeof(v));
+    intent_address(c, key, c->s->accounts[index].label, v, sizeof(v));
   } else {
     const SolanaSchemaArg* arg = &c->s->args[index];
     const uint8_t* data = review_arg_data(c->s, c->ix, index);
@@ -2573,7 +2577,7 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
         solana_formatDuration(v, sizeof(v), read_le64(data));
         break;
       case SOL_SCHEMA_ARG_PUBKEY:
-        intent_address(c, data, v, sizeof(v));
+        intent_address(c, data, arg->label, v, sizeof(v));
         break;
       default:
         return false; /* STRING and paged bytes: refused at parse */
@@ -2597,9 +2601,9 @@ static bool solana_fillIntent(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   IntentSrc src = {msg, tx, s, &tx->instructions[ix_index], certified, false};
   IntentFill f = {&src, out, len, 0, true};
   if (intent_walk(s, intent_fill_visit, &f)) return true;
-  if (!tx->is_v1 || f.ok) return false;
-  /* Full addresses can exceed the template's historical width allowance.
-   * Keep every amount in the summary and page the keys in the details. */
+  if (f.ok) return false;
+  /* An address is never shortened. When the full keys do not fit the
+   * summary, it names them by label; the details page every key in full. */
   src.refer_to_details = true;
   f.used = 0;
   f.ok = true;
