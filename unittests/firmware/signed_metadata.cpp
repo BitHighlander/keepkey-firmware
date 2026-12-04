@@ -1939,7 +1939,8 @@ TEST(SolanaTokenDef, TrustedOnlyWithValidAttestation) {
       0xc6, 0xfa, 0x7a, 0xf3, 0xbe, 0xdb, 0xad, 0x3a, 0x3d, 0x65, 0xf3,
       0x6a, 0xab, 0xc9, 0x74, 0x31, 0xb1, 0xbb, 0xe4, 0xc2, 0xd2, 0xf6,
       0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61};
-  const SolanaKnownToken* known = solana_findKnownToken(usdc_mint);
+  const SolanaKnownToken* known =
+      solana_findKnownToken(SOL_TOKEN_PROGRAM, usdc_mint);
   ASSERT_NE(known, nullptr);
   strcpy(ti.symbol, "FAKE");
   EXPECT_STREQ(solana_displaySymbol(&ti, known, 6), "USDC");
@@ -2564,23 +2565,16 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   EXPECT_EQ("Blind Sign", titles[titles.size() - 2]);
 }
 
-/* Real PYUSD transfer. On the 7.17 line a Token-2022 instruction keeps the
- * message opaque (TransferChecked review under Token-2022 is 7.18), so with
- * AdvancedMode off it is refused before any screen. */
-TEST_F(SolanaSchemaSignTest, RealPyusdTransferNeedsAdvancedMode) {
+/* The base Token-2022 transfer can be signed with AdvancedMode off. */
+TEST_F(SolanaSchemaSignTest, RealPyusdTransferClearSigns) {
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   std::string me;
-  /* Legacy: 3-byte header + 1-byte key count, then key 0. */
   SolanaSignTx msg = real_solana_request(kPyusdTransferHex, 4, &me);
-  ASSERT_TRUE(kkconfirm_preload(0, 1));
-  kkconfirm_capture_start();
+  ASSERT_TRUE(kkconfirm_preload(12, 0));
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&msg);
-  EXPECT_TRUE(kkconfirm_capture_finish().empty()) << "a screen ran";
-  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
-  EXPECT_STREQ("Enable AdvancedMode to blind-sign",
-               fsm_test_lastFailureMessage());
-  EXPECT_EQ(2, kkconfirm_drain()) << "a screen ran before the refusal";
+  EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+  EXPECT_EQ(0, kkconfirm_drain());
 }
 
 }  // namespace

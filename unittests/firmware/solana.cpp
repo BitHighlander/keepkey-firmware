@@ -59,13 +59,15 @@ TEST(Solana, MainnetUsdcIsFirmwareKnown) {
       0xc6, 0xfa, 0x7a, 0xf3, 0xbe, 0xdb, 0xad, 0x3a, 0x3d, 0x65, 0xf3,
       0x6a, 0xab, 0xc9, 0x74, 0x31, 0xb1, 0xbb, 0xe4, 0xc2, 0xd2, 0xf6,
       0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61};
-  const SolanaKnownToken* token = solana_findKnownToken(usdc_mint);
+  const SolanaKnownToken* token =
+      solana_findKnownToken(SOL_TOKEN_PROGRAM, usdc_mint);
   ASSERT_NE(token, nullptr);
   EXPECT_STREQ(token->symbol, "USDC");
   EXPECT_EQ(token->decimals, 6);
 
+  EXPECT_EQ(nullptr, solana_findKnownToken(SOL_TOKEN_2022_PROGRAM, usdc_mint));
   uint8_t unknown[32] = {0};
-  EXPECT_EQ(solana_findKnownToken(unknown), nullptr);
+  EXPECT_EQ(solana_findKnownToken(SOL_TOKEN_PROGRAM, unknown), nullptr);
 }
 
 TEST(Solana, DerivesAndMatchesAssociatedTokenRecipientOwner) {
@@ -323,9 +325,7 @@ TEST(Solana, ParseSPLTokenTransfer) {
   EXPECT_EQ(tx.instructions[0].amount, 1000000ULL);
 }
 
-TEST(Solana, Token2022TransferCheckedIsOpaque) {
-  /* A Token-2022 TransferChecked can invoke an undisclosed transfer hook / fee,
-   * so it must NOT clear-sign (only legacy SPL Token TransferChecked does). */
+TEST(Solana, Token2022TransferCheckedIsVerified) {
   uint8_t raw[512];
   size_t pos = 0;
   raw[pos++] = 1;
@@ -364,7 +364,7 @@ TEST(Solana, Token2022TransferCheckedIsOpaque) {
   raw[pos++] = 6; /* decimals */
 
   SolanaParsedTx tx;
-  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
 }
 
 /* Helper: build a Vote UpdateValidatorIdentity tx with the given instruction
@@ -4472,14 +4472,13 @@ TEST(Solana, HostLookupSlotsFollowTheRuntimeOrder) {
 
 /* A PYUSD transfer as wallets build it: the recipient's Token-2022 account is
  * created first. Every instruction decodes (mint, amount in the signed
- * decimals, destination), but on the 7.17 line a Token-2022 instruction keeps
- * the message opaque: TransferChecked review under Token-2022 is 7.18. */
+ * decimals, destination). */
 TEST(Solana, RealPyusdToken2022TransferWithAccountCreateDecodes) {
   const std::vector<uint8_t> raw = solana_unhex(kPyusdTransferHex);
   ASSERT_EQ(raw.size(), 404u);
   SolanaParsedTx tx;
   ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
-            SOL_TX_REVIEW_OPAQUE);
+            SOL_TX_REVIEW_VERIFIED);
   ASSERT_EQ(tx.num_instructions, 4);
   const std::string pyusd = "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo";
   const std::string dest = "D3g4DtwKPKSq4dab4w2DBDWLRabKXf47W8cZvwdGjWzA";
@@ -5113,3 +5112,122 @@ TEST_F(SolanaNativeReview, ReplaceAuthority) {
          "New authority\n" + sol_b58(data.data() + 3), blind, final_confirm});
 }
 }  // namespace
+
+TEST_F(SolanaNativeReview, Token2022MainnetTransfer) {
+  check(solana_unhex(kToken2022Transfer), SOL_TX_REVIEW_VERIFIED,
+        {"Advance nonce account\n5SMQfNtXV4BvJKz4RT8d2q9SWXVZSLJDgxAFi42Fbjby",
+         "Transfer from token "
+         "account\n5VMsz4hzdGcoAoTuUhNMV3EdaRwnovuZUvCMaiCsikjW",
+         "Token mint\nENL66PGy8d8j5KNqLtCcg4uidDUac5ibt45wbjH9REzB",
+         "Token-2022: fees may reduce receipt or token code may run. Exactly "
+         "the amount shown leaves your account.",
+         "Send 31.34 tokens to 6rNfVJPdXRHKYNxinJuEdAstsD3WL2PyN2nEgvDRv1qV?",
+         "Set compute unit limit to 180000?",
+         "Set compute unit price to 107000?", "Fee payer\n" + payer,
+         "Max priority fee\n0.000019260 SOL", final_confirm});
+}
+
+TEST(Solana, Token2022BaseAndExtensionClassifications) {
+  struct Case {
+    std::vector<uint8_t> data;
+    int accounts;
+    SolanaTxReview review;
+  };
+  for (const Case& c : std::vector<Case>{
+           {{5}, 2, SOL_TX_REVIEW_VERIFIED},
+           {{9}, 3, SOL_TX_REVIEW_VERIFIED},
+           {{10}, 3, SOL_TX_REVIEW_VERIFIED},
+           {{11}, 3, SOL_TX_REVIEW_VERIFIED},
+           {{17}, 1, SOL_TX_REVIEW_VERIFIED},
+           {{26, 1, 100, 0, 0, 0, 0, 0, 0, 0, 6, 1, 0, 0, 0, 0, 0, 0, 0},
+            4,
+            SOL_TX_REVIEW_OPAQUE},
+           {{3, 1, 0, 0, 0, 0, 0, 0, 0}, 3, SOL_TX_REVIEW_OPAQUE},
+           {{12, 1, 0, 0, 0, 0, 0, 0, 0, 6}, 5, SOL_TX_REVIEW_OPAQUE},
+           {{12, 1, 0, 0, 0, 0, 0, 0, 0, 6}, 3, SOL_TX_REVIEW_OPAQUE},
+           {{12, 1, 0, 0, 0, 0, 0, 0, 0}, 4, SOL_TX_REVIEW_OPAQUE}}) {
+    uint8_t raw[512];
+    size_t len = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, c.accounts,
+                                       c.data.data(), c.data.size());
+    SolanaParsedTx tx;
+    EXPECT_EQ(c.review, solana_inspectTx(raw, len, &tx)) << unsigned(c.data[0]);
+  }
+}
+
+TEST(Solana, CertifiedWrapRequiresSplTokenProgram) {
+  const auto raw = solana_unhex(kPumpBuy8MessageHex);
+  const auto blob = solana_unhex(kPumpAmmBuySchemaHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  uint8_t idx;
+  ASSERT_TRUE(
+      solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+  bool sync = false, close = false;
+  for (auto& ix : tx.instructions) {
+    if (ix.type != SOL_INSTR_TOKEN_SYNC_NATIVE &&
+        ix.type != SOL_INSTR_TOKEN_CLOSE_ACCOUNT)
+      continue;
+    (ix.type == SOL_INSTR_TOKEN_SYNC_NATIVE ? sync : close) = true;
+    memcpy(ix.program_id, SOL_TOKEN_2022_PROGRAM, 32);
+    EXPECT_FALSE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    EXPECT_FALSE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                          tx.accounts[0], "Test", "12345678",
+                                          true, collect, &pages));
+    memcpy(ix.program_id, SOL_TOKEN_PROGRAM, 32);
+  }
+  EXPECT_TRUE(sync);
+  EXPECT_TRUE(close);
+}
+
+TEST_F(SolanaNativeReview, Token2022UsesItsOwnMintScaleAndRecipientAddress) {
+  uint8_t data[] = {12, 100, 0, 0, 0, 0, 0, 0, 0, 2};
+  uint8_t raw[512];
+  size_t len =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, data, sizeof(data));
+  const auto usdc = solana_unhex(
+      "c6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d61");
+  memcpy(raw + 36, usdc.data(), 32);
+  request.token_recipient_owner_count = 1;
+  request.token_recipient_owner[0].size = 32;
+  auto owner = request.token_recipient_owner[0].bytes;
+  memset(owner, 0x77, 32);
+  ASSERT_TRUE(solana_deriveAssociatedTokenAddress(owner, SOL_TOKEN_2022_PROGRAM,
+                                                  usdc.data(), raw + 68));
+  check({raw, raw + len}, SOL_TX_REVIEW_VERIFIED,
+        {"Transfer from token account\n" + payer,
+         "Token mint\nEPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+         "Verified recipient owner\n" + sol_b58(owner),
+         "Token-2022: fees may reduce receipt or token code may run. Exactly "
+         "the amount shown leaves your account.",
+         "Send 1 tokens?", final_confirm});
+}
+
+TEST(Solana, Token2022AtaDoesNotDescribeAnSplWrap) {
+  const auto raw = solana_unhex(kPumpSellMessageHex);
+  const auto blob = solana_unhex(kPumpAmmSellSchemaHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  const auto& ata = tx.instructions[3];
+  ASSERT_EQ(SOL_INSTR_ATA_CREATE, ata.type);
+  memcpy(tx.accounts[ata.acct_indices[5]], SOL_TOKEN_2022_PROGRAM, 32);
+  uint8_t idx;
+  ASSERT_TRUE(
+      solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+  std::vector<Screen> pages;
+  ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                       tx.accounts[0], "Test", "12345678", true,
+                                       collect, &pages));
+  EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const Screen& screen) {
+    return screen.body ==
+           "Creates your token account for "
+           "mint\nSo11111111111111111111111111111111111111112";
+  }));
+}
