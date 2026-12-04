@@ -6036,12 +6036,43 @@ TEST_F(SolanaNativeReview, PartialAtaDoesNotInventAMint) {
        blind, final_confirm});
 }
 
+TEST_F(SolanaNativeReview, AtaReviewChangesWithRentFunder) {
+  const uint8_t owner[SOL_PUBKEY_SIZE] = {0x33};
+  const uint8_t mint[SOL_PUBKEY_SIZE] = {0x44};
+  uint8_t ata[SOL_PUBKEY_SIZE];
+  ASSERT_TRUE(
+      solana_deriveAssociatedTokenAddress(owner, SOL_TOKEN_PROGRAM, mint, ata));
+  std::vector<uint8_t> raw = {2, 0, 5, 8};
+  raw.insert(raw.end(), 32, 0x11);  // Fee payer stays fixed.
+  const size_t funder_offset = raw.size();
+  raw.insert(raw.end(), 32, 0);
+  raw.insert(raw.end(), ata, ata + sizeof(ata));
+  raw.insert(raw.end(), owner, owner + sizeof(owner));
+  raw.insert(raw.end(), mint, mint + sizeof(mint));
+  raw.insert(raw.end(), SOL_SYSTEM_PROGRAM, SOL_SYSTEM_PROGRAM + 32);
+  raw.insert(raw.end(), SOL_TOKEN_PROGRAM, SOL_TOKEN_PROGRAM + 32);
+  raw.insert(raw.end(), SOL_ATA_PROGRAM, SOL_ATA_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  raw.insert(raw.end(), {1, 7, 6, 1, 2, 3, 4, 5, 6, 0});
+  for (uint8_t funder_byte : {0x22, 0x55}) {
+    SCOPED_TRACE(static_cast<unsigned>(funder_byte));
+    uint8_t* funder = raw.data() + funder_offset;
+    memset(funder, funder_byte, SOL_PUBKEY_SIZE);
+    check(raw, SOL_TX_REVIEW_VERIFIED,
+          {"Create token account\n" + sol_b58(ata),
+           "For wallet owner\n" + sol_b58(owner),
+           "Rent paid by\n" + sol_b58(funder), "Token mint\n" + sol_b58(mint),
+           final_confirm});
+  }
+}
+
 TEST_F(SolanaNativeReview, UncheckedMainnetTransfer) {
   const std::string dest = "9FMfVs4rXJNiDAiVNGqRggbMGGxTF7qxKbjkwDQ316o3";
   check(solana_unhex(kUncheckedTransfer), SOL_TX_REVIEW_OPAQUE,
         {"Set compute unit limit to 8000000?",
          "Set compute unit price to 1000?", "Create token account\n" + dest,
          "For wallet owner\nBzgV3fQtas2mGfrUWgHbHozCvwdQn8dsE81ypfApdBBZ",
+         "Rent paid by\n" + payer,
          "Token mint\nEs9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
          "Transfer from token "
          "account\n3UB1ZqSsue4zcKFtKaTNRXjwYNaHbGH4a6yYGKnkXHdr",
@@ -6352,10 +6383,10 @@ TEST_F(SolanaNativeReview, Token2022UsesItsOwnMintScaleAndRecipientAddress) {
   check({raw, raw + len}, SOL_TX_REVIEW_VERIFIED,
         {"Transfer from Token-2022 account\n" + payer,
          "Token mint\nEPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-         "Verified recipient owner\n" + sol_b58(owner),
+         "Token account derived for wallet\n" + sol_b58(owner),
          "Token-2022: fees may reduce receipt or token code may run. "
          "The sending account is debited at most the amount shown.",
-         "Send 1 tokens?", final_confirm});
+         "Send 1 tokens to " + sol_b58(raw + 68) + "?", final_confirm});
 }
 
 TEST(Solana, Token2022AtaDoesNotDescribeAnSplWrap) {

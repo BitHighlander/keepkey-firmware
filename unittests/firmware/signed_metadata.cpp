@@ -2919,9 +2919,9 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   SolanaSignTx msg = base;
   add_jupiter_lookup_accounts(&msg);
   ASSERT_EQ(41u, msg.lut_account_count);
-  /* Heading, 15 instruction screens (the marked USDC mint takes two pages),
-   * fee payer, max fee, blind sign, final. */
-  ASSERT_TRUE(kkconfirm_preload(20, 0));
+  /* Heading, 17 instruction screens (two rent funders and a two-page USDC
+   * mint), fee payer, max fee, blind sign, final. */
+  ASSERT_TRUE(kkconfirm_preload(22, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&msg);
@@ -2963,7 +2963,7 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   for (const std::string& b : bodies) all += b;
   EXPECT_EQ(std::string::npos, all.find(kLutMark + wsol_acct)) << shown;
   EXPECT_EQ(std::string::npos, all.find(kLutMark + me)) << shown;
-  EXPECT_EQ(20u, titles.size()) << shown;
+  EXPECT_EQ(22u, titles.size()) << shown;
   EXPECT_NE(std::string::npos,
             shown.find("Send 0.039272743 SOL to " + wsol_acct))
       << shown;
@@ -3109,7 +3109,8 @@ TEST_F(SolanaSchemaSignTest, HostResolvedMintGetsNoSymbol) {
   EXPECT_EQ(std::string::npos, shown.find("Known token")) << shown;
   EXPECT_EQ(std::string::npos, shown.find("USDC")) << shown;
   expect_marked_first(bodies, usdc);
-  EXPECT_EQ(std::string::npos, shown.find("Verified recipient owner")) << shown;
+  EXPECT_EQ(std::string::npos, shown.find("Token account derived for wallet"))
+      << shown;
   EXPECT_NE(std::string::npos, shown.find("Send 1 tokens to ")) << shown;
   EXPECT_EQ("Blind Sign", titles[titles.size() - 2]);
 }
@@ -3170,7 +3171,8 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   for (size_t i = 0; i < bodies.size(); i++)
     shown += titles[i] + "|" + bodies[i] + "\n";
   EXPECT_EQ(SCREENS, titles.size()) << shown;
-  EXPECT_EQ(std::string::npos, shown.find("Verified recipient owner")) << shown;
+  EXPECT_EQ(std::string::npos, shown.find("Token account derived for wallet"))
+      << shown;
   EXPECT_EQ(std::string::npos, shown.find(sol_b58(owner))) << shown;
   EXPECT_NE(std::string::npos,
             shown.find("Recipient owner does not match signed token account."))
@@ -3184,7 +3186,7 @@ TEST_F(SolanaSchemaSignTest, RealPyusdTransferIsClearSigned) {
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   std::string me;
   SolanaSignTx msg = real_solana_request(kPyusdTransferHex, 4, &me);
-  ASSERT_TRUE(kkconfirm_preload(12, 0));
+  ASSERT_TRUE(kkconfirm_preload(13, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&msg);
@@ -3216,7 +3218,7 @@ TEST_F(SolanaSchemaSignTest, RealPyusdTransferIsClearSigned) {
                        "D3g4DtwKPKSq4dab4w2DBDWLRabKXf47W8cZvwdGjWzA"))
       << shown;
   EXPECT_EQ("Solana", titles.back());
-  EXPECT_EQ(12u, titles.size()) << shown;
+  EXPECT_EQ(13u, titles.size()) << shown;
 }
 
 }  // namespace

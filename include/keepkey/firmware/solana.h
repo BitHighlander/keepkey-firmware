@@ -534,8 +534,9 @@ bool solana_deriveAssociatedTokenAddress(
     const uint8_t token_program[SOL_PUBKEY_SIZE],
     const uint8_t mint[SOL_PUBKEY_SIZE], uint8_t out[SOL_PUBKEY_SIZE]);
 
-/* Accept a host-proposed owner only if its ATA equals the signed
- * destination; `out` is untouched on false. */
+/* Match a host-proposed wallet by deriving its ATA and comparing it with the
+ * signed destination. This checks derivation only. `out` is untouched on
+ * false. */
 bool solana_findTokenRecipientOwner(
     const SolanaSignTx* msg, const uint8_t token_program[SOL_PUBKEY_SIZE],
     const uint8_t mint[SOL_PUBKEY_SIZE],
