@@ -5453,8 +5453,50 @@ TEST(Solana, Token2022AtaDoesNotDescribeAnSplWrap) {
   EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const Screen& screen) {
     return screen.body ==
            "Creates your token account for "
-           "mint\nSo11111111111111111111111111111111111111112";
+           "mint\nSo11111111111111111111111111111111111111112"
+           "\nYou pay its rent deposit";
   }));
+}
+
+TEST(Solana, CertifiedTokenAccountReviewShowsWhenDevicePaysRent) {
+  auto raw = solana_unhex(kPumpBuy9MessageHex);
+  ASSERT_EQ(1, raw[1]);
+  raw[1] = 2;
+  const auto blob = solana_unhex(kPumpAmmBuySchemaHex);
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(9, tx.num_instructions);
+  ASSERT_EQ(SOL_INSTR_ATA_CREATE, tx.instructions[6].type);
+  const size_t funder_slot = tx.instructions[6].acct_indices - raw.data();
+  ASSERT_EQ(0, raw[funder_slot]);
+  const std::string creates = "Creates your token account for mint\n" +
+                              sol_b58(tx.instructions[6].mint);
+
+  for (uint8_t funder : {0, 1}) {
+    SCOPED_TRACE(funder);
+    raw[funder_slot] = funder;
+    ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+              solana_inspectTx(raw.data(), raw.size(), &tx));
+    uint8_t idx;
+    ASSERT_TRUE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                         tx.accounts[0], "Test", "12345678",
+                                         true, collect, &pages));
+    std::vector<std::string> effects;
+    for (const auto& screen : pages) {
+      if (screen.title == "Side effects") effects.push_back(screen.body);
+    }
+    const std::vector<std::string> expected = {
+        "Creates a temporary wSOL account, closed back to you",
+        creates + (funder == 0 ? "\nYou pay its rent deposit" : "")};
+    EXPECT_EQ(expected, effects);
+  }
 }
 
 namespace {
