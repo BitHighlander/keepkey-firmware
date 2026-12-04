@@ -150,6 +150,10 @@ bool confirm(ButtonRequestType type, const char* request_title,
              const char* request_body, ...)
     __attribute__((format(printf, 3, 4)));
 
+/// Confirm preformatted text using the standard body and a wider title row.
+bool confirm_with_wide_title(ButtonRequestType type, const char* request_title,
+                             const char* request_body);
+
 bool confirm_constant_power(ButtonRequestType type, const char* request_title,
                             const char* request_body, ...)
     __attribute__((format(printf, 3, 4)));
