@@ -111,7 +111,14 @@ static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
                   "Priority fee too large to display. Refusing to sign.");
     return false;
   }
-  if (determined && !show) return true;
+  if (determined && !show) {
+    /* No priority fee, but a v1 limit is still signed and shown nowhere
+     * else. */
+    return !tx->is_v1 || tx->compute_unit_limit == 0 ||
+           confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
+                   "Compute unit limit %lu",
+                   (unsigned long)tx->compute_unit_limit);
+  }
   if (fee_payer) {
     char payer_str[SOL_ADDR_STR_LEN];
     solana_pubkeyToStr(fee_payer, payer_str, sizeof(payer_str));
