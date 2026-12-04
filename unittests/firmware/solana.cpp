@@ -4613,7 +4613,7 @@ TEST(Solana, IntentReviewOfRealPumpSellMatchesTheSpec) {
        "Also sends 0.001000000 SOL to\n"
        "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh"},
       {"Limits", "Network fee up to 0.001005000 SOL"},
-      {"Side effects", "Creates a temporary wSOL account, closed back to you"},
+      {"Side effects", "Opens your wSOL account, then closes it: all its SOL returns to you"},
       {"KeepKey ClearSign",
        "Described by KeepKey Vault a9531b9d\n"
        "certified by KeepKey"},
@@ -6553,7 +6553,7 @@ TEST(Solana, CertifiedTokenAccountReviewShowsWhenDevicePaysRent) {
       if (screen.title == "Side effects") effects.push_back(screen.body);
     }
     const std::vector<std::string> expected = {
-        "Creates a temporary wSOL account, closed back to you",
+        "Opens your wSOL account, then closes it: all its SOL returns to you",
         creates + (funder == 0 ? "\nYou pay its rent deposit if new" : "")};
     EXPECT_EQ(expected, effects);
   }
@@ -6576,7 +6576,7 @@ TEST(Solana, CertifiedWrapReviewFollowsCreateAndCloseOrder) {
   const std::string creates = "Creates your wSOL account\n" + account +
                               "\nYou pay its rent deposit if new";
   const std::string closes =
-      "Closes your token account\n" + account + "\nrent back to you";
+      "Closes your token account\n" + account + "\nall its SOL returns to you";
 
   for (bool recreate : {false, true}) {
     SCOPED_TRACE(recreate ? "create, close, create" : "close, create");
