@@ -60,6 +60,9 @@ Amounts are always exact, at full precision, and never rounded. An address is
 never shortened on Solana. If the full address overflows the summary, the
 summary uses its label if it has 1–11 characters and no ASCII digits, or
 `see details` otherwise. The full address always follows on a later screen.
+If a Solana template's full addresses may overflow the summary, give those
+accounts distinct labels of at most 11 characters without digits. The
+fallback names each address by its label.
 On EVM the summary sentence still shows a short form before the full one.
 The native mint So11…112 is shown as SOL by firmware rule. A
 token without a certified identity is shown in base units, with its full mint.
