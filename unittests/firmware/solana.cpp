@@ -4864,9 +4864,21 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
             pages[0].body);
   EXPECT_EQ("Network fee up to 0.000005026 SOL", pages[2].body);
 
-  // Seven full keys exceed the summary buffer. The details still show the
-  // full key and the summary directs the reader there.
+  // Seven full keys exceed the summary buffer. The summary names the address
+  // by its label and the details screen with that title shows the full key.
   strcpy(s.intent, "{a0} {a0} {a0} {a0} {a0} {a0} {a0}");
+  pages.clear();
+  ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                       "Test", "12345678", true, collect,
+                                       &pages));
+  EXPECT_EQ("Account Account Account Account Account Account Account",
+            pages.front().body);
+  EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const Screen& page) {
+    return page.title == "Account" &&
+           page.body == "Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h";
+  }));
+  // A label wider than the template allowance cannot stand in.
+  strcpy(s.accounts[0].label, "A longer label");
   pages.clear();
   ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
                                        "Test", "12345678", true, collect,
@@ -4875,10 +4887,7 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
       "see details see details see details see details see details see details "
       "see details",
       pages.front().body);
-  EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const Screen& page) {
-    return page.title == "Account" &&
-           page.body == "Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h";
-  }));
+  strcpy(s.accounts[0].label, "Account");
 
   // The same action alone matches the runtime tier, too.
   raw[40] = 1;
