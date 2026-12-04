@@ -25,7 +25,8 @@ Every other argument must carry 0. Any other value rejects the schema.
   A template that could overflow is rejected when parsed, never cut off on
   screen. Widths are counted per chain:
   - Solana: an amount is 34 (u64 + a 12-character symbol), a U64 is 20, a
-    duration 24, a U8 3, and a short address `ABCD...WXYZ` 11.
+    duration 24, a U8 3, and an address 11 (the sentence shows the full
+    address when it fits, with a fallback described below).
   - EVM: an amount or `{v}` is 90 (a uint256 + a 10-character symbol), and a
     short address `0xabcd...1234` is 13.
 - No digits outside placeholders: every number on screen is the device's
@@ -55,9 +56,16 @@ the exact msg.value.
 
 ## 3. How values are shown
 
-Amounts are always exact, at full precision, and never rounded. Addresses are
-shortened only inside the summary sentence, and the full form follows on a
-later screen. The native mint So11…112 is shown as SOL by firmware rule. A
+Amounts are always exact, at full precision, and never rounded. An address is
+never shortened on Solana. If the full addresses overflow a certified summary,
+each address placeholder uses `address A`, `address B`, and so on. Letters
+follow the schema's zero-based slot order, with account slots before argument
+slots. In that case each address detail starts with its marker (for example,
+`Address A`), followed by the full key on the next line under the usual label.
+A runtime schema uses the instruction name in its unverified summary if the
+full addresses overflow.
+On EVM the summary sentence still shows a short form before the full one.
+The native mint So11…112 is shown as SOL by firmware rule. A
 token without a certified identity is shown in base units, with its full mint.
 
 ## 4. Certified screen order
@@ -73,10 +81,10 @@ token without a certified identity is shown in base units, with its full mint.
      <address>" when the payer is not the signer.
    - EVM adds the msg.value role line. Gas stays on the normal fee screen.
 3. **Side effects** (Solana; only when present). The word "your" and the phrase
-   "back to you" appear only when the device key is the owner or destination:
-   - "Creates a temporary wSOL account, closed back to you"
+   "returns to you" appear only when the device key is the owner or destination:
+   - "Opens your wSOL account, then closes it: all its SOL returns to you"
    - "Creates your token account for mint\n<mint>"
-   - "Closes your token account\n<acct>\nrent back to you"
+   - "Closes your token account\n<acct>\nall its SOL returns to you"
    - Otherwise the owner or destination is named in full.
    - Memos are paged as bytes.
 4. **Details.** The contract and method (EVM), then every argument the sentence
@@ -100,7 +108,7 @@ template `Sell {0} for at least {1}`:
 | Limits | You receive at least / 8.509507889 SOL |
 | Limits | Also sends 0.001000000 SOL to / DfXygSm4…DXjh (full) |
 | Limits | Network fee up to 0.001005000 SOL |
-| Side effects | Creates a temporary wSOL account, closed back to you |
+| Side effects | Opens your wSOL account, then closes it: all its SOL returns to you |
 | KeepKey ClearSign | Described by KeepKey Vault a9531b9d / certified by KeepKey |
 
 **Relay depositNative** (signed_metadata.cpp `IntentSchemaRelayDeposit…`),

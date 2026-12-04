@@ -1939,7 +1939,8 @@ TEST(SolanaTokenDef, TrustedOnlyWithValidAttestation) {
       0xc6, 0xfa, 0x7a, 0xf3, 0xbe, 0xdb, 0xad, 0x3a, 0x3d, 0x65, 0xf3,
       0x6a, 0xab, 0xc9, 0x74, 0x31, 0xb1, 0xbb, 0xe4, 0xc2, 0xd2, 0xf6,
       0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61};
-  const SolanaKnownToken* known = solana_findKnownToken(usdc_mint);
+  const SolanaKnownToken* known =
+      solana_findKnownToken(SOL_TOKEN_PROGRAM, usdc_mint);
   ASSERT_NE(known, nullptr);
   strcpy(ti.symbol, "FAKE");
   EXPECT_STREQ(solana_displaySymbol(&ti, known, 6), "USDC");
@@ -2177,14 +2178,17 @@ TEST_F(SolanaSchemaSignTest,
 
   /* Independently encoded base58 of 32 bytes of 0x51. */
   const char account[] = "6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G";
-  const std::vector<std::string> blind_titles = {"Blind Sign", "Solana"};
+  const std::vector<std::string> blind_titles = {"Instr 1/1", "Blind Sign",
+                                                 "Solana"};
   const std::vector<std::string> blind_bodies = {
+      "Unknown instruction to program 11111111111111111111111111111111. Cannot "
+      "verify contents.",
       "Sign unverified Solana transaction? "
       "The device cannot fully verify the contents.",
       "Sign this Solana transaction?"};
   for (int mutation = 0; mutation < 6; ++mutation) {
     SCOPED_TRACE(mutation);
-    ASSERT_TRUE(kkconfirm_preload(mutation == 0 ? 4 : 2, 0));
+    ASSERT_TRUE(kkconfirm_preload(mutation == 0 ? 5 : 3, 0));
     signed_metadata_clear_signers();
     if (mutation != 5)
       ASSERT_TRUE(signed_metadata_store_signer(
@@ -2206,15 +2210,17 @@ TEST_F(SolanaSchemaSignTest,
     EXPECT_EQ(64u, response.signature.size);
     EXPECT_EQ(0, kkconfirm_drain());
     if (mutation == 0) {
-      ASSERT_EQ(4u, bodies.size());
-      EXPECT_EQ((std::vector<std::string>{"Lookup Accounts", "Lookup Account",
-                                          "Blind Sign", "Solana"}),
-                titles);
-      EXPECT_NE(std::string::npos, bodies[0].find(TEST_ALIAS));
-      EXPECT_NE(std::string::npos, bodies[0].find("NOT verified by KeepKey."));
-      EXPECT_EQ(std::string("1/1\n") + account, bodies[1]);
-      EXPECT_EQ(blind_bodies[0], bodies[2]);
+      ASSERT_EQ(5u, bodies.size());
+      EXPECT_EQ(
+          (std::vector<std::string>{"Instr 1/1", "Lookup Accounts",
+                                    "Lookup Account", "Blind Sign", "Solana"}),
+          titles);
+      EXPECT_NE(std::string::npos, bodies[1].find(TEST_ALIAS));
+      EXPECT_NE(std::string::npos, bodies[1].find("NOT verified by KeepKey."));
+      EXPECT_EQ(std::string("1/1\n") + account, bodies[2]);
+      EXPECT_EQ(blind_bodies[0], bodies[0]);
       EXPECT_EQ(blind_bodies[1], bodies[3]);
+      EXPECT_EQ(blind_bodies[2], bodies[4]);
     } else {
       EXPECT_EQ(blind_titles, titles);
       EXPECT_EQ(blind_bodies, bodies);
@@ -2299,7 +2305,8 @@ void expect_marked_first(const std::vector<std::string>& bodies,
 }
 
 /* Real Jupiter v0 swap with the host's lookup keys: decoded, table keys marked,
- * then the blind-sign warning. Without them it is the bare blind sign. */
+ * then the blind-sign warning. Unresolved operands leave the program visible.
+ */
 TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   std::string me;
   /* v0 prefix + 3-byte header + 1-byte key count, then key 0. */
@@ -2311,9 +2318,9 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   SolanaSignTx msg = base;
   add_jupiter_lookup_accounts(&msg);
   ASSERT_EQ(41u, msg.lut_account_count);
-  /* Heading, 15 instruction screens (the marked USDC mint takes two pages),
-   * fee payer, max fee, blind sign, final. */
-  ASSERT_TRUE(kkconfirm_preload(20, 0));
+  /* Heading, 17 instruction screens (two rent funders and a two-page USDC
+   * mint), fee payer, max fee, blind sign, final. */
+  ASSERT_TRUE(kkconfirm_preload(22, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&msg);
@@ -2354,7 +2361,7 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   for (const std::string& b : bodies) all += b;
   EXPECT_EQ(std::string::npos, all.find(kLutMark + wsol_acct)) << shown;
   EXPECT_EQ(std::string::npos, all.find(kLutMark + me)) << shown;
-  EXPECT_EQ(20u, titles.size()) << shown;
+  EXPECT_EQ(22u, titles.size()) << shown;
   EXPECT_NE(std::string::npos, shown.find("Send 0.039272743 SOL to " + wsol_acct))
       << shown;
   EXPECT_NE(std::string::npos,
@@ -2363,14 +2370,22 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
       << shown;
   EXPECT_NE(std::string::npos, shown.find("send balance to\n" + me)) << shown;
 
-  /* Control: the same message with no keys is today's bare blind sign. */
-  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  /* Control: without the keys only static operands decode. */
+  ASSERT_TRUE(kkconfirm_preload(14, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   SolanaSignTx bare = base;
   fsm_msgSolanaSignTx(&bare);
-  (void)kkconfirm_capture_finish();
-  EXPECT_EQ((std::vector<std::string>{"Blind Sign", "Solana"}),
+  const auto bare_bodies = kkconfirm_capture_finish();
+  ASSERT_GE(bare_bodies.size(), 3u);
+  EXPECT_EQ(
+      "Unknown instruction to program "
+      "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL. Cannot verify contents.",
+      bare_bodies[2]);
+  EXPECT_EQ((std::vector<std::string>{
+                "Instr 1/8", "Instr 2/8", "Instr 3/8", "Instr 4/8", "Instr 4/8",
+                "Instr 5/8", "Instr 6/8", "Instr 7/8", "Instr 8/8", "Instr 8/8",
+                "Fee", "Fee", "Blind Sign", "Solana"}),
             kkconfirm_captured_titles());
   EXPECT_EQ(0, fsm_test_lastFailureCode());
   ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_SolanaSignedTx,
@@ -2479,14 +2494,14 @@ TEST_F(SolanaSchemaSignTest, HostResolvedMintGetsNoSymbol) {
   EXPECT_EQ(std::string::npos, shown.find("Known token")) << shown;
   EXPECT_EQ(std::string::npos, shown.find("USDC")) << shown;
   expect_marked_first(bodies, usdc);
-  EXPECT_EQ(std::string::npos, shown.find("Verified recipient owner")) << shown;
+  EXPECT_EQ(std::string::npos, shown.find("Token account derived for wallet"))
+      << shown;
   EXPECT_NE(std::string::npos, shown.find("Send 1 tokens to ")) << shown;
   EXPECT_EQ("Blind Sign", titles[titles.size() - 2]);
 }
 
-/* A destination the host resolved is not the signed one: an owner whose
- * associated account it is gets no "Verified recipient owner", and the
- * destination is shown marked. */
+/* The opaque review marks the host-resolved destination and ignores the
+ * supplied recipient owner. */
 TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   std::string me;
   const std::vector<uint8_t> usdc_key = sol_unhex(
@@ -2523,8 +2538,8 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   msg.token_recipient_owner[0].size = 32;
   memcpy(msg.token_recipient_owner[0].bytes, owner, 32);
 
-  /* Heading, from, known mint, owner warning, send (2 pages), blind, final. */
-  const size_t SCREENS = 8;
+  /* Heading, from, known mint, send (2 pages), blind, final. */
+  const size_t SCREENS = 7;
   ASSERT_TRUE(kkconfirm_preload(SCREENS, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
@@ -2540,33 +2555,26 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   for (size_t i = 0; i < bodies.size(); i++)
     shown += titles[i] + "|" + bodies[i] + "\n";
   EXPECT_EQ(SCREENS, titles.size()) << shown;
-  EXPECT_EQ(std::string::npos, shown.find("Verified recipient owner"))
+  EXPECT_EQ(std::string::npos, shown.find("Token account derived for wallet"))
       << shown;
   EXPECT_EQ(std::string::npos, shown.find(sol_b58(owner))) << shown;
-  EXPECT_NE(std::string::npos,
+  EXPECT_EQ(std::string::npos,
             shown.find("Recipient owner does not match signed token account."))
       << shown;
   expect_marked_first(bodies, sol_b58(ata));
   EXPECT_EQ("Blind Sign", titles[titles.size() - 2]);
 }
 
-/* Real PYUSD transfer. On the 7.17 line a Token-2022 instruction keeps the
- * message opaque (TransferChecked review under Token-2022 is 7.18), so with
- * AdvancedMode off it is refused before any screen. */
-TEST_F(SolanaSchemaSignTest, RealPyusdTransferNeedsAdvancedMode) {
+/* The base Token-2022 transfer can be signed with AdvancedMode off. */
+TEST_F(SolanaSchemaSignTest, RealPyusdTransferClearSigns) {
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   std::string me;
-  /* Legacy: 3-byte header + 1-byte key count, then key 0. */
   SolanaSignTx msg = real_solana_request(kPyusdTransferHex, 4, &me);
-  ASSERT_TRUE(kkconfirm_preload(0, 1));
-  kkconfirm_capture_start();
+  ASSERT_TRUE(kkconfirm_preload(13, 0));
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&msg);
-  EXPECT_TRUE(kkconfirm_capture_finish().empty()) << "a screen ran";
-  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
-  EXPECT_STREQ("Enable AdvancedMode to blind-sign",
-               fsm_test_lastFailureMessage());
-  EXPECT_EQ(2, kkconfirm_drain()) << "a screen ran before the refusal";
+  EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+  EXPECT_EQ(0, kkconfirm_drain());
 }
 
 }  // namespace

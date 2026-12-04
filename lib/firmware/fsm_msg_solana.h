@@ -51,9 +51,8 @@ static void solana_pubkeyToStr(const uint8_t key[SOL_PUBKEY_SIZE], char* out,
   size_t enc_len = out_len - mark;
   /* b58enc null-terminates and sets enc_len including the NUL */
   if (!solana_base58_encode(key, SOL_PUBKEY_SIZE, out + mark, &enc_len)) {
-    /* Fallback to hex if base58 fails (middle-ellipsis OK for raw hex) */
-    snprintf(out + mark, out_len - mark, "%02x%02x...%02x%02x", key[0], key[1],
-             key[30], key[31]);
+    /* All callers reserve space for the complete base58 encoding. */
+    snprintf(out + mark, out_len - mark, "Address unavailable");
   }
 }
 
@@ -65,40 +64,63 @@ static bool solana_confirm_account(const char* title, const char* label,
                  label, s);
 }
 
+/* Inline keys are signed bytes even if a lookup entry has the same value. */
+static bool solana_confirm_inline_key(const char* title, const char* label,
+                                      const uint8_t key[SOL_PUBKEY_SIZE]) {
+  char address[45];
+  size_t size = sizeof(address);
+  return solana_base58_encode(key, SOL_PUBKEY_SIZE, address, &size) &&
+         confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title, "%s\n%s",
+                 label, address);
+}
+
+static __attribute__((noinline)) bool solana_confirm_v1_settings(
+    const SolanaParsedTx* tx, uint64_t lamports) {
+  /* Room for the fee and three settings at their maximum decimal widths. */
+  char body[160];
+  static const char fee_prefix[] = "Priority fee\n";
+  body[0] = '\0';
+  if (lamports != 0) {
+    memcpy(body, fee_prefix, sizeof(fee_prefix) - 1);
+    solana_formatAmount(body + sizeof(fee_prefix) - 1,
+                        sizeof(body) - (sizeof(fee_prefix) - 1), lamports);
+  }
+  return solana_appendV1Settings(tx, body, sizeof(body)) &&
+         (!body[0] || confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                              "Fee", "%s", body));
+}
+
 /* Priority fee (ceil(cu_price * cu_limit / 1e6) lamports) is charged even on
  * failure, and CU fields show no units, so disclose the MAXIMUM fee in SOL
  * (the derived default limit when none is set; never an understatement). */
 static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
                                         const uint8_t* fee_payer) {
-  uint64_t price = 0;
-  bool have_price = false;
-  uint64_t cu_limit = 0;
-  bool have_limit = false;
-  for (uint8_t i = 0; i < tx->num_instructions; i++) {
+  /* Legacy/v0 with parsed accounts but no exposed instructions has no fee
+   * bound. Unparsed future versions have no accounts, and v1 uses its header.
+   */
+  bool determined =
+      tx->is_v1 || tx->num_instructions != 0 || tx->num_accounts == 0;
+  for (uint8_t i = 0; !tx->is_v1 && i < tx->num_instructions; i++) {
     const SolanaParsedInstruction* pi = &tx->instructions[i];
-    if (pi->type == SOL_INSTR_COMPUTE_BUDGET_UNIT_PRICE) {
-      price = pi->extra_value;
-      have_price = true;
-    } else if (pi->type == SOL_INSTR_COMPUTE_BUDGET_UNIT_LIMIT) {
-      cu_limit = pi->extra_value;
-      have_limit = true;
+    if (pi->type == SOL_INSTR_UNKNOWN &&
+        memcmp(pi->program_id, SOL_COMPUTE_BUDGET_PROGRAM, SOL_PUBKEY_SIZE) ==
+            0) {
+      determined = false;
+      break;
     }
   }
-  if (!have_price || price == 0) {
-    return true; /* no priority fee to disclose */
-  }
-  const uint64_t limit =
-      have_limit ? cu_limit : solana_defaultComputeUnitLimit(tx);
-
-  /* false => fee exceeds u64 lamports: refuse, never show a wrapped value */
-  uint64_t lamports = 0;
-  if (!solana_priority_fee_lamports(price, limit, &lamports)) {
+  uint64_t lamports;
+  bool show;
+  if (determined &&
+      !solana_reviewPriorityFee(tx, solana_defaultComputeUnitLimit(tx),
+                                &lamports, &show)) {
     (void)confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
                   "Priority fee too large to display. Refusing to sign.");
     return false;
   }
-  char fee_str[40];
-  solana_formatAmount(fee_str, sizeof(fee_str), lamports);
+  if (determined && !show) {
+    return !tx->is_v1 || solana_confirm_v1_settings(tx, 0);
+  }
   if (fee_payer) {
     char payer_str[SOL_ADDR_STR_LEN];
     solana_pubkeyToStr(fee_payer, payer_str, sizeof(payer_str));
@@ -107,15 +129,174 @@ static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
       return false;
     }
   }
+  if (!determined) {
+    return confirm(
+        ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
+        "Priority fee could not be determined from this transaction.");
+  }
+  if (tx->is_v1) return solana_confirm_v1_settings(tx, lamports);
+  char fee_str[40];
+  solana_formatAmount(fee_str, sizeof(fee_str), lamports);
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
                  "Max priority fee\n%s", fee_str);
 }
 
-static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
+static bool solana_confirm_additional_accounts(
+    const SolanaParsedTx* tx, const SolanaParsedInstruction* pi, unsigned first,
+    const char* title) {
+  /* The schema slot count saturates at 255. Walk the signed operand slice.
+   * Legacy/v0 put a compact data length between the operands and data. Each
+   * preceding length byte has bit 7 set; decoded account indexes are < 64. */
+  const uint8_t* end = pi->data;
+  if (!tx->is_v1) {
+    --end;
+    while (end[-1] & SOL_COMPACT_U16_CONTINUATION) --end;
+  }
+  for (const uint8_t* slot = pi->acct_indices + first; slot < end; slot++) {
+    if (!solana_confirm_account(title, "Additional account",
+                                tx->accounts[*slot]))
+      return false;
+  }
+  return true;
+}
+
+/* The amount and account roles come from the opcode. MintTo and Burn also
+ * name the mint, and their checked variants sign the decimal scale. */
+static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
+                                        const SolanaParsedInstruction* pi,
+                                        const char* title) {
+  const char* source;
+  const char* destination;
+  switch (pi->type) {
+    case SOL_INSTR_TOKEN_TRANSFER:
+      source = "Transfer from token account";
+      destination = "To token account";
+      break;
+    case SOL_INSTR_TOKEN_APPROVE:
+      source = "Approve spending from";
+      destination = "Delegate";
+      break;
+    case SOL_INSTR_TOKEN_MINT_TO:
+      source = "Mint tokens from mint";
+      destination = "To token account";
+      break;
+    case SOL_INSTR_TOKEN_BURN:
+      source = "Burn from token account";
+      destination = "Token mint";
+      break;
+    default: /* SetAuthority */
+      source = "Change authority on";
+      destination = NULL;
+      break;
+  }
+  const uint8_t* slots = pi->acct_indices;
+  if (!solana_confirm_account(title, source, tx->accounts[slots[0]]) ||
+      (destination &&
+       !solana_confirm_account(title, destination, tx->accounts[slots[1]])) ||
+      !solana_confirm_account(title, "Current authority", pi->authority) ||
+      !solana_confirm_additional_accounts(tx, pi, destination ? 3 : 2, title))
+    return false;
+  if (pi->type == SOL_INSTR_TOKEN_SET_AUTHORITY) {
+    static const char* const roles[] = {"Mint tokens", "Freeze accounts",
+                                        "Account owner", "Close account"};
+    if (pi->extra_u8 < sizeof(roles) / sizeof(roles[0])) {
+      if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                   "Authority role: %s", roles[pi->extra_u8]))
+        return false;
+    } else if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                        "Authority role: %u", pi->extra_u8))
+      return false;
+    if (pi->data[2])
+      return solana_confirm_inline_key(title, "New authority", pi->extra);
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                   "Remove authority");
+  }
+  if (!pi->has_mint)
+    return confirm(
+        ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+        "%llu raw units (token and decimals not stated in this instruction)",
+        (unsigned long long)pi->amount);
+  if (pi->data_len == 10)
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                   "%llu raw units (signed decimals: %u)",
+                   (unsigned long long)pi->amount, pi->extra_u8);
+  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                 "%llu raw units (decimals not stated in this instruction)",
+                 (unsigned long long)pi->amount);
+}
+
+static bool solana_confirm_seeded_account(const SolanaParsedTx* tx,
+                                          const SolanaParsedInstruction* pi,
+                                          const char* title) {
+  const uint8_t* seed = pi->data + 44;
+  const size_t length = pi->data_len - 92;
+  const uint8_t* amounts = seed + length;
+  const uint8_t* owner = amounts + 16;
+  char sol[32];
+  solana_formatAmount(sol, sizeof(sol), solana_instructionU64(amounts));
+  if (!solana_confirm_account(title, "Fund from",
+                              tx->accounts[pi->acct_indices[0]]) ||
+      !solana_confirm_account(title, "Create account",
+                              tx->accounts[pi->acct_indices[1]]) ||
+      !solana_confirm_inline_key(title, "Base", pi->data + 4) ||
+      !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+               "Seed: \"%.*s\"", (int)length, (const char*)seed) ||
+      !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+               "Fund with %s", sol) ||
+      !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+               "Space %llu bytes",
+               (unsigned long long)solana_instructionU64(amounts + 8)))
+    return false;
+  const char* name;
+  if (memcmp(owner, SOL_SYSTEM_PROGRAM, SOL_PUBKEY_SIZE) == 0)
+    name = "System";
+  else if (memcmp(owner, SOL_STAKE_PROGRAM, SOL_PUBKEY_SIZE) == 0)
+    name = "Stake";
+  else if (memcmp(owner, SOL_TOKEN_PROGRAM, SOL_PUBKEY_SIZE) == 0)
+    name = "SPL Token";
+  else if (memcmp(owner, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) == 0)
+    name = "Token-2022";
+  else
+    return solana_confirm_inline_key(title, "Owner program", owner);
+  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                 "Owner program: %s", name);
+}
+
+static bool solana_confirm_stake_initialize(const SolanaParsedTx* tx,
+                                            const SolanaParsedInstruction* pi,
+                                            const char* title) {
+  const bool checked = pi->type == SOL_INSTR_STAKE_INITIALIZE_CHECKED;
+  const uint8_t* slots = pi->acct_indices;
+  if (!solana_confirm_account(title, "Initialize stake account",
+                              tx->accounts[slots[0]]))
+    return false;
+  if (checked) {
+    if (!solana_confirm_account(title, "Staker", tx->accounts[slots[2]]) ||
+        !solana_confirm_account(title, "Withdrawer", tx->accounts[slots[3]]))
+      return false;
+  } else if (!solana_confirm_inline_key(title, "Staker", pi->data + 4) ||
+             !solana_confirm_inline_key(title, "Withdrawer", pi->data + 36)) {
+    return false;
+  }
+  static const uint8_t no_lockup[48] = {0};
+  if (checked || memcmp(pi->data + 68, no_lockup, sizeof(no_lockup)) == 0)
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                   "No lockup");
+  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                 "Lockup Unix timestamp: %lld",
+                 (long long)(int64_t)solana_instructionU64(pi->data + 68)) &&
+         confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                 "Lockup epoch: %llu",
+                 (unsigned long long)solana_instructionU64(pi->data + 76)) &&
+         solana_confirm_inline_key(title, "Lockup custodian", pi->data + 84);
+}
+
+static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                                       const SolanaSignTx* msg, uint8_t idx,
-                                      uint8_t total) {
+                                      bool verified_review) {
+  const SolanaParsedInstruction* pi = &tx->instructions[idx];
   char title[32];
-  snprintf(title, sizeof(title), "Instr %d/%d", idx + 1, total);
+  snprintf(title, sizeof(title), "Instr %d/%d", idx + 1, tx->num_instructions);
 
   switch (pi->type) {
     case SOL_INSTR_SYSTEM_TRANSFER: {
@@ -129,6 +310,9 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
       return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
                      "Send %s to %s?", amount_str, to_str);
     }
+
+    case SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED:
+      return solana_confirm_seeded_account(tx, pi, title);
 
     case SOL_INSTR_SYSTEM_CREATE_ACCOUNT: {
       if (!solana_confirm_account(title, "Fund from", pi->from)) return false;
@@ -200,6 +384,13 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
                      (unsigned long long)pi->extra_value);
     }
 
+    case SOL_INSTR_TOKEN_TRANSFER:
+    case SOL_INSTR_TOKEN_APPROVE:
+    case SOL_INSTR_TOKEN_SET_AUTHORITY:
+    case SOL_INSTR_TOKEN_MINT_TO:
+    case SOL_INSTR_TOKEN_BURN:
+      return solana_confirm_opaque_token(tx, pi, title);
+
     case SOL_INSTR_TOKEN_TRANSFER_CHECKED: {
       if (!solana_confirm_account(title, "Transfer from token account",
                                   pi->from)) {
@@ -212,11 +403,14 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
       const bool mint_trusted =
           pi->has_mint &&
           !solana_isHostLutKey(solana_review_host_lut, pi->mint);
-      if (mint_trusted && msg) {
+      const bool token_2022 =
+          memcmp(pi->program_id, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) == 0;
+      /* Runtime token definitions do not bind a token program. */
+      if (mint_trusted && msg && !token_2022) {
         ti = solana_findTokenInfo(msg, pi->mint);
       }
       if (mint_trusted) {
-        known = solana_findKnownToken(pi->mint);
+        known = solana_findKnownToken(pi->program_id, pi->mint);
       }
 
       /* A known mint's decimals are firmware-owned; a mismatched signed scale
@@ -246,21 +440,22 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
         }
       }
 
-      /* Show the x402 owner only after the device derives ATA(owner,
-       * token_program, mint) and matches the signed destination. */
+      /* An ATA match proves derivation only. SPL Token SetAuthority can
+       * reassign ownership after creation. */
       uint8_t recipient_owner[SOL_PUBKEY_SIZE];
-      const bool recipient_verified =
-          mint_trusted &&
+      const bool recipient_matches =
+          verified_review && mint_trusted &&
           !solana_isHostLutKey(solana_review_host_lut, pi->to) &&
           solana_findTokenRecipientOwner(msg, pi->program_id, pi->mint, pi->to,
                                          recipient_owner);
-      if (recipient_verified) {
-        if (!solana_confirm_account(title, "Verified recipient owner",
+      if (recipient_matches) {
+        if (!solana_confirm_account(title, "Token account derived for wallet",
                                     recipient_owner)) {
           return false;
         }
-      } else if (msg && msg->token_recipient_owner_count > 0) {
-        /* payTo does not own the signed ATA: warn, show the raw account. */
+      } else if (verified_review && msg &&
+                 msg->token_recipient_owner_count > 0) {
+        /* The candidate wallet did not derive the signed destination. */
         if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Warning",
                      "Recipient owner does not match signed token account.")) {
           return false;
@@ -280,26 +475,20 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
         }
       }
 
-      if (symbol) {
-        char amount_str[64];
-        solana_formatTokenAmount(amount_str, sizeof(amount_str), pi->amount,
-                                 symbol, pi->extra_u8);
-        if (recipient_verified) {
-          return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                         "Send %s?", amount_str);
-        }
-        char to_str[SOL_ADDR_STR_LEN];
-        solana_pubkeyToStr(pi->to, to_str, sizeof(to_str));
-        return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                       "Send %s to %s?", amount_str, to_str);
-      }
+      if (token_2022 && pi->num_acct_indices > 4 &&
+          (!solana_confirm_account(title, "Current authority", pi->authority) ||
+           !solana_confirm_additional_accounts(tx, pi, 4, title)))
+        return false;
+
+      if (token_2022 &&
+          !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                   "Token-2022: fees may reduce receipt or token code may run. "
+                   "The sending account is debited at most the amount shown."))
+        return false;
+
       char amount_str[64];
       solana_formatTokenAmount(amount_str, sizeof(amount_str), pi->amount,
-                               "tokens", pi->extra_u8);
-      if (recipient_verified) {
-        return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                       "Send %s?", amount_str);
-      }
+                               symbol ? symbol : "tokens", pi->extra_u8);
       char to_str[SOL_ADDR_STR_LEN];
       solana_pubkeyToStr(pi->to, to_str, sizeof(to_str));
       return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
@@ -312,6 +501,14 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
 
     case SOL_INSTR_TOKEN_CLOSE_ACCOUNT: {
       /* Closing sweeps the ENTIRE lamport balance (invisible to the device). */
+      if (memcmp(pi->program_id, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) ==
+          0) {
+        return solana_confirm_account(title,
+                                      "Close Token-2022 account\n"
+                                      "May be a token account or a mint",
+                                      pi->from) &&
+               solana_confirm_account(title, "Send SOL balance to", pi->to);
+      }
       if (!solana_confirm_account(title, "Close token account", pi->from)) {
         return false;
       }
@@ -336,6 +533,10 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
     case SOL_INSTR_TOKEN_SYNC_NATIVE:
       return solana_confirm_account(title, "Sync wrapped SOL account",
                                     pi->from);
+
+    case SOL_INSTR_STAKE_INITIALIZE:
+    case SOL_INSTR_STAKE_INITIALIZE_CHECKED:
+      return solana_confirm_stake_initialize(tx, pi, title);
 
     case SOL_INSTR_STAKE_DELEGATE: {
       /* A host could substitute another stake account of the same authority. */
@@ -438,8 +639,10 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
     }
 
     case SOL_INSTR_ATA_CREATE: {
+      if (pi->num_acct_indices < 4) break; /* incomplete account roles */
       if (!solana_confirm_account(title, "Create token account", pi->to) ||
-          !solana_confirm_account(title, "For wallet owner", pi->authority)) {
+          !solana_confirm_account(title, "For wallet owner", pi->authority) ||
+          !solana_confirm_account(title, "Rent, if new, paid by", pi->from)) {
         return false;
       }
       return solana_confirm_account(title, "Token mint", pi->mint);
@@ -472,15 +675,15 @@ static bool solana_confirmInstruction(const SolanaParsedInstruction* pi,
                            "Solana Memo", pi->data, pi->data_len);
 
     case SOL_INSTR_UNKNOWN:
-    default: {
-      char prog_str[SOL_ADDR_STR_LEN];
-      solana_pubkeyToStr(pi->program_id, prog_str, sizeof(prog_str));
-      return confirm(ButtonRequestType_ButtonRequest_SignTx, title,
-                     "Unknown instruction to program %s. "
-                     "Cannot verify contents.",
-                     prog_str);
-    }
+    default:
+      break;
   }
+  char prog_str[SOL_ADDR_STR_LEN];
+  solana_pubkeyToStr(pi->program_id, prog_str, sizeof(prog_str));
+  return confirm(ButtonRequestType_ButtonRequest_SignTx, title,
+                 "Unknown instruction to program %s. "
+                 "Cannot verify contents.",
+                 prog_str);
 }
 
 /* Off-chain message format 0: restricted ASCII -- printable, space included. */
@@ -563,8 +766,9 @@ static bool solana_review_emit(void* ctx, const char* title, const char* body,
     return confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
                          bytes, bytes_len);
   }
-  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title, "%s",
-                 body);
+  /* 20 glyphs of up to 9 pixels plus a page suffix of up to 42 pixels. */
+  return confirm_with_wide_title(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                 title, body);
 }
 
 /* Runtime (additive) schema review: who attested the schema, then every
@@ -630,8 +834,7 @@ static bool solana_confirm_schema(const SolanaSignTx* msg, const char* alias,
    * companions only bound the priority fee shown next. */
   for (uint8_t i = 0; i < parsed->num_instructions; i++) {
     if (parsed->instructions[i].type == SOL_INSTR_MEMO &&
-        !solana_confirmInstruction(&parsed->instructions[i], msg, i,
-                                   parsed->num_instructions)) {
+        !solana_confirmInstruction(parsed, msg, i, false)) {
       return false;
     }
   }
@@ -642,11 +845,11 @@ static bool solana_confirm_schema(const SolanaSignTx* msg, const char* alias,
 
 /* Shared by SignTx and SignMessage so their security screens cannot drift.
  * msg is NULL on the SignMessage path. */
-static bool solana_confirm_verified_tx(const SolanaParsedTx* parsed,
-                                       const SolanaSignTx* msg) {
+static bool solana_confirm_native_tx(const SolanaParsedTx* parsed,
+                                     const SolanaSignTx* msg,
+                                     bool verified_review) {
   for (uint8_t i = 0; i < parsed->num_instructions; i++) {
-    if (!solana_confirmInstruction(&parsed->instructions[i], msg, i,
-                                   parsed->num_instructions)) {
+    if (!solana_confirmInstruction(parsed, msg, i, verified_review)) {
       return false;
     }
   }
@@ -667,7 +870,7 @@ static bool solana_confirm_host_lut_tx(const SolanaParsedTx* parsed,
     return false;
   }
   solana_review_host_lut = parsed;
-  const bool ok = solana_confirm_verified_tx(parsed, msg);
+  const bool ok = solana_confirm_native_tx(parsed, msg, false);
   solana_review_host_lut = NULL;
   return ok;
 }
@@ -747,6 +950,14 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
   if (tx_review == SOL_TX_REVIEW_MALFORMED) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Malformed Solana transaction"));
+    layoutHome();
+    return;
+  }
+
+  if (parsed.is_v1 && (msg->lut_account_count || msg->has_lut_signature ||
+                       msg->has_lut_signer_key_id)) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Lookup accounts do not match transaction"));
     layoutHome();
     return;
   }
@@ -963,7 +1174,7 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
     }
   } else if (tx_review == SOL_TX_REVIEW_VERIFIED) {
     /* Per-instruction disclosure + priority fee, shared with SignMessage. */
-    if (!solana_confirm_verified_tx(&parsed, msg)) {
+    if (!solana_confirm_native_tx(&parsed, msg, true)) {
       memzero(node, sizeof(*node));
       memzero(&schema, sizeof(schema));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
@@ -1012,7 +1223,10 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
       return;
     }
 
-    if (host_lut && !solana_confirm_host_lut_tx(&parsed, msg)) {
+    const bool reviewed = host_lut
+                              ? solana_confirm_host_lut_tx(&parsed, msg)
+                              : solana_confirm_native_tx(&parsed, msg, false);
+    if (!reviewed) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       _("Signing cancelled"));
@@ -1139,7 +1353,7 @@ void fsm_msgSolanaSignMessage(const SolanaSignMessage* msg) {
       layoutHome();
       return;
     }
-    if (!solana_confirm_verified_tx(&parsed, NULL)) {
+    if (!solana_confirm_native_tx(&parsed, NULL, true)) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       _("Signing cancelled"));

@@ -273,8 +273,8 @@ void layout_has_icon(bool tf) {
  * OUTPUT
  *     none
  */
-void layout_standard_notification(const char* str1, const char* str2,
-                                  NotificationType type) {
+static void layout_notification(const char* str1, const char* str2,
+                                NotificationType type, uint16_t title_width) {
   call_leaving_handler();
   layout_clear();
 
@@ -283,16 +283,15 @@ void layout_standard_notification(const char* str1, const char* str2,
 
   const Font* body_font = get_body_font();
   uint32_t body_line_count;
-  uint16_t left_margin, body_width, title_width;
+  uint16_t left_margin, body_width;
 
   if (iconLayout) {
     left_margin = LEFT_MARGIN_WITH_ICON;
     body_width = BODY_WIDTH_WITH_ICON;
-    title_width = TITLE_WIDTH_WITH_ICON;
+    title_width -= LEFT_MARGIN_WITH_ICON;
   } else {
     left_margin = LEFT_MARGIN;
     body_width = BODY_WIDTH;
-    title_width = TITLE_WIDTH;
   }
 
   body_line_count = calc_str_line(body_font, str2, body_width);
@@ -325,6 +324,18 @@ void layout_standard_notification(const char* str1, const char* str2,
               font_height(body_font) + BODY_FONT_LINE_PADDING);
 
   layout_notification_icon(type, &sp);
+}
+
+void layout_standard_notification(const char* str1, const char* str2,
+                                  NotificationType type) {
+  layout_notification(str1, str2, type, TITLE_WIDTH);
+}
+
+void layout_standard_notification_wide_title(const char* str1, const char* str2,
+                                             NotificationType type) {
+  /* Use the body width for the title too. The confirmation animation starts
+   * at x=231, past the text area ending at LEFT_MARGIN + BODY_WIDTH. */
+  layout_notification(str1, str2, type, BODY_WIDTH);
 }
 
 /*

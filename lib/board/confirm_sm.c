@@ -572,13 +572,14 @@ static bool confirm_helper(const char* request_title, const char* request_body,
   const uint16_t body_width =
       (uint16_t)((iconNum == NO_ICON) ? BODY_WIDTH : BODY_WIDTH_WITH_ICON);
 
-  /* Only layout_standard_notification is known to wrap the body at BODY_WIDTH
-   * over BODY_ROWS rows. Custom layouts place and size their own body, and
-   * layout_constant_power_notification draws from x = 128 + LEFT_MARGIN where
+  /* The two standard layouts wrap the body at BODY_WIDTH over BODY_ROWS rows.
+   * Custom layouts size and place their own body. The constant-power layout
+   * draws from x = 128 + LEFT_MARGIN, where
    * the canvas edge, not BODY_WIDTH, is the limit. Measuring either of those
    * against BODY_WIDTH would be wrong, so leave them exactly as they were. */
   const bool render_incomplete =
-      (layout_notification_func == &layout_standard_notification) &&
+      (layout_notification_func == &layout_standard_notification ||
+       layout_notification_func == &layout_standard_notification_wide_title) &&
       !confirm_body_fits(request_body, body_width);
 
   if (render_incomplete) {
@@ -619,6 +620,16 @@ bool confirm(ButtonRequestType type, const char* request_title,
                      false, NO_ICON, false, true);
   memzero(strbuf, sizeof(strbuf));
   return ret;
+}
+
+bool confirm_with_wide_title(ButtonRequestType type, const char* request_title,
+                             const char* request_body) {
+  button_request_acked = false;
+  const ButtonRequest resp = {.has_code = true, .code = type};
+  msg_write(MessageType_MessageType_ButtonRequest, &resp);
+  return confirm_helper(request_title, request_body,
+                        &layout_standard_notification_wide_title, false,
+                        NO_ICON, false, true);
 }
 
 size_t confirm_constant_power_subpage_take(const char* body) {
