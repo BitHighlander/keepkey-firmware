@@ -1,4 +1,7 @@
 extern "C" {
+#include "keepkey/board/draw.h"
+#include "keepkey/board/keepkey_display.h"
+#include "keepkey/board/layout.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/storage.h"
@@ -4988,11 +4991,11 @@ class SolanaNativeReview : public ::testing::Test {
   }
 
   void check(const std::vector<uint8_t>& raw, SolanaTxReview expected,
-             const std::vector<std::string>& bodies) {
+             const std::vector<std::string>& bodies, bool certified = false) {
     SolanaParsedTx tx;
     ASSERT_EQ(expected, solana_inspectTx(raw.data(), raw.size(), &tx));
-    ASSERT_TRUE(
-        storage_setPolicy("AdvancedMode", expected == SOL_TX_REVIEW_OPAQUE));
+    ASSERT_TRUE(storage_setPolicy(
+        "AdvancedMode", !certified && expected == SOL_TX_REVIEW_OPAQUE));
     ASSERT_LE(raw.size(), sizeof(request.raw_tx.bytes));
     request.has_raw_tx = true;
     request.raw_tx.size = raw.size();
@@ -5020,6 +5023,77 @@ class SolanaNativeReview : public ::testing::Test {
     EXPECT_TRUE(signed_tx);
   }
 };
+
+std::vector<std::vector<uint8_t>> solana_frames;
+void record_solana_frame(const uint8_t* buffer) {
+  const Canvas* canvas = layout_get_canvas();
+  solana_frames.emplace_back(buffer, buffer + canvas->width * canvas->height);
+}
+
+TEST_F(SolanaNativeReview, CertifiedSummaryKeepsWidePageTitleOnOneRow) {
+  const std::string name(SOL_SCHEMA_NAME_MAX, 'M');
+  const std::vector<uint8_t> disc = {0x0d};
+  const auto payload = v3_schema(kPumpAmmProgram, disc, name.c_str(), "Move",
+                                 {}, "{a0} to {a0} to {a0}", {{1, "Vault"}});
+  uint8_t raw[256];
+  const size_t size =
+      build_single_instr_tx(raw, kPumpAmmProgram, 2, disc.data(), disc.size());
+  memset(raw + 36, 0x66, 32);
+  const std::string addr = sol_b58(raw + 36);
+  ASSERT_EQ(44u, addr.size());
+
+  const uint8_t root_key[32] = {1}, delegate_key[32] = {2};
+  uint8_t root_pub[33], delegate_pub[33], digest[32];
+  ecdsa_get_public_key33(&secp256k1, root_key, root_pub);
+  ecdsa_get_public_key33(&secp256k1, delegate_key, delegate_pub);
+  const auto cert =
+      rootCert(root_key, delegate_pub, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW,
+               CLEARSIGN_SCOPE_SOLANA, KK_CLEARSIGN_MIN_EXPIRY + 1, "Test");
+  request.has_clearsign_certificate = request.has_schema_payload = true;
+  request.clearsign_certificate.size = cert.size();
+  memcpy(request.clearsign_certificate.bytes, cert.data(), cert.size());
+  request.schema_payload.size = payload.size();
+  memcpy(request.schema_payload.bytes, payload.data(), payload.size());
+  request.has_schema_signer_key_id = request.has_schema_signature = true;
+  request.schema_signer_key_id = METADATA_KEYID_DELEGATE;
+  request.schema_signature.size = 64;
+  sha256_Raw(payload.data(), payload.size(), digest);
+  ASSERT_EQ(
+      0, ecdsa_sign_digest(&secp256k1, delegate_key, digest,
+                           request.schema_signature.bytes, nullptr, nullptr));
+
+  char fingerprint[METADATA_FINGERPRINT_LEN];
+  signed_metadata_pubkey_fingerprint(delegate_pub, fingerprint);
+  const std::string first = addr + " to " + addr.substr(0, 38);
+  const std::string second = addr.substr(38) + " to " + addr;
+  solana_frames.clear();
+  display_set_dump_callback(record_solana_frame);
+  clearsign_root_set_test_root(root_pub);
+  check({raw, raw + size}, SOL_TX_REVIEW_OPAQUE,
+        {first, second, "Network fee up to 0.000005000 SOL", addr,
+         "Described by Test " + std::string(fingerprint, 8) +
+             "\ncertified by KeepKey",
+         final_confirm},
+        true);
+  clearsign_root_set_test_root(nullptr);
+  display_set_dump_callback(nullptr);
+
+  for (unsigned page : {1, 2}) {
+    const auto title = name + " " + std::to_string(page) + "/2";
+    layout_standard_notification(name.c_str(),
+                                 (page == 1 ? first : second).c_str(),
+                                 NOTIFICATION_REQUEST);
+    Canvas* canvas = layout_get_canvas();
+    const Font* font = get_title_font();
+    const DrawableParams origin = {TITLE_COLOR, LEFT_MARGIN, TOP_MARGIN};
+    draw_string(canvas, font, title.c_str(), &origin, 0, font_height(font));
+    const std::vector<uint8_t> expected(
+        canvas->buffer, canvas->buffer + canvas->width * canvas->height);
+    EXPECT_TRUE(std::find(solana_frames.begin(), solana_frames.end(),
+                          expected) != solana_frames.end())
+        << "page " << page << " must show the full title above the body";
+  }
+}
 
 TEST_F(SolanaNativeReview, InlineNewAuthorityDoesNotAcquireLookupMark) {
   std::vector<uint8_t> raw = {0x80, 1, 0, 1, 3};

@@ -748,8 +748,9 @@ static bool solana_review_emit(void* ctx, const char* title, const char* body,
     return confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
                          bytes, bytes_len);
   }
-  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title, "%s",
-                 body);
+  /* 20 glyphs of up to 9 pixels plus a page suffix of up to 42 pixels. */
+  return confirm_with_wide_title(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                 title, body);
 }
 
 /* Runtime (additive) schema review: who attested the schema, then every
