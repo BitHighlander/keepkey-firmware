@@ -2776,14 +2776,17 @@ TEST_F(SolanaSchemaSignTest,
 
   /* Independently encoded base58 of 32 bytes of 0x51. */
   const char account[] = "6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G";
-  const std::vector<std::string> blind_titles = {"Blind Sign", "Solana"};
+  const std::vector<std::string> blind_titles = {"Instr 1/1", "Blind Sign",
+                                                 "Solana"};
   const std::vector<std::string> blind_bodies = {
+      "Unknown instruction to program 11111111111111111111111111111111. Cannot "
+      "verify contents.",
       "Sign unverified Solana transaction? "
       "The device cannot fully verify the contents.",
       "Sign this Solana transaction?"};
   for (int mutation = 0; mutation < 6; ++mutation) {
     SCOPED_TRACE(mutation);
-    ASSERT_TRUE(kkconfirm_preload(mutation == 0 ? 4 : 2, 0));
+    ASSERT_TRUE(kkconfirm_preload(mutation == 0 ? 5 : 3, 0));
     signed_metadata_clear_signers();
     if (mutation != 5)
       ASSERT_TRUE(signed_metadata_store_signer(
@@ -2806,15 +2809,17 @@ TEST_F(SolanaSchemaSignTest,
     EXPECT_EQ(64u, response.signature.size);
     EXPECT_EQ(0, kkconfirm_drain());
     if (mutation == 0) {
-      ASSERT_EQ(4u, bodies.size());
-      EXPECT_EQ((std::vector<std::string>{"Lookup Accounts", "Lookup Account",
-                                          "Blind Sign", "Solana"}),
-                titles);
-      EXPECT_NE(std::string::npos, bodies[0].find(TEST_ALIAS));
-      EXPECT_NE(std::string::npos, bodies[0].find("NOT verified by KeepKey."));
-      EXPECT_EQ(std::string("1/1\n") + account, bodies[1]);
-      EXPECT_EQ(blind_bodies[0], bodies[2]);
+      ASSERT_EQ(5u, bodies.size());
+      EXPECT_EQ(
+          (std::vector<std::string>{"Instr 1/1", "Lookup Accounts",
+                                    "Lookup Account", "Blind Sign", "Solana"}),
+          titles);
+      EXPECT_NE(std::string::npos, bodies[1].find(TEST_ALIAS));
+      EXPECT_NE(std::string::npos, bodies[1].find("NOT verified by KeepKey."));
+      EXPECT_EQ(std::string("1/1\n") + account, bodies[2]);
+      EXPECT_EQ(blind_bodies[0], bodies[0]);
       EXPECT_EQ(blind_bodies[1], bodies[3]);
+      EXPECT_EQ(blind_bodies[2], bodies[4]);
     } else {
       EXPECT_EQ(blind_titles, titles);
       EXPECT_EQ(blind_bodies, bodies);
@@ -2900,7 +2905,8 @@ void expect_marked_first(const std::vector<std::string>& bodies,
 }
 
 /* Real Jupiter v0 swap with the host's lookup keys: decoded, table keys marked,
- * then the blind-sign warning. Without them it is the bare blind sign. */
+ * then the blind-sign warning. Unresolved operands leave the program visible.
+ */
 TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   std::string me;
   /* v0 prefix + 3-byte header + 1-byte key count, then key 0. */
@@ -2966,14 +2972,22 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
       << shown;
   EXPECT_NE(std::string::npos, shown.find("send balance to\n" + me)) << shown;
 
-  /* Control: the same message with no keys is today's bare blind sign. */
-  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  /* Control: without the keys only static operands decode. */
+  ASSERT_TRUE(kkconfirm_preload(12, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   SolanaSignTx bare = base;
   fsm_msgSolanaSignTx(&bare);
-  (void)kkconfirm_capture_finish();
-  EXPECT_EQ((std::vector<std::string>{"Blind Sign", "Solana"}),
+  const auto bare_bodies = kkconfirm_capture_finish();
+  ASSERT_GE(bare_bodies.size(), 3u);
+  EXPECT_EQ(
+      "Unknown instruction to program "
+      "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL. Cannot verify contents.",
+      bare_bodies[2]);
+  EXPECT_EQ((std::vector<std::string>{"Instr 1/8", "Instr 2/8", "Instr 3/8",
+                                      "Instr 4/8", "Instr 4/8", "Instr 5/8",
+                                      "Instr 6/8", "Instr 7/8", "Instr 8/8",
+                                      "Instr 8/8", "Blind Sign", "Solana"}),
             kkconfirm_captured_titles());
   EXPECT_EQ(0, fsm_test_lastFailureCode());
   ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_SolanaSignedTx,

@@ -1,4 +1,8 @@
 extern "C" {
+#include "keepkey/board/memory.h"
+#include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/storage.h"
+#include "trezor/crypto/bip39.h"
 #include "keepkey/firmware/clearsign_root.h"
 #include "keepkey/firmware/solana.h"
 #include "trezor/crypto/base58.h"
@@ -14,10 +18,13 @@ extern "C" {
 #include "clearsign_test_cert.h"
 #include "solana_real_vectors.h"
 #include "solana_v1_vectors.h"
+#include "kkconfirm_driver.h"
+#include "test_board.h"
 #include "pb_decode.h"
 #include "gtest/gtest.h"
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -5796,3 +5803,221 @@ TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
                                         "Test", "12345678", true, collect,
                                         &pages));
 }
+
+void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
+void kkconfirm_capture_start();
+std::vector<std::string> kkconfirm_capture_finish();
+
+namespace {
+const char* const blind =
+    "Sign unverified Solana transaction? "
+    "The device cannot fully verify the contents.";
+const char* const final_confirm = "Sign this Solana transaction?";
+
+class SolanaNativeReview : public ::testing::Test {
+ protected:
+  std::vector<uint8_t> flash = std::vector<uint8_t>(FLASH_TOTAL_SIZE, 0xff);
+  uint8_t* previous_flash;
+  SolanaSignTx request = {};
+  uint8_t device_key[32];
+  std::string payer;
+
+  void SetUp() override {
+    kk_test_board_init();
+    fsm_init();
+    previous_flash = emulator_flash_base;
+    emulator_flash_base = flash.data();
+    storage_init();
+    LoadDevice load = {};
+    load.has_mnemonic = true;
+    strcpy(load.mnemonic, "all all all all all all all all all all all all");
+    storage_loadDevice(&load);
+    storage_commit();
+
+    const uint32_t path[] = {0x8000002c, 0x800001f5, 0x80000000, 0x80000000};
+    memcpy(request.address_n, path, sizeof(path));
+    request.address_n_count = 4;
+    uint8_t seed[64];
+    mnemonic_to_seed(load.mnemonic, "", seed, nullptr);
+    HDNode node;
+    ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), ED25519_NAME, &node));
+    for (auto index : path) ASSERT_TRUE(hdnode_private_ckd(&node, index));
+    hdnode_fill_public_key(&node);
+    memcpy(device_key, node.public_key + 1, 32);
+    payer = sol_b58(device_key);
+  }
+
+  void TearDown() override {
+    storage_reset();
+    emulator_flash_base = previous_flash;
+  }
+
+  void check(const std::vector<uint8_t>& raw, SolanaTxReview expected,
+             const std::vector<std::string>& bodies) {
+    SolanaParsedTx tx;
+    ASSERT_EQ(expected, solana_inspectTx(raw.data(), raw.size(), &tx));
+    ASSERT_TRUE(
+        storage_setPolicy("AdvancedMode", expected == SOL_TX_REVIEW_OPAQUE));
+    ASSERT_LE(raw.size(), sizeof(request.raw_tx.bytes));
+    request.has_raw_tx = true;
+    request.raw_tx.size = raw.size();
+    memcpy(request.raw_tx.bytes, raw.data(), raw.size());
+    // Only the fee payer is substituted so the fixture can sign the message.
+    memcpy(request.raw_tx.bytes + (tx.is_v1         ? 42
+                                   : raw[0] == 0x80 ? 5
+                                                    : 4),
+           device_key, 32);
+    ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+    bool signed_tx = false;
+    kk_test_set_message_hook([&](MessageType id, const void* response) {
+      if (id == MessageType_MessageType_ButtonRequest)
+        EXPECT_TRUE(kkconfirm_answerButtonRequest(true));
+      if (id == MessageType_MessageType_SolanaSignedTx)
+        signed_tx =
+            static_cast<const SolanaSignedTx*>(response)->signature.size == 64;
+    });
+    fsm_test_clearLastFailure();
+    kkconfirm_capture_start();
+    fsm_msgSolanaSignTx(&request);
+    kk_test_set_message_hook({});
+    EXPECT_EQ(bodies, kkconfirm_capture_finish());
+    EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(signed_tx);
+  }
+};
+
+TEST_F(SolanaNativeReview, InlineNewAuthorityDoesNotAcquireLookupMark) {
+  std::vector<uint8_t> raw = {0x80, 1, 0, 1, 3};
+  raw.insert(raw.end(), 32, 0x11);
+  raw.insert(raw.end(), 32, 0x22);
+  raw.insert(raw.end(), SOL_TOKEN_PROGRAM, SOL_TOKEN_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);
+  raw.insert(raw.end(), {1, 2, 2, 1, 0, 35, 6, 1, 1});
+  raw.insert(raw.end(), 32, 0x33);
+  raw.push_back(1);
+  raw.insert(raw.end(), 32, 0xcd);
+  raw.insert(raw.end(), {0, 1, 0});
+  request.lut_account_count = 1;
+  request.lut_account[0].size = 32;
+  memset(request.lut_account[0].bytes, 0x33, 32);
+  check(raw, SOL_TX_REVIEW_OPAQUE,
+        {"Host supplied 1 lookup table account(s). NOT verified by KeepKey.",
+         "Change authority on\n" + sol_b58(raw.data() + 37),
+         "Current authority\n" + payer, "Authority role: Freeze accounts",
+         "New authority\n" + sol_b58(request.lut_account[0].bytes), blind,
+         final_confirm});
+}
+
+TEST_F(SolanaNativeReview, OpaqueTokenReviewsAllOperands) {
+  uint8_t bytes[256], data[9] = {3, 1};
+  size_t size =
+      build_single_instr_tx(bytes, SOL_TOKEN_PROGRAM, 3, data, sizeof(data));
+  std::vector<uint8_t> raw(bytes, bytes + size);
+  const size_t count = raw.size() - 14;
+  raw[count] = 0x80;
+  raw.insert(raw.begin() + count + 1, 2);  // compact-u16 256
+  raw.insert(raw.end() - 10, 253, 1);
+  // A non-minimal, but accepted, compact encoding of the data length.
+  raw[raw.size() - 10] = 0x89;
+  raw.insert(raw.end() - 9, 0);
+  std::vector<std::string> bodies = {
+      "Transfer from token account\n" + payer,
+      "To token account\n" + sol_b58(bytes + 36),
+      "Current authority\n" + sol_b58(bytes + 68)};
+  bodies.insert(bodies.end(), 253,
+                "Additional account\n" + sol_b58(bytes + 36));
+  bodies.insert(
+      bodies.end(),
+      {"1 raw units (token and decimals not stated in this instruction)", blind,
+       final_confirm});
+  check(raw, SOL_TX_REVIEW_OPAQUE, bodies);
+}
+
+TEST_F(SolanaNativeReview, PartialAtaDoesNotInventAMint) {
+  const uint8_t tag = 1;
+  uint8_t bytes[256];
+  size_t len = build_single_instr_tx(bytes, SOL_ATA_PROGRAM, 3, &tag, 1);
+  check(
+      {bytes, bytes + len}, SOL_TX_REVIEW_OPAQUE,
+      {"Unknown instruction to program "
+       "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL. Cannot verify contents.",
+       blind, final_confirm});
+}
+
+TEST_F(SolanaNativeReview, UncheckedMainnetTransfer) {
+  const std::string dest = "9FMfVs4rXJNiDAiVNGqRggbMGGxTF7qxKbjkwDQ316o3";
+  check(solana_unhex(kUncheckedTransfer), SOL_TX_REVIEW_OPAQUE,
+        {"Set compute unit limit to 8000000?",
+         "Set compute unit price to 1000?", "Create token account\n" + dest,
+         "For wallet owner\nBzgV3fQtas2mGfrUWgHbHozCvwdQn8dsE81ypfApdBBZ",
+         "Token mint\nEs9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+         "Transfer from token "
+         "account\n3UB1ZqSsue4zcKFtKaTNRXjwYNaHbGH4a6yYGKnkXHdr",
+         "To token account\n" + dest, "Current authority\n" + payer,
+         "126746786 raw units (token and decimals not stated in this "
+         "instruction)",
+         blind, final_confirm});
+}
+
+TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
+  check(
+      solana_unhex(kV1ActionTransferHex), SOL_TX_REVIEW_OPAQUE,
+      {"Unknown instruction to program "
+       "FW6zUqn4iKRaeopwwhwsquTY6ABWLLgjxtrC3VPnaWBf. Cannot verify contents.",
+       "Transfer from\n" + payer,
+       "Send 0.000001064 SOL to 3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT?",
+       "Fee payer\n" + payer, "Priority fee\n0.000000026 SOL", blind,
+       final_confirm});
+}
+
+TEST_F(SolanaNativeReview, TokenAuthoritiesAndRawAmounts) {
+  for (uint8_t tag : {4, 6, 7, 8, 14, 15}) {
+    SCOPED_TRACE(unsigned(tag));
+    std::vector<uint8_t> data = {tag, 19, 0, 0, 0, 0, 0, 0, 0};
+    if (tag >= 14) data.push_back(7);
+    if (tag == 6) data = {6, 2, 0};
+    uint8_t bytes[512];
+    size_t size = build_single_instr_tx(bytes, SOL_TOKEN_PROGRAM, 4,
+                                        data.data(), data.size());
+    const std::string second = sol_b58(bytes + 36);
+    const std::string third = sol_b58(bytes + 68);
+    const std::string fourth = sol_b58(bytes + 100);
+    std::vector<std::string> pages;
+    if (tag == 6) {
+      pages = {"Change authority on\n" + payer, "Current authority\n" + second,
+               "Additional account\n" + third,  "Additional account\n" + fourth,
+               "Authority role: Account owner", "Remove authority"};
+    } else {
+      const bool mint = tag == 7 || tag == 14;
+      const bool approve = tag == 4;
+      pages = {(approve ? "Approve spending from\n"
+                : mint  ? "Mint tokens from mint\n"
+                        : "Burn from token account\n") +
+                   payer,
+               (approve ? "Delegate\n"
+                : mint  ? "To token account\n"
+                        : "Token mint\n") +
+                   second,
+               "Current authority\n" + third, "Additional account\n" + fourth,
+               approve ? "19 raw units (token and decimals not stated in this "
+                         "instruction)"
+               : tag >= 14
+                   ? "19 raw units (signed decimals: 7)"
+                   : "19 raw units (decimals not stated in this instruction)"};
+    }
+    pages.insert(pages.end(), {blind, final_confirm});
+    check({bytes, bytes + size}, SOL_TX_REVIEW_OPAQUE, pages);
+  }
+}
+TEST_F(SolanaNativeReview, ReplaceAuthority) {
+  std::vector<uint8_t> data = {6, 42, 1};
+  data.insert(data.end(), 32, 0x41);
+  uint8_t raw[256];
+  size_t len = build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 2, data.data(),
+                                     data.size());
+  check({raw, raw + len}, SOL_TX_REVIEW_OPAQUE,
+        {"Change authority on\n" + payer,
+         "Current authority\n" + sol_b58(raw + 36), "Authority role: 42",
+         "New authority\n" + sol_b58(data.data() + 3), blind, final_confirm});
+}
+}  // namespace
