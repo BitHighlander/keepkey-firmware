@@ -6042,6 +6042,46 @@ TEST_F(SolanaNativeReview, OpaqueLegacyFeeBeforeBlindSign) {
        final_confirm});
 }
 
+TEST_F(SolanaNativeReview, PriorityFeeUnknownWithUnresolvedLookupOperand) {
+  std::vector<uint8_t> raw = {0x80, 1, 0, 1, 2};
+  raw.insert(raw.end(), 32, 0x11);  // Fee payer.
+  raw.insert(raw.end(), SOL_COMPUTE_BUDGET_PROGRAM,
+             SOL_COMPUTE_BUDGET_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  // The 1,400,000 CU limit references the first lookup account (index 2).
+  raw.insert(raw.end(), {2, 1, 1, 2, 5, 2, 0xc0, 0x5c, 0x15, 0});
+  raw.insert(raw.end(), {1, 0, 9, 3});
+  put_le64(raw, 1000000);  // Micro-lamports per CU.
+  raw.push_back(1);
+  raw.insert(raw.end(), 32, 0xcd);   // Lookup table key.
+  raw.insert(raw.end(), {0, 1, 0});  // One readonly lookup account.
+  check(raw, SOL_TX_REVIEW_OPAQUE,
+        {"Unknown instruction to program "
+         "ComputeBudget111111111111111111111111111111. Cannot verify contents.",
+         "Set compute unit price to 1000000?", "Fee payer\n" + payer,
+         "Priority fee could not be determined from this transaction.", blind,
+         final_confirm});
+}
+
+TEST_F(SolanaNativeReview, PriorityFeeUnknownWithWrongLengthBudgetInstruction) {
+  std::vector<uint8_t> raw = {1, 0, 1, 2};
+  raw.insert(raw.end(), 32, 0x11);  // Fee payer.
+  raw.insert(raw.end(), SOL_COMPUTE_BUDGET_PROGRAM,
+             SOL_COMPUTE_BUDGET_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  raw.insert(raw.end(), {2, 1, 0, 5, 2, 0xc0, 0x5c, 0x15, 0});  // 1,400,000 CU.
+  raw.insert(raw.end(), {1, 0, 10, 3});
+  put_le64(raw, 1000000);
+  raw.push_back(0);  // Extra byte makes the price undecodable.
+  check(raw, SOL_TX_REVIEW_OPAQUE,
+        {"Set compute unit limit to 1400000?",
+         "Unknown instruction to program "
+         "ComputeBudget111111111111111111111111111111. Cannot verify contents.",
+         "Fee payer\n" + payer,
+         "Priority fee could not be determined from this transaction.", blind,
+         final_confirm});
+}
+
 TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
   check(
       solana_unhex(kV1ActionTransferHex), SOL_TX_REVIEW_OPAQUE,
@@ -6117,6 +6157,25 @@ TEST_F(SolanaNativeReview, Token2022MainnetTransfer) {
          "Set compute unit limit to 180000?",
          "Set compute unit price to 107000?", "Fee payer\n" + payer,
          "Max priority fee\n0.000019260 SOL", final_confirm});
+}
+
+TEST_F(SolanaNativeReview, Token2022CheckedTransferReviewsAdditionalAccounts) {
+  uint8_t raw[512], data[10] = {12, 42};
+  const size_t size =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 6, data, sizeof(data));
+  for (uint8_t key_byte : {0x15, 0x55}) {
+    memset(raw + 4 + 4 * SOL_PUBKEY_SIZE, key_byte, SOL_PUBKEY_SIZE);
+    check(
+        {raw, raw + size}, SOL_TX_REVIEW_OPAQUE,
+        {"Transfer from Token-2022 account\n" + payer,
+         "Token mint\n" + sol_b58(raw + 36),
+         "Current authority\n" + sol_b58(raw + 100),
+         "Additional account\n" + sol_b58(raw + 132),
+         "Additional account\n" + sol_b58(raw + 164),
+         "Token-2022: fees may reduce receipt or token code may run. Exactly "
+         "the amount shown leaves the sending account.",
+         "Send 42 tokens to " + sol_b58(raw + 68) + "?", blind, final_confirm});
+  }
 }
 
 TEST(Solana, Token2022BaseAndExtensionClassifications) {

@@ -467,9 +467,8 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
           copy_account(pi->authority, tx, acct_indices, num_acct_indices, 2);
           pi->extra_u8 =
               (token_instr == SOL_TOKEN_MINT_TO_CHECKED_IX) ? instr_data[9] : 0;
-          /* The shared confirmation does not distinguish checked from
-           * unchecked minting. Until it does, raw review is the only honest
-           * representation of the signed opcode and scale. */
+          /* Opaque review shows raw units and the signed decimals for
+           * MintToChecked. */
           *force_opaque = true;
         } else if (((token_instr == SOL_TOKEN_BURN_IX && data_len == 9) ||
                     (token_instr == SOL_TOKEN_BURN_CHECKED_IX &&
@@ -483,8 +482,8 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
           copy_account(pi->authority, tx, acct_indices, num_acct_indices, 2);
           pi->extra_u8 =
               (token_instr == SOL_TOKEN_BURN_CHECKED_IX) ? instr_data[9] : 0;
-          /* As with minting, do not clear-sign an opcode whose signed decimals
-           * are not represented by the confirmation path. */
+          /* Opaque review shows raw units and the signed decimals for
+           * BurnChecked. */
           *force_opaque = true;
         } else if (token_instr == SOL_TOKEN_CLOSE_ACCOUNT_IX && data_len == 1 &&
                    num_acct_indices >= 3) {

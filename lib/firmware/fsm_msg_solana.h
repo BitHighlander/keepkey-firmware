@@ -88,17 +88,26 @@ static bool solana_confirm_inline_key(const char* title, const char* label,
  * (the derived default limit when none is set; never an understatement). */
 static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
                                         const uint8_t* fee_payer) {
+  bool determined = true;
+  for (uint8_t i = 0; !tx->is_v1 && i < tx->num_instructions; i++) {
+    const SolanaParsedInstruction* pi = &tx->instructions[i];
+    if (pi->type == SOL_INSTR_UNKNOWN &&
+        memcmp(pi->program_id, SOL_COMPUTE_BUDGET_PROGRAM, SOL_PUBKEY_SIZE) ==
+            0) {
+      determined = false;
+      break;
+    }
+  }
   uint64_t lamports;
   bool show;
-  if (!solana_reviewPriorityFee(tx, solana_defaultComputeUnitLimit(tx),
+  if (determined &&
+      !solana_reviewPriorityFee(tx, solana_defaultComputeUnitLimit(tx),
                                 &lamports, &show)) {
     (void)confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
                   "Priority fee too large to display. Refusing to sign.");
     return false;
   }
-  if (!show) return true;
-  char fee_str[40];
-  solana_formatAmount(fee_str, sizeof(fee_str), lamports);
+  if (determined && !show) return true;
   if (fee_payer) {
     char payer_str[SOL_ADDR_STR_LEN];
     solana_pubkeyToStr(fee_payer, payer_str, sizeof(payer_str));
@@ -107,9 +116,35 @@ static bool solana_confirm_priority_fee(const SolanaParsedTx* tx,
       return false;
     }
   }
+  if (!determined) {
+    return confirm(
+        ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
+        "Priority fee could not be determined from this transaction.");
+  }
+  char fee_str[40];
+  solana_formatAmount(fee_str, sizeof(fee_str), lamports);
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Fee",
                  tx->is_v1 ? "Priority fee\n%s" : "Max priority fee\n%s",
                  fee_str);
+}
+
+static bool solana_confirm_additional_accounts(
+    const SolanaParsedTx* tx, const SolanaParsedInstruction* pi, unsigned first,
+    const char* title) {
+  /* The schema slot count saturates at 255. Walk the signed operand slice.
+   * Legacy/v0 put a compact data length between the operands and data. Each
+   * preceding length byte has bit 7 set; decoded account indexes are < 64. */
+  const uint8_t* end = pi->data;
+  if (!tx->is_v1) {
+    --end;
+    while (end[-1] & SOL_COMPACT_U16_CONTINUATION) --end;
+  }
+  for (const uint8_t* slot = pi->acct_indices + first; slot < end; slot++) {
+    if (!solana_confirm_account(title, "Additional account",
+                                tx->accounts[*slot]))
+      return false;
+  }
+  return true;
 }
 
 /* The amount and account roles come from the opcode. MintTo and Burn also
@@ -145,21 +180,9 @@ static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
   if (!solana_confirm_account(title, source, tx->accounts[slots[0]]) ||
       (destination &&
        !solana_confirm_account(title, destination, tx->accounts[slots[1]])) ||
-      !solana_confirm_account(title, "Current authority", pi->authority))
+      !solana_confirm_account(title, "Current authority", pi->authority) ||
+      !solana_confirm_additional_accounts(tx, pi, destination ? 3 : 2, title))
     return false;
-  /* The schema slot count saturates at 255. Walk the signed operand slice.
-   * Legacy/v0 put a compact data length between the operands and data. Each
-   * preceding length byte has bit 7 set; decoded account indexes are < 64. */
-  const uint8_t* end = pi->data;
-  if (!tx->is_v1) {
-    --end;
-    while (end[-1] & SOL_COMPACT_U16_CONTINUATION) --end;
-  }
-  for (unsigned i = destination ? 3 : 2; slots + i < end; i++) {
-    if (!solana_confirm_account(title, "Additional account",
-                                tx->accounts[slots[i]]))
-      return false;
-  }
   if (pi->type == SOL_INSTR_TOKEN_SET_AUTHORITY) {
     static const char* const roles[] = {"Mint tokens", "Freeze accounts",
                                         "Account owner", "Close account"};
@@ -456,6 +479,11 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
           return false;
         }
       }
+
+      if (is_token2022 && pi->num_acct_indices > 4 &&
+          (!solana_confirm_account(title, "Current authority", pi->authority) ||
+           !solana_confirm_additional_accounts(tx, pi, 4, title)))
+        return false;
 
       if (is_token2022 &&
           !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
