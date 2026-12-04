@@ -891,7 +891,6 @@ static SolanaTxReview solana_parseV1Tx(const uint8_t* raw, size_t raw_len,
   for (uint32_t bit = 4; bit != 0; bit <<= 1) {
     if (!(mask & bit)) continue;
     if (raw_len - pos < 4) return SOL_TX_REVIEW_MALFORMED;
-    if (bit == 4) tx->compute_unit_limit = read_le32(raw + pos);
     pos += 4;
   }
 
@@ -909,9 +908,42 @@ static SolanaTxReview solana_parseV1Tx(const uint8_t* raw, size_t raw_len,
                                 &accounts_needed) < 0 ||
       pos != raw_len)
     return SOL_TX_REVIEW_MALFORMED;
+  tx->v1_message = raw;
   return tx->num_instructions == 0 || has_unknown || force_opaque
              ? SOL_TX_REVIEW_OPAQUE
              : SOL_TX_REVIEW_VERIFIED;
+}
+
+bool solana_v1Setting(const SolanaParsedTx* tx, uint8_t bit, uint32_t* out) {
+  const uint8_t* raw = tx->v1_message;
+  if (!raw || bit < 2 || bit > 4) return false;
+  const uint32_t mask = raw[4]; /* All known settings are in the low byte. */
+  if (!(mask & (1u << bit))) return false;
+
+  /* Each earlier set bit contributes four bytes, including both fee bits. */
+  const uint8_t* value = raw + 42 + (size_t)raw[41] * SOL_PUBKEY_SIZE;
+  for (uint8_t i = 0; i < bit; i++) {
+    if (mask & (1u << i)) value += 4;
+  }
+  *out = read_le32(value);
+  return true;
+}
+
+bool solana_appendV1Settings(const SolanaParsedTx* tx, char* body, size_t len) {
+  static const char* const labels[] = {
+      "Compute unit limit", "Loaded account data limit", "Heap size"};
+  if (!tx->v1_message) return true;
+  size_t used = strlen(body);
+  for (uint8_t i = 0; i < 3; i++) {
+    uint32_t value;
+    if (!solana_v1Setting(tx, i + 2, &value)) continue;
+    const int written =
+        snprintf(body + used, len - used, "%s%s %lu%s", used ? "\n" : "",
+                 labels[i], (unsigned long)value, i ? " bytes" : "");
+    if (written < 0 || (size_t)written >= len - used) return false;
+    used += (size_t)written;
+  }
+  return true;
 }
 
 /* lut_keys: lut_count keys, lut_stride bytes apart. Attested (certified proof)
@@ -2706,14 +2738,8 @@ static bool review_limit_rest(const SolanaParsedTx* tx,
   } else {
     snprintf(body, sizeof(body), "Network fee up to %s", fee);
   }
-  /* A v1 limit is in the header; too low a limit fails the transaction and
-   * still pays the fee. */
-  if (tx->is_v1 && tx->compute_unit_limit != 0) {
-    const size_t used = strlen(body);
-    snprintf(body + used, sizeof(body) - used, "\nCompute unit limit %lu",
-             (unsigned long)tx->compute_unit_limit);
-  }
-  return emit(ctx, "Limits", body, NULL, 0);
+  return solana_appendV1Settings(tx, body, sizeof(body)) &&
+         emit(ctx, "Limits", body, NULL, 0);
 }
 
 static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
