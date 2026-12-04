@@ -309,7 +309,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
         ti = solana_findTokenInfo(msg, pi->mint);
       }
       if (mint_trusted) {
-        known = solana_findKnownToken(pi->mint);
+        known = solana_findKnownToken(pi->program_id, pi->mint);
       }
 
       /* A known mint's decimals are firmware-owned; a mismatched signed scale
@@ -387,6 +387,12 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
           return false;
         }
       }
+
+      if (is_token2022 &&
+          !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                   "Token-2022: fees may reduce receipt or token code may run. "
+                   "Exactly the amount shown leaves your account."))
+        return false;
 
       if (symbol) {
         char amount_str[64];

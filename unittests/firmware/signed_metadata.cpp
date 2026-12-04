@@ -2001,7 +2001,8 @@ TEST(SolanaTokenDef, TrustedOnlyWithValidAttestation) {
       0xc6, 0xfa, 0x7a, 0xf3, 0xbe, 0xdb, 0xad, 0x3a, 0x3d, 0x65, 0xf3,
       0x6a, 0xab, 0xc9, 0x74, 0x31, 0xb1, 0xbb, 0xe4, 0xc2, 0xd2, 0xf6,
       0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61};
-  const SolanaKnownToken* known = solana_findKnownToken(usdc_mint);
+  const SolanaKnownToken* known =
+      solana_findKnownToken(SOL_TOKEN_PROGRAM, usdc_mint);
   ASSERT_NE(known, nullptr);
   strcpy(ti.symbol, "FAKE");
   EXPECT_STREQ(solana_displaySymbol(&ti, known, 6), "USDC");
@@ -3182,10 +3183,8 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
 TEST_F(SolanaSchemaSignTest, RealPyusdTransferIsClearSigned) {
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   std::string me;
-  /* Legacy: 3-byte header + 1-byte key count, then key 0. */
   SolanaSignTx msg = real_solana_request(kPyusdTransferHex, 4, &me);
-  /* 2 compute budget, 3 account create, 3 transfer, 2 fee, final. */
-  ASSERT_TRUE(kkconfirm_preload(11, 0));
+  ASSERT_TRUE(kkconfirm_preload(12, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&msg);
@@ -3217,7 +3216,7 @@ TEST_F(SolanaSchemaSignTest, RealPyusdTransferIsClearSigned) {
                        "D3g4DtwKPKSq4dab4w2DBDWLRabKXf47W8cZvwdGjWzA"))
       << shown;
   EXPECT_EQ("Solana", titles.back());
-  EXPECT_EQ(11u, titles.size()) << shown;
+  EXPECT_EQ(12u, titles.size()) << shown;
 }
 
 }  // namespace

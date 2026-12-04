@@ -88,6 +88,7 @@ static const SolanaKnownToken SOL_KNOWN_TOKENS[] = {{
      0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61},
     "USDC",
     6,
+    false,
 }};
 
 static const char SOL_PDA_MARKER[] = "ProgramDerivedAddress";
@@ -334,13 +335,6 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
                    0 ||
                memcmp(pi->program_id, SOL_TOKEN_2022_PROGRAM,
                       SOL_PUBKEY_SIZE) == 0) {
-      /* Token-2022 clear-signs only TransferChecked (or TransferCheckedWithFee)
-       * with exactly [source, mint, dest, authority]. Token-2022 passes a
-       * transfer hook only those four, read-only and non-signer, plus any
-       * extra accounts listed after them; with none listed, a hook can only
-       * fail the transaction or log. A fifth account may be a hook extra or a
-       * multisig signer, which the device cannot tell apart: opaque, as is
-       * every other Token-2022 opcode. */
       const bool is_token2022 =
           memcmp(pi->program_id, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) == 0;
       if (data_len >= 1) {
@@ -386,6 +380,8 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
            * falls through to SOL_INSTR_UNKNOWN and the transaction is treated
            * as opaque. */
           pi->extra_u8 = d[8];
+          /* Trailing Token-2022 accounts may participate in a transfer hook. */
+          if (is_token2022 && num_acct_indices > 4) *force_opaque = true;
         } else if (token_instr == SOL_TOKEN_APPROVE_IX && data_len == 9 &&
                    num_acct_indices >= 3) {
           pi->type = SOL_INSTR_TOKEN_APPROVE;
@@ -480,10 +476,6 @@ static int parse_instruction_section(const uint8_t* raw, size_t raw_len,
       } else {
         pi->type = SOL_INSTR_UNKNOWN;
         *has_unknown = true;
-      }
-      if (is_token2022 && (pi->type != SOL_INSTR_TOKEN_TRANSFER_CHECKED ||
-                           num_acct_indices != 4)) {
-        *force_opaque = true;
       }
     } else if (memcmp(pi->program_id, SOL_STAKE_PROGRAM, SOL_PUBKEY_SIZE) ==
                0) {
@@ -1464,9 +1456,10 @@ static bool schema_signerAccountCompanion(const SolanaParsedTx* tx,
       return solana_signerInTx(ix->from, tx) &&
              memcmp(ix->authority, signer, SOL_PUBKEY_SIZE) == 0;
     case SOL_INSTR_TOKEN_SYNC_NATIVE:
-      return true;
+      return memcmp(ix->program_id, SOL_TOKEN_PROGRAM, SOL_PUBKEY_SIZE) == 0;
     case SOL_INSTR_TOKEN_CLOSE_ACCOUNT:
-      return memcmp(ix->to, signer, SOL_PUBKEY_SIZE) == 0 &&
+      return memcmp(ix->program_id, SOL_TOKEN_PROGRAM, SOL_PUBKEY_SIZE) == 0 &&
+             memcmp(ix->to, signer, SOL_PUBKEY_SIZE) == 0 &&
              memcmp(ix->authority, signer, SOL_PUBKEY_SIZE) == 0;
     default:
       return false;
@@ -1865,10 +1858,15 @@ void solana_formatTokenAmount(char* buf, size_t len, uint64_t amount,
 }
 
 const SolanaKnownToken* solana_findKnownToken(
+    const uint8_t program[SOL_PUBKEY_SIZE],
     const uint8_t mint[SOL_PUBKEY_SIZE]) {
   for (size_t i = 0; i < sizeof(SOL_KNOWN_TOKENS) / sizeof(SOL_KNOWN_TOKENS[0]);
        i++) {
-    if (memcmp(SOL_KNOWN_TOKENS[i].mint, mint, SOL_PUBKEY_SIZE) == 0) {
+    const uint8_t* token_program = SOL_KNOWN_TOKENS[i].token_2022
+                                       ? SOL_TOKEN_2022_PROGRAM
+                                       : SOL_TOKEN_PROGRAM;
+    if (memcmp(token_program, program, SOL_PUBKEY_SIZE) == 0 &&
+        memcmp(SOL_KNOWN_TOKENS[i].mint, mint, SOL_PUBKEY_SIZE) == 0) {
       return &SOL_KNOWN_TOKENS[i];
     }
   }
@@ -2666,6 +2664,10 @@ static bool review_side_effects(const SolanaParsedTx* tx,
   for (uint8_t i = 0; i < tx->num_instructions; i++) {
     const SolanaParsedInstruction* pi = &tx->instructions[i];
     if (skip[i]) continue;
+    if ((pi->type == SOL_INSTR_TOKEN_SYNC_NATIVE ||
+         pi->type == SOL_INSTR_TOKEN_CLOSE_ACCOUNT) &&
+        memcmp(pi->program_id, SOL_TOKEN_PROGRAM, SOL_PUBKEY_SIZE) != 0)
+      return false;
     switch (pi->type) {
       case SOL_INSTR_ATA_CREATE: {
         if (!pi->has_mint) return false; /* never render a zeroed mint */
@@ -2675,7 +2677,10 @@ static bool review_side_effects(const SolanaParsedTx* tx,
         char acct[48], owner[48];
         review_b58(pi->to, acct, sizeof(acct));
         review_b58(pi->authority, owner, sizeof(owner));
-        if (memcmp(pi->mint, SOL_NATIVE_MINT, SOL_PUBKEY_SIZE) == 0) {
+        const uint8_t* program = review_ix_account(tx, pi, 5);
+        if (program &&
+            memcmp(program, SOL_TOKEN_PROGRAM, SOL_PUBKEY_SIZE) == 0 &&
+            memcmp(pi->mint, SOL_NATIVE_MINT, SOL_PUBKEY_SIZE) == 0) {
           int8_t closed = -1;
           for (uint8_t j = 0; j < tx->num_instructions; j++) {
             const SolanaParsedInstruction* c = &tx->instructions[j];

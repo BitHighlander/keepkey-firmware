@@ -224,6 +224,7 @@ typedef struct {
   uint8_t mint[SOL_PUBKEY_SIZE];
   const char* symbol;
   uint8_t decimals;
+  bool token_2022;
 } SolanaKnownToken;
 
 /* ── KKSOLSC1: reusable instruction schemas, attested once per (program,
@@ -512,8 +513,10 @@ void solana_formatAmount(char* buf, size_t len, uint64_t lamports);
 void solana_formatTokenAmount(char* buf, size_t len, uint64_t amount,
                               const char* symbol, uint8_t decimals);
 
-/* Look up a firmware-owned token identity by its signed mint account. */
+/* Look up a firmware-owned token identity by its program and signed mint
+ * account. */
 const SolanaKnownToken* solana_findKnownToken(
+    const uint8_t program[SOL_PUBKEY_SIZE],
     const uint8_t mint[SOL_PUBKEY_SIZE]);
 
 /* Canonical SPL ATA for (owner, token_program, mint). */
