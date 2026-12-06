@@ -3093,17 +3093,16 @@ TEST_F(SignedMetadataTest, IntentSchemaRelayDepositReviewsWhoWhatWhyLimits) {
   char depositor[43] = "0x", router[43] = "0x";
   ethereum_address_checksum(DEPOSITOR, depositor + 2, false, 1);
   ethereum_address_checksum(s.v2.contract.data(), router + 2, false, 1);
-  const std::string short_dep =
-      std::string(depositor, 6) + "..." + std::string(depositor + 38);
   ASSERT_EQ(got.size(), 6u);
   EXPECT_EQ(got[0].title, "Relay");
-  EXPECT_EQ(got[0].body, "Bridge 0.007988 ETH through Relay for " + short_dep +
-                             "; delivery is by Relay");
+  // The sentence states the address whole, never "0xabcd...1234".
+  EXPECT_EQ(got[0].body, std::string("Bridge 0.007988 ETH through Relay for ") +
+                             depositor + "; delivery is by Relay");
   EXPECT_EQ(got[1].title, "Limits");
   EXPECT_EQ(got[1].body, "You spend\n0.007988 ETH");
   EXPECT_EQ(got[2].title, "Contract");
   EXPECT_EQ(got[2].body, std::string("bridgeDeposit\n") + router);
-  EXPECT_EQ(got[3].title, "depositor");  // shortened in the sentence
+  EXPECT_EQ(got[3].title, "depositor");  // every address has its own screen
   EXPECT_EQ(got[3].body, depositor);
   EXPECT_EQ(got[4].title, "orderId");  // paged bytes
   EXPECT_EQ(got[5].title, "KeepKey ClearSign");
