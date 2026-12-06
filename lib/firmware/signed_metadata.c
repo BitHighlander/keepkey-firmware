@@ -1221,21 +1221,16 @@ bool signed_metadata_ur_feed(const uint8_t* bytes, uint32_t len) {
 }
 
 /* One decoded argument as text, without its name. BYTES/RAW return false:
- * the caller pages them. shorten: "0xabcd...1234" for a sentence; the full
- * address is always shown on another screen. */
+ * the caller pages them. An address is always whole, in a sentence too. */
 static bool metadata_arg_text(const MetadataArg* arg, uint32_t chain_id,
-                              bool shorten, char* out, size_t len) {
+                              char* out, size_t len) {
   switch (arg->format) {
     case ARG_FORMAT_ADDRESS:
     case ARG_FORMAT_ADDRESS_PINNED: {
       char full[43] = "0x";
       if (arg->value_len != 20) return false;
       ethereum_address_checksum(arg->value, full + 2, false, chain_id);
-      if (shorten) {
-        snprintf(out, len, "%.6s...%s", full, full + 38);
-      } else {
-        snprintf(out, len, "%s", full);
-      }
+      snprintf(out, len, "%s", full);
       return true;
     }
     case ARG_FORMAT_AMOUNT: {
@@ -1338,8 +1333,8 @@ typedef struct {
 } IntentWidth;
 
 /* Widest text each placeholder can expand to: a uint256 is 78 digits, plus
- * point, space and a 10-char symbol = 90; a short address "0xabcd...1234"
- * = 13. */
+ * point, space and a 10-char symbol = 90; an address is always whole,
+ * "0x" and 40 hex digits = 42. */
 static bool intent_width(void* ctx, bool placeholder, bool value, uint8_t index,
                          const char* lit, size_t lit_len) {
   IntentWidth* w = (IntentWidth*)ctx;
@@ -1347,7 +1342,7 @@ static bool intent_width(void* ctx, bool placeholder, bool value, uint8_t index,
     if (!intent_literal_ok(lit, lit_len)) return false;
     w->width += lit_len;
   } else if (!value && is_address_format(w->md->args[index].format)) {
-    w->width += 13;
+    w->width += 42;
   } else {
     w->width += 90;
   }
@@ -1442,9 +1437,9 @@ static bool intent_fill(void* ctx, bool placeholder, bool value, uint8_t index,
     return f->ok;
   }
   char v[100];
-  if (value ? !metadata_value_text(md, v, sizeof(v))
-            : !metadata_arg_text(&md->args[index], md->chain_id, true, v,
-                                 sizeof(v))) {
+  if (value
+          ? !metadata_value_text(md, v, sizeof(v))
+          : !metadata_arg_text(&md->args[index], md->chain_id, v, sizeof(v))) {
     return false;
   }
   intent_fill_append(f, v, strlen(v));
@@ -1462,7 +1457,7 @@ static bool metadata_limits(const SignedMetadata* md, ReviewEmit emit,
   for (uint8_t i = 0; i < md->num_args; i++) {
     const char* role = intent_role_text(md->args[i].role);
     if (!role) continue;
-    if (!metadata_arg_text(&md->args[i], md->chain_id, false, v, sizeof(v))) {
+    if (!metadata_arg_text(&md->args[i], md->chain_id, v, sizeof(v))) {
       return false;
     }
     snprintf(body, sizeof(body), "%s\n%s", role, v);
@@ -1491,7 +1486,8 @@ bool signed_metadata_build_intent_review(const SignedMetadata* md,
     return false;
   }
   /* Details: the contract, then every argument the sentence does not state
-   * in full (addresses it shortened, values it omits). Nothing is hidden. */
+   * (values it omits) and every address on its own screen. Nothing is
+   * hidden. */
   char contract[43] = "0x";
   ethereum_address_checksum(md->contract_address, contract + 2, false,
                             md->chain_id);
@@ -1509,7 +1505,7 @@ bool signed_metadata_build_intent_review(const SignedMetadata* md,
       continue;
     }
     char v[100];
-    if (!metadata_arg_text(arg, md->chain_id, false, v, sizeof(v)) ||
+    if (!metadata_arg_text(arg, md->chain_id, v, sizeof(v)) ||
         !emit(ctx, arg->name, v, NULL, 0)) {
       return false;
     }
@@ -1811,7 +1807,7 @@ static bool signed_metadata_confirm_screens(void) {
       continue;
     }
     char value[100];
-    if (!metadata_arg_text(arg, stored_metadata.chain_id, false, value,
+    if (!metadata_arg_text(arg, stored_metadata.chain_id, value,
                            sizeof(value)) ||
         snprintf(body, sizeof(body), "%s:\n%s", arg->name, value) >=
             (int)sizeof(body)) {

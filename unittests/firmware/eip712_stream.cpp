@@ -1841,7 +1841,7 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
   // naming the spender and the token.
   const std::map<std::string, std::vector<std::string>> unlimited = {
       {"permit2-PermitSingle-unlimited",
-       {"Allow 0x66a9...A8Af to spend UNLIMITED USDC from this wallet until "
+       {"Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend UNLIMITED USDC from this wallet until "
         "2026-05-10 06:19 UTC",
         "Spender may take\nUNLIMITED USDC"}},
       {"eip2612-Permit-unlimited", {"value\nuint256: UNLIMITED"}},
@@ -4404,7 +4404,7 @@ TEST(Eip712Stream, Permit2ReviewStatesWhoWhatUntilWhen) {
       eip712_permit2_review(&p, NULL, NULL, NULL, NULL, collect_review, NULL));
   const std::vector<std::pair<std::string, std::string>> want = {
       {"Permit2",
-       "Allow 0x66a9...A8Af to spend UNLIMITED USDC from this wallet until "
+       "Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend UNLIMITED USDC from this wallet until "
        "2026-05-10 06:19 UTC"},
       {"Limits", "Spender may take\nUNLIMITED USDC"},
       {"Limits", "Allowance expires\n2026-05-10 06:19 UTC"},
@@ -4465,7 +4465,7 @@ TEST(Eip712Stream, Permit2ReviewZeroExpirationIsLiveNotExpired) {
       eip712_permit2_review(&p, NULL, NULL, NULL, NULL, collect_review, NULL));
   ASSERT_GE(g_review.size(), 3u);
   EXPECT_EQ(g_review[0].second,
-            "Allow 0x66a9...A8Af to spend UNLIMITED USDC from this wallet "
+            "Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend UNLIMITED USDC from this wallet "
             "until the end of the block that uses this permit");
   EXPECT_EQ(g_review[2].second,
             "Allowance expires\nthe end of the block that uses this permit");

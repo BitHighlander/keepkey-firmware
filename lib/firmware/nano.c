@@ -129,17 +129,6 @@ const char* nano_getKnownRepName(const char* addr) {
   return NULL;
 }
 
-void nano_truncateAddress(const CoinType* _coin, char* str) {
-  const size_t prefix_len = strlen(_coin->nanoaddr_prefix);
-  const size_t str_len = strlen(str);
-
-  if (str_len < prefix_len + 12) return;
-
-  memset(&str[prefix_len + 5], '.', 2);
-  memmove(&str[prefix_len + 7], &str[str_len - 5], 5);
-  str[prefix_len + 12] = '\0';
-}
-
 void nano_signingAbort(void) {
   bn_zero(&parent_balance);
   bn_zero(&balance);
@@ -311,7 +300,6 @@ bool nano_signTx(const NanoSignTx* msg, HDNode* node, NanoSignedTx* resp) {
   if (needs_confirm) {
     if (strlen(representative_address) > 0) {
       const char* rep_name = nano_getKnownRepName(representative_address);
-      if (rep_name) nano_truncateAddress(coin, representative_address);
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                    "Representative", "Set account representative to\n%s%s?",
                    rep_name ? rep_name : "", representative_address)) {
