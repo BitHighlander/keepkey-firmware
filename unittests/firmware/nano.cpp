@@ -6,8 +6,12 @@ extern "C" {
 #include "gtest/gtest.h"
 #include <cstring>
 #include <string>
+#include <vector>
 
 bool kkconfirm_preload(int nYes, int nNo);
+int kkconfirm_drain(void);
+void kkconfirm_capture_start(void);
+std::vector<std::string> kkconfirm_capture_finish(void);
 
 TEST(Nano, UnrenderableAmountCannotBeSigned) {
   // kkconfirm_preload() performs the guarded board/FSM bootstrap.
@@ -43,17 +47,6 @@ TEST(Nano, UnrenderableAmountCannotBeSigned) {
   nano_signingAbort();
 }
 
-static void test_truncateAddress(const CoinType *coin, const std::string &addr,
-                                 const std::string &expected) {
-  char value[100];
-  strncpy(value, addr.c_str(), sizeof(value));
-  value[sizeof(value) - 1] = '\0';
-
-  nano_truncateAddress(coin, value);
-
-  ASSERT_EQ(expected, std::string(value));
-}
-
 TEST(Nano, GetKnownRepName) {
   EXPECT_EQ(
       std::string("Official Rep 1 "),
@@ -62,22 +55,43 @@ TEST(Nano, GetKnownRepName) {
   EXPECT_EQ(nullptr, nano_getKnownRepName("xrb_notarealrepresentative"));
 }
 
-TEST(Nano, TruncateAddress) {
-  CoinType coin;
-  memcpy(&coin, coinByName("Nano"), sizeof(coin));
-
-  strcpy(coin.nanoaddr_prefix, "xrb_");
-  test_truncateAddress(
-      &coin, "xrb_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3",
-      "xrb_3t6k3..uohr3");
-  test_truncateAddress(&coin, "xrb_3t6k35gi95", "xrb_3t6k35gi95");
-  test_truncateAddress(&coin, "", "");
-
-  strcpy(coin.nanoaddr_prefix, "nano_");
-  test_truncateAddress(
-      &coin,
-      "nano_1nanode8ngaakzbck8smq6ru9bethqwyehomf79sae1k7xd47dkidjqzffeg",
-      "nano_1nano..zffeg");
+// A known representative is named, and every character of its address is
+// still shown: never "xrb_3arg3..gjps4".
+TEST(Nano, KnownRepresentativeIsNamedAndShownInFull) {
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  static CoinType coin = *coinByName("Nano");
+  HDNode node = {};
+  NanoSignTx msg = {};
+  NanoSignedTx resp = {};
+  const char *rep =
+      "xrb_3arg3asgtigae3xckabaaewkx3bzsh7nwz7jkmjos79ihyaxwphhm6qgjps4";
+  msg.has_parent_block = true;
+  msg.parent_block.has_representative = true;
+  strcpy(msg.parent_block.representative,
+         "xrb_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3");
+  msg.parent_block.has_balance = true;
+  msg.parent_block.balance.size = 16;
+  msg.parent_block.balance.bytes[15] = 1;
+  msg.has_representative = true;
+  strcpy(msg.representative, rep);
+  msg.has_balance = true;
+  msg.balance.size = 16;
+  msg.balance.bytes[15] = 1;
+  ASSERT_TRUE(nano_signingInit(&msg, &node, &coin));
+  ASSERT_TRUE(nano_parentHash(&msg));
+  ASSERT_TRUE(nano_currentHash(&msg, nullptr));
+  ASSERT_TRUE(nano_sanityCheck(&msg));
+  kkconfirm_capture_start();
+  EXPECT_TRUE(nano_signTx(&msg, &node, &resp));
+  const auto bodies = kkconfirm_capture_finish();
+  EXPECT_EQ(0, kkconfirm_drain());
+  // The pager takes two screens; together they state the name and every
+  // character of the address.
+  ASSERT_EQ(2u, bodies.size());
+  EXPECT_EQ(std::string("Set account representative to\nOfficial Rep 1 ") +
+                rep + "?",
+            bodies[0] + bodies[1]);
+  nano_signingAbort();
 }
 
 static std::string bytes_to_hex(const uint8_t *buf, const size_t size) {
