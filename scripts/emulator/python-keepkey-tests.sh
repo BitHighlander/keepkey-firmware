@@ -19,6 +19,10 @@ if [ "$KK_FIRMWARE_VARIANT" = full ]; then
   export KK_REQUIRE_ERC7730_EVIDENCE=1
   export ERC7730_FIRMWARE_VALIDATOR=/kkemu-emulator-bin/erc7730-validate
   export ERC7730_REGISTRY=/kkemu/build-inputs/erc7730-registry
+  # The capability set this interpreter is checked against: typed iteration,
+  # settlement roles and embedded scalar arguments, without authenticated
+  # Safe typed calls.
+  export KK_ERC7730_REGISTRY_TARGET=7.17
   if [ ! -d "$ERC7730_REGISTRY/registry" ]; then
     echo "FATAL: pinned ERC-7730 registry missing at $ERC7730_REGISTRY"
     exit 1
