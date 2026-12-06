@@ -89,6 +89,11 @@ static uint32_t data_total, data_left;
  * bind to every byte, not merely the first chunk or the whole RLP preimage. */
 static bool data_hash_pending = false;
 static struct SHA3_CTX data_keccak_ctx;
+/* A certified Uniswap call past the first chunk is reviewed at its last byte.
+ * The fee screen is the final confirm, so it waits here until then. */
+static bool fee_confirm_deferred = false;
+static char deferred_fee_title[24];
+static char deferred_fee_body[ETHEREUM_CONFIRM_BODY_SIZE];
 static EthereumTxRequest msg_tx_request;
 static CONFIDENTIAL uint8_t privkey[32];
 static uint32_t chain_id;
@@ -123,17 +128,18 @@ bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg) {
 }
 
 /* The chain id is signed, and the amount screens cannot tell chains apart:
- * Ethereum, Optimism, Base and Arbitrum all read "ETH", and every chain
- * without an entry reads "Wei". So the last screen's title names the chain.
+ * Ethereum, Optimism, Unichain, Base and Arbitrum all read "ETH", and every
+ * chain without an entry reads "Wei". So the last screen's title names the
+ * chain.
  * Mainnet, and a legacy transaction with no chain id, keep "Transaction". */
 void ethereum_transactionTitle(const EthereumSignTx* msg, char* title,
                                size_t title_len) {
   static const struct {
     uint32_t chain_id;
     const char* name;
-  } chains[] = {{10, "Optimism"},    {56, "BNB Chain"}, {100, "Gnosis"},
-                {137, "Polygon"},    {8453, "Base"},    {42161, "Arbitrum"},
-                {43114, "Avalanche"}};
+  } chains[] = {{10, "Optimism"},    {56, "BNB Chain"},   {100, "Gnosis"},
+                {130, "Unichain"},   {137, "Polygon"},    {8453, "Base"},
+                {42161, "Arbitrum"}, {43114, "Avalanche"}};
   if (!msg->has_chain_id || msg->chain_id == 0 || msg->chain_id == 1) {
     strlcpy(title, "Transaction", title_len);
     return;
@@ -636,6 +642,9 @@ bool ethereumFormatAmount(const bignum256* amnt, const TokenType* token,
         case 100:
           suffix = " xDAI";
           break;  //  Gnosis Chain
+        case 130:
+          suffix = " ETH";
+          break;  // Unichain
         case 137:
           suffix = " POL";
           break;  //  Polygon Mainnet
@@ -825,7 +834,7 @@ static void formatEthereumFeeEIP1559(bignum256* fee,
 }
 
 static bool layoutEthereumFee(const EthereumSignTx* msg, bool is_token,
-                              char* out_str, size_t out_str_len) {
+                              bool name_to, char* out_str, size_t out_str_len) {
   bignum256 val, gas;
   /* Sized like the Send screen's amount: a value that screen showed and the
    * user approved must not be refused here for being long. */
@@ -862,10 +871,17 @@ static bool layoutEthereumFee(const EthereumSignTx* msg, bool is_token,
       return false;
   }
 
+  /* The Send screen was skipped: its destination is named here. */
+  char to[48] = "";
+  if (name_to && msg->to.size == 20) {
+    strcpy(to, " to 0x");
+    ethereum_address_checksum(msg->to.bytes, to + 6, false, chain_id);
+  }
+
   if ((uint32_t)snprintf(
           out_str, out_str_len,
-          _("Send %s from your wallet, paying up to %s for gas?"), tx_value,
-          gas_value) >= out_str_len) {
+          _("Send %s%s from your wallet, paying up to %s for gas?"), tx_value,
+          to, gas_value) >= out_str_len) {
     /*error detected.  Clear the buffer */
     memset(out_str, 0, out_str_len);
     return false;
@@ -927,12 +943,50 @@ static bool ethereum_warnUnlimitedOrAbort(const EthereumSignTx* msg) {
   return false;
 }
 
+/* Once, right after the first screen that showed the full address: its
+ * vouched name and who vouched for it. The address screens stay as in 7.16,
+ * so a name can never push part of the address onto another page. */
+_Static_assert(sizeof("Recipient: \nnamed by \ncertified by KeepKey") +
+                       METADATA_NAME_MAX + METADATA_NAME_BY_LEN - 1 <=
+                   BODY_CHAR_MAX,
+               "A vouched name and who vouched for it must fit one body");
+static bool ethereum_vouchedOrAbort(bool* due, bool spender, const char* name,
+                                    const char* by) {
+  if (!*due) return true;
+  *due = false;
+  if (confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+              "KeepKey ClearSign", "%s: %s\nnamed by %s\ncertified by KeepKey",
+              spender ? "Spender" : "Recipient", name, by)) {
+    return true;
+  }
+  fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                  "Signing cancelled by user");
+  ethereum_signing_abort();
+  return false;
+}
+
+/* Every byte is in. A fee screen held for a review is the final confirm. */
+static void confirm_deferred_fee_and_sign(void) {
+  if (fee_confirm_deferred) {
+    fee_confirm_deferred = false;
+    if (!confirm(ButtonRequestType_ButtonRequest_SignTx, deferred_fee_title,
+                 "%s", deferred_fee_body)) {
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      "Signing cancelled by user");
+      ethereum_signing_abort();
+      return;
+    }
+  }
+  finalize_eip1559_and_send_signature();
+}
+
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                            bool needs_confirm) {
   char confirm_body_message[ETHEREUM_CONFIRM_BODY_SIZE] = {0};
 
   ethereum_signing = true;
   data_hash_pending = false;
+  fee_confirm_deferred = false;
   memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
   sha3_256_Init(&keccak_ctx);
 
@@ -1084,6 +1138,30 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     return;
   }
 
+  /* 7.17: a KeepKey-certified 0x06 name for exactly this approval's spender,
+   * or this transfer's recipient, on this chain is shown on one screen of its
+   * own after the first screen with the full address. It changes nothing that
+   * is signed; anything else reads as before. */
+  char party_name[METADATA_NAME_MAX + 1] = "";
+  char named_by[METADATA_NAME_BY_LEN] = "";
+  const uint8_t* party = NULL;
+  if (wanchain_tx_type == 0 && msg->to.size == 20 &&
+      erc7730_workflow_state()->phase == ERC7730_WORKFLOW_IDLE) {
+    if (data_total == 0) {
+      party = msg->to.bytes;
+    } else if (msg->data_initial_chunk.size >= 68 &&
+               (ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes,
+                                             4) ||
+                ethereum_isStandardERC20Transfer(msg))) {
+      party = msg->data_initial_chunk.bytes + 16;
+    }
+  }
+  if (!party ||
+      !signed_metadata_name_for(chain_id, party, party_name, named_by)) {
+    party = NULL;
+  }
+  bool vouch_due = party != NULL;
+
   // Keep the selector and both ABI words available to the allowance policy.
   // Otherwise a host could split an approval prefix across streamed chunks.
   // A certified ERC-7730 review streams them instead: it ran this policy on
@@ -1122,7 +1200,11 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     if (ethereum_allowanceIsUnlimited(msg)) {
       unlimited_deferred =
           signed_metadata_certified_states_allowance(msg, chain_id);
-      if (!unlimited_deferred && !ethereum_warnUnlimitedOrAbort(msg)) return;
+      if (!unlimited_deferred &&
+          (!ethereum_warnUnlimitedOrAbort(msg) ||
+           !ethereum_vouchedOrAbort(&vouch_due, true, party_name, named_by))) {
+        return;
+      }
     }
   }
 
@@ -1136,6 +1218,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   }
 
   bool data_needs_confirm = true;
+  bool fee_names_to = false;
   if (ethereum_contractHandled(data_total, msg, node)) {
     if (!ethereum_contractConfirmed(data_total, msg, node)) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
@@ -1156,6 +1239,14 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       certified->phase == ERC7730_WORKFLOW_CALLDATA &&
       erc7730_workflow_certified(certified)) {
     data_needs_confirm = false;
+    /* 7.17 (D-020, value == arg): the review showed the native value as a
+     * field it matched against this transaction's value, so the amount
+     * screen would only repeat it as a payment to the contract. The fee
+     * screen below still states the value, and names the contract. */
+    if (erc7730_workflow_value_bound(certified)) {
+      needs_confirm = false;
+      fee_names_to = true;
+    }
   }
 
   /* SRS R-1.4: a certified claim is honoured completely or refused, never
@@ -1166,8 +1257,8 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       !(signed_metadata_available() && signed_metadata_matches_tx(msg) &&
         signed_metadata_may_suppress(chain_id))) {
     /* A certified Uniswap swap past the first chunk: nothing is shown from
-     * a prefix. Its review follows the fee screen, once every byte is in.
-     * Pending implies a KeepKey-certified entry for this chain. */
+     * a prefix. It is reviewed once every byte is in, and the fee screen
+     * follows it. Pending implies a KeepKey-certified entry for this chain. */
     if (!signed_metadata_ur_pending()) {
       fsm_sendFailure(FailureType_Failure_Other,
                       _("Certified description invalid or not for this tx"));
@@ -1295,6 +1386,11 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
         return;
       }
     }
+    if (party && party == recipient &&
+        !ethereum_vouchedOrAbort(&vouch_due, is_approve, party_name,
+                                 named_by)) {
+      return;
+    }
   }
   /* A proof labels exactly one signing request. */
   contact_book_clear();
@@ -1339,17 +1435,22 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   }
 
   memset(confirm_body_message, 0, sizeof(confirm_body_message));
-  if (!layoutEthereumFee(msg, token != NULL, confirm_body_message,
+  if (!layoutEthereumFee(msg, token != NULL, fee_names_to, confirm_body_message,
                          sizeof(confirm_body_message))) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Ethereum fee too large"));
     ethereum_signing_abort();
     return;
   }
-  char transaction_title[24];
+  char transaction_title[sizeof(deferred_fee_title)];
   ethereum_transactionTitle(msg, transaction_title, sizeof(transaction_title));
-  if (!confirm(ButtonRequestType_ButtonRequest_SignTx, transaction_title, "%s",
-               confirm_body_message)) {
+  if (signed_metadata_ur_pending()) {
+    /* The swap is not reviewed yet: confirm the fee after it, never before. */
+    memcpy(deferred_fee_title, transaction_title, sizeof(deferred_fee_title));
+    memcpy(deferred_fee_body, confirm_body_message, sizeof(deferred_fee_body));
+    fee_confirm_deferred = true;
+  } else if (!confirm(ButtonRequestType_ButtonRequest_SignTx, transaction_title,
+                      "%s", confirm_body_message)) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     "Signing cancelled by user");
     ethereum_signing_abort();
@@ -1473,7 +1574,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   if (data_left > 0) {
     send_request_chunk();
   } else {
-    finalize_eip1559_and_send_signature();
+    confirm_deferred_fee_and_sign();
   }
 }
 
@@ -1548,7 +1649,7 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
   if (data_left > 0) {
     send_request_chunk();
   } else {
-    finalize_eip1559_and_send_signature();
+    confirm_deferred_fee_and_sign();
   }
 }
 
@@ -1556,6 +1657,7 @@ void ethereum_signing_abort(void) {
   if (ethereum_signing) {
     memzero(privkey, sizeof(privkey));
     data_hash_pending = false;
+    fee_confirm_deferred = false;
     memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
     signed_metadata_clear();
     contact_book_clear();

@@ -70,6 +70,21 @@ typedef enum {
 /* EVM only: a token allowance someone else may draw on (approve). */
 #define METADATA_ROLE_ALLOWANCE 6
 
+/* DYNAMIC_SCHEMA (v4): a certified, firmware-owned decoder selected by a
+ * signed one-byte decoder id.  Unlike v1, the signer supplies no displayed
+ * values; unlike v2, the calldata need not be a flat list of ABI words.  The
+ * device's named decoder validates and extracts every displayed value from the
+ * transaction it is signing.  v4 is initially used only for the exact Portals
+ * OrderPayload ABI, whose dynamic call array is larger than the 1024-byte
+ * initial protobuf chunk while its safety-defining outer order is wholly in
+ * that chunk. */
+#define METADATA_VERSION_DYNAMIC_SCHEMA 0x04
+
+typedef enum {
+  METADATA_DECODER_NONE = 0,
+  METADATA_DECODER_PORTALS_NATIVE_ORDER_V1 = 1,
+} MetadataDecoder;
+
 /* Delegate sentinel, >= METADATA_MAX_KEYS so it can never name a runtime slot.
  * The only key writer (signed_metadata_store_signer) rejects such ids, so a
  * host cannot promote a key into the KeepKey tier: no writer exists. */
@@ -129,6 +144,7 @@ typedef struct {
 
 typedef struct {
   uint8_t version;
+  uint8_t decoder_id;
   uint32_t chain_id;
   uint8_t contract_address[20];
   uint8_t selector[4];
@@ -189,6 +205,14 @@ typedef struct {
  * all metadata, so a record can only ever serve the one request that follows
  * it. */
 void signed_metadata_take_name(MetadataNameRecord* out);
+/* "<certificate alias> <fp8>" */
+#define METADATA_NAME_BY_LEN (METADATA_ALIAS_MAX_LEN + 1 + 1 + 8 + 1)
+/* 7.17, SignTx: copies the vouched name (and who vouched) only when the
+ * loaded record is a KeepKey-certified 0x06 name for exactly `address` on
+ * `chain_id`. Copies only; SignTx clears the record as before. */
+bool signed_metadata_name_for(uint32_t chain_id, const uint8_t address[20],
+                              char name[METADATA_NAME_MAX + 1],
+                              char by[METADATA_NAME_BY_LEN]);
 /* The record's identity for `token` on `chain_id`, or NULL: a record scoped
  * to another chain, or naming other tokens, names nothing here. */
 const MetadataToken* signed_metadata_record_token(const MetadataNameRecord* r,

@@ -14,7 +14,8 @@
 #define ERC7730_CAP_BIT(n) (UINT32_C(1) << (n))
 
 /* 1 intent, 2/3 intent text/value (numbered parts right after the intent),
- * 4 field, 5/6 group, 7/8 iteration over one array, 10 end. */
+ * 4 field, 5/6 group, 7/8 iteration over one array (calldata and, 7.17,
+ * typed-data definitions), 10 end. */
 #define ERC7730_CAP_DISPLAY_OPCODES                               \
   (ERC7730_CAP_BIT(1) | ERC7730_CAP_BIT(2) | ERC7730_CAP_BIT(3) | \
    ERC7730_CAP_BIT(4) | ERC7730_CAP_BIT(5) | ERC7730_CAP_BIT(6) | \
@@ -27,6 +28,23 @@
    ERC7730_CAP_BIT(4) | ERC7730_CAP_BIT(5) | ERC7730_CAP_BIT(6) |  \
    ERC7730_CAP_BIT(7) | ERC7730_CAP_BIT(8) | ERC7730_CAP_BIT(10) | \
    ERC7730_CAP_BIT(13))
+/* Formatter flags (7.17), byte 1 of a formatter entry. Descriptor-level
+ * constraints the device checks against the signed bytes:
+ * RECIPIENT, addressName only: the address receives what the call pays out;
+ *   when it is not the signing account the device says so.
+ * TX_VALUE, amount only, calldata only: the value is the call's native value
+ *   (@.value of its level); a call where they differ is refused. */
+#define ERC7730_FORMATTER_FLAG_RECIPIENT 1u
+#define ERC7730_FORMATTER_FLAG_TX_VALUE 2u
+/* SETTLE_* (7.17), typed data under program flag SETTLEMENT only, at most
+ * one per formatter (erc7730_settle.h): the field is the type (enum or raw),
+ * identifier (raw), amount (tokenAmount) or recipient (addressName) of an
+ * item of the order. 4 is not a flag. */
+#define ERC7730_FORMATTER_FLAG_SETTLE_TYPE 8u
+#define ERC7730_FORMATTER_FLAG_SETTLE_ID 16u
+#define ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT 32u
+#define ERC7730_FORMATTER_FLAG_SETTLE_TO 64u
+#define ERC7730_FORMATTER_FLAGS_SETTLE 0x78u
 /* Path sources: 1 value, 2 container, 3 literal. */
 #define ERC7730_CAP_PATH_SOURCES \
   (ERC7730_CAP_BIT(1) | ERC7730_CAP_BIT(2) | ERC7730_CAP_BIT(3))
@@ -78,6 +96,8 @@ uint8_t erc7730_cap_string_class(const char* text, size_t length);
 /* Whether argument `role` of formatter `kind` may carry a value of `cls`. */
 bool erc7730_cap_value(uint8_t kind, uint8_t role, uint8_t cls);
 
+/* The ERC7730_FORMATTER_FLAG_* formatter `kind` may carry. */
+uint8_t erc7730_cap_formatter_flags(uint8_t kind);
 uint32_t erc7730_cap_formatter_required_roles(uint8_t kind);
 uint8_t erc7730_cap_argument_sources(uint8_t kind, uint8_t role);
 

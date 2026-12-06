@@ -273,6 +273,11 @@ TEST(Ethereum, NativeAmountsUseTheSigningChainsTicker) {
                                    sizeof(rendered)));
   EXPECT_STREQ("1.5 ETH", rendered);
 
+  // Unichain: its fee once read "...000 Wei".
+  ASSERT_TRUE(
+      ethereumFormatAmount(&amount, nullptr, 130, rendered, sizeof(rendered)));
+  EXPECT_STREQ("1.5 ETH", rendered);
+
   /* An unmapped chain must never render a bare, unit-less number. Wei is the
      base unit of every EVM chain, so the amount stays exact while the device
      stops claiming to know an asset name it does not have. */
@@ -1678,13 +1683,14 @@ TEST(Ethereum, LastScreenTitleNamesTheChain) {
   EXPECT_EQ("Tx on Base", title(true, 8453));
   EXPECT_EQ("Tx on Arbitrum", title(true, 42161));
   EXPECT_EQ("Tx on Optimism", title(true, 10));
+  EXPECT_EQ("Tx on Unichain", title(true, 130));
   EXPECT_EQ("Tx on chain 59144", title(true, 59144));
   EXPECT_EQ("Tx on chain 11155111", title(true, 11155111));
   EXPECT_NE(title(true, 1), title(true, 8453));   // both "ETH" chains
   EXPECT_NE(title(true, 59144), title(true, 11155111));  // both "Wei" chains
   // A wrapped title draws over the body: every one fits a row.
   for (uint32_t chain :
-       {10u, 56u, 100u, 137u, 8453u, 42161u, 43114u, 2147483629u}) {
+       {10u, 56u, 100u, 130u, 137u, 8453u, 42161u, 43114u, 2147483629u}) {
     EXPECT_EQ(1u, calc_str_line(get_title_font(), title(true, chain).c_str(),
                                 TITLE_WIDTH))
         << title(true, chain);
@@ -1717,9 +1723,10 @@ TEST(Ethereum, LiquidityFirstScreenNamesTheOperation) {
 // were checked, so a set upper byte traded on Sushiswap under a "Uniswap"
 // title. Non-canonical words are not claimed.
 TEST(Ethereum, ZxSwapClaimsOnlyCanonicalWords) {
-  static const uint8_t WETH[20] = {0xc0, 0x2a, 0xaa, 0x39, 0xb2, 0x23, 0xfe,
-                                   0x8d, 0x0a, 0x0e, 0x5c, 0x4f, 0x27, 0xea,
-                                   0xd9, 0x08, 0x3c, 0x75, 0x6c, 0xc2};
+  // Both tokens must be in the (priority-only) token table.
+  static const uint8_t USDC[20] = {0xa0, 0xb8, 0x69, 0x91, 0xc6, 0x21, 0x8b,
+                                   0x36, 0xc1, 0xd1, 0x9d, 0x4a, 0x2e, 0x9e,
+                                   0xb0, 0xce, 0x36, 0x06, 0xeb, 0x48};
   EthereumSignTx msg = EthereumSignTx{};
   msg.has_chain_id = true;
   msg.chain_id = 1;
@@ -1735,7 +1742,7 @@ TEST(Ethereum, ZxSwapClaimsOnlyCanonicalWords) {
   d[4 + 2 * 32 + 31] = 5;     // minimum buy
   d[4 + 4 * 32 + 31] = 2;     // tokens.length
   memcpy(d + 4 + 5 * 32 + 12, DAI_MAINNET_ADDRESS, 20);
-  memcpy(d + 4 + 6 * 32 + 12, WETH, 20);
+  memcpy(d + 4 + 6 * 32 + 12, USDC, 20);
   ASSERT_TRUE(zx_isZxSwap(&msg));
 
   for (size_t offset : {size_t{4 + 3 * 32},        // isSushi, top byte

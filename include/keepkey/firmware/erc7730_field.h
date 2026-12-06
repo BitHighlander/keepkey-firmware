@@ -14,9 +14,17 @@
 bool erc7730_format_address(const uint8_t address[20], bool this_wallet,
                             char* output, size_t output_size);
 
+/* An address the call pays out to (ERC7730_FORMATTER_FLAG_RECIPIENT): as
+ * erc7730_format_address(), and when it is not the signing account a line
+ * "NOT this wallet". */
+bool erc7730_format_recipient(const uint8_t address[20], bool this_wallet,
+                              char* output, size_t output_size);
+
 /* Listed tokens use firmware ticker/decimals; unknown ones show the exact
  * integer and address. A signer `native` mapping of an unknown token is
- * disclosed with its address. `message` (escaped) never replaces the amount. */
+ * disclosed with its address, except the 0x00..00 and 0xEeee..EEeE
+ * placeholders, which show the native amount alone. `message` (escaped)
+ * never replaces the amount. */
 bool erc7730_format_token_amount(const uint8_t amount[32],
                                  const uint8_t token[20], bool native,
                                  uint64_t chain_id, const char* message,
