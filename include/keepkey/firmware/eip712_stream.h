@@ -58,6 +58,10 @@
  * slot per element. */
 #define EIP712_MAX_SLOTS 24
 
+/* Message values whose screen a certified definition's walks track (see
+ * eip712_stream_show_rest); any later one is shown by the first field walk. */
+#define EIP712_SHOWN_LEAVES 256
+
 /* Widest value one EthereumTypedDataValueAck carries, and the chunk size of a
  * longer one. */
 #define EIP712_MAX_LEAF 1024
@@ -237,8 +241,19 @@ const Eip712Next* eip712_stream_next(void);
 bool eip712_stream_begin(const EthereumSignTypedData* msg,
                          bool require_definition);
 bool eip712_stream_definition_accepted(void);
-/* Next certified pass; the reviewed domain and path stay fixed. */
+/* Resume the first certified field or replay message values for the next.
+ * The reviewed domain and signing path remain fixed across these passes.
+ * Each pass hashes every leaf but shows none: the definition's fields show
+ * them. The first also shows its warnings and any value longer than
+ * ERC7730_ABI_CAPTURE_MAX. */
 bool eip712_stream_resume_for_field(void);
+/* A definition field captured the message value just read: it shows it. */
+void eip712_stream_leaf_covered(void);
+/* After the definition's last field: walk the message once more, showing raw
+ * each value neither a field nor the first walk showed, in message order; the
+ * walk must hash what the field walks hashed. True with nothing to walk when
+ * every value was shown; false if no field walk has finished. */
+bool eip712_stream_show_rest(void);
 
 /* False = session torn down and EIP712_REQ_FAIL or EIP712_REQ_CANCELLED
  * staged; the caller must still pump it to send the terminal response. */
@@ -250,5 +265,12 @@ Eip712Wait eip712_stream_waiting(void);
 
 /* A half-walked document must never survive into the next session. */
 void eip712_stream_abort(void);
+
+/* Safe{Wallet}'s setup() module call: `to` is Safe's SafeToL2Setup, pinned on
+ * `chain_id`, and `call` (36 bytes) is setupToL2(Safe's SafeL2, pinned there).
+ * It runs as the new Safe and only sets that SafeL2 as its code, off chain 1.
+ */
+bool eip712_safe_setup_to_l2(uint64_t chain_id, const uint8_t to[20],
+                             const uint8_t call[36]);
 
 #endif /* KEEPKEY_FIRMWARE_EIP712_STREAM_H */

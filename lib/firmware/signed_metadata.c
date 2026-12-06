@@ -357,6 +357,17 @@ static bool parse_metadata_binary(const uint8_t* payload, size_t payload_len,
         !parse_v2_args(&cursor, end, out)) {
       return false;
     }
+  } else if (out->version == METADATA_VERSION_DYNAMIC_SCHEMA) {
+    /* Min: version(1)+chain_id(4)+contract(20)+selector(4)+method_len(2)+
+     * method(1)+decoder_id(1)+trailer(71) = 104.  The decoder owns the
+     * argument labels and formats so a delegate cannot change what the device
+     * claims to have parsed. */
+    if (payload_len < 104 || !parse_common_head(&cursor, end, out) ||
+        !read_string(&cursor, end, out->method_name, METADATA_MAX_METHOD_LEN) ||
+        !read_u8(&cursor, end, &out->decoder_id) ||
+        out->decoder_id != METADATA_DECODER_PORTALS_NATIVE_ORDER_V1) {
+      return false;
+    }
   } else if (out->version == METADATA_VERSION_NAME) {
     if (!read_be_u32(&cursor, end, &out->chain_id) ||
         !read_bytes(&cursor, end, out->contract_address,
@@ -471,6 +482,160 @@ static bool decode_v2_args(SignedMetadata* md, const EthereumSignTx* msg) {
         return false;
     }
   }
+  return true;
+}
+
+static bool word_is_zero(const uint8_t* word) {
+  for (size_t i = 0; i < 32; i++) {
+    if (word[i] != 0) return false;
+  }
+  return true;
+}
+
+static bool word_u32(const uint8_t* word, uint32_t* out) {
+  for (size_t i = 0; i < 28; i++) {
+    if (word[i] != 0) return false;
+  }
+  *out = ((uint32_t)word[28] << 24) | ((uint32_t)word[29] << 16) |
+         ((uint32_t)word[30] << 8) | word[31];
+  return true;
+}
+
+static bool word_address(const uint8_t* word, uint8_t out[20]) {
+  for (size_t i = 0; i < 12; i++) {
+    if (word[i] != 0) return false;
+  }
+  memcpy(out, word + 12, 20);
+  return true;
+}
+
+static bool bytes_nonzero(const uint8_t* bytes, size_t size) {
+  for (size_t i = 0; i < size; i++) {
+    if (bytes[i] != 0) return true;
+  }
+  return false;
+}
+
+static bool word_matches_value(const uint8_t word[32],
+                               const EthereumSignTx* msg) {
+  size_t value_len = msg->has_value ? msg->value.size : 0;
+  if (value_len > 32) return false;
+  size_t pad = 32 - value_len;
+  for (size_t i = 0; i < pad; i++) {
+    if (word[i] != 0) return false;
+  }
+  return value_len == 0 || memcmp(word + pad, msg->value.bytes, value_len) == 0;
+}
+
+static void set_dynamic_arg(MetadataArg* arg, const char* name,
+                            ArgFormat format, const uint8_t* value,
+                            uint16_t value_len) {
+  strlcpy(arg->name, name, sizeof(arg->name));
+  arg->format = format;
+  memcpy(arg->value, value, value_len);
+  arg->value_len = value_len;
+}
+
+/* PortalsRouter.portal((Order,Call[]),partner), selector 0xa2e42c65.
+ *
+ * The exact contract and selector are independently bound by matches_tx().
+ * PortalsRouter's verified implementation snapshots recipient's output-token
+ * balance, runs the dynamic calls, and reverts unless the received delta is at
+ * least minOutputAmount.  Consequently the safety-defining fields are the
+ * outer Order, all of which are in the first 260 bytes.  The calls may extend
+ * past the 1024-byte initial chunk; they can choose HOW the immutable router
+ * obtains the output, but cannot change WHAT token/recipient/minimum the router
+ * enforces or spend more native value than this transaction supplies.
+ *
+ * We still validate canonical outer offsets and the complete Call[] offset
+ * table.  Any ambiguity, dirty address word, non-native input, value mismatch,
+ * empty call set, or malformed boundary fails back to blind signing. */
+static bool decode_portals_native_order(SignedMetadata* md,
+                                        const EthereumSignTx* msg) {
+  enum {
+    PORTALS_MIN_INITIAL = 292,
+    PORTALS_MIN_TOTAL = 452,
+    PORTALS_MAX_TOTAL = 16388,
+    PORTALS_MAX_CALLS = 16,
+  };
+  static const uint8_t portals_router[20] = {
+      0xbf, 0x5a, 0x7f, 0x36, 0x29, 0xfb, 0x32, 0x5e, 0x2a, 0x84,
+      0x53, 0xd5, 0x95, 0xab, 0x10, 0x34, 0x65, 0xf7, 0x5e, 0x62};
+  static const uint8_t portals_selector[4] = {0xa2, 0xe4, 0x2c, 0x65};
+
+  /* This decoder relies on this immutable router's verified postcondition, so
+   * the hot delegate must not be able to assign it to an arbitrary contract
+   * with the same ABI. Pin all three identity dimensions in firmware in
+   * addition to the signed schema/transaction match performed by the caller. */
+  if (md->chain_id != 1 ||
+      memcmp(md->contract_address, portals_router, sizeof(portals_router)) !=
+          0 ||
+      memcmp(md->selector, portals_selector, sizeof(portals_selector)) != 0) {
+    return false;
+  }
+  uint32_t initsz = msg->data_initial_chunk.size;
+  uint32_t total = msg->has_data_length ? msg->data_length : initsz;
+  if (initsz < PORTALS_MIN_INITIAL || total < PORTALS_MIN_TOTAL ||
+      total > PORTALS_MAX_TOTAL || total < initsz || (total - 4u) % 32u != 0) {
+    return false;
+  }
+
+  const uint8_t* data = msg->data_initial_chunk.bytes;
+  uint32_t order_offset = 0, calls_offset = 0, call_count = 0;
+  if (!word_u32(data + 4, &order_offset) || order_offset != 0x40 ||
+      !word_u32(data + 228, &calls_offset) || calls_offset != 0xc0 ||
+      !word_u32(data + 260, &call_count) || call_count == 0 ||
+      call_count > PORTALS_MAX_CALLS) {
+    return false;
+  }
+
+  /* The complete element-offset table must be in the authenticated initial
+   * chunk.  Offsets are relative to the byte immediately after array length. */
+  uint32_t offset_table_end = 292u + call_count * 32u;
+  if (offset_table_end > initsz) return false;
+  uint32_t previous = 0;
+  for (uint32_t i = 0; i < call_count; i++) {
+    uint32_t offset = 0;
+    if (!word_u32(data + 292u + i * 32u, &offset) || offset % 32u != 0 ||
+        offset < call_count * 32u || (i == 0 && offset != call_count * 32u) ||
+        (i > 0 && offset <= previous) || offset > total - 292u - 128u) {
+      return false;
+    }
+    previous = offset;
+  }
+
+  const uint8_t* input_token = data + 68;
+  const uint8_t* input_amount = data + 100;
+  const uint8_t* output_token_word = data + 132;
+  const uint8_t* minimum_output = data + 164;
+  const uint8_t* recipient_word = data + 196;
+  const uint8_t* partner_word = data + 36;
+  uint8_t output_token[20], recipient[20], partner[20];
+  if (!word_is_zero(input_token) || !bytes_nonzero(input_amount, 32) ||
+      !word_matches_value(input_amount, msg) ||
+      !word_address(output_token_word, output_token) ||
+      !bytes_nonzero(output_token, sizeof(output_token)) ||
+      !bytes_nonzero(minimum_output, 32) ||
+      !word_address(recipient_word, recipient) ||
+      !bytes_nonzero(recipient, sizeof(recipient)) ||
+      !word_address(partner_word, partner)) {
+    return false;
+  }
+
+  md->num_args = 3;
+  strlcpy(md->method_name, "Portals swap", sizeof(md->method_name));
+  set_dynamic_arg(&md->args[0], "Output token", ARG_FORMAT_ADDRESS,
+                  output_token, sizeof(output_token));
+
+  /* TOKEN_AMOUNT with zero decimals and the literal unit label gives an
+   * honest decimal integer without incorrectly calling arbitrary ERC-20 base
+   * units "wei".  Token decimals are not part of this router calldata. */
+  uint8_t units_value[2 + 5 + 32] = {0, 5, 'u', 'n', 'i', 't', 's'};
+  memcpy(units_value + 7, minimum_output, 32);
+  set_dynamic_arg(&md->args[1], "Minimum output", ARG_FORMAT_TOKEN_AMOUNT,
+                  units_value, sizeof(units_value));
+  set_dynamic_arg(&md->args[2], "Recipient", ARG_FORMAT_ADDRESS, recipient,
+                  sizeof(recipient));
   return true;
 }
 
@@ -849,6 +1014,7 @@ static MetadataClassification process_certified(const uint8_t* payload,
    * signs. v1 values are signer-supplied and could show any amount over
    * calldata doing something else. */
   if (stored_metadata.version != METADATA_VERSION_SCHEMA &&
+      stored_metadata.version != METADATA_VERSION_DYNAMIC_SCHEMA &&
       stored_metadata.version != METADATA_VERSION_SCHEMA_INTENT &&
       stored_metadata.version != METADATA_VERSION_NAME &&
       stored_metadata.version != METADATA_VERSION_DECODER) {
@@ -989,6 +1155,7 @@ bool signed_metadata_matches_tx(const EthereumSignTx* msg) {
   if (!entry_is_for(msg)) return false;
 
   if (stored_metadata.version == METADATA_VERSION_SCHEMA ||
+      stored_metadata.version == METADATA_VERSION_DYNAMIC_SCHEMA ||
       stored_metadata.version == METADATA_VERSION_SCHEMA_INTENT) {
     /* v2 never commits to msg->value: flag nonzero value so ethereum.c keeps
      * the amount screen and a payable call cannot move unseen ETH. A v0x05
@@ -1007,7 +1174,10 @@ bool signed_metadata_matches_tx(const EthereumSignTx* msg) {
     }
     /* Decode from the calldata being signed; failure falls back to
      * blind-sign. enforce requires this flag for v2. */
-    metadata_schema_decoded = decode_v2_args(&stored_metadata, msg);
+    metadata_schema_decoded =
+        stored_metadata.version == METADATA_VERSION_DYNAMIC_SCHEMA
+            ? decode_portals_native_order(&stored_metadata, msg)
+            : decode_v2_args(&stored_metadata, msg);
     return metadata_schema_decoded;
   }
 
@@ -1020,7 +1190,8 @@ bool signed_metadata_matches_tx(const EthereumSignTx* msg) {
         !store_tx_value(&stored_metadata, msg)) {
       return false;
     }
-    ur_stream_begin(&ur_stream, &stored_metadata.ur_plan, total);
+    ur_stream_begin(&ur_stream, &stored_metadata.ur_plan, total,
+                    stored_metadata.contract_address);
     ur_total = total;
     return signed_metadata_ur_feed(msg->data_initial_chunk.bytes, initsz) &&
            metadata_schema_decoded;
@@ -1204,6 +1375,22 @@ void signed_metadata_take_name(MetadataNameRecord* out) {
     }
   }
   signed_metadata_clear();
+}
+
+bool signed_metadata_name_for(uint32_t chain_id, const uint8_t address[20],
+                              char name[METADATA_NAME_MAX + 1],
+                              char by[METADATA_NAME_BY_LEN]) {
+  name[0] = by[0] = '\0';
+  if (!metadata_available || metadata_tier != METADATA_TIER_KEEPKEY ||
+      stored_metadata.version != METADATA_VERSION_NAME ||
+      stored_metadata.classification != METADATA_VERIFIED ||
+      stored_metadata.chain_id != chain_id ||
+      memcmp(stored_metadata.contract_address, address, 20) != 0) {
+    return false;
+  }
+  strlcpy(name, stored_metadata.vouched_name, METADATA_NAME_MAX + 1);
+  snprintf(by, METADATA_NAME_BY_LEN, "%s %.8s", delegate_alias, delegate_fp);
+  return true;
 }
 
 const MetadataToken* signed_metadata_record_token(const MetadataNameRecord* r,
@@ -1418,9 +1605,19 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
     char fee_to[43] = "0x";
     ethereum_address_checksum(u->fee_recipient, fee_to + 2, false,
                               md->chain_id);
-    snprintf(body, sizeof(body), "%u.%02u%% of the output to\n%s",
-             (unsigned)(u->fee_bips / 100), (unsigned)(u->fee_bips % 100),
-             fee_to);
+    if (u->fee_bips == 0) {
+      /* TRANSFER: a fixed amount of the output token. */
+      char amt[100];
+      if (!ur_amount_text(md, false, u->token_out, u->fee_amount, 32, amt,
+                          sizeof(amt))) {
+        return false;
+      }
+      snprintf(body, sizeof(body), "%s to\n%s", amt, fee_to);
+    } else {
+      snprintf(body, sizeof(body), "%u.%02u%% of the output to\n%s",
+               (unsigned)(u->fee_bips / 100), (unsigned)(u->fee_bips % 100),
+               fee_to);
+    }
     if (!emit(ctx, "Fee", body, NULL, 0)) return false;
   }
   /* V4 pools whose hook contract runs during the swap: every one is shown.
@@ -1671,6 +1868,7 @@ bool signed_metadata_enforce_schema_decision(bool relied, bool available,
 bool signed_metadata_enforce(const uint8_t hash[32]) {
   if (metadata_available &&
       (stored_metadata.version == METADATA_VERSION_SCHEMA ||
+       stored_metadata.version == METADATA_VERSION_DYNAMIC_SCHEMA ||
        stored_metadata.version == METADATA_VERSION_SCHEMA_INTENT ||
        stored_metadata.version == METADATA_VERSION_DECODER)) {
     return signed_metadata_enforce_schema_decision(
