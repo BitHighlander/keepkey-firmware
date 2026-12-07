@@ -867,7 +867,8 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
   }
   if (field->kind == 13) {
     /* A Safe delegatecall is never shown as the callee's own action. */
-    if (workflow->safe_delegatecall) {
+    if (workflow->safe_delegatecall &&
+        !erc7730_workflow_safe_batch_call(workflow)) {
       if (erc7730_workflow_safe_setup_to_l2(workflow, field))
         show_erc7730_safe_to_l2(workflow);
       else

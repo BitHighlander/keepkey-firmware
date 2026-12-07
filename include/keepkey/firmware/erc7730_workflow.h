@@ -11,6 +11,7 @@
 #include "keepkey/firmware/erc7730_program.h"
 #include "keepkey/firmware/erc7730_settle.h"
 #include "keepkey/firmware/erc7730_tx.h"
+#include "keepkey/firmware/safe_batch.h"
 #include "trezor/crypto/sha2.h"
 
 typedef enum {
@@ -147,6 +148,10 @@ typedef struct {
 typedef struct {
   Erc7730CatalogIdentity identity;
   Erc7730TxContinuation continuation;
+  SafeBatch safe_batch; /* the MultiSend being reviewed, call by call */
+  uint16_t batch_index;
+  uint8_t batch_depth; /* the level whose field is that batch */
+  bool batch_active;
   Erc7730ProgramLoader loader;
   union {
     Erc7730ProgramDisplay display;
@@ -340,6 +345,7 @@ bool erc7730_workflow_preserve_selected_string(Erc7730Workflow* workflow,
                                                bool intent);
 bool erc7730_workflow_format_captured_raw(const Erc7730Workflow* workflow,
                                           char* output, size_t output_size);
+bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow);
 bool erc7730_workflow_advance_display(Erc7730Workflow* workflow);
 /* Begin resolving the arguments of a selected, executable formatter. */
 bool erc7730_workflow_field_begin(Erc7730Workflow* workflow,

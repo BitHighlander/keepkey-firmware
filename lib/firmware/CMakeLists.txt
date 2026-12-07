@@ -55,6 +55,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       nano.c
       osmosis.c
       ripple.c
+      safe_batch.c
       ripple_base58.c
       signtx_tendermint.c
       solana.c

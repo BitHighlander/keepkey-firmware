@@ -45,6 +45,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       nano.cpp
       osmosis.cpp
       ripple.cpp
+      safe_batch.cpp
       clearsign_root.cpp
       signed_metadata.cpp
       contact_book.cpp

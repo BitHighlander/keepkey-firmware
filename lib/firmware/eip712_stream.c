@@ -1320,6 +1320,11 @@ static uint8_t safe_contract_on(const uint8_t* address, uint64_t chain) {
 }
 
 /* ... on the domain's chain. */
+bool eip712_stream_safe_multisend(const uint8_t address[20],
+                                  uint64_t chain_id) {
+  return address && safe_contract_on(address, chain_id) == SAFE_LIB_MULTISEND;
+}
+
 static uint8_t safe_contract(const uint8_t* address) {
   return safe_contract_on(address, domain_chain_id());
 }

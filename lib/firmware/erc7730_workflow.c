@@ -809,6 +809,69 @@ static Erc7730AbiResult feed_call_arguments(Erc7730Workflow* workflow,
   return result;
 }
 
+/* A batch is scanned only where no deeper level can overwrite the one in
+ * review. */
+static bool batch_free(const Erc7730Workflow* workflow) {
+  return !workflow->batch_active || workflow->batch_depth == workflow->depth;
+}
+
+/* Feed the batch walker this chunk's part of the located delegatecall data. */
+static void safe_batch_observe(Erc7730Workflow* workflow, const uint8_t* data,
+                               size_t data_len) {
+  const Erc7730AbiStream* abi = &workflow->calldata;
+  if (!workflow->safe_delegatecall || !abi->capture_locate ||
+      !abi->located_offset || !batch_free(workflow))
+    return;
+  const uint32_t start =
+      (workflow->depth == 0 ? 0u : workflow->inner_offset + 4u) +
+      (uint32_t)abi->located_offset;
+  const uint32_t end = start + (uint32_t)abi->located_length;
+  const uint32_t from = workflow->outer_received;
+  const uint32_t to = from + (uint32_t)data_len;
+  const uint32_t lo = from > start ? from : start;
+  const uint32_t hi = to < end ? to : end;
+  if (lo >= hi) return;
+  if (lo == start)
+    safe_batch_begin(&workflow->safe_batch, (uint32_t)abi->located_length,
+                     workflow->batch_active ? workflow->batch_index : 0);
+  safe_batch_feed(&workflow->safe_batch, data + (lo - from), hi - lo);
+}
+
+/* A delegatecall may be expanded only for the pinned Safe MultiSend code, and
+ * only after every packed entry was proven to be a CALL: the located field
+ * becomes the batch's current call. safe_delegatecall stays set, as the level
+ * still is one. */
+bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
+  if (!workflow || !batch_free(workflow) || !workflow->safe_delegatecall ||
+      !workflow->field.has_inner || !workflow->field.has_address ||
+      !eip712_stream_safe_multisend(workflow->field.address,
+                                    workflow->identity.chain_id) ||
+      workflow->safe_batch.total != workflow->field.inner_length ||
+      !safe_batch_finish(&workflow->safe_batch))
+    return false;
+  Erc7730Field* f = &workflow->field;
+  const SafeBatch* b = &workflow->safe_batch;
+  memcpy(f->address, b->to, 20);
+  memcpy(f->value, b->value, 32);
+  f->has_value = true;
+  f->inner_offset += b->offset;
+  f->inner_length = b->length;
+  f->inner_selector_length = b->prefix_length < 4 ? b->prefix_length : 4;
+  memcpy(f->inner_selector, b->prefix, f->inner_selector_length);
+  /* As erc7730_workflow_field_embedded(): an incomplete or dirty approval is
+   * refused, and a whole one keeps its words for the device's own screen. */
+  if (b->prefix_length >= 4 && ethereum_isAllowanceSelector(b->prefix, 4)) {
+    if (b->prefix_length < 68) return false;
+    for (size_t i = 4; i < 16; i++)
+      if (b->prefix[i]) return false;
+    memcpy(f->approve_spender, b->prefix + 16, 20);
+    memcpy(f->approval_amount, b->prefix + 36, 32);
+  }
+  workflow->batch_active = true;
+  workflow->batch_depth = workflow->depth;
+  return true;
+}
+
 Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
                                                 const uint8_t* data,
                                                 size_t data_len) {
@@ -865,6 +928,7 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
           safe_module_feed(workflow, at - args, data[i]);
       }
     }
+    safe_batch_observe(workflow, data, data_len);
     sha256_Update(&workflow->calldata_hash, data, data_len);
     for (size_t i = 0; i < data_len; i++)
       workflow->suffix_tail[(workflow->outer_received + i) &
@@ -1018,6 +1082,12 @@ bool erc7730_workflow_advance_display(Erc7730Workflow* workflow) {
        workflow->phase != ERC7730_WORKFLOW_READY) ||
       workflow->display_index == UINT16_MAX)
     return false;
+  bool repeat = false;
+  if (workflow->batch_active && workflow->batch_depth == workflow->depth) {
+    repeat = workflow->batch_index + 1u < workflow->safe_batch.count;
+    workflow->batch_active = repeat;
+    workflow->batch_index = repeat ? workflow->batch_index + 1u : 0;
+  }
   memzero(workflow->label, sizeof(workflow->label));
   memzero(&workflow->field, sizeof(workflow->field));
   workflow->intent_part = 0;
@@ -1026,7 +1096,7 @@ bool erc7730_workflow_advance_display(Erc7730Workflow* workflow) {
   erc7730_abi_stream_clear(&workflow->calldata);
   workflow->phase = ERC7730_WORKFLOW_READY;
   workflow->display_stage = ERC7730_DISPLAY_INSTRUCTION;
-  workflow->display_index++;
+  if (!repeat) workflow->display_index++;
   return erc7730_workflow_select_display(workflow, workflow->display_index);
 }
 
@@ -1077,7 +1147,8 @@ bool erc7730_workflow_inner_empty_call(const Erc7730Workflow* workflow) {
   /* The value it moves is all of it: shown, or none by setup()'s code. */
   if (!field->has_value && !safe_setup_selector(selector)) return false;
   return memcmp(field->address, nobody, 20) == 0 ||
-         (safe_exec_selector(selector) && !workflow->safe_delegatecall);
+         (safe_exec_selector(selector) && !workflow->safe_delegatecall) ||
+         (workflow->batch_active && workflow->batch_depth == workflow->depth);
 }
 
 bool erc7730_workflow_begin_fetch(Erc7730Workflow* workflow, uint8_t depth) {

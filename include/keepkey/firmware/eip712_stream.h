@@ -273,4 +273,7 @@ void eip712_stream_abort(void);
 bool eip712_safe_setup_to_l2(uint64_t chain_id, const uint8_t to[20],
                              const uint8_t call[36]);
 
+/* Whether `address` is Safe's MultiSend or MultiSendCallOnly on `chain_id`. */
+bool eip712_stream_safe_multisend(const uint8_t address[20], uint64_t chain_id);
+
 #endif /* KEEPKEY_FIRMWARE_EIP712_STREAM_H */
