@@ -1063,6 +1063,26 @@ static void confirm_deferred_fee_and_sign(void) {
 }
 
 /* What the device can truthfully say about calldata it cannot decode. */
+/* execTransaction and the module and Roles execs: `operation` is argument 3.
+ * Nonzero runs the callee's code as the Safe (the Bybit drain). */
+static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
+  static const uint8_t exec[][4] = {{0x6a, 0x76, 0x12, 0x02},
+                                    {0x46, 0x87, 0x21, 0xa7},
+                                    {0x52, 0x29, 0x07, 0x3f},
+                                    {0xc6, 0xfe, 0x87, 0x47}};
+  static const uint8_t zero[32] = {0};
+  const uint8_t* data = msg->data_initial_chunk.bytes;
+  for (size_t i = 0; i < sizeof(exec) / sizeof(exec[0]); i++) {
+    if (memcmp(data, exec[i], 4) != 0) continue;
+    if (msg->data_initial_chunk.size >= 132 && memcmp(data + 100, zero, 32) == 0)
+      return true;
+    return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
+                   "Runs other code as your Safe. It can take everything the "
+                   "Safe holds.");
+  }
+  return true;
+}
+
 static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
   char to[43] = "New contract";
   char selector[11] = "unknown";
@@ -1072,6 +1092,10 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
     to[1] = 'x';
     ethereum_address_checksum(msg->to.bytes, to + 2, false, chain_id);
   }
+  /* A host may not keep the selector or a Safe's operation off the warning
+   * by sending a tiny first chunk. */
+  if (msg->data_initial_chunk.size < (data_total < 132 ? data_total : 132))
+    return false;
   if (msg->data_initial_chunk.size >= 4) {
     data2hex(msg->data_initial_chunk.bytes, 4, selector + 2);
     selector[0] = '0';
@@ -1085,7 +1109,9 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
                  "To %s", to) &&
          confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
                  "Selector %s\nData %lu bytes\nValue %s", selector,
-                 (unsigned long)data_total, value);
+                 (unsigned long)data_total, value) &&
+         (msg->data_initial_chunk.size < 4 ||
+          ethereum_confirmDelegatecall(msg));
 }
 
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,

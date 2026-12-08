@@ -355,28 +355,16 @@ TEST_F(TonSignTxHandler, LyingTransferFieldsAreRefusedBeforeAnyScreen) {
 }
 
 // Without transfer fields (or with a raw_tx that is not a cell hash) the blind
-// path shows only the byte count, after the unverified warning when
-// AdvancedMode is off.
-TEST_F(TonSignTxHandler, BlindPathShowsOnlyTheSize) {
+// path is unchanged: AdvancedMode only, and only the byte count is shown.
+TEST_F(TonSignTxHandler, BlindPathIsUnchanged) {
   const auto& v = desktop_vector("Hello TON!");
   TonSignTx m = request(v);
   m.has_to_address = m.has_amount = m.has_seqno = m.has_expire_at = false;
   m.has_bounce = m.has_memo = false;
   TonSignedTx sig = {};
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
-  ASSERT_TRUE(sign(&m, &sig));
-  EXPECT_TRUE(verifies(m, sig));
-  ASSERT_EQ(2u, bodies.size());
-  EXPECT_NE(std::string::npos, shown().find("Nobody has checked")) << shown();
-
-  // Declining the warning, or the screen after it, signs nothing (GH #433).
-  for (int yes = 0; yes < 2; yes++) {
-    ASSERT_TRUE(kkconfirm_preload(yes, 1));
-    fsm_test_clearLastFailure();
-    fsm_msgTonSignTx(&m);
-    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
-    EXPECT_EQ(0, kkconfirm_drain());
-  }
+  EXPECT_FALSE(sign(&m, &sig));
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
 
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
   ASSERT_TRUE(sign(&m, &sig));

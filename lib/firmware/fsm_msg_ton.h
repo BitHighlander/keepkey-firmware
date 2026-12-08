@@ -103,8 +103,8 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
   /* A 32-byte raw_tx is the WalletV4R2 signing-cell hash. When the host also
    * sends transfer fields, rebuild that cell from them and refuse unless its
    * hash is raw_tx: every field reviewed below is then bound to what gets
-   * signed. Any other request is blind (with AdvancedMode off it takes the
-   * unverified warning first), and its unbound fields are never shown. */
+   * signed. Any other request stays blind-only behind AdvancedMode, and its
+   * unbound fields are never shown. */
   const bool claims_transfer =
       msg->has_raw_tx && msg->raw_tx.size == 32 &&
       (msg->has_to_address || msg->has_amount || msg->has_seqno ||
@@ -115,6 +115,16 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
     layoutHome();
     return;
   }
+  if (!claims_transfer && !storage_isPolicyEnabled("AdvancedMode")) {
+    (void)review(ButtonRequestType_ButtonRequest_Other, "Blocked",
+                 "TON transaction signing is blind-only. "
+                 "Enable AdvancedMode in device settings.");
+    fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                    _("Transaction signing disabled by policy"));
+    layoutHome();
+    return;
+  }
+
   // Derive node using Ed25519 curve
   HDNode* node = fsm_getDerivedNode(ED25519_NAME, msg->address_n,
                                     msg->address_n_count, NULL);
@@ -161,9 +171,7 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
     char blind_msg[48];
     snprintf(blind_msg, sizeof(blind_msg), "Sign %u-byte TON transaction?",
              (unsigned)msg->raw_tx.size);
-    if ((!storage_isPolicyEnabled("AdvancedMode") &&
-         !confirm_unverified_tx()) ||
-        !confirm(ButtonRequestType_ButtonRequest_SignTx, "TON Blind Sign", "%s",
+    if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "TON Blind Sign", "%s",
                  blind_msg)) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled, "Signing cancelled");
