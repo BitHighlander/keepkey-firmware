@@ -1376,8 +1376,9 @@ static bool confirm_safe_library(uint8_t lib, const char* who) {
                                      "Safe migration", "%s %s", who, what);
 }
 
-bool eip712_stream_safe_multisend(const uint8_t address[20]) {
-  return address && safe_contract(address) == SAFE_LIB_MULTISEND;
+bool eip712_stream_safe_multisend(const uint8_t address[20],
+                                  uint64_t chain_id) {
+  return address && safe_contract_on(address, chain_id) == SAFE_LIB_MULTISEND;
 }
 
 /* ── Approves inside a MultiSend ──────────────────────────────────────

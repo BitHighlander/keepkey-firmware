@@ -687,6 +687,8 @@ bool erc7730_workflow_eip712_observe(Erc7730Workflow* workflow,
     if (value_len != 1 || continuation || value[0] > 1) return false;
     workflow->safe_delegatecall = value[0] != 0;
   }
+  if (member_path_count == 2 && member_path[1] == 0 && value_len == 20)
+    memcpy(workflow->safe_module_to, value, 20);
   /* Array lengths are streamed at the array's own path before its elements.
    * Resolve a signed negative component from that device-validated length,
    * then compare subsequent element paths using the resulting absolute index.
@@ -721,8 +723,11 @@ bool erc7730_workflow_eip712_observe(Erc7730Workflow* workflow,
       if (whole_len > UINT32_MAX) return false;
       workflow->calldata.located_length = whole_len;
       workflow->typed_length = (uint32_t)whole_len;
-      safe_batch_begin(&workflow->safe_batch, workflow->typed_length,
-                       workflow->typed_batch_index);
+      safe_batch_begin(&workflow->safe_batch,
+                       member_path_count == 2 && member_path[1] == 2
+                           ? workflow->typed_length
+                           : 0,
+                       workflow->batch_index);
     }
     const size_t received = workflow->calldata.received;
     if (value_len > workflow->typed_length - received) return false;
@@ -884,6 +889,24 @@ static void safe_module_feed(Erc7730Workflow* workflow, uint32_t at,
   }
 }
 
+/* Byte `at` of an exec's arguments: `to` is word 0, the offset of `data` word
+ * 2. Kept in the setup() module slots, which an exec level does not use. */
+static void safe_exec_feed(Erc7730Workflow* workflow, uint32_t at,
+                           uint8_t byte) {
+  if (at == 0) {
+    memzero(workflow->safe_module_to, sizeof(workflow->safe_module_to));
+    workflow->safe_module_at = 0;
+  }
+  if (at < 12) {
+    if (byte) workflow->safe_module_at = UINT32_MAX;
+  } else if (at < 32) {
+    workflow->safe_module_to[at - 12] = byte;
+  } else if (at >= 64 && at < 96) {
+    workflow->safe_module_at =
+        word_u32(workflow->safe_module_at, at - 64, byte);
+  }
+}
+
 bool erc7730_workflow_safe_setup_to_l2(const Erc7730Workflow* workflow,
                                        const Erc7730Field* field) {
   if (!workflow || workflow->typed_data ||
@@ -900,6 +923,32 @@ bool erc7730_workflow_safe_setup_to_l2(const Erc7730Workflow* workflow,
          field->inner_length == sizeof(workflow->safe_module_call) &&
          field->inner_offset == args + workflow->safe_module_at + 32u &&
          memcmp(field->address, workflow->safe_module_to, 20) == 0;
+}
+
+static bool batch_free(const Erc7730Workflow* workflow) {
+  return !workflow->batch_active || workflow->batch_depth == workflow->depth;
+}
+
+/* Feed the batch walker this chunk's part of the located delegatecall data. */
+static void safe_batch_observe(Erc7730Workflow* workflow, const uint8_t* data,
+                               size_t data_len) {
+  const Erc7730AbiStream* abi = &workflow->calldata;
+  if (workflow->typed_root || !workflow->safe_delegatecall ||
+      !abi->capture_locate || !abi->located_offset || !batch_free(workflow))
+    return;
+  const uint32_t start =
+      (workflow->depth == 0 ? 0u : workflow->inner_offset + 4u) +
+      (uint32_t)abi->located_offset;
+  const uint32_t end = start + (uint32_t)abi->located_length;
+  const uint32_t from = workflow->outer_received;
+  const uint32_t to = from + (uint32_t)data_len;
+  const uint32_t lo = from > start ? from : start;
+  const uint32_t hi = to < end ? to : end;
+  if (lo >= hi) return;
+  if (lo == start)
+    safe_batch_begin(&workflow->safe_batch, (uint32_t)abi->located_length,
+                     workflow->batch_active ? workflow->batch_index : 0);
+  safe_batch_feed(&workflow->safe_batch, data + (lo - from), hi - lo);
 }
 
 Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
@@ -960,8 +1009,8 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
           workflow->safe_delegatecall = true;
       }
     }
-    if (setup) {
-      /* setup()'s own arguments: the whole call at the top level, else the
+    if (setup || safe_exec_selector(selector)) {
+      /* This level's own arguments: the whole call at the top level, else the
        * located payload after its selector. */
       const uint32_t args =
           workflow->depth == 0 ? 0u : workflow->inner_offset + 4u;
@@ -970,10 +1019,14 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
                                                       workflow->inner_length;
       for (size_t i = 0; i < data_len; i++) {
         const uint32_t at = workflow->outer_received + (uint32_t)i;
-        if (at >= args && at < end)
+        if (at < args || at >= end) continue;
+        if (setup)
           safe_module_feed(workflow, at - args, data[i]);
+        else
+          safe_exec_feed(workflow, at - args, data[i]);
       }
     }
+    safe_batch_observe(workflow, data, data_len);
     sha256_Update(&workflow->calldata_hash, data, data_len);
     for (size_t i = 0; i < data_len; i++)
       workflow->suffix_tail[(workflow->outer_received + i) &
@@ -1133,15 +1186,15 @@ bool erc7730_workflow_advance_display(Erc7730Workflow* workflow) {
        workflow->phase != ERC7730_WORKFLOW_READY) ||
       workflow->display_index == UINT16_MAX)
     return false;
-  const bool batch = workflow->typed_data && workflow->typed_batch &&
+  const bool batch = workflow->batch_active && batch_free(workflow) &&
                      workflow->field.kind == 13;
   const bool repeat =
-      batch && workflow->typed_batch_index + 1u < workflow->safe_batch.count;
+      batch && workflow->batch_index + 1u < workflow->safe_batch.count;
   if (repeat)
-    workflow->typed_batch_index++;
+    workflow->batch_index++;
   else if (batch) {
-    workflow->typed_batch_index = 0;
-    workflow->typed_batch = false;
+    workflow->batch_index = 0;
+    workflow->batch_active = false;
   }
   memzero(workflow->label, sizeof(workflow->label));
   memzero(&workflow->field, sizeof(workflow->field));
@@ -1206,13 +1259,28 @@ bool erc7730_workflow_inner_empty_call(const Erc7730Workflow* workflow) {
           !workflow->safe_delegatecall);
 }
 
+static bool safe_batch_bound(const Erc7730Workflow* workflow) {
+  const Erc7730Field* f = &workflow->field;
+  if (memcmp(f->address, workflow->safe_module_to, 20) != 0) return false;
+  /* SafeTx: `to` is member 0 of the message; only member 2, `data`, is ever
+   * fed to the batch walker. */
+  if (workflow->typed_data) return true;
+  const uint32_t args = workflow->depth == 0 ? 0u : workflow->inner_offset + 4u;
+  return workflow->safe_module_at != UINT32_MAX &&
+         f->inner_offset == args + workflow->safe_module_at + 32u;
+}
+
 /* A delegatecall may be expanded only for the pinned Safe MultiSend code,
  * and only after every packed entry was proven to be a CALL. No description
  * of an arbitrary callee can change delegatecall semantics. */
 bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
-  if (!workflow || !workflow->typed_data || !workflow->safe_delegatecall ||
-      !workflow->field.has_address ||
-      !eip712_stream_safe_multisend(workflow->field.address) ||
+  if (!workflow || (workflow->typed_root && !workflow->typed_data) ||
+      !batch_free(workflow) || !workflow->safe_delegatecall ||
+      !workflow->field.has_inner || !workflow->field.has_address ||
+      !safe_batch_bound(workflow) ||
+      !eip712_stream_safe_multisend(workflow->field.address,
+                                    workflow->identity.chain_id) ||
+      workflow->safe_batch.total != workflow->field.inner_length ||
       !safe_batch_finish(&workflow->safe_batch))
     return false;
   Erc7730Field* f = &workflow->field;
@@ -1220,7 +1288,8 @@ bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
   memcpy(f->address, b->to, 20);
   memcpy(f->value, b->value, 32);
   f->has_value = true;
-  f->inner_offset = b->offset;
+  /* Typed data replays the bytes leaf alone; calldata replays everything. */
+  f->inner_offset = b->offset + (workflow->typed_data ? 0 : f->inner_offset);
   f->inner_length = b->length;
   f->inner_selector_length = b->prefix_length < 4 ? b->prefix_length : 4;
   memcpy(f->inner_selector, b->prefix, f->inner_selector_length);
@@ -1234,7 +1303,8 @@ bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
     memcpy(f->approval_amount, b->prefix + 36, 32);
   }
   workflow->safe_delegatecall = false;
-  workflow->typed_batch = true;
+  workflow->batch_active = true;
+  workflow->batch_depth = workflow->depth;
   return true;
 }
 

@@ -877,8 +877,7 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
     return;
   }
   if (field->kind == 13) {
-    if (workflow->typed_data && workflow->safe_delegatecall)
-      erc7730_workflow_safe_batch_call(workflow);
+    if (workflow->safe_delegatecall) erc7730_workflow_safe_batch_call(workflow);
     /* A Safe delegatecall is never shown as the callee's own action. */
     if (workflow->safe_delegatecall) {
       if (erc7730_workflow_safe_setup_to_l2(workflow, field))
@@ -1673,9 +1672,9 @@ void fsm_msgEthereumClearSignDefinitionChunk(
       /* Back from an inner call: continue after the instruction that held
        * it. The calldata was validated and its digest fixed long ago. */
       workflow->resuming = false;
-      if (workflow->typed_data && workflow->typed_batch &&
-          workflow->typed_batch_index + 1u < workflow->safe_batch.count) {
-        workflow->typed_batch_index++;
+      if (workflow->batch_active && workflow->batch_depth == workflow->depth &&
+          workflow->batch_index + 1u < workflow->safe_batch.count) {
+        workflow->batch_index++;
         workflow->display_stage = ERC7730_DISPLAY_INSTRUCTION;
         if (!erc7730_workflow_select_display(workflow,
                                              workflow->display_index)) {
@@ -1686,9 +1685,9 @@ void fsm_msgEthereumClearSignDefinitionChunk(
         send_erc7730_definition_request();
         return;
       }
-      if (workflow->typed_data) {
-        workflow->typed_batch_index = 0;
-        workflow->typed_batch = false;
+      if (workflow->batch_depth == workflow->depth) {
+        workflow->batch_index = 0;
+        workflow->batch_active = false;
       }
       if (!erc7730_workflow_advance_display(workflow)) {
         fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,

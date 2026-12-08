@@ -89,7 +89,8 @@ TEST(Erc7730Workflow, StateIsBoundedIndependentlyOfDescriptorSize) {
   // no suffix).
   static_assert(sizeof(Erc7730Settle) > ERC7730_SUFFIX_SHOWN_MAX, "union");
   EXPECT_LE(sizeof(Erc7730Workflow),
-            4352u + sizeof(Erc7730Settle) + 136u + 64u);
+            4352u + sizeof(Erc7730Settle) + 136u + 64u +
+                /* the MultiSend under review */ sizeof(SafeBatch) + 8u);
 }
 
 TEST(Erc7730Workflow, ReportsOnlyUnvalidatedCalldataAsWaiting) {
@@ -636,11 +637,11 @@ static bool safeExecPass(Erc7730Workflow* workflow, const uint8_t selector[4],
   workflow->loader.abi.nodes[4].size = operation_at == 127 ? 8 : 256;
 
   std::vector<uint8_t> args(5 * 32 + 96, 0);
-  args[31] = 0x11;        // to
-  args[95] = 128;         // data offset
+  args[31] = 0x11;                 // to
+  args[95] = 128;                  // data offset
   args[operation_at] = operation;  // operation
-  args[159] = 68;         // data length
-  args[160] = 0xa9;       // transfer(...)
+  args[159] = 68;                  // data length
+  args[160] = 0xa9;                // transfer(...)
   const uint8_t forward_selector[4] = {0x6f, 0xad, 0xcf, 0x72};
   if (inner) {
     // forward(address,bytes) wraps the inner selector and arguments.

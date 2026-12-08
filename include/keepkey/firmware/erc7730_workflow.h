@@ -151,10 +151,8 @@ typedef struct {
  * a protobuf transport buffer survives a handler return. */
 typedef struct {
   Erc7730CatalogIdentity identity;
-  union {
-    Erc7730TxContinuation continuation;
-    SafeBatch safe_batch; /* EIP-712 has no EthereumSignTx continuation. */
-  };
+  Erc7730TxContinuation continuation;
+  SafeBatch safe_batch; /* the MultiSend being reviewed, call by call */
   Erc7730ProgramLoader loader;
   union {
     Erc7730ProgramDisplay display;
@@ -236,8 +234,9 @@ typedef struct {
    * walker; their full domain/message digest must match the outer review. */
   bool typed_root;
   uint32_t typed_length;
-  uint16_t typed_batch_index;
-  bool typed_batch;
+  uint16_t batch_index;
+  bool batch_active;
+  uint8_t batch_depth;     /* the level whose field is that batch */
   bool calldata_validated; /* the first, validating calldata pass is done */
   bool intent_confirmed;
   bool identity_confirmed;

@@ -166,7 +166,7 @@ bool eip712_domain_facts_observe(
 
 bool eip712_stream_domain_facts(Eip712DomainFacts* facts);
 /* Pinned canonical MultiSend at the current domain's chain. */
-bool eip712_stream_safe_multisend(const uint8_t address[20]);
+bool eip712_stream_safe_multisend(const uint8_t address[20], uint64_t chain_id);
 /* Called only after a signed embedded formatter selects canonical SafeTx.data.
  * Suppresses its raw hex, preserving every device-owned warning. Failure of
  * inner review must end the entire signature. */
