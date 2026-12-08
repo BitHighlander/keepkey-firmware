@@ -135,6 +135,7 @@ typedef struct {
   bool identity_confirmed;
   bool intent_confirmed;
   bool safe_delegatecall;
+  bool safe_reviewed;
 } Erc7730EmbedFrame;
 
 /* ... and a level below the transaction, its window into the outer
@@ -218,6 +219,7 @@ typedef struct {
   /* A level-d setup()'s module call, as its calldata pass reads it: `to`,
    * the offset of `data` within setup()'s arguments, data's length and first
    * 36 bytes (UINT32_MAX: a word above 32 bits). */
+  bool safe_reviewed; /* this level showed the call it runs as the Safe */
   uint8_t safe_module_to[20];
   uint8_t safe_module_call[36];
   uint32_t safe_module_at;
@@ -316,6 +318,8 @@ bool erc7730_workflow_start_eip712_length(Erc7730Workflow* workflow,
 bool erc7730_workflow_start_typed_inner(Erc7730Workflow* workflow,
                                         const Erc7730Path* path, bool length);
 bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow);
+bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow);
+bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow);
 /* One typed-data value ack. A value too long for one ack arrives in chunks
  * under the same member path: whole_len is the whole value's length, and
  * continuation marks every ack after the first. */

@@ -349,7 +349,7 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
         !erc7730_workflow_safe_setup_to_l2(workflow, NULL) &&
         !confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
                  "Runs the contract in 'to' as the Safe, with its full "
-                 "authority. Not checked."))
+                 "authority."))
       return ERC7730_UI_CANCELLED;
   }
   return ERC7730_UI_OK;
@@ -877,7 +877,23 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
     return;
   }
   if (field->kind == 13) {
-    if (workflow->safe_delegatecall) erc7730_workflow_safe_batch_call(workflow);
+    if (!erc7730_workflow_safe_exec_field(workflow)) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Not the Safe's call"));
+      return;
+    }
+    if (workflow->safe_delegatecall &&
+        erc7730_workflow_safe_batch_call(workflow)) {
+      char of[32];
+      snprintf(of, sizeof(of), "Call %u of %u",
+               (unsigned)workflow->batch_index + 1u,
+               (unsigned)workflow->safe_batch.count);
+      if (!confirm(ButtonRequestType_ButtonRequest_Other, "Safe batch", "%s",
+                   of)) {
+        fail_erc7730_ui(workflow, ERC7730_UI_CANCELLED);
+        return;
+      }
+    }
     /* A Safe delegatecall is never shown as the callee's own action. */
     if (workflow->safe_delegatecall) {
       if (erc7730_workflow_safe_setup_to_l2(workflow, field))
@@ -1271,6 +1287,11 @@ static void confirm_erc7730_intent_and_continue(const EthereumSignTx* tx) {
 /* The display program has ended: sign, replaying the calldata once more
  * against the digest every earlier pass matched. */
 static void finish_erc7730_calldata(Erc7730Workflow* workflow) {
+  if (erc7730_workflow_safe_unshown(workflow)) {
+    fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                       _("Safe call not shown"));
+    return;
+  }
   const Erc7730UiResult ui = confirm_erc7730_source_and_intent(workflow);
   if (ui == ERC7730_UI_OK && workflow->depth != 0) {
     /* The inner program ended: restore the level above by its id and

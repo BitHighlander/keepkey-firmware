@@ -1045,7 +1045,7 @@ bool eip712_stream_cover_safe_data(void) {
 
 static bool hash_is(const uint8_t hash[32], const char* text);
 
-static bool safe_tx_type(const uint8_t hash[32]) {
+bool eip712_stream_safe_tx_type(const uint8_t hash[32]) {
   return hash_is(hash,
                  "SafeTx(address to,uint256 value,bytes data,uint8 operation,"
                  "uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,"
@@ -1663,7 +1663,7 @@ static bool safe_tx_native_value(const Eip712FieldType* field,
   if (e712.root != 1 || !in_safe_tx() || !f->u.s.have_type_hash ||
       field->data_type != EthereumTypedDataStructAck_EthereumDataType_UINT ||
       len != 32 || strcmp(e712.pending_name, "value") != 0 ||
-      !safe_tx_type(f->u.s.type_hash))
+      !eip712_stream_safe_tx_type(f->u.s.type_hash))
     return false;
   bignum256 amount;
   bn_read_be(value, &amount);
@@ -2629,7 +2629,8 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
       keccak_Final(&e712.hash, tf->u.s.type_hash);
       tf->u.s.have_type_hash = true;
       if (e712.root == 1 && e712.depth == 1) {
-        e712.safe_schema = e712.safe_schema && safe_tx_type(tf->u.s.type_hash);
+        e712.safe_schema =
+            e712.safe_schema && eip712_stream_safe_tx_type(tf->u.s.type_hash);
         memcpy(e712.domain_facts.primary_type_hash, tf->u.s.type_hash, 32);
         e712.domain_facts.has_primary_type_hash = true;
         if (hash_is(tf->u.s.type_hash,

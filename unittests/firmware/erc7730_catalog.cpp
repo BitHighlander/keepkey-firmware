@@ -3205,7 +3205,7 @@ TEST_F(EmbeddedTest, AnyOtherSetupModuleIsStillADelegatecall) {
     EXPECT_FALSE(run.signature) << m.first;
     EXPECT_TRUE(hasScreen(run, "DELEGATECALL",
                           "Runs the contract in 'to' as the Safe, with its "
-                          "full authority. Not checked."))
+                          "full authority."))
         << m.first << dump(run);
     EXPECT_FALSE(run.shows("SafeToL2Setup:")) << m.first;
   }

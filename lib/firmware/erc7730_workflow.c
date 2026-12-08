@@ -689,6 +689,8 @@ bool erc7730_workflow_eip712_observe(Erc7730Workflow* workflow,
   }
   if (member_path_count == 2 && member_path[1] == 0 && value_len == 20)
     memcpy(workflow->safe_module_to, value, 20);
+  if (member_path_count == 2 && member_path[1] == 1 && value_len == 32)
+    memcpy(workflow->safe_module_call, value, 32);
   /* Array lengths are streamed at the array's own path before its elements.
    * Resolve a signed negative component from that device-validated length,
    * then compare subsequent element paths using the resulting absolute index.
@@ -897,6 +899,7 @@ static void safe_exec_feed(Erc7730Workflow* workflow, uint32_t at,
     memzero(workflow->safe_module_to, sizeof(workflow->safe_module_to));
     workflow->safe_module_at = 0;
   }
+  if (at >= 32 && at < 64) workflow->safe_module_call[at - 32] = byte;
   if (at < 12) {
     if (byte) workflow->safe_module_at = UINT32_MAX;
   } else if (at < 32) {
@@ -1259,15 +1262,52 @@ bool erc7730_workflow_inner_empty_call(const Erc7730Workflow* workflow) {
           !workflow->safe_delegatecall);
 }
 
+/* The located payload is the signed `data` of this level's exec or setup(). */
+static bool safe_data_bound(const Erc7730Workflow* workflow) {
+  const uint32_t args = workflow->depth == 0 ? 0u : workflow->inner_offset + 4u;
+  return workflow->safe_module_at != UINT32_MAX &&
+         workflow->field.inner_offset == args + workflow->safe_module_at + 32u;
+}
+
+/* A Safe exec's embedded call is the signed one: callee and data must match,
+ * and the value moved and the account making the call are the device's, not
+ * the definition's. */
+bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
+  if (!workflow) return false;
+  Erc7730Field* f = &workflow->field;
+  const uint8_t* id = workflow->identity.selector_or_type_hash;
+  const bool exec = workflow->typed_data ? eip712_stream_safe_tx_type(id)
+                                         : safe_exec_selector(id);
+  const bool bound = f->has_inner && f->has_address &&
+                     memcmp(f->address, workflow->safe_module_to, 20) == 0 &&
+                     (workflow->typed_data || safe_data_bound(workflow));
+  if (bound) workflow->safe_reviewed = true;
+  if (!exec) return true;
+  if (!bound) return false;
+  memcpy(f->value, workflow->safe_module_call, 32);
+  f->has_value = true;
+  memcpy(f->spender,
+         workflow->typed_data ? workflow->inner_to
+                              : workflow->identity.contract_address,
+         20);
+  f->has_spender = true;
+  return true;
+}
+
+/* A level that runs a call as the Safe may not end without having shown it.
+ * (SafeTx typed data shows what its definition omits.) */
+bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow) {
+  return !workflow->typed_data && !workflow->safe_reviewed &&
+         (workflow->safe_delegatecall ||
+          safe_exec_selector(workflow->identity.selector_or_type_hash));
+}
+
 static bool safe_batch_bound(const Erc7730Workflow* workflow) {
   const Erc7730Field* f = &workflow->field;
   if (memcmp(f->address, workflow->safe_module_to, 20) != 0) return false;
   /* SafeTx: `to` is member 0 of the message; only member 2, `data`, is ever
    * fed to the batch walker. */
-  if (workflow->typed_data) return true;
-  const uint32_t args = workflow->depth == 0 ? 0u : workflow->inner_offset + 4u;
-  return workflow->safe_module_at != UINT32_MAX &&
-         f->inner_offset == args + workflow->safe_module_at + 32u;
+  return workflow->typed_data || safe_data_bound(workflow);
 }
 
 /* A delegatecall may be expanded only for the pinned Safe MultiSend code,
@@ -1285,6 +1325,9 @@ bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
     return false;
   Erc7730Field* f = &workflow->field;
   const SafeBatch* b = &workflow->safe_batch;
+  /* MultiSend 1.5.0 runs to == 0 as the Safe itself: never shown as 0x0. */
+  static const uint8_t zero[20] = {0};
+  if (memcmp(b->to, zero, 20) == 0) return false;
   memcpy(f->address, b->to, 20);
   memcpy(f->value, b->value, 32);
   f->has_value = true;
@@ -1332,6 +1375,7 @@ bool erc7730_workflow_begin_fetch(Erc7730Workflow* workflow, uint8_t depth) {
     frame->identity_confirmed = workflow->identity_confirmed;
     frame->intent_confirmed = workflow->intent_confirmed;
     frame->safe_delegatecall = workflow->safe_delegatecall;
+    frame->safe_reviewed = workflow->safe_reviewed;
     frame->tier = erc7730_workflow_tier(workflow);
   } else if (workflow->depth == 0 || depth + 1u != workflow->depth) {
     return false;
@@ -1443,6 +1487,7 @@ bool erc7730_workflow_fetch_complete(Erc7730Workflow* workflow) {
       workflow->calldata_validated = false;
       workflow->resuming = false;
       workflow->safe_delegatecall = false;
+      workflow->safe_reviewed = false;
       workflow->iterating = false;
       workflow->iteration_begin = 0;
       workflow->iteration_end = 0;
@@ -1461,6 +1506,7 @@ bool erc7730_workflow_fetch_complete(Erc7730Workflow* workflow) {
       workflow->identity_confirmed = frame->identity_confirmed;
       workflow->intent_confirmed = frame->intent_confirmed;
       workflow->safe_delegatecall = frame->safe_delegatecall;
+      workflow->safe_reviewed = frame->safe_reviewed;
       workflow->iterating = frame->iterating;
       workflow->iteration_begin = frame->iteration_begin;
       workflow->iteration_end = frame->iteration_end;
