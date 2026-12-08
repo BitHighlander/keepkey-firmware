@@ -3206,25 +3206,15 @@ TEST_F(EmbeddedTest, SafeSendOfEthNeedsNoInnerDefinition) {
   EXPECT_FALSE(refused.signature);
 }
 
-// The same real send under a format with no amountPath: the 1.765 ETH the
-// Safe pays out would be on no screen, so the empty call is refused. So is
-// one to no callee at all.
-TEST_F(EmbeddedTest, AnEmptyCallWhoseValueIsNotShownIsRefused) {
+TEST_F(EmbeddedTest, ASafeExecShowsTheSignedValueWhateverTheDefinitionSays) {
   TestRoot root(catalog.fixture.root_pubkey);
   ScopedWallet wallet;
   catalog.add("safe_exec_b_no_value");
   const auto& tx = realTx("safe_exec_native");
   const EmbeddedRun run = signEmbedded(catalog, "safe_exec_b_no_value", tx);
-  EXPECT_EQ(run.code, FailureType_Failure_Other) << dump(run);
-  EXPECT_EQ(run.message, "Inner call cannot be clear-signed");
-  EXPECT_FALSE(run.signature);
-
-  auto nobody = unhex(tx.data);
-  std::fill(nobody.begin() + 4 + 12, nobody.begin() + 4 + 32, 0);
-  const EmbeddedRun burn =
-      signEmbedded(catalog, "safe_exec_b_no_value", tx, &nobody);
-  EXPECT_EQ(burn.message, "Inner call cannot be clear-signed") << dump(burn);
-  EXPECT_FALSE(burn.signature);
+  ASSERT_EQ(run.code, (FailureType)0) << dump(run);
+  EXPECT_TRUE(run.signature);
+  EXPECT_NE(dump(run).find("Value "), std::string::npos) << dump(run);
 }
 
 // G13: a Safe calling itself (tx 0x5e3b4323...: the Safe executes
@@ -3375,7 +3365,7 @@ TEST_F(EmbeddedTest, AnInnerSafeDelegatecallIsRefused) {
   EXPECT_FALSE(run.signature);
   EXPECT_TRUE(hasScreen(run, "DELEGATECALL",
                         "Runs the contract in 'to' as the Safe, with its full "
-                        "authority. Not checked."));
+                        "authority."));
   EXPECT_EQ(run.depths, std::vector<uint32_t>{1});
 }
 
