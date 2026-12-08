@@ -201,6 +201,9 @@ typedef struct {
   uint32_t fetch_total;
   Erc7730EmbedFrame frames[ERC7730_EMBED_MAX_DEPTH];
   Erc7730EmbedContext contexts[ERC7730_EMBED_MAX_DEPTH - 1u]; /* levels 1.. */
+  /* The signed transaction's `to`: the contract running a level 0 call. A
+   * blank-address definition's identity holds no address. */
+  uint8_t tx_to[20];
   /* The level-d call's own containers: @.to (callee), @.value, @.from.
    * At an EIP-712 root, inner_to instead holds the verifyingContract the
    * definition is bound to. Nested calls use their own callee and authority. */

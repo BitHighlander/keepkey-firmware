@@ -60,6 +60,7 @@ bool erc7730_workflow_begin(Erc7730Workflow* workflow,
     return false;
   }
   workflow->review_tier = identity->tier;
+  memcpy(workflow->tx_to, tx->to.bytes, 20);
   if (ethereum_isAllowanceSelector(tx->data_initial_chunk.bytes, 4)) {
     if (tx->data_length < 68) {
       fail(workflow);
@@ -1274,6 +1275,13 @@ static bool safe_data_bound(const Erc7730Workflow* workflow) {
          workflow->field.inner_offset == args + workflow->safe_module_at + 32u;
 }
 
+/* The contract running this level's call: the signed callee, or the typed
+ * data's bound verifyingContract. */
+static const uint8_t* level_contract(const Erc7730Workflow* workflow) {
+  return workflow->typed_data || workflow->depth != 0 ? workflow->inner_to
+                                                      : workflow->tx_to;
+}
+
 /* A Safe exec's embedded call is the signed one: callee and data must match,
  * and the value moved and the account making the call are the device's, not
  * the definition's. */
@@ -1295,7 +1303,7 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
       return f->has_inner && f->has_address && f->inner_length == 0 &&
              memcmp(f->address, nobody, 20) == 0;
     /* Its module call runs as the Safe, whatever the definition names. */
-    memcpy(f->spender, workflow->identity.contract_address, 20);
+    memcpy(f->spender, level_contract(workflow), 20);
     f->has_spender = true;
     return true;
   }
@@ -1303,10 +1311,7 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
   if (!bound) return false;
   memcpy(f->value, workflow->safe_module_call, 32);
   f->has_value = true;
-  memcpy(f->spender,
-         workflow->typed_data ? workflow->inner_to
-                              : workflow->identity.contract_address,
-         20);
+  memcpy(f->spender, level_contract(workflow), 20);
   f->has_spender = true;
   return true;
 }
@@ -1485,11 +1490,9 @@ bool erc7730_workflow_fetch_complete(Erc7730Workflow* workflow) {
        * it moves (without one, an inner definition that shows it was refused
        * in erc7730_workflow_fetch_feed) and @.from whose authority it runs
        * with (none: the contract making the call). */
-      const uint8_t* caller = workflow->typed_data
-                                  ? workflow->inner_to
-                                  : workflow->identity.contract_address;
       memcpy(workflow->inner_from,
-             workflow->field.has_spender ? workflow->field.spender : caller,
+             workflow->field.has_spender ? workflow->field.spender
+                                         : level_contract(workflow),
              20);
       workflow->inner_offset = workflow->field.inner_offset;
       workflow->inner_length = workflow->field.inner_length;
