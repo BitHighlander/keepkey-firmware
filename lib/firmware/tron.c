@@ -669,6 +669,45 @@ bool tron_parseEnvelope(const uint8_t* raw, size_t len, uint64_t* expiration,
   }
 }
 
+/* An absent varint is 0; a repeated or malformed one fails. */
+static bool pb_optional_varint(const uint8_t* buf, size_t len, uint32_t want,
+                               uint64_t* out) {
+  size_t at = 0;
+  *out = 0;
+  const int found = pb_find(buf, len, want, 0, &at);
+  return found == 0 || (found == 1 && pb_read_varint(buf, len, &at, out));
+}
+
+bool tron_parseUnverifiedCall(const uint8_t* raw, size_t len,
+                              TronUnverifiedCall* out) {
+  size_t at = 0, cl, al, vl, bl;
+  const uint8_t *c, *any, *v, *b;
+  uint64_t type;
+  memset(out, 0, sizeof(*out));
+  if (pb_find(raw, len, TRON_RAW_CONTRACT, 2, &at) != 1 ||
+      !pb_read_bytes(raw, len, &at, &c, &cl) ||
+      pb_find(c, cl, TRON_CONTRACT_TYPE, 0, &at) != 1 ||
+      !pb_read_varint(c, cl, &at, &type) ||
+      type != TRON_CT_TRIGGER_SMART_CONTRACT ||
+      pb_find(c, cl, TRON_CONTRACT_PARAMETER, 2, &at) != 1 ||
+      !pb_read_bytes(c, cl, &at, &any, &al) ||
+      pb_find(any, al, TRON_ANY_VALUE, 2, &at) != 1 ||
+      !pb_read_bytes(any, al, &at, &v, &vl) || pb_find(v, vl, 2, 2, &at) != 1 ||
+      !pb_read_bytes(v, vl, &at, &b, &bl) || !tron_isRawAddress(b, bl)) {
+    return false;
+  }
+  memcpy(out->contract, b, TRON_RAW_ADDRESS_SIZE);
+  const int data = pb_find(v, vl, 4, 2, &at);
+  if (data < 0 ||
+      (data == 1 && !pb_read_bytes(v, vl, &at, &out->data, &out->data_len))) {
+    return false;
+  }
+  return pb_optional_varint(v, vl, 3, &out->call_value) &&
+         pb_optional_varint(v, vl, 5, &out->token_value) &&
+         pb_optional_varint(v, vl, 6, &out->token_id) &&
+         pb_optional_varint(raw, len, TRON_RAW_FEE_LIMIT, &out->fee_limit);
+}
+
 /**
  * Sign a TRON transaction with secp256k1
  */

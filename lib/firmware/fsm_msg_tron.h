@@ -172,6 +172,43 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
                            "Send %s%s to %s?", amount_str, units, to_str);
 }
 
+/* The warning, and the contract call when raw_data states one unambiguously. */
+static bool tron_confirmUnverified(const uint8_t* raw, size_t len) {
+  if (!confirm_unverified_tx()) return false;
+  TronUnverifiedCall call;
+  if (!tron_parseUnverifiedCall(raw, len, &call)) {
+    return confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Data",
+                   "Destination and amount unknown");
+  }
+  char contract[TRON_ADDRESS_MAX_LEN];
+  char selector[11] = "none";
+  char value[32];
+  char fee[32];
+  if (call.data_len >= 4) {
+    data2hex(call.data, 4, selector + 2);
+    selector[0] = '0';
+    selector[1] = 'x';
+  }
+  tron_formatAmount(value, sizeof(value), call.call_value);
+  tron_formatAmount(fee, sizeof(fee), call.fee_limit);
+  if (!tron_addressFromBytes(call.contract, contract, sizeof(contract)) ||
+      !confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
+               "Contract %s", contract) ||
+      !confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
+               "Selector %s\nData %u bytes\nValue %s\nFee limit %s", selector,
+               (unsigned)call.data_len, value, fee)) {
+    return false;
+  }
+  if (call.token_value == 0) return true;
+  char amount[32];
+  char id[32];
+  bn_format_uint64(call.token_value, NULL, " base units", 0, 0, false, amount,
+                   sizeof(amount));
+  bn_format_uint64(call.token_id, NULL, NULL, 0, 0, false, id, sizeof(id));
+  return confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
+                 "Also sends %s of TRC-10 token %s", amount, id);
+}
+
 // cppcheck-suppress constParameterPointer -- protobuf dispatcher ABI is mutable
 void fsm_msgTronSignTx(TronSignTx* msg) {
   RESP_INIT(TronSignedTx);
@@ -216,13 +253,6 @@ void fsm_msgTronSignTx(TronSignTx* msg) {
       tx_type == TRON_TX_TRC20_TRANSFER || tx_type == TRON_TX_TRC20_APPROVE;
   const TronToken* token = trc20 ? tron_knownToken(parsed.contract) : NULL;
   if (tx_type == TRON_TX_UNVERIFIED) {
-    if (!storage_isPolicyEnabled("AdvancedMode")) {
-      memzero(node, sizeof(*node));
-      fsm_sendFailure(FailureType_Failure_Other,
-                      _("Enable AdvancedMode to blind-sign"));
-      layoutHome();
-      return;
-    }
     /* Unparsed, but the account, its permission and the expiry are still
      * read from the signed bytes. A Permission_id signs for whoever holds
      * that permission: only for this device's own account. */
@@ -248,7 +278,9 @@ void fsm_msgTronSignTx(TronSignTx* msg) {
     }
     char expires[32];
     eip712_format_utc(expiration / 1000, expires, sizeof(expires));
-    if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON Blind Sign",
+    if ((!storage_isPolicyEnabled("AdvancedMode") &&
+         !tron_confirmUnverified(msg->raw_data.bytes, msg->raw_data.size)) ||
+        !confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON Blind Sign",
                  "Sign %u-byte TRON transaction?\nFrom: %s\nExpires: %s",
                  (unsigned)msg->raw_data.size, owner_addr, expires)) {
       memzero(node, sizeof(*node));

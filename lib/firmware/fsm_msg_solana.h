@@ -707,6 +707,32 @@ static bool solana_confirm_host_lut_tx(const SolanaParsedTx* parsed,
   return ok;
 }
 
+/* The warning, every program the message names (none when it was not parsed),
+ * and its size. Program ids are always static keys, so they are signed. */
+static bool solana_confirm_unverified(const SolanaParsedTx* parsed,
+                                      size_t size) {
+  if (!confirm_unverified_tx()) return false;
+  for (uint8_t i = 0; i < parsed->num_instructions; i++) {
+    const uint8_t* id = parsed->instructions[i].program_id;
+    uint8_t j = 0;
+    while (j < i &&
+           memcmp(parsed->instructions[j].program_id, id, SOL_PUBKEY_SIZE)) {
+      j++;
+    }
+    if (j < i) continue;
+    char b58[64];
+    size_t b58_len = sizeof(b58);
+    if (!solana_base58_encode(id, SOL_PUBKEY_SIZE, b58, &b58_len) ||
+        !confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Program",
+                 "%s", b58)) {
+      return false;
+    }
+  }
+  return confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Data",
+                 "%u bytes%s", (unsigned)size,
+                 parsed->num_instructions ? "" : "\nPrograms unknown");
+}
+
 void fsm_msgSolanaGetAddress(const SolanaGetAddress* msg) {
   RESP_INIT(SolanaAddress);
 
@@ -1040,10 +1066,11 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
     }
   } else if (tx_review == SOL_TX_REVIEW_OPAQUE) {
     /* Unsupported or opaque message: allow explicit blind-sign only. */
-    if (!storage_isPolicyEnabled("AdvancedMode")) {
+    if (!storage_isPolicyEnabled("AdvancedMode") &&
+        !solana_confirm_unverified(&parsed, msg->raw_tx.size)) {
       memzero(node, sizeof(*node));
-      fsm_sendFailure(FailureType_Failure_Other,
-                      _("Enable AdvancedMode to blind-sign"));
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      _("Signing cancelled"));
       layoutHome();
       return;
     }

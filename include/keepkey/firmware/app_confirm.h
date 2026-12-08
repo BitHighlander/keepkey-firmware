@@ -106,4 +106,8 @@ bool confirm_omni(ButtonRequestType button_request, const char* title,
                   const uint8_t* data, uint32_t size);
 bool confirm_data(ButtonRequestType button_request, const char* title,
                   const uint8_t* data, uint32_t size);
+/* With AdvancedMode off, an unrecognised transaction is signed only after this
+ * one-off warning. It unlocks nothing. */
+bool confirm_unverified_tx(void);
+
 #endif

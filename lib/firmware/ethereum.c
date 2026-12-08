@@ -1062,6 +1062,32 @@ static void confirm_deferred_fee_and_sign(void) {
   finalize_eip1559_and_send_signature();
 }
 
+/* What the device can truthfully say about calldata it cannot decode. */
+static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
+  char to[43] = "New contract";
+  char selector[11] = "unknown";
+  char value[64];
+  if (msg->to.size == 20) {
+    to[0] = '0';
+    to[1] = 'x';
+    ethereum_address_checksum(msg->to.bytes, to + 2, false, chain_id);
+  }
+  if (msg->data_initial_chunk.size >= 4) {
+    data2hex(msg->data_initial_chunk.bytes, 4, selector + 2);
+    selector[0] = '0';
+    selector[1] = 'x';
+  }
+  bignum256 amount;
+  bn_from_bytes(msg->value.bytes, msg->value.size, &amount);
+  return ethereumFormatAmount(&amount, NULL, chain_id, value, sizeof(value)) &&
+         confirm_unverified_tx() &&
+         confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
+                 "To %s", to) &&
+         confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
+                 "Selector %s\nData %lu bytes\nValue %s", selector,
+                 (unsigned long)data_total, value);
+}
+
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                            bool needs_confirm) {
   char confirm_body_message[ETHEREUM_CONFIRM_BODY_SIZE] = {0};
@@ -1491,19 +1517,12 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   // An unknown token's transfer() or approve() (token == UnknownToken) was
   // reviewed above in full: contract, counterparty and base units.
   if (token == NULL && data_total > 0 && data_needs_confirm) {
-    // KeepKey custom: gate arbitrary ETH contract-data signing on AdvancedMode.
-    // The prior code was a (void)review() warning whose return value was
-    // discarded, so a user who cancelled the warning still fell through to
-    // the confirm() dialog and signed. This now blocks, mirroring
-    // fsm_msgTronSignTx / fsm_msgSolanaSignMessage / fsm_msgTonSignMessage.
-    // See GH #433.
-    if (!storage_isPolicyEnabled("AdvancedMode")) {
-      (void)review(
-          ButtonRequestType_ButtonRequest_Other, "Blocked",
-          "Signing of arbitrary ETH contract data requires AdvancedMode. "
-          "Enable 'AdvancedMode' policy in device settings.");
+    /* Unrecognised contract data. With AdvancedMode off it takes a one-off
+     * warning; the answer must be honoured (GH #433). */
+    if (!storage_isPolicyEnabled("AdvancedMode") &&
+        !ethereum_confirmUnverified(msg)) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                      _("Arbitrary contract data signing disabled by policy"));
+                      "Signing cancelled by user");
       ethereum_signing_abort();
       return;
     }

@@ -346,7 +346,7 @@ struct TronSignFixture {
 // The transfer selector does not prove what an arbitrary contract executes,
 // so a TRC-20 call to a contract outside the trusted table meets the
 // blind-sign gate; native TRX does not (control).
-TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsNeedAdvancedMode) {
+TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsAreWarned) {
   ASSERT_TRUE(kkconfirm_preload(0, 0));
   ASSERT_EQ(0, kkconfirm_drain());
   TronSignFixture f;
@@ -367,10 +367,9 @@ TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsNeedAdvancedMode) {
   ASSERT_TRUE(kkconfirm_preload(0, 1));
   fsm_test_clearLastFailure();
   fsm_msgTronSignTx(&other);
-  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
-  EXPECT_STREQ("Enable AdvancedMode to blind-sign",
-               fsm_test_lastFailureMessage());
-  EXPECT_EQ(2, kkconfirm_drain()) << "a screen ran before the refusal";
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_TRUE(fsm_test_derivedNodeIsZero());
 
   ASSERT_TRUE(kkconfirm_preload(1, 1));
   kkconfirm_capture_start();
@@ -1178,10 +1177,13 @@ TEST(Tron, RealMultisigStakeAndVoteStayBlind) {
     TronSignTx tx = f.request(withOwner(vec(name), f.owner));
     ASSERT_TRUE(kkconfirm_preload(0, 1));
     fsm_test_clearLastFailure();
+    kkconfirm_capture_start();
     fsm_msgTronSignTx(&tx);
-    EXPECT_STREQ("Enable AdvancedMode to blind-sign",
-                 fsm_test_lastFailureMessage());
-    EXPECT_EQ(2, kkconfirm_drain());
+    const auto screens = kkconfirm_capture_finish();
+    ASSERT_EQ(1u, screens.size());
+    EXPECT_NE(std::string::npos, screens[0].find("Nobody has checked"));
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_EQ(0, kkconfirm_drain());
   }
 }
 

@@ -84,6 +84,19 @@ bool tron_parseEnvelope(const uint8_t* raw, size_t len, uint64_t* expiration,
                         uint8_t owner[TRON_RAW_ADDRESS_SIZE],
                         uint64_t* permission_id);
 
+typedef struct {
+  uint8_t contract[TRON_RAW_ADDRESS_SIZE];
+  const uint8_t* data;
+  size_t data_len;
+  uint64_t call_value, token_value, token_id, fee_limit;
+} TronUnverifiedCall;
+
+/* For the unverified warning: the TriggerSmartContract call in raw_data. False
+ * for any other contract type, or when a shown field is repeated or malformed.
+ */
+bool tron_parseUnverifiedCall(const uint8_t* raw, size_t len,
+                              TronUnverifiedCall* out);
+
 /* Vote `index` (< tx->vote_count) of a parsed TRON_TX_VOTE_WITNESS. */
 bool tron_voteAt(const TronParsedTx* tx, uint8_t index,
                  uint8_t address[TRON_RAW_ADDRESS_SIZE], uint64_t* count);

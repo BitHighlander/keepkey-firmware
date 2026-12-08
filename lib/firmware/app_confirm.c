@@ -751,3 +751,9 @@ bool confirm_data(ButtonRequestType button_request, const char* title,
    * tails beyond the first screen cannot disappear from the approval flow. */
   return confirm_bytes(button_request, title, data, size);
 }
+
+bool confirm_unverified_tx(void) {
+  return confirm(ButtonRequestType_ButtonRequest_Other, "NOT VERIFIED",
+                 "Nobody has checked what this transaction does. "
+                 "It can take your funds.");
+}

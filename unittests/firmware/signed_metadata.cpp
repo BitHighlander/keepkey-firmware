@@ -2990,8 +2990,6 @@ TEST_F(SolanaSchemaSignTest, HostLookupAccountsAreRefusedNotTrusted) {
     const char* text;
   };
   const Leg legs[] = {
-      {"AdvancedMode off", false, 0, FailureType_Failure_Other,
-       "Enable AdvancedMode to blind-sign"},
       {"one key short", true, 1, FailureType_Failure_SyntaxError,
        "Lookup accounts do not match transaction"},
       {"short key", true, 2, FailureType_Failure_SyntaxError,
@@ -3026,6 +3024,20 @@ TEST_F(SolanaSchemaSignTest, HostLookupAccountsAreRefusedNotTrusted) {
     EXPECT_STREQ(leg.text, fsm_test_lastFailureMessage());
     EXPECT_EQ(2, kkconfirm_drain()) << "a screen ran before the refusal";
   }
+
+  /* AdvancedMode off: the unverified warning, and declining it signs
+   * nothing. */
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  SolanaSignTx msg = good;
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  kkconfirm_capture_start();
+  fsm_test_clearLastFailure();
+  fsm_msgSolanaSignTx(&msg);
+  const auto screens = kkconfirm_capture_finish();
+  ASSERT_EQ(1u, screens.size());
+  EXPECT_NE(std::string::npos, screens[0].find("Nobody has checked"));
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(0, kkconfirm_drain());
 }
 
 /* A mint the host resolved is not the signed one: even USDC's address gets no
