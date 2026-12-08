@@ -131,6 +131,7 @@ typedef struct {
   bool identity_confirmed;
   bool intent_confirmed;
   bool safe_delegatecall;
+  bool safe_reviewed;
 } Erc7730EmbedFrame;
 
 /* ... and a level below the transaction, its window into the outer
@@ -213,6 +214,7 @@ typedef struct {
   /* A level-d setup()'s module call, as its calldata pass reads it: `to`,
    * the offset of `data` within setup()'s arguments, data's length and first
    * 36 bytes (UINT32_MAX: a word above 32 bits). */
+  bool safe_reviewed; /* this level showed the call it runs as the Safe */
   uint8_t safe_module_to[20];
   uint8_t safe_module_call[36];
   uint32_t safe_module_at;
@@ -345,6 +347,8 @@ bool erc7730_workflow_preserve_selected_string(Erc7730Workflow* workflow,
                                                bool intent);
 bool erc7730_workflow_format_captured_raw(const Erc7730Workflow* workflow,
                                           char* output, size_t output_size);
+bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow);
+bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow);
 bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow);
 bool erc7730_workflow_advance_display(Erc7730Workflow* workflow);
 /* Begin resolving the arguments of a selected, executable formatter. */

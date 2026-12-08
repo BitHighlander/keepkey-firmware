@@ -770,6 +770,25 @@ static void safe_module_feed(Erc7730Workflow* workflow, uint32_t at,
   }
 }
 
+/* Byte `at` of an exec's arguments: `to` is word 0, `value` word 1, the offset
+ * of `data` word 2. Kept in the setup() module slots, unused by an exec. */
+static void safe_exec_feed(Erc7730Workflow* workflow, uint32_t at,
+                           uint8_t byte) {
+  if (at == 0) {
+    memzero(workflow->safe_module_to, sizeof(workflow->safe_module_to));
+    workflow->safe_module_at = 0;
+  }
+  if (at >= 32 && at < 64) workflow->safe_module_call[at - 32] = byte;
+  if (at < 12) {
+    if (byte) workflow->safe_module_at = UINT32_MAX;
+  } else if (at < 32) {
+    workflow->safe_module_to[at - 12] = byte;
+  } else if (at >= 64 && at < 96) {
+    workflow->safe_module_at =
+        word_u32(workflow->safe_module_at, at - 64, byte);
+  }
+}
+
 bool erc7730_workflow_safe_setup_to_l2(const Erc7730Workflow* workflow,
                                        const Erc7730Field* field) {
   if (!workflow || workflow->typed_data ||
@@ -837,6 +856,40 @@ static void safe_batch_observe(Erc7730Workflow* workflow, const uint8_t* data,
   safe_batch_feed(&workflow->safe_batch, data + (lo - from), hi - lo);
 }
 
+/* The located payload is the signed `data` of this level's exec or setup(). */
+static bool safe_data_bound(const Erc7730Workflow* workflow) {
+  const uint32_t args = workflow->depth == 0 ? 0u : workflow->inner_offset + 4u;
+  return workflow->safe_module_at != UINT32_MAX &&
+         workflow->field.inner_offset == args + workflow->safe_module_at + 32u;
+}
+
+/* A Safe exec's embedded call is the signed one: callee and data must match,
+ * and the value moved and the account making the call are the device's, not
+ * the definition's. */
+bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
+  if (!workflow) return false;
+  Erc7730Field* f = &workflow->field;
+  const bool bound = f->has_inner && f->has_address &&
+                     memcmp(f->address, workflow->safe_module_to, 20) == 0 &&
+                     safe_data_bound(workflow);
+  if (bound) workflow->safe_reviewed = true;
+  if (!safe_exec_selector(workflow->identity.selector_or_type_hash))
+    return true;
+  if (!bound) return false;
+  memcpy(f->value, workflow->safe_module_call, 32);
+  f->has_value = true;
+  memcpy(f->spender, workflow->identity.contract_address, 20);
+  f->has_spender = true;
+  return true;
+}
+
+/* A level that runs a call as the Safe may not end without having shown it. */
+bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow) {
+  return !workflow->typed_data && !workflow->safe_reviewed &&
+         (workflow->safe_delegatecall ||
+          safe_exec_selector(workflow->identity.selector_or_type_hash));
+}
+
 /* A delegatecall may be expanded only for the pinned Safe MultiSend code, and
  * only after every packed entry was proven to be a CALL: the located field
  * becomes the batch's current call. safe_delegatecall stays set, as the level
@@ -844,6 +897,8 @@ static void safe_batch_observe(Erc7730Workflow* workflow, const uint8_t* data,
 bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
   if (!workflow || !batch_free(workflow) || !workflow->safe_delegatecall ||
       !workflow->field.has_inner || !workflow->field.has_address ||
+      memcmp(workflow->field.address, workflow->safe_module_to, 20) != 0 ||
+      !safe_data_bound(workflow) ||
       !eip712_stream_safe_multisend(workflow->field.address,
                                     workflow->identity.chain_id) ||
       workflow->safe_batch.total != workflow->field.inner_length ||
@@ -851,6 +906,9 @@ bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
     return false;
   Erc7730Field* f = &workflow->field;
   const SafeBatch* b = &workflow->safe_batch;
+  /* MultiSend 1.5.0 runs to == 0 as the Safe itself: never shown as 0x0. */
+  static const uint8_t zero[20] = {0};
+  if (memcmp(b->to, zero, 20) == 0) return false;
   memcpy(f->address, b->to, 20);
   memcpy(f->value, b->value, 32);
   f->has_value = true;
@@ -914,8 +972,10 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
   if (result != ERC7730_ABI_OK) {
     fail(workflow);
   } else {
-    if (safe_setup_selector(workflow->identity.selector_or_type_hash)) {
-      /* setup()'s own arguments: the whole call at the top level, else the
+    const bool setup =
+        safe_setup_selector(workflow->identity.selector_or_type_hash);
+    if (setup || safe_exec_selector(workflow->identity.selector_or_type_hash)) {
+      /* This level's own arguments: the whole call at the top level, else the
        * located payload after its selector. */
       const uint32_t args =
           workflow->depth == 0 ? 0u : workflow->inner_offset + 4u;
@@ -924,8 +984,11 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
                                                       workflow->inner_length;
       for (size_t i = 0; i < data_len; i++) {
         const uint32_t at = workflow->outer_received + (uint32_t)i;
-        if (at >= args && at < end)
+        if (at < args || at >= end) continue;
+        if (setup)
           safe_module_feed(workflow, at - args, data[i]);
+        else
+          safe_exec_feed(workflow, at - args, data[i]);
       }
     }
     safe_batch_observe(workflow, data, data_len);
@@ -1177,6 +1240,7 @@ bool erc7730_workflow_begin_fetch(Erc7730Workflow* workflow, uint8_t depth) {
     frame->identity_confirmed = workflow->identity_confirmed;
     frame->intent_confirmed = workflow->intent_confirmed;
     frame->safe_delegatecall = workflow->safe_delegatecall;
+    frame->safe_reviewed = workflow->safe_reviewed;
     frame->tier = erc7730_workflow_tier(workflow);
   } else if (workflow->depth == 0 || depth + 1u != workflow->depth) {
     return false;
@@ -1285,6 +1349,7 @@ bool erc7730_workflow_fetch_complete(Erc7730Workflow* workflow) {
       workflow->calldata_validated = false;
       workflow->resuming = false;
       workflow->safe_delegatecall = false;
+      workflow->safe_reviewed = false;
       workflow->iterating = false;
       workflow->iteration_begin = 0;
       workflow->iteration_end = 0;
@@ -1302,6 +1367,7 @@ bool erc7730_workflow_fetch_complete(Erc7730Workflow* workflow) {
       workflow->identity_confirmed = frame->identity_confirmed;
       workflow->intent_confirmed = frame->intent_confirmed;
       workflow->safe_delegatecall = frame->safe_delegatecall;
+      workflow->safe_reviewed = frame->safe_reviewed;
       workflow->iterating = frame->iterating;
       workflow->iteration_begin = frame->iteration_begin;
       workflow->iteration_end = frame->iteration_end;
