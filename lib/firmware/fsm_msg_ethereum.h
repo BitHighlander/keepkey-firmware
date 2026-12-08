@@ -319,13 +319,18 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
      * Shown on every tier: it names who vouches for the screens that follow
      * (D-007: certified needs no AdvancedMode, so this is what it rests on). */
     if (erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY) {
+      static const uint8_t any_address[20] = {0};
+      const bool any =
+          !workflow->typed_data &&
+          memcmp(workflow->identity.contract_address, any_address, 20) == 0;
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Verified by KeepKey", "%s (%s)\ndescribes %s.",
+                   "Verified by KeepKey", "%s (%s)\ndescribes %s.%s",
                    workflow->identity.delegate_alias,
                    workflow->identity.delegate_fingerprint,
                    inner                  ? "the inner call"
                    : workflow->typed_data ? "this message"
-                                          : "this transaction"))
+                                          : "this transaction",
+                   any ? "\nContract NOT checked." : ""))
         return ERC7730_UI_CANCELLED;
     } else if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                         inner ? "Inner signer" : "Runtime signer", "%s (%s)",

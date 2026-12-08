@@ -1627,19 +1627,32 @@ Erc7730CatalogResult erc7730_catalog_preloaded_replay_feed(
   return result;
 }
 
+/* A definition with a zero header contract describes these calls at any
+ * address: every Safe is its own contract, and no catalog can list them. Only
+ * the Safe's own functions; the device cannot check the contract is a Safe. */
+static bool any_address_selector(const uint8_t selector[4]) {
+  static const uint8_t selectors[][4] = {
+      {0x6a, 0x76, 0x12, 0x02}, {0x0d, 0x58, 0x2f, 0x13},
+      {0xf8, 0xdc, 0x5d, 0xd9}, {0xe3, 0x18, 0xb5, 0x2b},
+      {0x69, 0x4e, 0x80, 0xc3}, {0x61, 0x0b, 0x59, 0x25},
+      {0xe0, 0x09, 0xcf, 0xde}, {0xe1, 0x9a, 0x9d, 0xd9},
+      {0xf0, 0x8a, 0x03, 0x23}};
+  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
+    if (memcmp(selector, selectors[i], 4) == 0) return true;
+  return false;
+}
+
 bool erc7730_catalog_matches_calldata(const Erc7730CatalogIdentity* identity,
                                       uint64_t chain_id,
                                       const uint8_t contract_address[20],
                                       const uint8_t selector[4]) {
-  /* A zero header contract would defer to the deployment records, but no
-   * deployment may name the zero address, so such a definition can never
-   * describe a transaction. */
   static const uint8_t zero_address[20] = {0};
   if (!identity || !contract_address || !selector ||
       identity->kind != ERC7730_DEFINITION_CALLDATA ||
       identity->chain_id != chain_id ||
-      memcmp(identity->contract_address, zero_address, 20) == 0 ||
-      memcmp(identity->contract_address, contract_address, 20) != 0 ||
+      (memcmp(identity->contract_address, zero_address, 20) == 0
+           ? !any_address_selector(selector)
+           : memcmp(identity->contract_address, contract_address, 20) != 0) ||
       memcmp(identity->selector_or_type_hash, selector, 4) != 0) {
     return false;
   }
