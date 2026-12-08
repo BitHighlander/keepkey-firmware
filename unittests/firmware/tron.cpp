@@ -346,7 +346,7 @@ struct TronSignFixture {
 // The transfer selector does not prove what an arbitrary contract executes,
 // so a TRC-20 call to a contract outside the trusted table meets the
 // blind-sign gate; native TRX does not (control).
-TEST(Tron, Trc20TransferRequiresAdvancedModeBlindSign) {
+TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsNeedAdvancedMode) {
   ASSERT_TRUE(kkconfirm_preload(0, 0));
   ASSERT_EQ(0, kkconfirm_drain());
   TronSignFixture f;
@@ -356,35 +356,39 @@ TEST(Tron, Trc20TransferRequiresAdvancedModeBlindSign) {
                 triggerContractValue(f.owner, tronAddr(0x33),
                                      trc20Calldata(tronAddr(0x22), 42, false))),
             nullptr, 0));
-  TronSignTx native = f.request(
-      rawTx(contractMsg(1, TRANSFER_URL,
-                        transferContractValue(f.owner, tronAddr(0x22), 1)),
-            nullptr, 0));
+  auto unknown = trc20Calldata(tronAddr(0x22), 42, false);
+  unknown[0] ^= 0xff; /* not transfer() or approve() */
+  TronSignTx other = f.request(rawTx(
+      contractMsg(31, TRIGGER_URL,
+                  triggerContractValue(f.owner, tronAddr(0x33), unknown)),
+      nullptr, 0));
 
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   ASSERT_TRUE(kkconfirm_preload(0, 1));
   fsm_test_clearLastFailure();
-  fsm_msgTronSignTx(&trc20);
+  fsm_msgTronSignTx(&other);
   EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
   EXPECT_STREQ("Enable AdvancedMode to blind-sign",
                fsm_test_lastFailureMessage());
   EXPECT_EQ(2, kkconfirm_drain()) << "a screen ran before the refusal";
 
-  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  ASSERT_TRUE(kkconfirm_preload(1, 1));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
-  fsm_msgTronSignTx(&native);
+  fsm_msgTronSignTx(&trc20);
   auto screens = kkconfirm_capture_finish();
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
-  ASSERT_EQ(1u, screens.size());
-  EXPECT_EQ(0u, screens[0].find("Send ")) << screens[0];
+  ASSERT_EQ(2u, screens.size());
+  EXPECT_EQ(0u, screens[0].find("Token contract T")) << screens[0];
+  EXPECT_EQ(0u, screens[1].find("Send 42 base units to T")) << screens[1];
   EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_TRUE(fsm_test_derivedNodeIsZero());
 
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
   ASSERT_TRUE(kkconfirm_preload(0, 1));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
-  fsm_msgTronSignTx(&trc20);
+  fsm_msgTronSignTx(&other);
   screens = kkconfirm_capture_finish();
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   ASSERT_EQ(1u, screens.size());
@@ -414,7 +418,7 @@ TEST(Tron, FeeLimitIsShownAsAnEnergyLimit) {
            31, TRIGGER_URL,
            triggerContractValue(f.owner, tronAddr(0x33),
                                 trc20Calldata(tronAddr(0x22), 42, false))),
-       4, "Energy fee limit 5 TRX\nBandwidth fees are extra"},
+       3, "Energy fee limit 5 TRX\nBandwidth fees are extra"},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.expected);
@@ -1081,15 +1085,12 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
          "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 to spend ALL your USDD?"},
         {"TRON", "Energy fee limit 100 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve",
-       {{"TRON Blind Sign", ""},
-        {"TRC-20 Approve", "Token contract TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9"},
+       {{"TRC-20 Approve", "Token contract TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9"},
         {"TRC-20 Approve",
-         "Allow TDH4dhmVQQNc1ZNudJwWzBcs2h6ahhWrpp to spend up to 57066 base "
-         "units?"},
+         "Allow TDH4dhmVQQNc1ZNudJwWzBcs2h6ahhWrpp amount or token ID: 57066?"},
         {"TRON", "Energy fee limit 200 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve_unlimited",
-       {{"TRON Blind Sign", ""},
-        {"TRC-20 Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
+       {{"TRC-20 Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
         {"UNLIMITED approval",
          "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 to spend ALL your tokens?"},
         {"TRON", "Energy fee limit 150 TRX\nBandwidth fees are extra"}}},
@@ -1124,20 +1125,9 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
     SCOPED_TRACE(c.name);
     const auto raw = withOwner(vec(c.name), f.owner);
     TronSignTx tx = f.request(raw);
-    const bool blind = c.screens[0].first == "TRON Blind Sign";
     const int n = (int)c.screens.size();
 
     ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
-    if (blind) { /* refused before any screen without AdvancedMode */
-      ASSERT_TRUE(kkconfirm_preload(0, 1));
-      fsm_test_clearLastFailure();
-      fsm_msgTronSignTx(&tx);
-      EXPECT_STREQ("Enable AdvancedMode to blind-sign",
-                   fsm_test_lastFailureMessage());
-      EXPECT_EQ(2, kkconfirm_drain());
-      ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
-    }
-
     /* Declining the last screen cancels: no screen is decoration. */
     ASSERT_TRUE(kkconfirm_preload(n - 1, 1));
     fsm_test_clearLastFailure();
@@ -1160,7 +1150,7 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
     ASSERT_EQ((size_t)n, bodies.size());
     for (int i = 0; i < n; i++) {
       EXPECT_EQ(c.screens[i].first, titles[i]) << i;
-      if (!(blind && i == 0)) EXPECT_EQ(c.screens[i].second, bodies[i]) << i;
+      EXPECT_EQ(c.screens[i].second, bodies[i]) << i;
     }
 
     uint8_t digest[32], pub[65], hash[32];
