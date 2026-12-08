@@ -1273,7 +1273,7 @@ static void confirm_erc7730_intent_and_continue(const EthereumSignTx* tx) {
 static void finish_erc7730_calldata(Erc7730Workflow* workflow) {
   if (erc7730_workflow_safe_unshown(workflow)) {
     fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
-                       _("Safe call not shown"));
+                       _("Safe call or refund not shown"));
     return;
   }
   const Erc7730UiResult ui = confirm_erc7730_source_and_intent(workflow);
