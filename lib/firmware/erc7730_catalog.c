@@ -763,6 +763,30 @@ static bool settle_flags_ok(uint8_t program_flags, uint8_t flags) {
           (settle & (settle - 1u)) == 0);
 }
 
+static bool vault_selector(const uint8_t selector[4]) {
+  /* ERC-4626 deposit, mint, withdraw, redeem */
+  static const uint8_t selectors[][4] = {{0x6e, 0x55, 0x3f, 0x65},
+                                         {0x94, 0xbf, 0x80, 0x4d},
+                                         {0xb4, 0x60, 0xaf, 0x94},
+                                         {0xba, 0x08, 0x76, 0x52}};
+  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
+    if (memcmp(selector, selectors[i], 4) == 0) return true;
+  return false;
+}
+
+/* A zero-address calldata definition applies to contracts its signer never
+ * saw, so it may not name a token or scale an amount: no token amount, NFT
+ * name, unit or ticker. A vault's amounts are not native currency either. */
+static bool any_address_formatter_ok(const Erc7730CatalogVerifier* v,
+                                     uint8_t kind) {
+  static const uint8_t zero_address[20] = {0};
+  if (v->header[7] != ERC7730_DEFINITION_CALLDATA ||
+      memcmp(v->header + 18, zero_address, 20) != 0)
+    return true;
+  return kind != 3 && kind != 4 && kind != 7 && kind != 11 &&
+         (kind != 2 || !vault_selector(v->header + 38));
+}
+
 static bool consume_formatter_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
   v->section_offset++;
   if (v->section_offset <= 2) {
@@ -782,6 +806,7 @@ static bool consume_formatter_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
     v->formatter_arg_count = v->sibling[2];
     v->field_received = 0;
     if (v->formatter_kind < 1 || v->formatter_kind > 14 ||
+        !any_address_formatter_ok(v, v->formatter_kind) ||
         (v->sibling[1] & ~erc7730_cap_formatter_flags(v->formatter_kind)) !=
             0 ||
         ((v->sibling[1] & ERC7730_FORMATTER_FLAG_TX_VALUE) != 0 &&
@@ -1628,8 +1653,9 @@ Erc7730CatalogResult erc7730_catalog_preloaded_replay_feed(
 }
 
 /* A definition with a zero header contract describes these calls at any
- * address: every Safe is its own contract, and no catalog can list them. Only
- * the Safe's own functions; the device cannot check the contract is a Safe. */
+ * address: every Safe and vault is its own contract, and no catalog can list
+ * them. Only the Safe's own functions and the ERC-4626 four; the device cannot
+ * check what the contract is. */
 static bool any_address_selector(const uint8_t selector[4]) {
   static const uint8_t selectors[][4] = {
       {0x6a, 0x76, 0x12, 0x02}, {0x0d, 0x58, 0x2f, 0x13},
@@ -1639,7 +1665,7 @@ static bool any_address_selector(const uint8_t selector[4]) {
       {0xf0, 0x8a, 0x03, 0x23}};
   for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
     if (memcmp(selector, selectors[i], 4) == 0) return true;
-  return false;
+  return vault_selector(selector);
 }
 
 bool erc7730_catalog_matches_calldata(const Erc7730CatalogIdentity* identity,

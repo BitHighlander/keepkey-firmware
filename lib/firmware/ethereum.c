@@ -313,19 +313,89 @@ bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
   char amount[96];
   if (unlimited) {
     strlcpy(amount, "UNLIMITED", sizeof(amount));
-  } else if (bn_format(&raw_value, NULL, " base units", 0, 0, false, amount,
-                       sizeof(amount)) == 0) {
+  } else if (bn_format(&raw_value, NULL, approve ? NULL : " base units", 0, 0,
+                       false, amount, sizeof(amount)) == 0) {
     return false;
   }
 
+  /* ERC-721 approve(to, tokenId) shares this selector. */
   const int written =
-      approve
+      unlimited
           ? snprintf(buf, buflen,
                      "Unknown token contract %s\nAllow %s to withdraw up to "
                      "%s?",
                      contract, counterparty, amount)
+      : approve
+          ? snprintf(buf, buflen,
+                     "Unknown token contract %s\nAllow %s amount or token ID: "
+                     "%s?",
+                     contract, counterparty, amount)
           : snprintf(buf, buflen, "Unknown token contract %s\nSend %s to %s?",
                      contract, amount, counterparty);
+  return written >= 0 && (size_t)written < buflen;
+}
+
+/* Standard token calls besides transfer() and approve(). The screen states
+ * every argument, so they need no AdvancedMode. Only the exact ABI length,
+ * clean address words and no native value; anything else stays blind. */
+bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
+                                   size_t buflen, const char** title) {
+  static const uint8_t zero[31] = {0};
+  const uint8_t* data = msg->data_initial_chunk.bytes;
+  const size_t len = msg->data_initial_chunk.size;
+  if (!msg->has_to || msg->to.size != 20 || !ethereum_valueIsZero(msg) ||
+      (len != 68 && len != 100) || memcmp(data + 4, zero, 12) != 0)
+    return false;
+
+  const bool operator_call = memcmp(data, "\xa2\x2c\xb4\x65", 4) == 0;
+  const bool increase = memcmp(data, "\x39\x50\x93\x51", 4) == 0;
+  const bool decrease = memcmp(data, "\xa4\x57\xc2\xd7", 4) == 0;
+  const bool from_to = memcmp(data, "\x23\xb8\x72\xdd", 4) == 0;
+  const bool safe_nft = memcmp(data, "\x42\x84\x2e\x0e", 4) == 0;
+  if (len == 68 ? !(operator_call || increase || decrease)
+                : !(from_to || safe_nft) || memcmp(data + 36, zero, 12) != 0)
+    return false;
+
+  char contract[43] = "0x";
+  char first[43] = "0x";
+  ethereum_address_checksum(msg->to.bytes, contract + 2, false, msg->chain_id);
+  ethereum_address_checksum(data + 16, first + 2, false, msg->chain_id);
+
+  int written;
+  if (operator_call) {
+    if (memcmp(data + 36, zero, 31) != 0 || data[67] > 1) return false;
+    *title = data[67] ? "Approve ALL" : "Revoke approval";
+    written = snprintf(buf, buflen,
+                       data[67] ? "Contract %s\nAllow %s to move ALL your NFTs "
+                                  "and tokens in it?"
+                                : "Contract %s\nRemove %s's access to all your "
+                                  "tokens in it?",
+                       contract, first);
+  } else {
+    bignum256 number;
+    bn_read_be(data + len - 32, &number);
+    char amount[80];
+    if (increase && ethereum_allowanceAmountIsUnlimited(data + 36)) {
+      strlcpy(amount, "UNLIMITED", sizeof(amount));
+    } else if (bn_format(&number, NULL, NULL, 0, 0, false, amount,
+                         sizeof(amount)) == 0) {
+      return false;
+    }
+    if (len == 68) {
+      *title = increase ? "Raise allowance" : "Lower allowance";
+      written = snprintf(buf, buflen,
+                         "Contract %s\nSpender %s\n%s by base units: %s",
+                         contract, first, increase ? "Raise" : "Lower", amount);
+    } else {
+      char second[43] = "0x";
+      ethereum_address_checksum(data + 48, second + 2, false, msg->chain_id);
+      *title = safe_nft ? "NFT transfer" : "Token transfer";
+      written = snprintf(buf, buflen, "Contract %s\nFrom %s\nTo %s\n%s: %s",
+                         contract, first, second,
+                         safe_nft ? "Token ID" : "Base units or token ID",
+                         amount);
+    }
+  }
   return written >= 0 && (size_t)written < buflen;
 }
 
@@ -1335,7 +1405,14 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                  (token == NULL ? data_total == 0 : token != UnknownToken);
   const uint8_t* recipient = NULL;
   if (needs_confirm) {
-    if (token == UnknownToken) {
+    const char* call_title = NULL;
+    if (data_needs_confirm && token == NULL &&
+        data_total == msg->data_initial_chunk.size &&
+        ethereumFormatTokenCallReview(msg, confirm_body_message,
+                                      sizeof(confirm_body_message),
+                                      &call_title)) {
+      data_needs_confirm = false;
+    } else if (token == UnknownToken) {
       if (!ethereumFormatUnknownTokenReview(msg, confirm_body_message,
                                             sizeof(confirm_body_message))) {
         fsm_sendFailure(FailureType_Failure_SyntaxError,
@@ -1369,7 +1446,10 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     bool is_transfer = msg->address_type == OutputAddressType_TRANSFER;
     const char* title;
     ButtonRequestType BRT;
-    if (is_approve) {
+    if (call_title) {
+      title = call_title;
+      BRT = ButtonRequestType_ButtonRequest_ConfirmOutput;
+    } else if (is_approve) {
       title = "Approve";
       BRT = ButtonRequestType_ButtonRequest_ConfirmOutput;
     } else if (is_transfer) {
@@ -1408,14 +1488,9 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   contact_book_clear();
 
   memset(confirm_body_message, 0, sizeof(confirm_body_message));
-  // A contract that is not in the token table yields the UnknownToken
-  // sentinel, which is NOT NULL, so the original `token == NULL` guard let
-  // ERC-20-shaped calldata to an unrecognized contract skip this block
-  // entirely. Exact raw units do not establish the contract semantics, so
-  // unknown tokens still require the raw-data disclosure and confirmation
-  // gate used by other unrecognized contract calls.
-  if ((token == NULL || token == UnknownToken) && data_total > 0 &&
-      data_needs_confirm) {
+  // An unknown token's transfer() or approve() (token == UnknownToken) was
+  // reviewed above in full: contract, counterparty and base units.
+  if (token == NULL && data_total > 0 && data_needs_confirm) {
     // KeepKey custom: gate arbitrary ETH contract-data signing on AdvancedMode.
     // The prior code was a (void)review() warning whose return value was
     // discarded, so a user who cancelled the warning still fell through to

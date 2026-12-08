@@ -164,7 +164,7 @@ TEST(Ethereum, UnknownErc20CannotBePresentedAsAReviewedTransfer) {
                                                sizeof(approval_review)));
   EXPECT_NE(std::string::npos, std::string(approval_review).find("Allow 0x"));
   EXPECT_NE(std::string::npos,
-            std::string(approval_review).find("withdraw up to 1 base units"));
+            std::string(approval_review).find("amount or token ID: 1?"));
 
   /* The largest finite approval, 2^255 - 1, is a 77-digit amount; its
    * review must still fit the signing body. */
@@ -211,8 +211,8 @@ TEST(Ethereum, UnknownTokenApproveIsUnlimitedFromTwoToThe255) {
   ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
   EXPECT_NE(std::string::npos,
             std::string(rendered).find(
-                "withdraw up to 578960446186580977117854925043439539266349923328"
-                "20282019728792003956564819967 base units?"));
+                "amount or token ID: 578960446186580977117854925043439539266349"
+                "92332820282019728792003956564819967?"));
 
   // A transfer is never "unlimited", whatever its amount.
   memcpy(msg.data_initial_chunk.bytes, "\xa9\x05\x9c\xbb", 4);
@@ -237,9 +237,9 @@ TEST(Ethereum, UnknownTokenReviewIsExactAndFailsClosedAtCapacity) {
   msg.data_initial_chunk.bytes[36] = 0x7f;  // 2^255 - 1, the largest exact
   const std::string expected =
       "Unknown token contract 0x4242424242424242424242424242424242424242\n"
-      "Allow 0x2424242424242424242424242424242424242424 to withdraw up to "
+      "Allow 0x2424242424242424242424242424242424242424 amount or token ID: "
       "57896044618658097711785492504343953926634992332820282019728792003956564819967"
-      " base units?";
+      "?";
   char rendered[ETHEREUM_CONFIRM_BODY_SIZE] = {};
   ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
   EXPECT_EQ(expected, rendered);
@@ -259,6 +259,113 @@ TEST(Ethereum, UnknownTokenReviewIsExactAndFailsClosedAtCapacity) {
   msg.data_initial_chunk.bytes[4] = 0;
   msg.to.size = 19;
   EXPECT_FALSE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
+}
+
+static EthereumSignTx tokenCall(const char* selector, size_t words) {
+  EthereumSignTx msg{};
+  msg.has_chain_id = true;
+  msg.chain_id = 1;
+  msg.has_to = true;
+  msg.to.size = 20;
+  memset(msg.to.bytes, 0x42, 20);
+  msg.has_data_initial_chunk = true;
+  msg.data_initial_chunk.size = 4 + 32 * words;
+  memcpy(msg.data_initial_chunk.bytes, selector, 4);
+  memset(msg.data_initial_chunk.bytes + 16, 0x24, 20);
+  if (words == 3) memset(msg.data_initial_chunk.bytes + 48, 0x11, 20);
+  msg.data_initial_chunk.bytes[msg.data_initial_chunk.size - 1] = 1;
+  return msg;
+}
+
+TEST(Ethereum, TokenCallsStateEveryArgument) {
+  const std::string c = "0x4242424242424242424242424242424242424242";
+  const std::string a = "0x2424242424242424242424242424242424242424";
+  const std::string b = "0x1111111111111111111111111111111111111111";
+  const struct {
+    const char* selector;
+    size_t words;
+    const char* title;
+    std::string body;
+  } cases[] = {
+      {"\xa2\x2c\xb4\x65", 2, "Approve ALL",
+       "Contract " + c + "\nAllow " + a +
+           " to move ALL your NFTs and tokens in it?"},
+      {"\x39\x50\x93\x51", 2, "Raise allowance",
+       "Contract " + c + "\nSpender " + a + "\nRaise by base units: 1"},
+      {"\xa4\x57\xc2\xd7", 2, "Lower allowance",
+       "Contract " + c + "\nSpender " + a + "\nLower by base units: 1"},
+      {"\x23\xb8\x72\xdd", 3, "Token transfer",
+       "Contract " + c + "\nFrom " + a + "\nTo " + b +
+           "\nBase units or token ID: 1"},
+      {"\x42\x84\x2e\x0e", 3, "NFT transfer",
+       "Contract " + c + "\nFrom " + a + "\nTo " + b + "\nToken ID: 1"},
+  };
+  for (const auto& t : cases) {
+    EthereumSignTx msg = tokenCall(t.selector, t.words);
+    char out[ETHEREUM_CONFIRM_BODY_SIZE] = {};
+    const char* title = nullptr;
+    ASSERT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+    EXPECT_STREQ(t.title, title);
+    EXPECT_EQ(t.body, out);
+    EXPECT_FALSE(
+        ethereumFormatTokenCallReview(&msg, out, t.body.size(), &title));
+
+    /* Controls: wrong length, dirty address word, native value, no `to`. */
+    auto refused = [&](const EthereumSignTx& bad) {
+      return !ethereumFormatTokenCallReview(&bad, out, sizeof(out), &title);
+    };
+    EthereumSignTx bad = msg;
+    bad.data_initial_chunk.size -= 1;
+    EXPECT_TRUE(refused(bad)) << t.title;
+    bad = msg;
+    bad.data_initial_chunk.size += 32;
+    EXPECT_TRUE(refused(bad)) << t.title;
+    bad = msg;
+    bad.data_initial_chunk.bytes[4] = 1;
+    EXPECT_TRUE(refused(bad)) << t.title;
+    if (t.words == 3) {
+      bad = msg;
+      bad.data_initial_chunk.bytes[36] = 1;
+      EXPECT_TRUE(refused(bad)) << t.title;
+    }
+    bad = msg;
+    bad.has_value = true;
+    bad.value.size = 1;
+    bad.value.bytes[0] = 1;
+    EXPECT_TRUE(refused(bad)) << t.title;
+    bad = msg;
+    bad.to.size = 0;
+    EXPECT_TRUE(refused(bad)) << t.title;
+  }
+}
+
+TEST(Ethereum, TokenCallRevokeBoolAndUnlimitedIncrease) {
+  char out[ETHEREUM_CONFIRM_BODY_SIZE] = {};
+  const char* title = nullptr;
+  EthereumSignTx msg = tokenCall("\xa2\x2c\xb4\x65", 2);
+  msg.data_initial_chunk.bytes[67] = 0;
+  ASSERT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+  EXPECT_STREQ("Revoke approval", title);
+  EXPECT_NE(std::string::npos, std::string(out).find("Remove 0x2424"));
+  msg.data_initial_chunk.bytes[67] = 2;  // not a bool
+  EXPECT_FALSE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+  msg.data_initial_chunk.bytes[67] = 1;
+  msg.data_initial_chunk.bytes[36] = 1;
+  EXPECT_FALSE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+
+  msg = tokenCall("\x39\x50\x93\x51", 2);
+  memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
+  ASSERT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+  EXPECT_NE(std::string::npos, std::string(out).find("units: UNLIMITED"));
+
+  /* The largest transfer, 78 digits and three addresses, still fits. */
+  msg = tokenCall("\x23\xb8\x72\xdd", 3);
+  memset(msg.data_initial_chunk.bytes + 68, 0xff, 32);
+  EXPECT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+
+  /* An arbitrary selector is not a token call. */
+  msg = tokenCall("\xde\xad\xbe\xef", 2);
+  EXPECT_FALSE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
 }
 
 TEST(Ethereum, NativeAmountsUseTheSigningChainsTicker) {

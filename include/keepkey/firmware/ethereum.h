@@ -68,6 +68,11 @@ bool ethereum_getStandardERC20Recipient(const EthereumSignTx* msg,
 bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
                                       size_t buflen);
 
+/// Review of setApprovalForAll, increase/decreaseAllowance, transferFrom or
+/// the three-argument safeTransferFrom. False: not one of them, or malformed.
+bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
+                                   size_t buflen, const char** title);
+
 /// \pre requires that `ethereum_isStandardERC20Transfer(msg)`
 /// \returns true iff successful
 bool ethereum_getStandardERC20Coin(const EthereumSignTx* msg, CoinType* coin);

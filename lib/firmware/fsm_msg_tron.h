@@ -137,7 +137,7 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
   const bool approve = p->type == TRON_TX_TRC20_APPROVE;
   const char* title = approve ? "TRC-20 Approve" : "TRC-20 Transfer";
   if (!tron_addressFromBytes(p->to, to_str, sizeof(to_str))) return false;
-  if (!token) { /* blind-signed: name the contract, amounts in base units */
+  if (!token) { /* name the contract, amounts in base units */
     char contract_str[TRON_ADDRESS_MAX_LEN];
     if (!tron_addressFromBytes(p->contract, contract_str,
                                sizeof(contract_str)) ||
@@ -163,9 +163,11 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
                               sizeof(amount_str)))
     return false;
   const char* units = token ? "" : " base units";
+  /* TRC-721 approve() shares the selector: an unlisted amount may be an ID. */
   return approve ? confirm(ButtonRequestType_ButtonRequest_SignTx, title,
-                           "Allow %s to spend up to %s%s?", to_str, amount_str,
-                           units)
+                           token ? "Allow %s to spend up to %s?"
+                                 : "Allow %s amount or token ID: %s?",
+                           to_str, amount_str)
                  : confirm(ButtonRequestType_ButtonRequest_SignTx, title,
                            "Send %s%s to %s?", amount_str, units, to_str);
 }
@@ -207,14 +209,13 @@ void fsm_msgTronSignTx(TronSignTx* msg) {
   TronTxType tx_type =
       tron_parseRawTx(msg->raw_data.bytes, msg->raw_data.size, &parsed);
 
-  /* Unrecognized payloads are explicit blind-sign only, as for Solana. So is
-   * a TRC-20 call to a contract outside the trusted table: the transfer or
-   * approve selector alone does not prove what that contract executes. Its
-   * decoded fields follow the warning. */
+  /* Unrecognized payloads are explicit blind-sign only, as for Solana. A
+   * TRC-20 transfer or approve of a contract outside the trusted table is
+   * reviewed in full: contract, counterparty and base units. */
   const bool trc20 =
       tx_type == TRON_TX_TRC20_TRANSFER || tx_type == TRON_TX_TRC20_APPROVE;
   const TronToken* token = trc20 ? tron_knownToken(parsed.contract) : NULL;
-  if (tx_type == TRON_TX_UNVERIFIED || (trc20 && !token)) {
+  if (tx_type == TRON_TX_UNVERIFIED) {
     if (!storage_isPolicyEnabled("AdvancedMode")) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_Other,
