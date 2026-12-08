@@ -839,7 +839,7 @@ static bool safe_exec_selector(const uint8_t selector[4]) {
       {0x6a, 0x76, 0x12, 0x02}, {0x46, 0x87, 0x21, 0xa7},
       {0x52, 0x29, 0x07, 0x3f}, {0x69, 0x28, 0xe7, 0x4b},
       {0xc6, 0xfe, 0x87, 0x47}, {0xb0, 0xc1, 0x99, 0x12},
-      {0x2b, 0x99, 0xe5, 0x06}};
+      {0x2b, 0x99, 0xe5, 0x06}, {0xee, 0x07, 0x2b, 0xaf}};
   for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
     if (memcmp(selector, selectors[i], 4) == 0) return true;
   return false;
@@ -1023,6 +1023,11 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
       for (size_t i = 0; i < data_len; i++) {
         const uint32_t at = workflow->outer_received + (uint32_t)i;
         if (at < args || at >= end) continue;
+        static const uint8_t exec_tx[4] = {0x6a, 0x76, 0x12, 0x02};
+        if (data[i] && at - args >= 192 && at - args < 224 &&
+            (setup ||
+             memcmp(workflow->identity.selector_or_type_hash, exec_tx, 4) == 0))
+          workflow->safe_pays = true;
         if (setup)
           safe_module_feed(workflow, at - args, data[i]);
         else
@@ -1282,6 +1287,18 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
                      memcmp(f->address, workflow->safe_module_to, 20) == 0 &&
                      (workflow->typed_data || safe_data_bound(workflow));
   if (bound) workflow->safe_reviewed = true;
+  if (!workflow->typed_data &&
+      safe_setup_selector(workflow->identity.selector_or_type_hash)) {
+    static const uint8_t nobody[20] = {0};
+    /* With `to` == 0 setup() calls nothing: only an empty field may say so. */
+    if (!workflow->safe_delegatecall)
+      return f->has_inner && f->has_address && f->inner_length == 0 &&
+             memcmp(f->address, nobody, 20) == 0;
+    /* Its module call runs as the Safe, whatever the definition names. */
+    memcpy(f->spender, workflow->identity.contract_address, 20);
+    f->has_spender = true;
+    return true;
+  }
   if (!exec) return true;
   if (!bound) return false;
   memcpy(f->value, workflow->safe_module_call, 32);
@@ -1297,9 +1314,11 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
 /* A level that runs a call as the Safe may not end without having shown it.
  * (SafeTx typed data shows what its definition omits.) */
 bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow) {
-  return !workflow->typed_data && !workflow->safe_reviewed &&
-         (workflow->safe_delegatecall ||
-          safe_exec_selector(workflow->identity.selector_or_type_hash));
+  return !workflow->typed_data &&
+         (workflow->safe_pays ||
+          (!workflow->safe_reviewed &&
+           (workflow->safe_delegatecall ||
+            safe_exec_selector(workflow->identity.selector_or_type_hash))));
 }
 
 static bool safe_batch_bound(const Erc7730Workflow* workflow) {

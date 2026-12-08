@@ -219,6 +219,7 @@ typedef struct {
   /* A level-d setup()'s module call, as its calldata pass reads it: `to`,
    * the offset of `data` within setup()'s arguments, data's length and first
    * 36 bytes (UINT32_MAX: a word above 32 bits). */
+  bool safe_pays;     /* a signed refund or setup payment: refused */
   bool safe_reviewed; /* this level showed the call it runs as the Safe */
   uint8_t safe_module_to[20];
   uint8_t safe_module_call[36];
