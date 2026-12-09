@@ -1200,3 +1200,164 @@ void hive_signAccountUpdate(const HDNode* signing_node,
   memzero(sig, sizeof(sig));
   memzero(tx_buf, tx_len);
 }
+
+// ── Magi (VSC) router swap decode ─────────────────────────────────────────
+// Matches a fixed template byte for byte. The outer document is plain JSON;
+// the router payload is a JSON string inside it, so inside the payload every
+// quote is backslash-escaped (c->esc). A quote is written ' in templates.
+
+static const char VSC_ROUTER[] = "vsc1Brvi4YZHLkocYNAFd7Gf1JpsPjzNnv4i45";
+
+typedef struct {
+  const uint8_t* p;
+  const uint8_t* end;
+  bool esc;
+} VscCur;
+
+static bool vsc_lit(VscCur* c, const char* t) {
+  for (; *t; t++) {
+    if (*t == '\'') {
+      if (c->esc && (c->p >= c->end || *c->p++ != '\\')) return false;
+      if (c->p >= c->end || *c->p++ != '"') return false;
+    } else if (c->p >= c->end || *c->p++ != (uint8_t)*t) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A value of [A-Za-z0-9:._-] (or digits only), 1..max bytes. Stops at the
+// first other byte, which the next template literal must then match.
+static bool vsc_val(VscCur* c, HiveSlice* s, uint16_t max, bool digits) {
+  const uint8_t* b = c->p;
+  while (c->p < c->end) {
+    uint8_t ch = *c->p;
+    bool ok = ch >= '0' && ch <= '9';
+    if (!digits && !ok)
+      ok = ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z') || ch == ':' ||
+           ch == '.' || ch == '_' || ch == '-';
+    if (!ok) break;
+    c->p++;
+  }
+  size_t n = (size_t)(c->p - b);
+  if (n == 0 || n > max) return false;
+  s->p = b;
+  s->n = (uint16_t)n;
+  return true;
+}
+
+static bool vsc_eq(const HiveSlice* s, const char* t) {
+  size_t n = strlen(t);
+  if (s->n != n) return false;
+  for (size_t i = 0; i < n; i++)
+    if ((s->p[i] | 0x20) != (uint8_t)(t[i] | 0x20)) return false;
+  return true;
+}
+
+// The intents limit is "<int>.<3 decimals>"; with the dot removed it must be
+// the same non-zero integer as amount_in, ignoring leading zeros.
+static bool vsc_limit_matches(const HiveSlice* limit, const HiveSlice* amt) {
+  if (limit->n < 5 || limit->p[limit->n - 4] != '.') return false;
+  uint8_t l[24];
+  size_t n = 0;
+  for (uint16_t i = 0; i < limit->n; i++) {
+    if (i == limit->n - 4) continue;
+    if (limit->p[i] < '0' || limit->p[i] > '9') return false;
+    l[n++] = limit->p[i];
+  }
+  size_t a = 0, b = 0;
+  while (a < n && l[a] == '0') a++;
+  while (b < amt->n && amt->p[b] == '0') b++;
+  return a < n && (n - a) == (size_t)(amt->n - b) &&
+         memcmp(l + a, amt->p + b, n - a) == 0;
+}
+
+bool hive_vsc_swap_decode(const uint8_t* json, uint16_t len,
+                          const uint8_t* auth, uint16_t auth_len,
+                          HiveVscSwap* out) {
+  VscCur c = {json, json + len, false};
+  HiveSlice caller, contract, rc, limit, token, key;
+  memset(out, 0, sizeof(*out));
+
+  if (!vsc_lit(&c, "{'net_id':'vsc-mainnet','caller':'hive:") ||
+      !vsc_val(&c, &caller, 16, false) || caller.n != auth_len ||
+      memcmp(caller.p, auth, auth_len) != 0 ||
+      !vsc_lit(&c, "','contract_id':'") ||
+      !vsc_val(&c, &contract, sizeof(VSC_ROUTER) - 1, false) ||
+      contract.n != sizeof(VSC_ROUTER) - 1 ||
+      memcmp(contract.p, VSC_ROUTER, contract.n) != 0 ||
+      !vsc_lit(&c, "','action':'execute','payload':'{"))
+    return false;
+
+  c.esc = true;
+  if (!vsc_lit(&c, "'type':'swap','version':'1.0.0','asset_in':'") ||
+      !vsc_val(&c, &out->asset_in, 4, false) ||
+      !vsc_lit(&c, "','asset_out':'") ||
+      !vsc_val(&c, &out->asset_out, 4, false) ||
+      !vsc_lit(&c, "','amount_in':'") ||
+      !vsc_val(&c, &out->amount_in, 20, true) ||
+      !vsc_lit(&c, "','min_amount_out':'") ||
+      !vsc_val(&c, &out->min_out, 20, true) ||
+      !vsc_lit(&c, "','recipient':'") ||
+      !vsc_val(&c, &out->recipient, 100, false) || !vsc_lit(&c, "'"))
+    return false;
+
+  // Optional fields, each at most once, in any order.
+  for (int i = 0; i < 3 && c.p < c.end && *c.p == ','; i++) {
+    HiveSlice* dst;
+    bool num = false;
+    if (!vsc_lit(&c, ",'") || !vsc_val(&c, &key, 17, false) ||
+        !vsc_lit(&c, "':"))
+      return false;
+    if (vsc_eq(&key, "destination_chain"))
+      dst = &out->dest_chain;
+    else if (vsc_eq(&key, "beneficiary"))
+      dst = &out->beneficiary;
+    else if (vsc_eq(&key, "ref_bps"))
+      dst = &out->ref_bps, num = true;
+    else
+      return false;
+    if (dst->n) return false;
+    if (num && c.p < c.end && *c.p != '\\') {
+      if (!vsc_val(&c, dst, 5, true)) return false;
+    } else if (!vsc_lit(&c, "'") || !vsc_val(&c, dst, num ? 5 : 32, num) ||
+               !vsc_lit(&c, "'")) {
+      return false;
+    }
+  }
+  if ((out->beneficiary.n == 0) != (out->ref_bps.n == 0)) return false;
+
+  if (!vsc_lit(&c, "}")) return false;
+  c.esc = false;
+  if (!vsc_lit(&c, "','rc_limit':") || !vsc_val(&c, &rc, 9, true) ||
+      !vsc_lit(&c, ",'intents':[{'type':'transfer.allow','args':{'limit':'") ||
+      !vsc_val(&c, &limit, 24, false) || !vsc_lit(&c, "','token':'") ||
+      !vsc_val(&c, &token, 4, false) || !vsc_lit(&c, "'}}]}") || c.p != c.end)
+    return false;
+
+  // The intent is what the Magi ledger actually lets the router spend: it
+  // must be exactly the amount and asset the screens will show.
+  if (!(vsc_eq(&out->asset_in, "hive") || vsc_eq(&out->asset_in, "hbd")) ||
+      !(vsc_eq(&out->asset_out, "hive") || vsc_eq(&out->asset_out, "hbd") ||
+        vsc_eq(&out->asset_out, "btc")) ||
+      token.n != out->asset_in.n || !vsc_limit_matches(&limit, &out->amount_in))
+    return false;
+  for (uint16_t i = 0; i < token.n; i++)
+    if ((token.p[i] | 0x20) != (out->asset_in.p[i] | 0x20)) return false;
+  return true;
+}
+
+void hive_vsc_format_units(const HiveSlice* digits, uint8_t decimals, char* out,
+                           size_t out_len) {
+  char d[24];
+  size_t n = digits->n < sizeof(d) - 1 ? digits->n : sizeof(d) - 1;
+  memcpy(d, digits->p, n);
+  size_t pad = n <= decimals ? (size_t)decimals - n + 1 : 0;  // 0.00x
+  size_t ip = n + pad - decimals;  // integer-part length
+  size_t o = 0;
+  for (size_t i = 0; i < n + pad && o + 2 < out_len; i++) {
+    if (i == ip && decimals) out[o++] = '.';
+    out[o++] = i < pad ? '0' : d[i - pad];
+  }
+  out[o] = '\0';
+}

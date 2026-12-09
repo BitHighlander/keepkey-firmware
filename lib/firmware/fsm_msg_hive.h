@@ -709,6 +709,41 @@ static void hive_copy_slice(char* out, size_t out_len, const uint8_t* s,
   out[take] = '\0';
 }
 
+// Magi router swap, every field the signature covers (see
+// hive_vsc_swap_decode): what is sold, the least accepted back, the full
+// recipient, and any referral fee. Amounts use each asset's own decimals.
+static bool hive_confirm_vsc_swap(const HiveVscSwap* sw, const char* name) {
+  char in_a[24], out_a[24], in_sym[5], out_sym[5];
+  hive_copy_slice(in_sym, sizeof(in_sym), sw->asset_in.p, sw->asset_in.n);
+  hive_copy_slice(out_sym, sizeof(out_sym), sw->asset_out.p, sw->asset_out.n);
+  for (char* q = in_sym; *q; q++) *q &= ~0x20;
+  for (char* q = out_sym; *q; q++) *q &= ~0x20;
+  hive_vsc_format_units(&sw->amount_in, 3, in_a, sizeof(in_a));
+  hive_vsc_format_units(&sw->min_out, out_sym[0] == 'B' ? 8 : 3, out_a,
+                        sizeof(out_a));
+  char dest[33];
+  hive_copy_slice(dest, sizeof(dest), sw->dest_chain.p, sw->dest_chain.n);
+  if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Magi Swap",
+               "Sell %s %s\nfrom @%s", in_a, in_sym, name))
+    return false;
+  if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Magi Minimum",
+               "Receive at least\n%s %s%s%s", out_a, out_sym,
+               sw->dest_chain.n ? "\non " : "", dest))
+    return false;
+  if (!hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                          "Magi Recipient", sw->recipient.p, sw->recipient.n))
+    return false;
+  if (sw->beneficiary.n) {
+    char ben[33], bps[6];
+    hive_copy_slice(ben, sizeof(ben), sw->beneficiary.p, sw->beneficiary.n);
+    hive_copy_slice(bps, sizeof(bps), sw->ref_bps.p, sw->ref_bps.n);
+    if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Magi Referral",
+                 "Referral fee %s bps\nto %s", bps, ben))
+      return false;
+  }
+  return true;
+}
+
 void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
   CHECK_INITIALIZED
   CHECK_PIN
@@ -844,7 +879,13 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
               hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
                                  "Custom JSON ID", op->target, op->target_len);
         }
-        if (approved) {
+        HiveVscSwap swap;
+        if (approved && op->needs_active && op->n_auths == 1 &&
+            op->target_len == 8 && memcmp(op->target, "vsc.call", 8) == 0 &&
+            hive_vsc_swap_decode(op->detail, op->detail_len, op->auth_acct[0],
+                                 op->auth_acct_len[0], &swap)) {
+          approved = hive_confirm_vsc_swap(&swap, name);
+        } else if (approved) {
           approved =
               hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
                                  "Custom JSON", op->detail, op->detail_len);
