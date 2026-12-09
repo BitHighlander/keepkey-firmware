@@ -1,0 +1,230 @@
+[
+ {
+  "chain": 1,
+  "address": "0x582d872a1b094fc48f5de31d3b73f2d9be47def1",
+  "symbol": "TONCOIN",
+  "decimals": 9
+ },
+ {
+  "chain": 10,
+  "address": "0x7f5c764cbc14f9669b88837ca1490cca17c31607",
+  "symbol": "USDC",
+  "decimals": 6
+ },
+ {
+  "chain": 56,
+  "address": "0x2170ed0880ac9a755fd29b2688956bd959f933f8",
+  "symbol": "ETH",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0x8e5bbbb09ed1ebde8674cda39a0c169401db4252",
+  "symbol": "WBTC",
+  "decimals": 8
+ },
+ {
+  "chain": 100,
+  "address": "0x6a023ccd1ff6f2045c3309768ead9e68f978f6e1",
+  "symbol": "WETH",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0x44fa8e6f47987339850636f88629646662444217",
+  "symbol": "DAI",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0xdd96b45877d0e8361a4ddb732da741e97f3191ff",
+  "symbol": "BUSD",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0x3f56e0c36d275367b8c502090edf38289b3dea0d",
+  "symbol": "MAI",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0x2a22f9c3b484c3629090feed35f17ff8f88f76f0",
+  "symbol": "USDC.e",
+  "decimals": 6
+ },
+ {
+  "chain": 100,
+  "address": "0x7ef541e2a22058048904fe5744f9c7e4c57af717",
+  "symbol": "BAL",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0xd057604a14982fe8d88c5fc25aac3267ea142a08",
+  "symbol": "HOPR",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0x37b60f4e9a31a64ccc0024dce7d0fd07eaa0f7b3",
+  "symbol": "PNK",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0xdfc20ae04ed70bd9c7d720f449eedae19f659d65",
+  "symbol": "BADGER",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0x21a42669643f45bc0e086b8fc2ed70c23d67509d",
+  "symbol": "FOX",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0xd589f00fa2eb83367f732ab3cda92ee0940389cf",
+  "symbol": "FUSE",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0xdbf3ea6f5bee45c02255b2c26a16f300502f68da",
+  "symbol": "BZZ",
+  "decimals": 16
+ },
+ {
+  "chain": 100,
+  "address": "0x7ecf26cd9a36990b8ea477853663092333f59979",
+  "symbol": "PERP",
+  "decimals": 18
+ },
+ {
+  "chain": 100,
+  "address": "0x1509706a6c66ca549ff0cb464de88231ddbe213b",
+  "symbol": "AURA",
+  "decimals": 18
+ },
+ {
+  "chain": 137,
+  "address": "0x6f8a06447ff6fcf75d803135a7de15ce88c1d4ec",
+  "symbol": "SHIB",
+  "decimals": 18
+ },
+ {
+  "chain": 137,
+  "address": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
+  "symbol": "USDC",
+  "decimals": 6
+ },
+ {
+  "chain": 137,
+  "address": "0xdf7837de1f2fa4631d716cf2502f8b230f1dcc32",
+  "symbol": "TEL",
+  "decimals": 2
+ },
+ {
+  "chain": 137,
+  "address": "0x9c2c5fd7b07e95ee044ddeba0e97a665f142394f",
+  "symbol": "1INCH",
+  "decimals": 18
+ },
+ {
+  "chain": 42161,
+  "address": "0x6c84a8f1c29108f47a79964b5fe888d4f4d0de40",
+  "symbol": "tBTC",
+  "decimals": 18
+ },
+ {
+  "chain": 42161,
+  "address": "0x2297aebd383787a160dd0d9f71508148769342e3",
+  "symbol": "BTC.b",
+  "decimals": 8
+ },
+ {
+  "chain": 43114,
+  "address": "0x5947bb275c521040051d82396192181b413227a3",
+  "symbol": "LINK.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab",
+  "symbol": "WETH.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0x8ebaf22b6f053dffeaf46f4dd9efa95d89ba8580",
+  "symbol": "UNI.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0xd586e7f844cea2f87f50152665bcbc2c279d8d70",
+  "symbol": "DAI.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0x264c1383ea520f73dd837f915ef3a732e204a493",
+  "symbol": "BNB",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0x8a0cac13c7da965a312f08ea4229c37869e85cb9",
+  "symbol": "GRT.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0xc3048e19e76cb9a3aa9d77d8c03c29fc906e2437",
+  "symbol": "COMP.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0x98443b96ea4b0858fdf3219cd13e98c7a4690588",
+  "symbol": "BAT.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0xbec243c995409e6520d7c41e404da5deba4b209b",
+  "symbol": "SNX.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0xd501281565bf7789224523144fe5d98e8b28f267",
+  "symbol": "1INCH.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0x37b608519f91f70f2eeb0e5ed9af4061722e4f76",
+  "symbol": "SUSHI.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0xabc9547b534519ff73921b1fba6e672b5f58d083",
+  "symbol": "WOO.e",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0x431d5dff03120afa4bdf332c61a6e1766ef37bdb",
+  "symbol": "JPYC",
+  "decimals": 18
+ },
+ {
+  "chain": 43114,
+  "address": "0xe5caef4af8780e59df925470b050fb23c43ca68c",
+  "symbol": "FRM",
+  "decimals": 18
+ }
+]
