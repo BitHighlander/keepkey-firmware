@@ -510,8 +510,7 @@ TEST_F(Erc7730SigningHandlers, CertifiedAllowancesStartDefinitionReplay) {
       }
       EXPECT_EQ(0, fsm_test_lastFailureCode());
       EXPECT_EQ(ERC7730_WORKFLOW_REPLAY, workflow->phase);
-      EXPECT_EQ(ERC7730_ALLOWANCE_CALL,
-                (unsigned)workflow->allowance);
+      EXPECT_EQ(ERC7730_ALLOWANCE_CALL, (unsigned)workflow->allowance);
       EXPECT_FALSE(erc7730_workflow_allowance_checked(workflow));
       EthereumClearSignDefinitionRequest request = {};
       EXPECT_TRUE(kkconfirm_readResponse(
@@ -963,10 +962,9 @@ TEST(Erc7730Catalog, RejectsMalformedOrAliasedAbiGraphsWhileStreaming) {
   EXPECT_EQ(feedAll(envelope(p), 19), ERC7730_CATALOG_BAD_PROGRAM);
 
   // root -> tuple -> uint256, each child after its parent: accepted.
-  p = withAbi(minimalProgram(),
-              {8, 0, 0, 0, 1, 0, 1, 0, 0,   // root -> node 1
-               8, 0, 0, 0, 2, 0, 1, 0, 0,   // tuple -> node 2
-               1, 1, 0, 0, 0, 0, 0, 0, 0},  // uint256
+  p = withAbi(minimalProgram(), {8, 0, 0, 0, 1, 0, 1, 0, 0,   // root -> node 1
+                                 8, 0, 0, 0, 2, 0, 1, 0, 0,   // tuple -> node 2
+                                 1, 1, 0, 0, 0, 0, 0, 0, 0},  // uint256
               3);
   EXPECT_EQ(feedAll(envelope(p), 43), ERC7730_CATALOG_UNTRUSTED);
 
@@ -980,10 +978,9 @@ TEST(Erc7730Catalog, RejectsMalformedOrAliasedAbiGraphsWhileStreaming) {
   EXPECT_EQ(feedAll(envelope(p), 43), ERC7730_CATALOG_BAD_PROGRAM);
 
   // A tuple that is its own only parent.
-  p = withAbi(minimalProgram(),
-              {8, 0, 0, 0, 1, 0, 1, 0, 0,   // root -> node 1
-               1, 1, 0, 0, 0, 0, 0, 0, 0,   // uint256
-               8, 0, 0, 0, 2, 0, 1, 0, 0},  // tuple -> itself
+  p = withAbi(minimalProgram(), {8, 0, 0, 0, 1, 0, 1, 0, 0,   // root -> node 1
+                                 1, 1, 0, 0, 0, 0, 0, 0, 0,   // uint256
+                                 8, 0, 0, 0, 2, 0, 1, 0, 0},  // tuple -> itself
               2);
   EXPECT_EQ(feedAll(envelope(p), 43), ERC7730_CATALOG_BAD_PROGRAM);
 
@@ -1633,7 +1630,7 @@ TEST(Erc7730Catalog, PreloadRefusesDisplayInstructionsTheRuntimeCannotRun) {
   const std::vector<std::vector<uint8_t>> unterminated = {
       {1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff},  // intent
       {1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,   // intent
-       4, 0, 0, 0, 0,    0,    0xff, 0xff},  // field
+       4, 0, 0, 0, 0, 0, 0xff, 0xff},        // field
   };
   for (const auto& display : unterminated) {
     const uint16_t count = (uint16_t)(display.size() / 8u);
@@ -2081,11 +2078,9 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
   const std::vector<uint8_t> begin_a = {7, 0, 0, 0, 0xff, 0xff, 0, 3};
   const std::vector<uint8_t> field_a = {4, 0, 0, 0, 0, 0, 0xff, 0xff};
   const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
-  const auto program = [&](uint8_t program_flags, uint8_t kind,
-                           uint8_t flags) {
+  const auto program = [&](uint8_t program_flags, uint8_t kind, uint8_t flags) {
     auto p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
-    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1},
-                     2);
+    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
     p[6] = program_flags;
     p[7] = kind;
     return p;
@@ -2165,9 +2160,8 @@ TEST(Erc7730Catalog, CertifiedSeaportOrderNeedsTheSettlementReview) {
     };
     for (const auto& c : cases) {
       Erc7730CatalogIdentity identity{};
-      EXPECT_EQ(feedIdentity(certifiedEnvelope(fixture,
-                                               typed(c.type_hash, c.flags),
-                                               cert),
+      EXPECT_EQ(feedIdentity(certifiedEnvelope(
+                                 fixture, typed(c.type_hash, c.flags), cert),
                              &identity),
                 c.result)
           << (int)c.flags << " " << (c.type_hash == seaport);
@@ -3199,13 +3193,12 @@ TEST_F(EmbeddedTest, AnyOtherSetupModuleIsStillADelegatecall) {
       {"argument is the L1 Safe", l1},
   };
   for (const auto& m : mutants) {
-    const EmbeddedRun run = signEmbedded(catalog, "safe_factory", tx, &m.second);
+    const EmbeddedRun run =
+        signEmbedded(catalog, "safe_factory", tx, &m.second);
     EXPECT_EQ(run.code, FailureType_Failure_Other) << m.first << dump(run);
     EXPECT_EQ(run.message, "DELEGATECALL cannot be clear-signed") << m.first;
     EXPECT_FALSE(run.signature) << m.first;
-    EXPECT_TRUE(hasScreen(run, "DELEGATECALL",
-                          "Runs the contract in 'to' as the Safe, with its "
-                          "full authority."))
+    EXPECT_TRUE(run.shows("as the Safe, with its full authority."))
         << m.first << dump(run);
     EXPECT_FALSE(run.shows("SafeToL2Setup:")) << m.first;
   }
@@ -3437,9 +3430,7 @@ TEST_F(EmbeddedTest, AnInnerSafeDelegatecallIsRefused) {
                                        realTx("safe_exec_safe_delegatecall"));
   EXPECT_EQ(run.message, "DELEGATECALL cannot be clear-signed") << dump(run);
   EXPECT_FALSE(run.signature);
-  EXPECT_TRUE(hasScreen(run, "DELEGATECALL",
-                        "Runs the contract in 'to' as the Safe, with its full "
-                        "authority."));
+  EXPECT_TRUE(run.shows("as the Safe, with its full authority."));
   EXPECT_EQ(run.depths, std::vector<uint32_t>{1});
 }
 

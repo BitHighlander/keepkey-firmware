@@ -1058,7 +1058,8 @@ struct PinResponder {
     kk_test_set_message_hook({});
     EXPECT_EQ(expected, answers);
     EXPECT_EQ(expected_confirmations >= 0 ? expected_confirmations
-                                          : approve_confirmation ? 1 : 0,
+              : approve_confirmation      ? 1
+                                          : 0,
               confirmations);
     EXPECT_FALSE(watchdog);
   }
@@ -1346,9 +1347,12 @@ static void tamperPinFailureBits(uint32_t limit, uint32_t count) {
 // F9-9: a stored state at or past the limit, or a limit firmware never
 // writes, is the limit reached. It used to load as "off".
 TEST_F(PinFailureLimit, ImpossibleStoredStateWipesAtBoot) {
-  const uint32_t cases[][2] = {
-      {3, 3}, {3, 7}, {PIN_FAILURE_LIMIT_MAX, PIN_FAILURE_LIMIT_MAX},
-      {PIN_FAILURE_LIMIT_MAX + 1, 0}, {31, 31}, {0, 4}};
+  const uint32_t cases[][2] = {{3, 3},
+                               {3, 7},
+                               {PIN_FAILURE_LIMIT_MAX, PIN_FAILURE_LIMIT_MAX},
+                               {PIN_FAILURE_LIMIT_MAX + 1, 0},
+                               {31, 31},
+                               {0, 4}};
   for (const auto& c : cases) {
     SCOPED_TRACE(testing::Message() << c[0] << "/" << c[1]);
     ScopedFlash flash;
@@ -4807,8 +4811,8 @@ TEST(Fsm, PinChangeCancellationAndMismatchSendExactlyOneFailure) {
       ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_PinMatrixAck,
                                      second, sizeof(second)));
     } else {
-      ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr,
-                                     0));
+      ASSERT_TRUE(
+          kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr, 0));
     }
     ChangePin change = {};
     receiveMessage(MessageType_MessageType_ChangePin, ChangePin_fields,
@@ -5384,8 +5388,8 @@ TEST(Fsm, LegacyPasskeyDeleteBeforeFirstUseStaysRetiredAfterReboot) {
 namespace {
 // Writes the pre-version-4 slot tail: a 48-byte name over user_name and rp_id.
 void SetOldLayoutName(PasskeyCredential* credential, const char* name) {
-  uint8_t* tail =
-      reinterpret_cast<uint8_t*>(credential) + offsetof(PasskeyCredential, user_name);
+  uint8_t* tail = reinterpret_cast<uint8_t*>(credential) +
+                  offsetof(PasskeyCredential, user_name);
   memset(tail, 0, 48);
   memcpy(tail, name, strlen(name));
   credential->rp_id_length = 0x77;  // formerly reserved

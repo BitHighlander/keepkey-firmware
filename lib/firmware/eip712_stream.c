@@ -1937,15 +1937,10 @@ static bool permit2_amount(const Eip712Permit2* p, const PermitToken* t,
   return n > 0;
 }
 
-static void address_text(const uint8_t a[20], bool shorten, char* out,
-                         size_t len) {
+static void address_text(const uint8_t a[20], char* out, size_t len) {
   char full[43] = "0x";
   ethereum_address_checksum(a, full + 2, false, 0);
-  if (shorten) {
-    snprintf(out, len, "%.6s...%s", full, full + 38);
-  } else {
-    strlcpy(out, full, len);
-  }
+  strlcpy(out, full, len);
 }
 
 /* A signed uint256 deadline as a UTC date to the minute (seconds are not
@@ -1991,7 +1986,7 @@ bool eip712_permit2_review(const Eip712Permit2* p,
   if (spender_name) {
     strlcpy(spender, spender_name, sizeof(spender));
   } else {
-    address_text(p->spender, true, spender, sizeof(spender));
+    address_text(p->spender, spender, sizeof(spender));
   }
   /* Summary: who may take what, until when. */
   snprintf(body, sizeof(body), "Allow %s to spend %s from this wallet until %s",
@@ -2006,11 +2001,11 @@ bool eip712_permit2_review(const Eip712Permit2* p,
   if (!emit(ctx, "Limits", body, NULL, 0)) return false;
   /* Details: every value, every address in full. */
   char full[44];
-  address_text(p->token, false, full, sizeof(full));
+  address_text(p->token, full, sizeof(full));
   snprintf(body, sizeof(body), "%s%s%s", t ? t->symbol : "Unknown token", "\n",
            full);
   if (!emit(ctx, "Token", body, NULL, 0)) return false;
-  address_text(p->spender, false, full, sizeof(full));
+  address_text(p->spender, full, sizeof(full));
   snprintf(body, sizeof(body), "%s\n%s",
            spender_name ? spender_name : "Not identified", full);
   if (!emit(ctx, "Spender", body, NULL, 0)) return false;
@@ -2042,9 +2037,8 @@ static bool erc20_permit_warning(void) {
                    e712.domain_facts.verifying_contract, NULL, &tok)
           ? &tok
           : NULL;
-  address_text(e712.p2.spender, false, spender, sizeof(spender));
-  address_text(e712.domain_facts.verifying_contract, false, token,
-               sizeof(token));
+  address_text(e712.p2.spender, spender, sizeof(spender));
+  address_text(e712.domain_facts.verifying_contract, token, sizeof(token));
   bool zero = true;
   for (int i = 0; i < 32; i++)
     if (e712.p2.sig_deadline[i]) zero = false;

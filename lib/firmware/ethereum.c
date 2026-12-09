@@ -383,17 +383,16 @@ bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
     }
     if (len == 68) {
       *title = increase ? "Raise allowance" : "Lower allowance";
-      written = snprintf(buf, buflen,
-                         "Contract %s\nSpender %s\n%s by base units: %s",
-                         contract, first, increase ? "Raise" : "Lower", amount);
+      written =
+          snprintf(buf, buflen, "Contract %s\nSpender %s\n%s by base units: %s",
+                   contract, first, increase ? "Raise" : "Lower", amount);
     } else {
       char second[43] = "0x";
       ethereum_address_checksum(data + 48, second + 2, false, msg->chain_id);
       *title = safe_nft ? "NFT transfer" : "Token transfer";
-      written = snprintf(buf, buflen, "Contract %s\nFrom %s\nTo %s\n%s: %s",
-                         contract, first, second,
-                         safe_nft ? "Token ID" : "Base units or token ID",
-                         amount);
+      written = snprintf(
+          buf, buflen, "Contract %s\nFrom %s\nTo %s\n%s: %s", contract, first,
+          second, safe_nft ? "Token ID" : "Base units or token ID", amount);
     }
   }
   return written >= 0 && (size_t)written < buflen;
@@ -1074,7 +1073,8 @@ static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
   const uint8_t* data = msg->data_initial_chunk.bytes;
   for (size_t i = 0; i < sizeof(exec) / sizeof(exec[0]); i++) {
     if (memcmp(data, exec[i], 4) != 0) continue;
-    if (msg->data_initial_chunk.size >= 132 && memcmp(data + 100, zero, 32) == 0)
+    if (msg->data_initial_chunk.size >= 132 &&
+        memcmp(data + 100, zero, 32) == 0)
       return true;
     return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
                    "Runs other code as your Safe. It can take everything the "

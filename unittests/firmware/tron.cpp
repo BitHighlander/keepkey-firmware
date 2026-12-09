@@ -89,8 +89,7 @@ void putBytesField(std::vector<uint8_t>& out, uint32_t field,
 
 void putStringField(std::vector<uint8_t>& out, uint32_t field,
                     const char* str) {
-  putBytesField(out, field,
-                std::vector<uint8_t>(str, str + strlen(str)));
+  putBytesField(out, field, std::vector<uint8_t>(str, str + strlen(str)));
 }
 
 /* A 10-byte varint whose final byte's payload has bits above bit 0 set.
@@ -141,7 +140,8 @@ std::vector<uint8_t> trc20Calldata(const std::vector<uint8_t>& to21,
   return d;
 }
 
-/* protocol.TriggerSmartContract { owner=1, contract=2, call_value=3, data=4 } */
+/* protocol.TriggerSmartContract { owner=1, contract=2, call_value=3, data=4 }
+ */
 std::vector<uint8_t> triggerContractValue(const std::vector<uint8_t>& owner,
                                           const std::vector<uint8_t>& contract,
                                           const std::vector<uint8_t>& data) {
@@ -169,12 +169,12 @@ std::vector<uint8_t> contractMsg(uint64_t type, const char* type_url,
 std::vector<uint8_t> rawTx(const std::vector<uint8_t>& contract,
                            const char* memo, uint64_t fee_limit) {
   std::vector<uint8_t> raw;
-  putBytesField(raw, 1, {0xab, 0xcd});                     /* ref_block_bytes */
-  putBytesField(raw, 4, std::vector<uint8_t>(8, 0x5a));    /* ref_block_hash */
-  putVarintField(raw, 8, 1750000000000ULL);                /* expiration */
+  putBytesField(raw, 1, {0xab, 0xcd});                  /* ref_block_bytes */
+  putBytesField(raw, 4, std::vector<uint8_t>(8, 0x5a)); /* ref_block_hash */
+  putVarintField(raw, 8, 1750000000000ULL);             /* expiration */
   if (memo) putStringField(raw, 10, memo);
   putBytesField(raw, 11, contract);
-  putVarintField(raw, 14, 1749999000000ULL);               /* timestamp */
+  putVarintField(raw, 14, 1749999000000ULL); /* timestamp */
   if (fee_limit) putVarintField(raw, 18, fee_limit);
   return raw;
 }
@@ -358,10 +358,10 @@ TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsAreWarned) {
             nullptr, 0));
   auto unknown = trc20Calldata(tronAddr(0x22), 42, false);
   unknown[0] ^= 0xff; /* not transfer() or approve() */
-  TronSignTx other = f.request(rawTx(
-      contractMsg(31, TRIGGER_URL,
-                  triggerContractValue(f.owner, tronAddr(0x33), unknown)),
-      nullptr, 0));
+  TronSignTx other = f.request(
+      rawTx(contractMsg(31, TRIGGER_URL,
+                        triggerContractValue(f.owner, tronAddr(0x33), unknown)),
+            nullptr, 0));
 
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   ASSERT_TRUE(kkconfirm_preload(0, 1));
@@ -559,8 +559,7 @@ TEST(Tron, ParseNativeTransfer) {
       nullptr, 0);
 
   TronParsedTx parsed;
-  EXPECT_EQ(tron_parseRawTx(raw.data(), raw.size(), &parsed),
-            TRON_TX_TRANSFER);
+  EXPECT_EQ(tron_parseRawTx(raw.data(), raw.size(), &parsed), TRON_TX_TRANSFER);
   EXPECT_EQ(memcmp(parsed.owner, owner.data(), 21), 0);
   EXPECT_EQ(memcmp(parsed.to, to.data(), 21), 0);
   EXPECT_EQ(parsed.amount, 1000000u);
@@ -569,15 +568,15 @@ TEST(Tron, ParseNativeTransfer) {
 }
 
 TEST(Tron, ParseNativeTransferWithSwapMemo) {
-  const char* memo = "=:ETH.ETH:0x41e5560054824ea6b0732e656e3ad64e20e94e45:0/1/0:kk:75";
+  const char* memo =
+      "=:ETH.ETH:0x41e5560054824ea6b0732e656e3ad64e20e94e45:0/1/0:kk:75";
   auto raw = rawTx(contractMsg(1, TRANSFER_URL,
                                transferContractValue(tronAddr(0x11),
                                                      tronAddr(0x22), 5000000)),
                    memo, 0);
 
   TronParsedTx parsed;
-  EXPECT_EQ(tron_parseRawTx(raw.data(), raw.size(), &parsed),
-            TRON_TX_TRANSFER);
+  EXPECT_EQ(tron_parseRawTx(raw.data(), raw.size(), &parsed), TRON_TX_TRANSFER);
   ASSERT_EQ(parsed.memo_len, strlen(memo));
   EXPECT_EQ(memcmp(parsed.memo, memo, parsed.memo_len), 0);
 }
@@ -628,10 +627,10 @@ TEST(Tron, ParseTrc20TransferWithMemo) {
 TEST(Tron, RejectWrongSelector) {
   auto data = trc20Calldata(tronAddr(0x22), 42, false);
   data[0] = 0x09; /* approve(address,uint256) = 0x095ea7b3... not transfer */
-  auto raw = rawTx(contractMsg(31, TRIGGER_URL,
-                               triggerContractValue(tronAddr(0x11),
-                                                    tronAddr(0x33), data)),
-                   nullptr, 0);
+  auto raw = rawTx(
+      contractMsg(31, TRIGGER_URL,
+                  triggerContractValue(tronAddr(0x11), tronAddr(0x33), data)),
+      nullptr, 0);
 
   TronParsedTx parsed;
   EXPECT_EQ(tron_parseRawTx(raw.data(), raw.size(), &parsed),
@@ -641,10 +640,10 @@ TEST(Tron, RejectWrongSelector) {
 TEST(Tron, RejectDirtyAddressWord) {
   auto data = trc20Calldata(tronAddr(0x22), 42, false);
   data[4 + 3] = 0x01; /* junk in the high bytes of the address word */
-  auto raw = rawTx(contractMsg(31, TRIGGER_URL,
-                               triggerContractValue(tronAddr(0x11),
-                                                    tronAddr(0x33), data)),
-                   nullptr, 0);
+  auto raw = rawTx(
+      contractMsg(31, TRIGGER_URL,
+                  triggerContractValue(tronAddr(0x11), tronAddr(0x33), data)),
+      nullptr, 0);
 
   TronParsedTx parsed;
   EXPECT_EQ(tron_parseRawTx(raw.data(), raw.size(), &parsed),
@@ -654,10 +653,10 @@ TEST(Tron, RejectDirtyAddressWord) {
 TEST(Tron, RejectCalldataLengthMismatch) {
   auto data = trc20Calldata(tronAddr(0x22), 42, false);
   data.push_back(0x00); /* trailing byte — could smuggle params */
-  auto raw = rawTx(contractMsg(31, TRIGGER_URL,
-                               triggerContractValue(tronAddr(0x11),
-                                                    tronAddr(0x33), data)),
-                   nullptr, 0);
+  auto raw = rawTx(
+      contractMsg(31, TRIGGER_URL,
+                  triggerContractValue(tronAddr(0x11), tronAddr(0x33), data)),
+      nullptr, 0);
 
   TronParsedTx parsed;
   EXPECT_EQ(tron_parseRawTx(raw.data(), raw.size(), &parsed),
@@ -703,9 +702,9 @@ TEST(Tron, RejectTrc10Fields) {
 }
 
 TEST(Tron, RejectMultipleContracts) {
-  auto contract = contractMsg(
-      1, TRANSFER_URL,
-      transferContractValue(tronAddr(0x11), tronAddr(0x22), 1));
+  auto contract =
+      contractMsg(1, TRANSFER_URL,
+                  transferContractValue(tronAddr(0x11), tronAddr(0x22), 1));
   std::vector<uint8_t> raw;
   putBytesField(raw, 11, contract);
   putBytesField(raw, 11, contract);
@@ -716,10 +715,10 @@ TEST(Tron, RejectMultipleContracts) {
 }
 
 TEST(Tron, RejectUnknownTopLevelField) {
-  auto raw = rawTx(contractMsg(1, TRANSFER_URL,
-                               transferContractValue(tronAddr(0x11),
-                                                     tronAddr(0x22), 1)),
-                   nullptr, 0);
+  auto raw = rawTx(
+      contractMsg(1, TRANSFER_URL,
+                  transferContractValue(tronAddr(0x11), tronAddr(0x22), 1)),
+      nullptr, 0);
   putBytesField(raw, 9, {0x01}); /* auths — permission delegation */
 
   TronParsedTx parsed;
@@ -786,10 +785,10 @@ TEST(Tron, RejectDuplicateAnyFields) {
 
 TEST(Tron, RejectTypeUrlEnumMismatch) {
   /* enum says TransferContract, Any says TriggerSmartContract */
-  auto raw = rawTx(contractMsg(1, TRIGGER_URL,
-                               transferContractValue(tronAddr(0x11),
-                                                     tronAddr(0x22), 1)),
-                   nullptr, 0);
+  auto raw = rawTx(
+      contractMsg(1, TRIGGER_URL,
+                  transferContractValue(tronAddr(0x11), tronAddr(0x22), 1)),
+      nullptr, 0);
 
   TronParsedTx parsed;
   EXPECT_EQ(tron_parseRawTx(raw.data(), raw.size(), &parsed),
@@ -812,8 +811,9 @@ TEST(Tron, RejectOverlongKeyVarint) {
   /* A valid transfer whose contract key (field 11, length-delimited) is an
    * overlong varint. Truncated, the key reads as field 11 and the whole
    * transaction verifies, so only the overflow check can refuse it. */
-  auto contract = contractMsg(
-      1, TRANSFER_URL, transferContractValue(tronAddr(0x11), tronAddr(0x22), 1));
+  auto contract =
+      contractMsg(1, TRANSFER_URL,
+                  transferContractValue(tronAddr(0x11), tronAddr(0x22), 1));
   TronParsedTx parsed;
 
   std::vector<uint8_t> good;
@@ -833,8 +833,9 @@ TEST(Tron, RejectOverlongLengthVarint) {
   /* A valid transfer whose contract length is an overlong varint. Truncated,
    * the length reads as the real contract size and the whole transaction
    * verifies, so only the overflow check can refuse it. */
-  auto contract = contractMsg(
-      1, TRANSFER_URL, transferContractValue(tronAddr(0x11), tronAddr(0x22), 1));
+  auto contract =
+      contractMsg(1, TRANSFER_URL,
+                  transferContractValue(tronAddr(0x11), tronAddr(0x22), 1));
   TronParsedTx parsed;
 
   std::vector<uint8_t> good;
@@ -865,10 +866,10 @@ TEST(Tron, RejectOverlongAmountVarint) {
 
 TEST(Tron, RejectOverlongFeeLimitVarint) {
   /* Top-level fee_limit (field 18) encoded as an overlong varint. */
-  auto raw = rawTx(contractMsg(1, TRANSFER_URL,
-                               transferContractValue(tronAddr(0x11),
-                                                     tronAddr(0x22), 1)),
-                   nullptr, 0);
+  auto raw = rawTx(
+      contractMsg(1, TRANSFER_URL,
+                  transferContractValue(tronAddr(0x11), tronAddr(0x22), 1)),
+      nullptr, 0);
   putOverlongVarintField(raw, 18);
 
   TronParsedTx parsed;
@@ -890,8 +891,7 @@ TEST(Tron, RejectTruncated) {
                             transferContractValue(tronAddr(0x11),
                                                   tronAddr(0x22), 1000000)));
   TronParsedTx sanity;
-  ASSERT_EQ(tron_parseRawTx(raw.data(), raw.size(), &sanity),
-            TRON_TX_TRANSFER);
+  ASSERT_EQ(tron_parseRawTx(raw.data(), raw.size(), &sanity), TRON_TX_TRANSFER);
 
   for (size_t cut = 1; cut < raw.size(); cut++) {
     TronParsedTx parsed;
@@ -941,8 +941,8 @@ namespace {
 std::vector<uint8_t> fromHex(const std::string& hex) {
   std::vector<uint8_t> out;
   for (size_t i = 0; i + 1 < hex.size(); i += 2)
-    out.push_back(static_cast<uint8_t>(std::stoul(hex.substr(i, 2), nullptr,
-                                                  16)));
+    out.push_back(
+        static_cast<uint8_t>(std::stoul(hex.substr(i, 2), nullptr, 16)));
   return out;
 }
 
@@ -1016,9 +1016,9 @@ TEST(Tron, RealTransactionsParseAsTronGridDecodesThem) {
       EXPECT_EQ(fromHex(v.contract),
                 std::vector<uint8_t>(parsed.contract, parsed.contract + 21));
       EXPECT_EQ(spender, std::vector<uint8_t>(parsed.to, parsed.to + 21));
-      EXPECT_EQ(std::vector<uint8_t>(data.begin() + 36, data.end()),
-                std::vector<uint8_t>(parsed.trc20_amount,
-                                     parsed.trc20_amount + 32));
+      EXPECT_EQ(
+          std::vector<uint8_t>(data.begin() + 36, data.end()),
+          std::vector<uint8_t>(parsed.trc20_amount, parsed.trc20_amount + 32));
     } else if (type == TRON_TX_VOTE_WITNESS) {
       ASSERT_EQ(v.votes.size(), parsed.vote_count);
       for (uint8_t i = 0; i < parsed.vote_count; i++) {
@@ -1205,8 +1205,8 @@ std::vector<uint8_t> trc10Contract(const std::vector<uint8_t>& owner,
   putBytesField(v, 2, owner);
   putBytesField(v, 3, tronAddr(0x22));
   putVarintField(v, 4, 5);
-  auto c = contractMsg(2, "type.googleapis.com/protocol.TransferAssetContract",
-                       v);
+  auto c =
+      contractMsg(2, "type.googleapis.com/protocol.TransferAssetContract", v);
   if (permission_id >= 0) putVarintField(c, 5, (uint64_t)permission_id);
   return c;
 }
@@ -1261,8 +1261,8 @@ TEST(Tron, BlindSignShowsAccountAndExpiryAndKeepsPermissionsToOwnAccount) {
   // device's own account is shown as usual (control).
   for (bool own : {false, true}) {
     SCOPED_TRACE(own);
-    const auto raw = rawTx(trc10Contract(own ? f.owner : foreign, 2), nullptr,
-                           0);
+    const auto raw =
+        rawTx(trc10Contract(own ? f.owner : foreign, 2), nullptr, 0);
     const auto screens = blindRun(f, raw, own ? 4 : 0);
     if (own) {
       EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
@@ -1372,9 +1372,9 @@ TEST(Tron, BlindSignReadsOwnerFromTheFieldEachContractDefines) {
 
   for (uint64_t type : {10, 19}) {
     SCOPED_TRACE(type);
-    const char* url =
-        type == 10 ? "type.googleapis.com/protocol.AccountUpdateContract"
-                   : "type.googleapis.com/protocol.SetAccountIdContract";
+    const char* url = type == 10
+                          ? "type.googleapis.com/protocol.AccountUpdateContract"
+                          : "type.googleapis.com/protocol.SetAccountIdContract";
     auto contract = [&](const std::vector<uint8_t>& name,
                         const std::vector<uint8_t>& owner, int permission) {
       std::vector<uint8_t> v;
@@ -1407,8 +1407,8 @@ TEST(Tron, BlindSignReadsOwnerFromTheFieldEachContractDefines) {
 
     // An ordinary rename / account id of this device's account is shown.
     const char* name = "alice";
-    const auto raw = contract(
-        std::vector<uint8_t>(name, name + strlen(name)), f.owner, -1);
+    const auto raw =
+        contract(std::vector<uint8_t>(name, name + strlen(name)), f.owner, -1);
     screens = blindRun(f, raw, 4);
     EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
     EXPECT_EQ("Sign " + std::to_string(raw.size()) +
@@ -1424,10 +1424,9 @@ TEST(Tron, BlindSignReadsOwnerFromTheFieldEachContractDefines) {
 // 51) and types the chain does not define are refused, never guessed.
 TEST(Tron, EnvelopeOwnerFieldByContractType) {
   const std::set<uint64_t> field2 = {2, 10, 19};
-  const std::set<uint64_t> field1 = {0,  1,  3,  4,  5,  6,  8,  9,  11,
-                                     12, 13, 14, 15, 16, 17, 18, 30, 31,
-                                     33, 41, 42, 43, 44, 45, 46, 48, 49,
-                                     52, 53, 54, 55, 56, 57, 58, 59};
+  const std::set<uint64_t> field1 = {
+      0,  1,  3,  4,  5,  6,  8,  9,  11, 12, 13, 14, 15, 16, 17, 18, 30, 31,
+      33, 41, 42, 43, 44, 45, 46, 48, 49, 52, 53, 54, 55, 56, 57, 58, 59};
   const auto a1 = tronAddr(0x11), a2 = tronAddr(0x22);
   std::vector<uint8_t> v;
   putBytesField(v, 1, a1);
@@ -1535,22 +1534,22 @@ TEST(Tron, ApproveCalldataMustBeExact) {
   auto data = trc20Calldata(tronAddr(0x22), 42, false);
   const uint8_t approve[4] = {0x09, 0x5e, 0xa7, 0xb3};
   std::copy(approve, approve + 4, data.begin());
-  EXPECT_EQ(TRON_TX_TRC20_APPROVE,
-            parseOnly(31, TRIGGER_URL,
-                      triggerContractValue(tronAddr(0x11), tronAddr(0x33),
-                                           data)));
+  EXPECT_EQ(
+      TRON_TX_TRC20_APPROVE,
+      parseOnly(31, TRIGGER_URL,
+                triggerContractValue(tronAddr(0x11), tronAddr(0x33), data)));
   auto dirty = data;
   dirty[4 + 3] = 0x01;
-  EXPECT_EQ(TRON_TX_UNVERIFIED,
-            parseOnly(31, TRIGGER_URL,
-                      triggerContractValue(tronAddr(0x11), tronAddr(0x33),
-                                           dirty)));
+  EXPECT_EQ(
+      TRON_TX_UNVERIFIED,
+      parseOnly(31, TRIGGER_URL,
+                triggerContractValue(tronAddr(0x11), tronAddr(0x33), dirty)));
   auto longer = data;
   longer.push_back(0);
-  EXPECT_EQ(TRON_TX_UNVERIFIED,
-            parseOnly(31, TRIGGER_URL,
-                      triggerContractValue(tronAddr(0x11), tronAddr(0x33),
-                                           longer)));
+  EXPECT_EQ(
+      TRON_TX_UNVERIFIED,
+      parseOnly(31, TRIGGER_URL,
+                triggerContractValue(tronAddr(0x11), tronAddr(0x33), longer)));
   /* increaseAllowance(address,uint256) is not decoded. */
   auto increase = data;
   const uint8_t inc[4] = {0x39, 0x50, 0x93, 0x51};

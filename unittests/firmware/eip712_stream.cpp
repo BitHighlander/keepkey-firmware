@@ -1168,9 +1168,12 @@ TEST(Eip712Stream, UnlimitedPermitsSignWithAWarningOnTheirValue) {
       EXPECT_EQ(used, 2 + containers);  // optional type, token, then value
       EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
       ASSERT_EQ(bodies.size(), 2u + containers);
-      if (containers) EXPECT_EQ(bodies[0], std::string("details\n") + c.container + ": struct");
+      if (containers)
+        EXPECT_EQ(bodies[0],
+                  std::string("details\n") + c.container + ": struct");
       EXPECT_EQ(titles[containers], "EIP-712 Message");
-      EXPECT_EQ(titles[containers + 1], u ? "UNLIMITED approval" : "EIP-712 Message");
+      EXPECT_EQ(titles[containers + 1],
+                u ? "UNLIMITED approval" : "EIP-712 Message");
       EXPECT_EQ(bodies[containers + 1], u ? c.unlimited_body : c.finite_body);
       std::string title = titles[containers + 1];
       for (char& ch : title) ch = (char)toupper((unsigned char)ch);
@@ -1420,13 +1423,14 @@ TEST(Eip712Stream, MemberNamesFitEveryPathTheReviewCanShow) {
     std::string path;
     const char* chain[] = {"P0", "P1", "P2", "P3", "P4"};
     for (int i = 0; i < 5; i++) {
-      const std::string name = std::string(1, (char)('a' + i)) +
-                               std::string(30, (char)('a' + i));
+      const std::string name =
+          std::string(1, (char)('a' + i)) + std::string(30, (char)('a' + i));
       path += (i ? "." : "") + name;
       if (i < 4) {
         addMember(types[chain[i]], name.c_str(), structField(chain[i + 1]));
       } else {
-        Field arr = mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+        Field arr =
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
         arr.array_levels_count = 1;
         arr.array_levels[0] = 0;
         addMember(types[chain[i]], name.c_str(), arr);
@@ -1434,8 +1438,9 @@ TEST(Eip712Stream, MemberNamesFitEveryPathTheReviewCanShow) {
     }
     ASSERT_EQ(path.size(), (size_t)EIP712_MAX_PATH - 1);
     kkconfirm_capture_start();
-    walk("P0", types,
-         [](const std::vector<uint32_t>&) -> Bytes { return Bytes{0, 0}; }, 20);
+    walk(
+        "P0", types,
+        [](const std::vector<uint32_t>&) -> Bytes { return Bytes{0, 0}; }, 20);
     // Container types have their own title; collect every leaf page.
     std::string shown;
     const auto bodies = kkconfirm_capture_finish();
@@ -1459,8 +1464,9 @@ TEST(Eip712Stream, MemberNamesFitEveryPathTheReviewCanShow) {
       if (i < 5) {
         addMember(types[chain[i]], name.c_str(), structField(chain[i + 1]));
       } else {
-        addMember(types[chain[i]], name.c_str(),
-                  mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+        addMember(
+            types[chain[i]], name.c_str(),
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
       }
     }
     kkconfirm_capture_start();
@@ -1617,8 +1623,7 @@ TEST(Eip712Stream, EmptyArraysAreReviewedWithPathAndType) {
       {"inner",
        grid,
        {2, 0, 0},
-       {"recipients\nuint256[][]: 2 items",
-        "recipients[0]\nuint256[]: 0 items",
+       {"recipients\nuint256[][]: 2 items", "recipients[0]\nuint256[]: 0 items",
         "recipients[1]\nuint256[]: 0 items"}},
       {"structs", items, {0}, {"recipients\nItem[]: 0 items"}},
   };
@@ -1878,7 +1883,8 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
   // naming the spender and the token.
   const std::map<std::string, std::vector<std::string>> unlimited = {
       {"permit2-PermitSingle-unlimited",
-       {"Allow 0x66a9...A8Af to spend UNLIMITED USDC from this wallet until "
+       {"Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend UNLIMITED "
+        "USDC from this wallet until "
         "2026-05-10 06:19 UTC",
         "Spender may take\nUNLIMITED USDC"}},
       {"eip2612-Permit-unlimited", {"value\nuint256: UNLIMITED"}},
@@ -2449,7 +2455,8 @@ LongRun signLong(const Bytes& v, bool text, int topup = 0,
   const Eip712Next* next = eip712_stream_next();
   r.kind = next->kind;
   if (next->kind == EIP712_REQ_FAIL && next->error) r.error = next->error;
-  if (next->kind == EIP712_REQ_DONE) r.message_hash = hexOf(next->message_hash, 32);
+  if (next->kind == EIP712_REQ_DONE)
+    r.message_hash = hexOf(next->message_hash, 32);
   eip712_stream_abort();
   return r;
 }
@@ -2501,9 +2508,7 @@ std::string joinParts(const LongRun& r, const std::string& type,
   return joined;
 }
 
-std::string hexText(const Bytes& v) {
-  return "0x" + hexOf(v.data(), v.size());
-}
+std::string hexText(const Bytes& v) { return "0x" + hexOf(v.data(), v.size()); }
 
 std::string escapedText(const Bytes& v) {
   std::string out(4 * v.size() + 1, '\0');
@@ -2536,10 +2541,9 @@ TEST(Eip712Stream, ChunkedValuesSignAtEveryBoundaryLength) {
       const size_t chunks = (len + EIP712_MAX_LEAF - 1) / EIP712_MAX_LEAF;
       EXPECT_EQ(g_first_chunks, len > EIP712_MAX_LEAF ? 1 : 0);
       // A string is read twice: counted, then shown from offset 0.
-      EXPECT_EQ(g_later_chunks,
-                len > EIP712_MAX_LEAF ? (int)(text ? 2 * chunks - 1
-                                                   : chunks - 1)
-                                      : 0);
+      EXPECT_EQ(g_later_chunks, len > EIP712_MAX_LEAF
+                                    ? (int)(text ? 2 * chunks - 1 : chunks - 1)
+                                    : 0);
       unsigned parts = 0;
       EXPECT_EQ(joinParts(r, text ? "string" : "bytes", &parts),
                 text ? escapedText(v) : hexText(v));
@@ -2721,11 +2725,12 @@ TEST(Eip712Stream, OnlyDynamicMessageValuesAreChunked) {
   addMember(types["Msg"], "n", u256);
   addMember(types["Msg"], "list", list);
   g_tamper = chunkEverything;
-  walk("Msg", types,
-       [](const std::vector<uint32_t>& path) -> Bytes {
-         return path.size() == 2 && path[1] == 1 ? Bytes{0, 1} : word(1);
-       },
-       10);
+  walk(
+      "Msg", types,
+      [](const std::vector<uint32_t>& path) -> Bytes {
+        return path.size() == 2 && path[1] == 1 ? Bytes{0, 1} : word(1);
+      },
+      10);
   EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_FAIL);
   // The domain's chainId is the first answer, refused as a fixed width.
   EXPECT_STREQ(eip712_stream_next()->error, "EIP-712 value cannot be chunked");
@@ -2739,11 +2744,12 @@ TEST(Eip712Stream, OnlyDynamicMessageValuesAreChunked) {
   g_tamper = [](EthereumTypedDataValueAck* ack) {
     if (ack->value.size == 2) chunkEverything(ack);
   };
-  walk("Msg", types,
-       [](const std::vector<uint32_t>& path) -> Bytes {
-         return path[0] == 1 && path.size() == 2 ? Bytes{0, 1} : word(1);
-       },
-       10);
+  walk(
+      "Msg", types,
+      [](const std::vector<uint32_t>& path) -> Bytes {
+        return path[0] == 1 && path.size() == 2 ? Bytes{0, 1} : word(1);
+      },
+      10);
   EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_FAIL);
   EXPECT_STREQ(eip712_stream_next()->error,
                "EIP-712 array length must be two bytes");
@@ -3097,8 +3103,8 @@ TEST(Eip712Stream, TruncatedApprovalIsRefused) {
     call.resize(len);
     for (bool batched : {false, true}) {
       SCOPED_TRACE(batched);
-      const MsRun r = signMultiSend(
-          batched ? multiSendCall(packedCall(kDai, call)) : call);
+      const MsRun r =
+          signMultiSend(batched ? multiSendCall(packedCall(kDai, call)) : call);
       EXPECT_EQ(r.kind, EIP712_REQ_FAIL);
       EXPECT_EQ(r.error, "Malformed ERC20 approval");
       EXPECT_TRUE(r.warned.empty());
@@ -4262,33 +4268,39 @@ TEST(Eip712Stream, ContainerSchemaSubstitutionsChangeVisibleReview) {
     std::vector<std::string> hashes;
     for (int variant : {0, 1}) {
       std::map<std::string, Struct> types;
-      Field field = shape == 0
-          ? mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32)
-          : structField(variant ? "Recipient" : "Sender");
+      Field field =
+          shape == 0
+              ? mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32)
+              : structField(variant ? "Recipient" : "Sender");
       if (shape != 1) {
         field.array_levels_count = 1;
         field.array_levels[0] = shape == 0 && variant == 0 ? 1 : 0;
       }
       addMember(types["Message"], "entry", field);
       if (shape != 0)
-        addMember(types[variant ? "Recipient" : "Sender"], "amount",
-                  mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+        addMember(
+            types[variant ? "Recipient" : "Sender"], "amount",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
       static int current_shape;
       current_shape = shape;
       kkconfirm_capture_start();
-      EXPECT_GT(walk("Message", types,
-                     [](const std::vector<uint32_t>& path) -> Bytes {
-                       if (current_shape != 1 && path.size() == 2)
-                         return Bytes{0, 1};
-                       return word(1);
-                     }, 10), 0);
+      EXPECT_GT(walk(
+                    "Message", types,
+                    [](const std::vector<uint32_t>& path) -> Bytes {
+                      if (current_shape != 1 && path.size() == 2)
+                        return Bytes{0, 1};
+                      return word(1);
+                    },
+                    10),
+                0);
       const auto bodies = kkconfirm_capture_finish();
       ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
       hashes.push_back(hexOf(eip712_stream_next()->message_hash, 32));
       shown.push_back(pixels(kkconfirm_captured_titles(), bodies));
-      const std::string declared = shape == 0
-          ? (variant ? "uint256[]" : "uint256[1]")
-          : std::string(variant ? "Recipient" : "Sender") + (shape == 2 ? "[]" : "");
+      const std::string declared =
+          shape == 0 ? (variant ? "uint256[]" : "uint256[1]")
+                     : std::string(variant ? "Recipient" : "Sender") +
+                           (shape == 2 ? "[]" : "");
       bool disclosed = false;
       for (const auto& body : bodies)
         disclosed |= body.find(declared + ": ") != std::string::npos;
@@ -4310,11 +4322,13 @@ TEST(Eip712Stream, RejectingContainerTypesCancelsBeforeLeafValues) {
               mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
     static int value_requests;
     value_requests = 0;
-    walk("Message", types,
-         [](const std::vector<uint32_t>&) -> Bytes {
-           ++value_requests;
-           return Bytes{0, 1};
-         }, 0);
+    walk(
+        "Message", types,
+        [](const std::vector<uint32_t>&) -> Bytes {
+          ++value_requests;
+          return Bytes{0, 1};
+        },
+        0);
     EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
     EXPECT_EQ(value_requests, array ? 1 : 0);  // array length only
     EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
@@ -4381,7 +4395,8 @@ TEST(Eip712Stream, Permit2ReviewStatesWhoWhatUntilWhen) {
       eip712_permit2_review(&p, NULL, NULL, NULL, NULL, collect_review, NULL));
   const std::vector<std::pair<std::string, std::string>> want = {
       {"Permit2",
-       "Allow 0x66a9...A8Af to spend UNLIMITED USDC from this wallet until "
+       "Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend UNLIMITED "
+       "USDC from this wallet until "
        "2026-05-10 06:19 UTC"},
       {"Limits", "Spender may take\nUNLIMITED USDC"},
       {"Limits", "Allowance expires\n2026-05-10 06:19 UTC"},
@@ -4416,8 +4431,8 @@ TEST(Eip712Stream, Permit2ReviewStatesWhoWhatUntilWhen) {
   memset(far.sig_deadline, 0, 32);
   far.sig_deadline[0] = 0x01;  // 2^248
   g_review.clear();
-  ASSERT_TRUE(
-      eip712_permit2_review(&far, NULL, NULL, NULL, NULL, collect_review, NULL));
+  ASSERT_TRUE(eip712_permit2_review(&far, NULL, NULL, NULL, NULL,
+                                    collect_review, NULL));
   EXPECT_EQ(g_review[3].second,
             "Signature valid until\nUnix time 452312848583266388373324160190"
             "187140051835877600158453279131187530910662656");
@@ -4442,7 +4457,8 @@ TEST(Eip712Stream, Permit2ReviewZeroExpirationIsLiveNotExpired) {
       eip712_permit2_review(&p, NULL, NULL, NULL, NULL, collect_review, NULL));
   ASSERT_GE(g_review.size(), 3u);
   EXPECT_EQ(g_review[0].second,
-            "Allow 0x66a9...A8Af to spend UNLIMITED USDC from this wallet "
+            "Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend "
+            "UNLIMITED USDC from this wallet "
             "until the end of the block that uses this permit");
   EXPECT_EQ(g_review[2].second,
             "Allowance expires\nthe end of the block that uses this permit");
@@ -4504,8 +4520,8 @@ TEST(Eip712Stream, NonCanonicalPermit2ShowsQueuedDomainScreensInOrder) {
 
 namespace {
 const uint8_t kUsdcToken[20] = {0xa0, 0xb8, 0x69, 0x91, 0xc6, 0x21, 0x8b,
-                           0x36, 0xc1, 0xd1, 0x9d, 0x4a, 0x2e, 0x9e,
-                           0xb0, 0xce, 0x36, 0x06, 0xeb, 0x48};
+                                0x36, 0xc1, 0xd1, 0x9d, 0x4a, 0x2e, 0x9e,
+                                0xb0, 0xce, 0x36, 0x06, 0xeb, 0x48};
 
 // A canonical EIP-2612 (USDC) or DAI Permit document; `amount` is the value
 // (EIP-2612) or `allowed` (DAI); `token_domain` drops verifyingContract.
@@ -4660,8 +4676,7 @@ TEST(Eip712Stream, CanonicalDaiAllowedPermitIsSignedAfterAWarning) {
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE) << shown;
   EXPECT_NE(shown.find("an UNLIMITED amount of USDC"), std::string::npos)
       << shown;
-  EXPECT_NE(shown.find("Signature valid until\nno deadline"),
-            std::string::npos)
+  EXPECT_NE(shown.find("Signature valid until\nno deadline"), std::string::npos)
       << shown;
   const int with_warning = used;
   eip712_stream_abort();
@@ -4727,8 +4742,8 @@ TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
   // Unlimited: max uint160 with the identity's symbol.
   memset(p.amount, 0xff, 20);
   g_review.clear();
-  ASSERT_TRUE(eip712_permit2_review(&p, &id, NULL, NULL, NULL, collect_review,
-                                    NULL));
+  ASSERT_TRUE(
+      eip712_permit2_review(&p, &id, NULL, NULL, NULL, collect_review, NULL));
   EXPECT_EQ(g_review[1].second, "Spender may take\nUNLIMITED cbBTC");
 
   // No identity, or one for another token: raw units, full address, nothing
@@ -4755,8 +4770,8 @@ TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
   liar.decimals = 18;
   strcpy(liar.symbol, "FAKE");
   g_review.clear();
-  ASSERT_TRUE(eip712_permit2_review(&u, &liar, NULL, NULL, NULL,
-                                    collect_review, NULL));
+  ASSERT_TRUE(
+      eip712_permit2_review(&u, &liar, NULL, NULL, NULL, collect_review, NULL));
   ASSERT_EQ(g_review.size(), 8u);
   EXPECT_EQ(g_review[1].second, "Spender may take\n250 USDC");
 }
@@ -5238,10 +5253,9 @@ TEST(Eip712Stream, CertifiedCowOrderRestWalkShowsTheUnlabelledValues) {
   for (const std::string& body : rest.bodies)
     if (body.find('\n') != std::string::npos)
       paths.push_back(body.substr(0, body.find('\n')));
-  EXPECT_EQ(paths, (std::vector<std::string>{"appData", "kind",
-                                             "partiallyFillable",
-                                             "sellTokenBalance",
-                                             "buyTokenBalance"}));
+  EXPECT_EQ(paths,
+            (std::vector<std::string>{"appData", "kind", "partiallyFillable",
+                                      "sellTokenBalance", "buyTokenBalance"}));
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
   EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32), message);
   eip712_stream_abort();
@@ -5302,21 +5316,22 @@ TEST(Eip712Stream, SafeToL2SetupIsPinnedPerChain) {
   const auto l2150 = addr("edd160febbd92e350d4d398fb636302fccd67c7e");
   const auto l2141zk = addr("610fca2e0279fa1f8c00c8c2f71df522ad469380");
   const auto safe141 = addr("41675c099f32341bf84bfc5382af534df5c7461a");
-  for (uint64_t chain : {1ull, 10ull, 56ull, 100ull, 137ull, 8453ull, 42161ull}) {
-    EXPECT_TRUE(eip712_safe_setup_to_l2(chain, setup141.data(),
-                                        call(l2141).data()))
+  for (uint64_t chain :
+       {1ull, 10ull, 56ull, 100ull, 137ull, 8453ull, 42161ull}) {
+    EXPECT_TRUE(
+        eip712_safe_setup_to_l2(chain, setup141.data(), call(l2141).data()))
         << chain;
-    EXPECT_TRUE(eip712_safe_setup_to_l2(chain, setup150.data(),
-                                        call(l2150).data()))
+    EXPECT_TRUE(
+        eip712_safe_setup_to_l2(chain, setup150.data(), call(l2150).data()))
         << chain;
-    EXPECT_FALSE(eip712_safe_setup_to_l2(chain, setup141zk.data(),
-                                         call(l2141).data()))
+    EXPECT_FALSE(
+        eip712_safe_setup_to_l2(chain, setup141zk.data(), call(l2141).data()))
         << chain;
-    EXPECT_FALSE(eip712_safe_setup_to_l2(chain, setup141.data(),
-                                         call(safe141).data()))
+    EXPECT_FALSE(
+        eip712_safe_setup_to_l2(chain, setup141.data(), call(safe141).data()))
         << chain;
-    EXPECT_FALSE(eip712_safe_setup_to_l2(chain, l2141.data(),
-                                         call(l2141).data()))
+    EXPECT_FALSE(
+        eip712_safe_setup_to_l2(chain, l2141.data(), call(l2141).data()))
         << chain;
   }
   EXPECT_TRUE(

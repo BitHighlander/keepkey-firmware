@@ -351,11 +351,14 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
      * field, whatever the definition shows, at whatever level. Safe{Wallet}'s
      * own setup() module is said calmly at its field instead. */
     if (workflow->safe_delegatecall &&
-        !erc7730_workflow_safe_setup_to_l2(workflow, NULL) &&
-        !confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
-                 "Runs the contract in 'to' as the Safe, with its full "
-                 "authority."))
-      return ERC7730_UI_CANCELLED;
+        !erc7730_workflow_safe_setup_to_l2(workflow, NULL)) {
+      char to[43] = "0x";
+      ethereum_address_checksum(workflow->safe_module_to, to + 2, false,
+                                workflow->identity.chain_id);
+      if (!confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
+                   "Runs %s as the Safe, with its full authority.", to))
+        return ERC7730_UI_CANCELLED;
+    }
   }
   return ERC7730_UI_OK;
 }
