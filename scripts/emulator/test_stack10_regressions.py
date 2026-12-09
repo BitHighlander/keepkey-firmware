@@ -39,6 +39,31 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
         self.assertTrue(result.HasField("signature_r"))
         return result
 
+    def _declines_sign_nothing(self, tx):
+        """Decline each screen of the last walk in turn: no signature."""
+        for button in range(1, len(self.screens) + 1):
+            result, seen, _, _ = self._walk(tx, cancel_button=button)
+            assert_failure(self, result, types.Failure_ActionCancelled,
+                           "Signing cancelled by user")
+            self.assertEqual(seen, button)
+
+    def _assert_standard_call_needs_no_advanced_mode(self):
+        """A canonical transfer() is reviewed in full either way: same exact
+        screens and signature, no raw-data or NOT VERIFIED screen."""
+        for adv in (1, 0):
+            self.client.apply_policy("AdvancedMode", adv)
+            signed = self._signed(self._tx())
+            self.assertEqual(self._first_pages(), [
+                ("Send", "Unknown token contract 0x" + "42" * 20 +
+                 "\nSend 1 base units to 0x" + "24" * 20 + "?"),
+                ("Transaction", "Send the tokens from your wallet, paying up "
+                 "to 1200000 Wei for gas?")])
+            if adv:
+                reference = signed
+        self.assertEqual((signed.signature_r, signed.signature_s),
+                         (reference.signature_r, reference.signature_s))
+        self._declines_sign_nothing(self._tx())
+
     def test_exact_raw_values_contract_and_counterparty(self):
         for approve in (False, True):
             # An allowance of 2^255 or more reads UNLIMITED, so the largest
@@ -49,12 +74,14 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
                 title, body = self._first_pages()[0]
                 self.assertEqual(title, "Approve" if approve else "Send")
                 expected = "Unknown token contract 0x" + "42" * 20 + "\n"
-                expected += ("Allow 0x" + "24" * 20 + " to withdraw up to " +
-                             str(amount) + " base units?" if approve else
+                expected += ("Allow 0x" + "24" * 20 + " amount or token ID: " +
+                             str(amount) + "?" if approve else
                              "Send " + str(amount) + " base units to 0x" +
                              "24" * 20 + "?")
                 self.assertEqual(body, expected)
-                self.assertTrue(any("data" in t.lower() for t, _ in self.screens))
+                # The review states every argument: no raw-data screen.
+                self.assertEqual([t for t, _ in self._first_pages()],
+                                 [title, "Transaction"])
         # 2^255 is UNLIMITED for the warning too: it comes first, then the
         # approve screen states the allowance as UNLIMITED.
         self._signed(self._tx(True, 1 << 255))
@@ -95,16 +122,34 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
             else:
                 tx.data_initial_chunk = data[:4] + b"\1" + data[5:]
             self.client.apply_policy("AdvancedMode", 1)
-            self._signed(tx, arguments=arguments)
-            title, body = self._first_pages()[0]
+            reference = self._signed(tx, arguments=arguments)
+            advanced = list(self._first_pages())
+            title, body = advanced[0]
             self.assertEqual(title, "Send")
             self.assertIn("0x" + "42" * 20, body)
             self.assertNotIn("Unknown token contract", body)
             self.assertTrue(any("data" in t.lower() for t, _ in self.screens))
             self.client.apply_policy("AdvancedMode", 0)
-            result, _, _, _ = self._walk(tx, arguments=arguments)
-            assert_failure(self, result, types.Failure_ActionCancelled,
-                           "Arbitrary contract data signing disabled by policy")
+            result, buttons, _, _ = self._walk(tx, arguments=arguments)
+            if representation in ("split", "streamed_trailing"):
+                # A first chunk shorter than min(data_total, 132) is refused:
+                # only the payment screen, no warning and no signature.
+                assert_failure(self, result, types.Failure_ActionCancelled,
+                               "Signing cancelled by user")
+                self.assertEqual(buttons, 1)
+                self.assertEqual(self.screens, [advanced[0]])
+                continue
+            self.assertTrue(result.HasField("signature_r"))
+            self.assertEqual((result.signature_r, result.signature_s),
+                             (reference.signature_r, reference.signature_s))
+            self.assertEqual(self._first_pages(), advanced[:1] + [
+                ("NOT VERIFIED", "Nobody has checked what this transaction "
+                 "does. It can take your funds."),
+                ("Unverified Call", "To 0x" + "42" * 20),
+                ("Unverified Call", "Selector 0xA9059CBB\nData %d bytes\n"
+                 "Value 0 Wei" % tx.data_length),
+            ] + advanced[1:])
+            self._declines_sign_nothing(tx)
 
     def test_contract_substitution_changes_review_and_signature(self):
         first = self._signed(self._tx())
@@ -216,10 +261,7 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
         assert_failure(self, result, types.Failure_ActionCancelled,
                        "Signing cancelled by user")
         self.assertEqual(buttons, 1)
-        self.client.apply_policy("AdvancedMode", 0)
-        result, _, _, _ = self._walk(self._tx())
-        assert_failure(self, result, types.Failure_ActionCancelled,
-                       "Arbitrary contract data signing disabled by policy")
+        self._assert_standard_call_needs_no_advanced_mode()
 
     def test_unlimited_approval_is_reviewed_and_disabled_advanced_mode_still_refuses(self):
         # D-010: an unlimited approve() is reviewed on screen and signed, not
@@ -228,7 +270,4 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
         self.assertIsInstance(result, eth.EthereumTxRequest)
         self.assertTrue(result.HasField("signature_r"))
         self.assertGreater(buttons, 0)
-        self.client.apply_policy("AdvancedMode", 0)
-        result, _, _, _ = self._walk(self._tx())
-        assert_failure(self, result, types.Failure_ActionCancelled,
-                       "Arbitrary contract data signing disabled by policy")
+        self._assert_standard_call_needs_no_advanced_mode()
