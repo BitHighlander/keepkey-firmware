@@ -100,7 +100,12 @@ typedef struct {
   uint8_t inner_selector[4];
   uint8_t inner_selector_length;
   uint8_t spender[20];
-  uint8_t approve_spender[20]; /* of an inner approval */
+  /* of an inner approval; for an inner ERC-20 transfer() its recipient, with
+   * the amount in approval_amount */
+  uint8_t approve_spender[20];
+  /* The inner call is exactly an ERC-20 transfer() or approve() whose two
+   * words are approve_spender and approval_amount. */
+  bool token_words;
   bool has_inner;
   bool has_spender;
   uint8_t flags; /* the formatter's ERC7730_FORMATTER_FLAG_* */
@@ -119,6 +124,12 @@ typedef struct {
  * (7.17): a Safe or a factory calling a contract that makes a call of its
  * own. A field that embeds a call at the deepest level is refused. */
 #define ERC7730_EMBED_MAX_DEPTH 2u
+
+/* At most this many embedded calls, at every level together, are reviewed in
+ * one transaction or message (a Safe batch's calls count one each). One more
+ * is refused, as a call with no definition is: the review fails closed and the
+ * host may resend without definitions for the ordinary NOT VERIFIED review. */
+#define ERC7730_EMBED_MAX_CALLS 64u
 
 /* What a level keeps while a deeper embedded call is reviewed, to resume
  * after it: its definition (fetched again by id), the instruction that held
@@ -211,9 +222,10 @@ typedef struct {
   uint8_t inner_value[32];
   uint8_t inner_from[20];
   uint8_t depth;
-  uint8_t fetch_depth; /* the level whose definition is being fetched */
-  uint8_t review_tier; /* the lowest tier of every definition loaded */
-  bool resuming;       /* a level restarts after its inner call */
+  uint8_t embedded_calls; /* reached so far, ERC7730_EMBED_MAX_CALLS at most */
+  uint8_t fetch_depth;    /* the level whose definition is being fetched */
+  uint8_t review_tier;    /* the lowest tier of every definition loaded */
+  bool resuming;          /* a level restarts after its inner call */
   /* Inner definition refused: the embedded field is refused. */
   bool inner_refused;
   /* The level-d call is a Safe exec whose operation word is not 0 (CALL):
@@ -391,6 +403,14 @@ bool erc7730_workflow_begin_fetch(Erc7730Workflow* workflow, uint8_t depth);
 /* Whether the field's located inner call may be fetched and clear-signed:
  * a whole-word call with a selector, a callee, and a level left below. */
 bool erc7730_workflow_inner_fetchable(const Erc7730Workflow* workflow);
+/* Count one more embedded call of the review: false past
+ * ERC7730_EMBED_MAX_CALLS, which ends the review. */
+bool erc7730_workflow_count_embedded(Erc7730Workflow* workflow);
+/* The located inner call is a whole ERC-20 transfer(address,uint256) or
+ * approve(address,uint256) with a clean address word, that the device reads
+ * itself (native parsing) when no definition describes it. Never a Safe
+ * delegatecall. */
+bool erc7730_workflow_inner_token_call(const Erc7730Workflow* workflow);
 /* An embedded call with no data that the device describes completely
  * without a definition: no callee at all (the zero address, as a Safe's
  * setup() with no module), or a Safe exec that CALLs (operation 0) and so
