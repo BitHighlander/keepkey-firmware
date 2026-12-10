@@ -1529,6 +1529,53 @@ TEST(Erc7730Catalog, VerifierRejectsDuplicateDomainFieldLikeLoader) {
   EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
 }
 
+// Typed data with no contract (verifyingContract 0x0: Hyperliquid's off-chain
+// exchange) may list the zero deployment, and only when the definition also
+// pins the domain name to a signed string. Calldata still can never name 0x0.
+TEST(Erc7730Catalog, ZeroDeploymentIsTypedDataBoundToItsDomainName) {
+  auto typed = programWithTable(4, {1, 0, 1, 7}, 1);
+  typed[7] = ERC7730_DEFINITION_EIP712;
+  for (size_t i = 38; i < 70; i++) typed[i] = 0x5a;  // a type hash
+  typed[18] = 0;  // zero ("domain-wide") header contract
+  const auto zero = deployment(1, 0x00);
+  auto with = [&](const std::vector<uint8_t>& program,
+                  const std::vector<uint8_t>& constraints, uint16_t count) {
+    std::vector<uint8_t> records = zero;
+    records.insert(records.end(), constraints.begin(), constraints.end());
+    return replaceTable(program, 8, records, (uint16_t)(count + 1u));
+  };
+  // name == literal 0, version absent: pinned, accepted.
+  auto p = with(typed, {2, 0, 4, 1, 1, 0, 0, 2, 0, 4, 2, 2, 0xff, 0xff}, 2);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
+  // The replay loader then requires the zero verifyingContract to be listed.
+  uint8_t none[20] = {0};
+  EXPECT_TRUE(loadProgram(p, 1, none));
+  none[19] = 1;
+  EXPECT_FALSE(loadProgram(p, 1, none));
+  // No domain constraint at all: refused.
+  p = replaceTable(typed, 8, zero, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // Version pinned but no name: refused.
+  p = with(typed, {2, 0, 4, 2, 1, 0, 0}, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // Name only required to be present (operation 2), not equal: refused.
+  p = with(typed, {2, 0, 4, 1, 2, 0xff, 0xff}, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // A calldata definition can never list the zero deployment, even with a
+  // domain-shaped record beside it.
+  auto calldata = typed;
+  calldata[7] = ERC7730_DEFINITION_CALLDATA;
+  for (size_t i = 38; i < 70; i++) calldata[i] = i < 42 ? 0xaa : 0;
+  p = with(calldata, {2, 0, 4, 1, 1, 0, 0}, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // A listed nonzero deployment beside a zero one still needs the name pin.
+  std::vector<uint8_t> both = deployment(1, 0x00);
+  const auto listed = deployment(1, 0x11);
+  both.insert(both.end(), listed.begin(), listed.end());
+  p = replaceTable(typed, 8, both, 2);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+}
+
 // Phase 0 of the ERC-7730 formatter plan: the preload verifier and the
 // runtime consult one capability table, so every shape the runtime cannot
 // execute is refused before the first screen. Each refusal below is paired
