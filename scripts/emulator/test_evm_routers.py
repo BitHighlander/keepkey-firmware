@@ -202,12 +202,17 @@ class EvmRouters(_Base):
                         "bsc-v3-swap-211", "ur-uniswap-v211-56")
         self.assertTrue(len(s) >= 3, s)
 
-    def test_row72_split_route_with_transfer_from_is_not_reviewed(self):
-        s = self.run_ur([72, 79], "Uniswap UR 2.1.1 on Polygon, PERMIT2_TRANSFER_FROM + V4 + V3 split route",
-                        "poly-split-route-xfer", "ur-uniswap-v211-137",
-                        note="the decoder refuses this shape; what the device does instead is shown",
-                        expect_refused=True)
-        self.assertFalse(any(t in ("Aerodrome", "Uniswap") for t, _ in s), self.shows(s))
+    def test_row72_split_route_with_transfer_from_is_reviewed(self):
+        """Exact output paid by PERMIT2_TRANSFER_FROM: V3 + V4 legs, the WETH
+        rest swapped back to USDC and swept to the user, two SETTLE-only V4
+        commands (no-ops). Was refused in round 1."""
+        s = self.run_ur([72], "Uniswap UR 2.1.1 on Polygon, PERMIT2_TRANSFER_FROM + V4 + V3 split route",
+                        "poly-split-route-xfer", "ur-uniswap-v211-137")
+        t = self.shows(s)
+        self.assertIn("You spend at most", t)
+        self.assertIn("2153411 units of unverified token", t)  # Polygon native USDC: not in the token table
+        self.assertIn("0x7e13b43065380acdec1c2d138c579cbbbafa0731", t.lower())
+        self.assertIn("0x0841e37760942d6a0842bd196d8f926c8abb3c9f", t.lower())
 
     def test_baseline_ur_without_definition(self):
         """The same Aerodrome call with no definition: what the device shows today."""

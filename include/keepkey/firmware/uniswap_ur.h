@@ -133,6 +133,7 @@ typedef struct {
     uint8_t settle_cur[20];
     uint8_t take_cur[20];
     bool swap_done;
+    bool settle_only; /* SETTLEs alone: no step (uniswap_ur.c) */
   } v4;
 } UrStream;
 
@@ -194,15 +195,18 @@ typedef struct {
  * may go back to the same recipient). Swaps paid by the router (splits,
  * multi-hop through V2/V3/V4 pools) are free to the user. amount_in is the
  * sum the user pays (msg.value with ETH), amount_out the sum of the
- * minimums every delivery enforces; all swaps exact-in, or all exact-out.
+ * minimums every delivery enforces; all swaps exact-in, or all exact-out
+ * (but for the refund leg of an exact output paid by PERMIT2_TRANSFER_FROM,
+ * whose rest of the pulled token may go back to the same recipient).
  * At most one fee: PAY_PORTION, a V4 swap's TAKE_PORTION, or a TRANSFER of
  * a fixed amount of the output token before the SWEEP that delivers it
  * (the app's fee on an exact-output swap). V4 swaps only
  * on a router whose V4Router layout is known, and exact-output V4 swaps only
  * where that router reverts unless the output is delivered in full (UR
- * 2.1.2). `router` is the contract being called, the one the plan was
- * decoded for; `value` is msg.value, big-endian. False for anything else,
- * so nothing partial is ever shown. */
+ * 2.1.2), or, elsewhere, kept in the router for a SWEEP whose minimum is
+ * then all "You receive" says. `router` is the contract being called, the one
+ * the plan was decoded for; `value` is msg.value, big-endian. False for
+ * anything else, so nothing partial is ever shown. */
 bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
                   const uint8_t value[32], UrSummary* out);
 

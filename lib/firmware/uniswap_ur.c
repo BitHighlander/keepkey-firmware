@@ -479,7 +479,12 @@ static bool v2_path_word(UrStream* s) {
  *   SETTLE, SWAP_EXACT_IN, [TAKE_PORTION,] TAKE
  * which the router resolves completely (PoolManager reverts on any open
  * delta), so they read as one swap: what SETTLE pays, what the swap
- * guarantees, where TAKE sends it. Anything else is refused. */
+ * guarantees, where TAKE sends it. And one or two SETTLEs alone, each of
+ * the router's whole balance by the router (the Uniswap app's check that
+ * the router holds none): a non-zero SETTLE leaves a credit nothing takes,
+ * so the call reverts, and a zero one returns before paying anything
+ * (DeltaResolver._settle). Such a command moves nothing and adds no step.
+ * Anything else is refused. */
 
 static bool is_zero(const uint8_t* p, size_t n) {
   for (size_t i = 0; i < n; i++) {
@@ -523,6 +528,11 @@ static bool v4_param_start(UrStream* s) {
 
 static bool v4_done(UrStream* s) {
   UrStep* st = current_step(s);
+  if (s->v4.settle_only) {
+    memset(st, 0, sizeof(*st));
+    s->nsteps--;
+    return input_done(s);
+  }
   /* SETTLE pays the swap's input, TAKE takes its output. */
   if (memcmp(s->v4.settle_cur, st->token_in, 20) != 0 ||
       memcmp(s->v4.take_cur, st->token_out, 20) != 0 ||
@@ -549,6 +559,11 @@ static bool v4_action_byte(UrStream* s, uint8_t b) {
   if (s->k < s->v4.nacts) return next_at(s, s->pos);
   const uint8_t* a = s->v4.acts;
   const uint8_t n = s->v4.nacts;
+  if (n <= 2 && a[0] == ACT_SETTLE && a[n - 1] == ACT_SETTLE) {
+    s->v4.settle_only = true;
+    s->state = S4_PARAMS_LEN;
+    return next_in_input(s, s->v4.heads);
+  }
   const bool swap_first = v4_swap_action(a[0]) && a[1] == ACT_SETTLE;
   const bool settle_first = a[0] == ACT_SETTLE && a[1] == ACT_SWAP_EXACT_IN;
   const bool portion = n == 4 && a[2] == ACT_TAKE_PORTION;
@@ -592,6 +607,8 @@ static bool v4_arg(UrStream* s) {
         memcpy(st->recipient, w + 12, 20);
       } else if (a == ACT_TAKE_PORTION) {
         memcpy(fee->recipient, w + 12, 20);
+      } else if (s->v4.settle_only && !is_balance_word(w)) {
+        return fail(s);
       } else if (!s->v4.swap_done) {
         /* SETTLE first pays what the swap then spends (OPEN_DELTA): an
          * amount, or the router's whole balance. Nothing owed yet, so
@@ -605,7 +622,9 @@ static bool v4_arg(UrStream* s) {
       break;
     default:
       if (a == ACT_SETTLE) {
-        if (!narrow(w, 1, &v) || v > 1) return fail(s);
+        if (!narrow(w, 1, &v) || v > 1 || (s->v4.settle_only && v)) {
+          return fail(s);
+        }
         st->payer_is_user = v == 1;
         /* The user paying the router's own balance: refused. */
         if (!s->v4.swap_done && st->payer_is_user &&
@@ -734,7 +753,7 @@ static bool v4_word(UrStream* s) {
       return next_in_input(s, s->n);
     case S4_ACTS_LEN:
       if (!word_u32(s, &v)) return false;
-      if (v < 3 || v > 4) return fail(s);
+      if (v < 1 || v > 4) return fail(s);
       s->v4.nacts = (uint8_t)v;
       s->k = 0;
       s->state = S4_ACTS;
@@ -1033,6 +1052,19 @@ static bool same_recipient(const uint8_t** r, const uint8_t* to,
   return memcmp(*r, to, 20) == 0;
 }
 
+/* In an exact-output route paid by PERMIT2_TRANSFER_FROM: an exact-input
+ * swap of the router's whole balance of what is left over, by the router,
+ * back into the pulled token, kept in the router (the Uniswap app's
+ * refund leg). It only turns leftovers into the token the user paid with. */
+static bool is_refund_swap(const UrStep* s, const UrStep* xfer,
+                           const uint8_t router[20]) {
+  return xfer &&
+         (s->kind == UR_V3_SWAP_EXACT_IN || s->kind == UR_V2_SWAP_EXACT_IN) &&
+         !s->payer_is_user && !is_zero(s->token_in, 20) &&
+         is_balance_word(s->amount) && is_router(s->recipient, router) &&
+         memcmp(s->token_out, xfer->token_in, 20) == 0;
+}
+
 /* A route is read as token flow through the router (uniswap_ur.h). The user
  * pays with one asset: msg.value, or one token pulled by the swaps it pays
  * for (payerIsUser). Every other swap is paid from what the router holds.
@@ -1054,6 +1086,9 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
   const uint8_t* payer_token = NULL;
   Asset z = {0};
   bool exact_in = true, uses_eth = false;
+  /* A V4 exact output on a router that may deliver less (no V4_EXACT_OUT):
+   * only a SWEEP minimum says what arrives. */
+  bool swept_only = false;
   uint8_t spent[32] = {0};
   const uint8_t v4f = v4_flags(router);
 
@@ -1091,6 +1126,7 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
         break; /* pass 2 */
       default: {
         if (!is_swap(s->kind)) return false;
+        if (first_swap && !exact_in && is_refund_swap(s, xfer, router)) break;
         if (!first_swap) {
           first_swap = s;
           exact_in = is_exact_in(s->kind);
@@ -1101,10 +1137,12 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
         const bool v4 =
             s->kind == UR_V4_SWAP_EXACT_IN || s->kind == UR_V4_SWAP_EXACT_OUT;
         /* A V4 swap only on a listed router; an exact output only where
-         * it is delivered in full. */
-        if (v4 && (!(v4f & V4_DECODED) || (s->kind == UR_V4_SWAP_EXACT_OUT &&
-                                           !(v4f & V4_EXACT_OUT)))) {
-          return false;
+         * it is delivered in full, or kept in the router for a SWEEP whose
+         * minimum is then all that is shown. */
+        if (v4 && !(v4f & V4_DECODED)) return false;
+        if (s->kind == UR_V4_SWAP_EXACT_OUT && !(v4f & V4_EXACT_OUT)) {
+          if (!is_router(s->recipient, router)) return false;
+          swept_only = true;
         }
         /* Only a V4 swap moves native ETH. */
         if (!v4 && (is_zero(s->token_in, 20) || is_zero(s->token_out, 20))) {
@@ -1135,11 +1173,13 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
   if (!first_swap) return false;
 
   /* A PERMIT2_TRANSFER_FROM pays for the route: the swaps are paid from the
-   * router, the amounts are exact-in, and what they spend of that token is
-   * exactly what was pulled (or one swap spends the router's whole balance),
-   * so nothing is left behind and nothing else is spent. */
-  if (xfer) {
-    if (payer_token || !exact_in) return false;
+   * router. Exact input: what they spend of that token is exactly what was
+   * pulled (or one swap spends the router's whole balance), so nothing is
+   * left behind and nothing else is spent. Exact output: the user pays at
+   * most what was pulled; any rest may only come back (is_refund_swap, a
+   * SWEEP of that token to the recipient). */
+  if (xfer && payer_token) return false;
+  if (xfer && exact_in) {
     uint8_t used[32] = {0};
     unsigned whole = 0;
     for (uint8_t i = 0; i < plan->n; i++) {
@@ -1157,6 +1197,8 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
         (whole == 0 && memcmp(used, xfer->amount, 32) != 0)) {
       return false;
     }
+  }
+  if (xfer) {
     payer_token = xfer->token_in;
     memcpy(spent, xfer->amount, 32);
   }
@@ -1197,7 +1239,8 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
   bool from_router_step = false;
   for (uint8_t i = 0; i < plan->n && !z.set; i++) {
     const UrStep* s = &plan->steps[i];
-    if (s->kind == UR_SWEEP) {
+    if (s->kind == UR_SWEEP &&
+        !(xfer && memcmp(s->token_in, xfer->token_in, 20) == 0)) {
       same_asset(&z, is_zero(s->token_in, 20), s->token_in);
     } else if (s->kind == UR_UNWRAP_WETH && !is_router(s->recipient, router)) {
       same_asset(&z, true, NULL);
@@ -1222,8 +1265,12 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
         }
         if (!same_recipient(&recipient, s->recipient, router)) return false;
         if (z.eth != is_eth || (!is_eth && memcmp(z.token, s->token_in, 20))) {
-          /* Only leftover ETH may go back besides the asset (clean-up). */
-          if (!is_eth) return false;
+          /* Only leftover ETH, or of the pulled token, may go back besides
+           * the asset (clean-up). */
+          if (!is_eth &&
+              !(xfer && memcmp(s->token_in, xfer->token_in, 20) == 0)) {
+            return false;
+          }
           break;
         }
         if (is_balance_word(s->amount) || !add32(swept, s->amount)) {
@@ -1261,6 +1308,7 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
         break;
       default:
         if (!is_swap(s->kind)) break;
+        if (!exact_in && is_refund_swap(s, xfer, router)) break;
         memcpy(g, exact_in ? s->limit : s->amount, 32);
         if (!is_router(s->recipient, router)) {
           const UrStep* next = i + 1 < plan->n ? &plan->steps[i + 1] : NULL;
@@ -1323,7 +1371,7 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
   uint8_t from_router[32];
   memcpy(from_router, swept, 32);
   if ((!fee || fee->kind == UR_V4_TAKE_PORTION) && !consumed && !z.eth &&
-      memcmp(held, swept, 32) > 0) {
+      !swept_only && memcmp(held, swept, 32) > 0) {
     memcpy(from_router, held, 32);
   }
   if (!add32(direct, from_router)) return false;
