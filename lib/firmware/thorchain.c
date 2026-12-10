@@ -18,6 +18,7 @@
  */
 
 #include "keepkey/firmware/thorchain.h"
+#include "keepkey/firmware/mayachain.h"
 #include "keepkey/board/confirm_sm.h"
 #include "keepkey/board/util.h"
 #include "keepkey/firmware/home_sm.h"
@@ -709,5 +710,20 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
   } else {
     // Just confirm whatever coin data if no thorchain intention data parsable
     return THORCHAIN_MEMO_UNPARSED;
+  }
+}
+
+ThorchainMemoResult thorchain_parseConfirmAnyMemo(const char* memo,
+                                                  size_t size) {
+  if (!mayachain_memoIsMayaOnly(memo, size)) {
+    return thorchain_parseConfirmMemo(memo, size);
+  }
+  switch (mayachain_parseConfirmMemo(memo, size)) {
+    case MAYACHAIN_MEMO_CONFIRMED:
+      return THORCHAIN_MEMO_CONFIRMED;
+    case MAYACHAIN_MEMO_CANCELLED:
+      return THORCHAIN_MEMO_CANCELLED;
+    default:
+      return THORCHAIN_MEMO_UNPARSED;
   }
 }
