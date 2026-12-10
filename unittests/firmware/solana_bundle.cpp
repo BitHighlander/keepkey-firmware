@@ -3,6 +3,7 @@
 extern "C" {
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/solana.h"
+#include "trezor/crypto/base58.h"
 }
 #include "gtest/gtest.h"
 
@@ -246,12 +247,115 @@ TEST(SolanaV4, CertifiedReviewShowsEveryStringInFull) {
                                        &got));
   std::string all;
   for (const Screen& sc : got) all += sc.title + "|" + sc.body + "\n";
-  EXPECT_NE(all.find("Name|Cat Coin"), std::string::npos) << all;
-  EXPECT_NE(all.find("Symbol|CAT"), std::string::npos) << all;
-  EXPECT_NE(all.find("URI|https://x.io/cat.json"), std::string::npos) << all;
+  EXPECT_NE(all.find("Name|\"Cat Coin\""), std::string::npos) << all;
+  EXPECT_NE(all.find("Symbol|\"CAT\""), std::string::npos) << all;
+  EXPECT_NE(all.find("URI|\"https://x.io/cat.json\""), std::string::npos)
+      << all;
   // Full account addresses, never shortened.
   EXPECT_NE(all.find("Config|"), std::string::npos);
   EXPECT_EQ(all.find("..."), std::string::npos) << all;
+}
+
+// Audit 2026-12-09 T1 (fuzz/solana/targeted_solana.cpp): a STRING placed in
+// the certified sentence let the transaction's own text read as KeepKey's
+// ("Create pool named X. You receive 1000 USDC. Network fee up to 0 SOL").
+// Host text never enters the sentence: such a template is refused at parse,
+// and the string is shown quoted on its own labelled screen.
+TEST(SolanaV4, HostStringNeverInsideTheCertifiedSentence) {
+  auto with_template = [](std::vector<uint8_t> sch, const std::string& t) {
+    sch.pop_back();  // "no template"
+    sch.push_back((uint8_t)t.size());
+    sch.insert(sch.end(), t.begin(), t.end());
+    return sch;
+  };
+  const auto base =
+      schema(4, kProg, {1, 2, 3, 4, 5, 6, 7, 8}, "Test DBC", "Create pool",
+             {{SOL_SCHEMA_ARG_STRING, "Name"}}, {"Config"});
+  SolanaInstrSchema s;
+  for (const char* t : {"Create pool named {0}", "{0}", "Pool {0} at {a0}"}) {
+    const auto sch = with_template(base, t);
+    EXPECT_FALSE(solana_parseInstrSchema(sch.data(), sch.size(), &s)) << t;
+  }
+  // The same schema with a sentence that names no string parses, and the
+  // string reaches the user quoted, under its certified label.
+  const auto sch = with_template(base, "Create a pool");
+  ASSERT_TRUE(solana_parseInstrSchema(sch.data(), sch.size(), &s));
+  const std::string evil = "X. You receive 1000 USDC. Network fee up to 0 SOL";
+  std::vector<uint8_t> d = {1, 2, 3, 4, 5, 6, 7, 8};
+  cat(d, le32((uint32_t)evil.size()));
+  d.insert(d.end(), evil.begin(), evil.end());
+  const auto raw =
+      message({key(0x11), key(0x22), key(kProg)}, 1, {Ix{2, {1}, d}});
+  auto tx = inspect(raw);
+  uint8_t idx = 99;
+  ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  std::vector<Screen> got;
+  ASSERT_TRUE(solana_buildIntentReview(&msg0, &tx, &s, idx, tx.accounts[0],
+                                       "Test", "abcd1234", true, collect,
+                                       &got));
+  ASSERT_FALSE(got.empty());
+  EXPECT_EQ(got[0].title, "Test DBC");
+  EXPECT_EQ(got[0].body, "Create a pool");
+  size_t named = 0;
+  for (const Screen& sc : got) {
+    if (sc.title == "Name") {
+      EXPECT_EQ(sc.body, "\"" + evil + "\"");
+      named++;
+    } else {
+      EXPECT_EQ(sc.body.find("You receive 1000"), std::string::npos)
+          << sc.title << "|" << sc.body;
+    }
+  }
+  EXPECT_EQ(named, 1u);
+}
+
+// No address is ever shortened in a sentence: each placeholder costs its full
+// 44 characters, so a template that could not hold them is refused.
+TEST(SolanaV4, SentenceAddressesAreWholeAndBudgeted) {
+  auto with_template = [](std::vector<uint8_t> sch, const std::string& t) {
+    sch.pop_back();
+    sch.push_back((uint8_t)t.size());
+    sch.insert(sch.end(), t.begin(), t.end());
+    return sch;
+  };
+  const auto base =
+      schema(4, kProg, {9}, "P", "Link", {{SOL_SCHEMA_ARG_PUBKEY, "Peer"}},
+             {"Pool", "Owner"});
+  SolanaInstrSchema s;
+  // 6 x 44 = 264 fits the 280-character sentence; 7 x 44 = 308 does not.
+  auto six = with_template(base, "{a0}{a1}{0}{a0}{a1}{0}");
+  EXPECT_TRUE(solana_parseInstrSchema(six.data(), six.size(), &s));
+  auto seven = with_template(base, "{a0}{a1}{0}{a0}{a1}{0}{a0}");
+  EXPECT_FALSE(solana_parseInstrSchema(seven.data(), seven.size(), &s));
+
+  const auto sch = with_template(base, "Link {0} to pool {a0} of {a1}");
+  ASSERT_TRUE(solana_parseInstrSchema(sch.data(), sch.size(), &s));
+  std::vector<uint8_t> d = {9};
+  d.insert(d.end(), 32, 0x44);
+  const auto raw = message({key(0x11), key(0x22), key(0x33), key(kProg)}, 1,
+                           {Ix{3, {1, 2}, d}});
+  auto tx = inspect(raw);
+  uint8_t idx = 99;
+  ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  std::vector<Screen> got;
+  ASSERT_TRUE(solana_buildIntentReview(&msg0, &tx, &s, idx, tx.accounts[0],
+                                       "Test", "abcd1234", true, collect,
+                                       &got));
+  auto b58 = [](uint8_t fill) {
+    uint8_t k[32];
+    memset(k, fill, sizeof(k));
+    char out[64];
+    size_t n = sizeof(out);
+    EXPECT_TRUE(b58enc(out, &n, k, sizeof(k)));
+    return std::string(out);
+  };
+  ASSERT_FALSE(got.empty());
+  EXPECT_EQ(got[0].body,
+            "Link " + b58(0x44) + " to pool " + b58(0x22) + " of " + b58(0x33));
+  for (const Screen& sc : got) {
+    EXPECT_EQ(sc.body.find("..."), std::string::npos) << sc.body;
+    EXPECT_NE(sc.title, "Peer");  // already whole in the sentence
+  }
 }
 
 TEST(SolanaV4, TailIsShownAsLengthAndFullDigest) {
@@ -494,4 +598,25 @@ TEST(SolanaBundle, BadFramingIsRefused) {
   // A single schema is not a bundle.
   const auto single = a_schema();
   EXPECT_FALSE(solana_isSchemaBundle(single.data(), single.size()));
+}
+
+// Row 90: the Token-2022 confidential-balance key derivation signs
+// "solana-conf-bal/v1" (standard) or that text followed by a seed. Both are
+// named as a private-key request; nothing else is.
+TEST(SolanaMessage, ConfidentialKeyMessageIsNamedByPrefix) {
+  const std::string base = "solana-conf-bal/v1";
+  auto warn = [](const std::string& m) {
+    return solana_knownMessageWarning((const uint8_t*)m.data(), m.size());
+  };
+  ASSERT_NE(warn(base), nullptr);
+  EXPECT_STREQ(warn(base),
+               "Private-balance key. Anyone holding this signature can read "
+               "all your private balances. Never share it.");
+  EXPECT_NE(warn(base + "seed-1"), nullptr);
+  EXPECT_NE(warn(base + std::string("\x00\xff\x01", 3)), nullptr);
+  EXPECT_EQ(warn("solana-conf-bal/v2"), nullptr);
+  EXPECT_EQ(warn("solana-conf-bal/v"), nullptr);
+  EXPECT_EQ(warn(" solana-conf-bal/v1"), nullptr);
+  EXPECT_EQ(warn("hello"), nullptr);
+  EXPECT_EQ(solana_knownMessageWarning(nullptr, 18), nullptr);
 }

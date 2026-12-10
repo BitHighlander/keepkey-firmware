@@ -1252,9 +1252,9 @@ void fsm_msgSolanaSignMessage(const SolanaSignMessage* msg) {
       return;
     }
 
-    const char* known = plain_text ? solana_knownMessageWarning(
-                                         msg->message.bytes, msg->message.size)
-                                   : NULL;
+    /* Raw too: a seed-scoped derivation message need not be plain text. */
+    const char* known =
+        solana_knownMessageWarning(msg->message.bytes, msg->message.size);
     if (!confirm(ButtonRequestType_ButtonRequest_ProtectCall,
                  known ? "Private Key Request" : "Solana Message", "%s",
                  known ? known

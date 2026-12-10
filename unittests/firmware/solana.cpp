@@ -4673,8 +4673,8 @@ TEST(Solana, IntentReviewCapRoleAndUnstatedValuesOnRealJoin) {
   };
   EXPECT_TRUE(
       has("SoltoshiDICE|Join blackjack seat 1 for 1000 SDICE; key "
-          "BqtZ...cGjX may bet 1000 SDICE each, 1000 SDICE total, "
-          "for 1 h"))
+          "BqtZ8PRQywD9Z5xXeB5112wtPG3xtj7TqF56hroicGjX may bet 1000 SDICE "
+          "each, 1000 SDICE total, for 1 h"))
       << bodies[0];
   EXPECT_TRUE(
       has("Limits|Each use at most\n1000 SDICE\n"
@@ -4685,11 +4685,15 @@ TEST(Solana, IntentReviewCapRoleAndUnstatedValuesOnRealJoin) {
   EXPECT_TRUE(
       has("Limits|You spend at most\n1000 SDICE\n"
           "4nCmpwne7hCoWTSpAd54uENmCgHJrHTyn4DMPCEMpump"));
-  // Not in the sentence, so on details screens; the short key in full.
+  // Not in the sentence, so on details screens. The key is in the sentence
+  // in full, so it needs no second screen.
   EXPECT_TRUE(has("Round|86"));
   EXPECT_TRUE(has("Revision|980"));
-  EXPECT_TRUE(has("Session key|BqtZ8PRQywD9Z5xXeB5112wtPG3xtj7TqF56hroicGjX"));
+  EXPECT_FALSE(has("Session key|BqtZ8PRQywD9Z5xXeB5112wtPG3xtj7TqF56hroicGjX"));
   EXPECT_FALSE(has("Seat|1"));  // stated in full in the sentence
+  for (const std::string& b : bodies) {
+    EXPECT_EQ(b.find("..."), std::string::npos) << b;  // never shortened
+  }
 }
 
 /* Exact-text contract for the remaining review branches, on the real sell. */
@@ -4718,12 +4722,14 @@ TEST(Solana, IntentReviewAccountPlaceholderReceiveExactAndLegacyFallback) {
   const std::vector<uint8_t> disc = {0x33, 0xe6, 0x85, 0xa4,
                                      0x01, 0x7f, 0x83, 0xad};
 
-  // {aN}: shortened in the sentence, then in full on its own screen.
+  // {aN}: the whole address in the sentence (the screen pages), and again on
+  // its own labelled screen.
   std::vector<Screen> got =
       review(v3_schema(kPumpAmmProgram, disc, "Pump.fun", "Sell tokens", args,
                        "Sell {0} of {a0} for {1}", {{3, "Token"}}));
   EXPECT_EQ(got[0].body,
-            "Sell 7738120.185405 SDICE of 4nCm...pump for 8.509507889 SOL");
+            "Sell 7738120.185405 SDICE of "
+            "4nCmpwne7hCoWTSpAd54uENmCgHJrHTyn4DMPCEMpump for 8.509507889 SOL");
   // RECEIVE_EXACT reads "You receive" with no "at least".
   EXPECT_EQ(got[2].title, "Limits");
   EXPECT_EQ(got[2].body, "You receive\n8.509507889 SOL");
