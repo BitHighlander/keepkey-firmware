@@ -133,6 +133,52 @@ class TestMagiVscCall(common.KeepKeyTest):
         resp, screens = self.walk(custom_json_tx("kkplayer", "vsc.call", j2))
         self.assertFalse(any(t.startswith("Magi") for t, _ in screens))
 
+    def test_upper_case_emitter_shape_with_the_largest_referral(self):
+        # crosschain-core writes display symbols (HIVE/BTC) and a lower-case
+        # intent token; 10000 bps is the most the Magi pool accepts.
+        j = swap_json("kkplayer", "HIVE", "BTC", "100000", "6096", BTC,
+                      {"beneficiary": "sopadevs", "ref_bps": 10000},
+                      "100.000", "hive")
+        resp, screens = self.walk(custom_json_tx("kkplayer", "vsc.call", j))
+        self.assertIsInstance(resp, hive.HiveSignedOperations)
+        self.log("HIVE to BTC, upper-case assets, referral 10000 bps", screens)
+        self.assertEqual(screens[2], ("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer"))
+        self.assertEqual(screens[3], ("Magi Minimum", "Receive at least\n0.00006096 BTC"))
+        self.assertEqual("".join(b for t, b in screens if t.startswith("Magi Recipient")), BTC)
+        self.assertEqual(screens[-2], ("Magi Referral", "Referral fee 10000 bps\nto sopadevs"))
+
+    def test_router_parsing_rules_keep_raw_json(self):
+        # Each payload is one the Magi router reads differently from the
+        # template (a key in another case is ignored there, a string ref_bps
+        # or more than 10000 bps is refused, a mixed-case asset or an
+        # upper-case intent token is no emitter's output, a leading zero is
+        # not canonical): the device keeps the raw JSON screens.
+        cases = [
+            ("key in another case", "hive", "btc", "100000", "6096",
+             {"beneficiary": "sopadevs", "Ref_bps": 100}, "100.000", "hive"),
+            ("ref_bps 10001", "hive", "btc", "100000", "6096",
+             {"beneficiary": "sopadevs", "ref_bps": 10001}, "100.000", "hive"),
+            ("ref_bps as a string", "hive", "btc", "100000", "6096",
+             {"beneficiary": "sopadevs", "ref_bps": "100"}, "100.000", "hive"),
+            ("mixed-case asset", "Hive", "btc", "100000", "6096", None,
+             "100.000", "hive"),
+            ("upper-case intent token", "HIVE", "btc", "100000", "6096", None,
+             "100.000", "HIVE"),
+            ("leading zero amount", "hive", "btc", "0100000", "6096", None,
+             "100.000", "hive"),
+        ]
+        for name, ain, aout, amount, min_out, extra, limit, token in cases:
+            j = swap_json("kkplayer", ain, aout, amount, min_out, BTC, extra,
+                          limit, token)
+            resp, screens = self.walk(custom_json_tx("kkplayer", "vsc.call", j))
+            self.assertIsInstance(resp, hive.HiveSignedOperations, name)
+            self.log("Raw JSON kept: " + name, screens)
+            self.assertFalse(any(t.startswith("Magi") for t, _ in screens), name)
+            raw = "".join(b for t, b in screens
+                          if t.startswith("Custom JSON") and not t.startswith("Custom JSON ID")
+                          and not t.startswith("Custom JSON Auth"))
+            self.assertTrue(raw == j, name)
+
     def test_each_decoded_screen_cancels(self):
         j = swap_json("kkplayer", "hive", "btc", "100000", "6096", BTC,
                       {"beneficiary": "hive:sopadevs", "ref_bps": 100},

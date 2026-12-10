@@ -452,12 +452,90 @@ TEST(Hive, VscSwapDecodesBtcAndReferralInAnyOrder) {
   EXPECT_EQ(kBtc, vsc_slice(sw.recipient));
   EXPECT_EQ("hive:sopadevs", vsc_slice(sw.beneficiary));
   EXPECT_EQ("100", vsc_slice(sw.ref_bps));
-  // A string ref_bps and the reverse order also decode.
-  ASSERT_TRUE(vsc_decode(
-      vsc_json("vladtest", "hive", "btc", "100000", "6096", kBtc,
-               ",\\\"ref_bps\\\":\\\"100\\\",\\\"beneficiary\\\":\\\"x\\\"",
-               "100.000", "hive"),
-      "vladtest", &sw));
+  // The reverse order also decodes.
+  ASSERT_TRUE(
+      vsc_decode(vsc_json("vladtest", "hive", "btc", "100000", "6096", kBtc,
+                          ",\\\"ref_bps\\\":100,\\\"beneficiary\\\":\\\"x\\\"",
+                          "100.000", "hive"),
+                 "vladtest", &sw));
+}
+
+// Cases the differential fuzz found (round 2, fuzz_vsc_router.py) where the
+// device decoded a payload the Magi router reads differently or refuses. The
+// router (vsc-eco/dex-contracts, tinyjson) matches keys case-sensitively,
+// reads ref_bps only as a JSON number, and its pool refuses more than 10000
+// bps; it lowercases asset names. Emitters write no leading zeros.
+TEST(Hive, VscSwapMatchesTheRoutersParsing) {
+  HiveVscSwap sw;
+  auto swap = [](const std::string& ain, const std::string& aout,
+                 const std::string& amount, const std::string& min_out,
+                 const std::string& extra, const std::string& limit,
+                 const std::string& token) {
+    return vsc_json("vladtest", ain, aout, amount, min_out, kBtc, extra, limit,
+                    token);
+  };
+  auto ok = [&](const std::string& json) {
+    return vsc_decode(json, "vladtest", &sw);
+  };
+  auto referral = [](const std::string& bps) {
+    return ",\\\"beneficiary\\\":\\\"sopadevs\\\",\\\"ref_bps\\\":" + bps;
+  };
+  const std::string good =
+      swap("hive", "btc", "100000", "6096", referral("100"), "100.000", "hive");
+  ASSERT_TRUE(ok(good));
+
+  // Keys: the router ignores a key that differs in case, so the device must
+  // not show it either.
+  EXPECT_FALSE(ok(swap("hive", "btc", "100000", "6096",
+                       ",\\\"beneFiciary\\\":\\\"carol\\\",\\\"ref_bps\\\":100",
+                       "100.000", "hive")));
+  EXPECT_FALSE(ok(swap("hive", "btc", "100000", "6096",
+                       ",\\\"beneficiary\\\":\\\"carol\\\",\\\"Ref_bps\\\":100",
+                       "100.000", "hive")));
+  EXPECT_FALSE(
+      ok(swap("hive", "btc", "100000", "6096",
+              ",\\\"destination_cHain\\\":\\\"BTC\\\"", "100.000", "hive")));
+
+  // Asset names: all lower or all upper (the on-chain spelling), never mixed.
+  EXPECT_TRUE(ok(swap("HIVE", "BTC", "100000", "6096", "", "100.000", "hive")));
+  EXPECT_FALSE(
+      ok(swap("hIve", "btc", "100000", "6096", "", "100.000", "hive")));
+  EXPECT_FALSE(
+      ok(swap("hive", "bTc", "100000", "6096", "", "100.000", "hive")));
+  EXPECT_FALSE(ok(swap("Hbd", "hive", "100000", "6096", "", "100.000", "hbd")));
+  // The intent token is lower case, whatever the payload's spelling.
+  EXPECT_FALSE(
+      ok(swap("HIVE", "btc", "100000", "6096", "", "100.000", "HIVE")));
+  EXPECT_FALSE(
+      ok(swap("hive", "btc", "100000", "6096", "", "100.000", "hivE")));
+
+  // ref_bps: a JSON number from 0 to 10000.
+  EXPECT_TRUE(ok(
+      swap("hive", "btc", "100000", "6096", referral("0"), "100.000", "hive")));
+  const std::string max_fee = swap("hive", "btc", "100000", "6096",
+                                   referral("10000"), "100.000", "hive");
+  EXPECT_TRUE(ok(max_fee));
+  EXPECT_EQ("10000", vsc_slice(sw.ref_bps));
+  for (const char* bad :
+       {"10001", "99999", "100000", "0100", "00", "\\\"100\\\"", "-1", "1e2"})
+    EXPECT_FALSE(ok(swap("hive", "btc", "100000", "6096", referral(bad),
+                         "100.000", "hive")))
+        << bad;
+
+  // No leading zeros in amounts, the limit or rc_limit; a zero minimum is
+  // allowed (crosschain-core writes "0" when the caller gives none).
+  EXPECT_TRUE(ok(swap("hive", "btc", "100000", "0", "", "100.000", "hive")));
+  EXPECT_TRUE(ok(swap("hive", "btc", "500", "6096", "", "0.500", "hive")));
+  EXPECT_FALSE(
+      ok(swap("hive", "btc", "0100000", "6096", "", "100.000", "hive")));
+  EXPECT_FALSE(
+      ok(swap("hive", "btc", "100000", "06096", "", "100.000", "hive")));
+  EXPECT_FALSE(ok(swap("hive", "btc", "100000", "00", "", "100.000", "hive")));
+  EXPECT_FALSE(
+      ok(swap("hive", "btc", "100000", "6096", "", "0100.000", "hive")));
+  std::string rc = good;
+  rc.replace(rc.find("\"rc_limit\":1400"), 15, "\"rc_limit\":01400");
+  EXPECT_FALSE(ok(rc));
 }
 
 TEST(Hive, VscSwapRejectsAnythingOffTemplate) {
