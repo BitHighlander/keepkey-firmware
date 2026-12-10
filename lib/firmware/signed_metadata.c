@@ -8,6 +8,7 @@
 #include "keepkey/board/variant.h"  // Image / AnimationFrame
 #include "keepkey/board/util.h"
 #include "keepkey/firmware/ethereum.h"
+#include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/storage.h"
 #include "trezor/crypto/address.h"
 #include "trezor/crypto/bignum.h"
@@ -396,7 +397,7 @@ static bool parse_metadata_binary(const uint8_t* payload, size_t payload_len,
         !read_u8(&cursor, end, &out->decoder) ||
         out->decoder != METADATA_DECODER_UNISWAP_UR ||
         !read_short_text(&cursor, end, out->title, METADATA_TITLE_MAX) ||
-        !read_u8(&cursor, end, &out->num_tokens) || out->num_tokens == 0 ||
+        !read_u8(&cursor, end, &out->num_tokens) ||
         out->num_tokens > METADATA_MAX_TOKENS) {
       return false;
     }
@@ -1108,10 +1109,10 @@ static bool decoder_matches(SignedMetadata* md) {
   if (ur_stream_finish(&ur_stream) &&
       md->decoder == METADATA_DECODER_UNISWAP_UR &&
       ur_summarize(plan, md->contract_address, md->tx_value, &md->ur)) {
-    /* Every token the review names must carry a certified identity. */
-    ok = (md->ur.in_is_eth || metadata_token(md, md->ur.token_in)) &&
-         (md->ur.out_is_eth || metadata_token(md, md->ur.token_out)) &&
-         (!md->ur.has_permit || metadata_token(md, md->ur.permit_token));
+    /* A token the entry does not certify is read from the device's own token
+     * table, or shown by its full address in raw units (ur_token_info), so
+     * one entry covers every pair the router can swap. */
+    ok = true;
   }
   memzero(plan, sizeof(*plan));
   memzero(&ur_stream, sizeof(ur_stream));
@@ -1523,19 +1524,66 @@ bool signed_metadata_build_intent_review(const SignedMetadata* md,
   return intent_emit_provenance(emit, ctx, alias, fp);
 }
 
-/* Amount with symbol; a token's all-ones maximum reads as UNLIMITED. */
+/* How the review names a token: the entry's symbol, else the device's token
+ * table, else none (raw units and the full address are shown). */
+static bool ur_token_info(const SignedMetadata* md, const uint8_t address[20],
+                          uint8_t* decimals, const char** symbol) {
+  const MetadataToken* t = metadata_token(md, address);
+  if (t) {
+    *decimals = t->decimals;
+    *symbol = t->symbol;
+    return true;
+  }
+  const TokenType* b = tokenByChainAddress(md->chain_id, address);
+  if (b && b != UnknownToken) {
+    *decimals = b->decimals;
+    *symbol = b->ticker;
+    while (**symbol == ' ') (*symbol)++;
+    return true;
+  }
+  return false;
+}
+
+/* Amount with symbol; a token's all-ones maximum reads as UNLIMITED. A token
+ * with no identity reads as raw units of an unverified token; its address is
+ * its own screen (ur_emit_unverified). */
+static const char* ur_native_symbol(uint32_t chain_id) {
+  switch (chain_id) {
+    case 56:
+      return "BNB";
+    case 137:
+      return "POL";
+    case 43114:
+      return "AVAX";
+    case 1:
+    case 10:
+    case 130:
+    case 324:
+    case 480:
+    case 1868:
+    case 8453:
+    case 42161:
+    case 57073:
+    case 59144:
+    case 81457:
+    case 534352:
+    case 7777777:
+      return "ETH";
+    default:
+      return "native coin"; /* never claim ETH on a chain not known to be */
+  }
+}
+
 static bool ur_amount_text(const SignedMetadata* md, bool eth,
                            const uint8_t address[20], const uint8_t amount[32],
                            size_t width_bytes, char* out, size_t len) {
   uint8_t decimals = 18;
-  const char* symbol = "ETH";
-  if (!eth) {
-    const MetadataToken* t = metadata_token(md, address);
-    if (!t) return false;
-    decimals = t->decimals;
-    symbol = t->symbol;
+  const char* symbol = ur_native_symbol(md->chain_id);
+  if (!eth && !ur_token_info(md, address, &decimals, &symbol)) {
+    decimals = 0;
+    symbol = "units of unverified token";
   }
-  char suffix[METADATA_MAX_TOKEN_SYMBOL_LEN + 2];
+  char suffix[40];
   snprintf(suffix, sizeof(suffix), " %s", symbol);
   bool is_max = width_bytes <= 32;
   for (size_t i = 32 - width_bytes; i < 32 && is_max; i++) {
@@ -1590,6 +1638,23 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
   snprintf(body, sizeof(body), "%s\n%s",
            u->exact_in ? "You receive at least" : "You receive", out);
   if (!emit(ctx, "Limits", body, NULL, 0)) return false;
+  /* Tokens the device cannot name: the whole address, never shortened. */
+  {
+    uint8_t dec;
+    const char* sym;
+    const uint8_t* const toks[3] = {u->in_is_eth ? NULL : u->token_in,
+                                    u->out_is_eth ? NULL : u->token_out,
+                                    u->has_permit ? u->permit_token : NULL};
+    const char* const what[3] = {"Token you spend", "Token you receive",
+                                 "Token allowed"};
+    for (int i = 0; i < 3; i++) {
+      if (!toks[i] || ur_token_info(md, toks[i], &dec, &sym)) continue;
+      char tok[43] = "0x";
+      ethereum_address_checksum(toks[i], tok + 2, false, md->chain_id);
+      snprintf(body, sizeof(body), "Not identified by KeepKey\n%s", tok);
+      if (!emit(ctx, what[i], body, NULL, 0)) return false;
+    }
+  }
   if (!u->recipient_is_sender) {
     char who[43] = "0x";
     ethereum_address_checksum(u->recipient, who + 2, false, md->chain_id);
