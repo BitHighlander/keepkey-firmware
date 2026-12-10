@@ -27,6 +27,10 @@ AERO_ROUTER = {8453: "0xcf77a3ba9a5ca399b7c97c74d54e5b1beb874e43"}
 SLIP_ROUTER = {8453: "0xbe6d8f0d05cc4be24d5167a3ef062215be6d18a5"}
 SLIP_NPM = {8453: "0x827922686190790b37229fd06084350e74485b72"}
 VEAERO = {8453: "0xebf418fe2512e7e6bd9b87a8f0f294acdc67e6b4"}
+# VotingEscrow.voter() / .distributor() on chain, each pointing back (ve());
+# ABIs from sourcify (full match).
+VOTER = {8453: "0x16613524e02ad97edfef371bc883f2f5d6c480a5"}
+REWARDS_DISTRIBUTOR = {8453: "0x227f65131a261548b057215bb1d5ab2997964c7d"}
 # Aerodrome gauges on Base: Voter.gauges(pool), stakingToken() == pool and
 # rewardToken() == AERO read on chain (definitions/gauges-base.json). A gauge
 # is one contract per pool, so each is its own entry: the firmware's
@@ -291,6 +295,32 @@ def definitions():
         [field("tokenId", "Lock (NFT id)"), field("lockDuration", "New duration", "duration")], VEAERO)
     add("veaero-withdraw", [151], "withdraw(uint256 tokenId)", "Withdraw an expired lock",
         [field("tokenId", "Lock (NFT id)")], VEAERO)
+    # Voter: votes and claims for a lock. Bribe and fee rewards go to the
+    # lock's owner (Reward.getReward), gauge rewards to the sender.
+    add("veaero-vote", [151], "vote(uint256 _tokenId,address[] _poolVote,uint256[] _weights)",
+        "Vote with a veAERO lock",
+        [field("_tokenId", "Lock (NFT id)"), addr("_poolVote.[]", "Pool (per vote)"),
+         field("_weights.[]", "Weight (per vote)")], VOTER)
+    add("veaero-reset", [151], "reset(uint256 _tokenId)", "Clear a lock's votes",
+        [field("_tokenId", "Lock (NFT id)")], VOTER)
+    add("veaero-poke", [151], "poke(uint256 _tokenId)", "Recount a lock's votes",
+        [field("_tokenId", "Lock (NFT id)")], VOTER)
+    for name, what in (("claimBribes", "Bribe contract"), ("claimFees", "Fee contract")):
+        add("veaero-" + name, [151], "%s(address[] _%s,address[][] _tokens,uint256 _tokenId)" % (
+            name, "bribes" if name == "claimBribes" else "fees"),
+            "Claim voting rewards to the lock's owner",
+            [field("_tokenId", "Lock (NFT id)"),
+             addr("_%s.[]" % ("bribes" if name == "claimBribes" else "fees"), what)], VOTER)
+        # ponytail: _tokens (address[][]) is not shown: the device iterates
+        # one array level (compiler: "iterates more than one array"). It only
+        # picks which of the contract's reward tokens are paid; the payee is
+        # the lock's owner either way.
+    add("veaero-claimRewards", [151], "claimRewards(address[] _gauges)", "Claim gauge rewards to you",
+        [addr("_gauges.[]", "Gauge")], VOTER)
+    add("veaero-rebase-claim", [151], "claim(uint256 _tokenId)", "Claim a lock's rebase",
+        [field("_tokenId", "Lock (NFT id)")], REWARDS_DISTRIBUTOR)
+    add("veaero-rebase-claimMany", [151], "claimMany(uint256[] _tokenIds)", "Claim rebases of several locks",
+        [field("_tokenIds.[]", "Lock (NFT id)")], REWARDS_DISTRIBUTOR)
 
     # ---- row 18, 80: 0x AllowanceHolder ---------------------------------
     add("zerox-exec", [18, 80], "exec(address operator,address token,uint256 amount,address target,bytes data)",

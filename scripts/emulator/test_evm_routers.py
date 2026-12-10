@@ -505,6 +505,46 @@ class EvmRoutersPrograms(_Base):
                              VEAERO, 0, sel("b52c05fe") + word(1000 * ETH) + word(4 * 365 * 86400))
         self.has(s, "AERO to lock")
 
+    def test_row151_veaero_vote_and_claims(self):
+        """Voter and RewardsDistributor (addresses read from VotingEscrow on
+        chain); real Base pools, gauges and their fee / bribe contracts."""
+        voter, dist = H("16613524e02ad97edfef371bc883f2f5d6c480a5"), H("227f65131a261548b057215bb1d5ab2997964c7d")
+        pools = [H("cdac0d6c6c59727a65f871236188350531885c43"), H("7f670f78b17dec44d5ef68a48740b6f8849cc2e6")]
+        gauges = [H("519bbd1dd8c6a94c46080e24f316c14ee758c025"), H("96a24ab830d4ec8b1f6f04ceac104f1a3b211a01")]
+        fees = [H("14df87824a11dc27aff185d3149e05aaa4735f60"), H("146433c5480d8136eece2a52951d8bd05fd6bab6")]
+        bribes = [H("3371753209ea6975be5df825aece63766e374441"), H("51ae0fbffbe6770cade1423fb873e83758be00e3")]
+        lock = 21497
+        s = self.run_program([151], "Aerodrome Voter vote, lock 21497 split 70/30 over two pools (Base)",
+                             "veaero-vote-8453", 8453, voter, 0,
+                             sel("7ac09bf7") + enc([word(lock), array([aword(p) for p in pools]),
+                                                    array([word(7000), word(3000)])]))
+        self.has(s, "Weight (per vote)")
+        self.assertIn("0xcdac0d6c6c59727a65f871236188350531885c43", self.flat(s).lower())
+        self.assertIn("0x7f670f78b17dec44d5ef68a48740b6f8849cc2e6", self.flat(s).lower())
+        for sig, id_, label in (("310bd74b", "veaero-reset-8453", "reset"), ("32145f90", "veaero-poke-8453", "poke")):
+            s = self.run_program([151], "Aerodrome Voter %s, lock 21497 (Base)" % label, id_, 8453, voter, 0,
+                                 sel(sig) + word(lock))
+            self.has(s, "21497")
+        toks = ("d", word(2) + enc([array([aword(WETH_BASE), aword(USDC_BASE)]), array([aword(AERO)])]))
+        for sig, id_, contracts in (("7715ee75", "veaero-claimBribes-8453", bribes),
+                                    ("666256aa", "veaero-claimFees-8453", fees)):
+            s = self.run_program([151], "Aerodrome Voter %s, lock 21497, two reward contracts (Base)" % id_.split("-")[1],
+                                 id_, 8453, voter, 0,
+                                 sel(sig) + enc([array([aword(c) for c in contracts]), toks, word(lock)]))
+            self.has(s, "21497")
+            for c in contracts:
+                self.assertIn(c.hex(), self.flat(s).lower())
+        s = self.run_program([151], "Aerodrome Voter claimRewards, two gauges (Base)", "veaero-claimRewards-8453", 8453,
+                             voter, 0, sel("f9f031df") + enc([array([aword(g) for g in gauges])]))
+        self.assertIn("0x519bbd1dd8c6a94c46080e24f316c14ee758c025", self.flat(s).lower())
+        s = self.run_program([151], "Aerodrome RewardsDistributor claim, lock 21497 (Base)", "veaero-rebase-claim-8453",
+                             8453, dist, 0, sel("379607f5") + word(lock))
+        self.has(s, "21497")
+        s = self.run_program([151], "Aerodrome RewardsDistributor claimMany, locks 21497 and 21498 (Base)",
+                             "veaero-rebase-claimMany-8453", 8453, dist, 0,
+                             sel("925489a8") + enc([array([word(lock), word(lock + 1)])]))
+        self.has(s, "21498")
+
     # ---- rows 18, 80: 0x AllowanceHolder ---------------------------------
     def test_rows18_80_zerox_exec(self):
         settler = H("1111111111111111111111111111111111111111")
