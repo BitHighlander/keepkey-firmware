@@ -760,6 +760,22 @@ static void deliver_erc7730_capture(Erc7730Workflow* workflow) {
     } else {
       show_erc7730_address(workflow, capture.data + 12);
     }
+  } else if (workflow->field.kind == 15) {
+    /* A bytes32 that is a Solana account, shown as its full base58 text. */
+    char solana[48];
+    size_t solana_length = sizeof(solana);
+    Erc7730AbiProgram abi;
+    /* Every bytesN arrives as one word; only a full bytes32 is an account. */
+    if (cls != ERC7730_CLASS_FIXED_BYTES || capture.length != 32 ||
+        !erc7730_program_loader_complete(&workflow->loader, &abi) ||
+        capture.node >= abi.node_count || abi.nodes[capture.node].size != 32 ||
+        !b58enc(solana, &solana_length, capture.data, 32)) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Unable to format ERC-7730 field"));
+    } else {
+      show_erc7730_field(workflow, solana);
+    }
+    memzero(solana, sizeof(solana));
   } else if (workflow->field.kind == 1 && workflow->calldata.capture_overflow) {
     if (workflow->identity.settlement &&
         (workflow->field.flags & (ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
