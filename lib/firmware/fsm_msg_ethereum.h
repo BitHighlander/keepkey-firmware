@@ -379,6 +379,7 @@ static bool confirm_erc7730_field(const char* title, const char* label,
 static void start_erc7730_calldata(Erc7730Workflow* workflow,
                                    const Erc7730Path* path);
 static void resolve_erc7730_argument(Erc7730Workflow* workflow);
+static void show_erc7730_token_call(Erc7730Workflow* workflow);
 
 /* A failure while resolving a field ends the workflow, and with it any
  * typed-data review the field belongs to. */
@@ -914,6 +915,12 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
     return;
   }
   if (field->kind == 13) {
+    /* A fixed budget of inner calls per review (ERC7730_EMBED_MAX_CALLS). */
+    if (!erc7730_workflow_count_embedded(workflow)) {
+      fail_erc7730_field(workflow, FailureType_Failure_Other,
+                         _("Too many inner calls to clear-sign"));
+      return;
+    }
     if (!erc7730_workflow_safe_exec_field(workflow)) {
       fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                          _("Not the Safe's call"));
@@ -959,7 +966,10 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
     /* Clear-sign the inner call (7.17: nested up to ERC7730_EMBED_MAX_DEPTH,
      * also inside iterations) for whole ABI words; otherwise it is refused. */
     if (!erc7730_workflow_inner_fetchable(workflow)) {
-      show_erc7730_embedded(workflow);
+      if (erc7730_workflow_inner_token_call(workflow))
+        show_erc7730_token_call(workflow);
+      else
+        show_erc7730_embedded(workflow);
       return;
     }
     /* The outer signer and intent come first: the fetch replaces the
@@ -1231,6 +1241,59 @@ static bool confirm_erc7730_approval(uint32_t chain_id, const uint8_t token[20],
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "Token approval", "Contract %s\nSpender %s\n%s: %s", contract,
                  address, label, digits);
+}
+
+/* An inner ERC-20 transfer() or approve() that no definition describes, or
+ * one below the deepest level: the device reads its two words itself, as it
+ * does a top-level token call (native parsing, SRS R-1.4), after the call's
+ * context, and the review goes on. */
+static void show_erc7730_token_call(Erc7730Workflow* workflow) {
+  const Erc7730UiResult ui = confirm_erc7730_source_and_intent(workflow);
+  if (ui != ERC7730_UI_OK) {
+    fail_erc7730_ui(workflow, ui);
+    return;
+  }
+  const Erc7730Field* f = &workflow->field;
+  const uint64_t chain = workflow->identity.chain_id;
+  char title[TITLE_CHAR_MAX];
+  char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
+  char to[43];
+  erc7730_field_title(workflow, title, sizeof(title));
+  const bool approve = f->inner_selector[0] == 0x09;
+  bool ok =
+      erc7730_format_embedded(f->address, f->inner_selector, 4, f->inner_length,
+                              f->has_value ? f->value : NULL, chain,
+                              f->has_spender ? f->spender : NULL, formatted,
+                              sizeof(formatted)) &&
+      erc7730_format_address(f->approve_spender, false, to, sizeof(to));
+  bool confirmed =
+      ok && confirm_erc7730_field(title, workflow->label, formatted);
+  if (confirmed && approve) {
+    confirmed = confirm_erc7730_approval((uint32_t)chain, f->address,
+                                         f->approve_spender, f->approval_amount,
+                                         true, false, workflow->safe_reviewed);
+  } else if (confirmed) {
+    ok = erc7730_format_token_amount(f->approval_amount, f->address, false,
+                                     chain, NULL, formatted, sizeof(formatted));
+    confirmed =
+        ok && confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                      "Token transfer", "Sends %s\nTo %s", formatted, to);
+  }
+  memzero(formatted, sizeof(formatted));
+  if (!confirmed) {
+    fail_erc7730_field(workflow,
+                       ok ? FailureType_Failure_ActionCancelled
+                          : FailureType_Failure_SyntaxError,
+                       ok ? _("Signing cancelled by user")
+                          : _("Unable to format ERC-7730 field"));
+    return;
+  }
+  if (!erc7730_workflow_advance_display(workflow)) {
+    fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                       _("Invalid ERC-7730 display continuation"));
+    return;
+  }
+  send_erc7730_definition_request();
 }
 
 /* An approve() or increaseAllowance(): the top-level allowance policy, on the
@@ -1638,7 +1701,12 @@ void fsm_msgEthereumClearSignDefinitionChunk(
     }
     /* No inner definition, or one the device cannot run: refused. */
     if (none || workflow->inner_refused) {
-      show_erc7730_embedded(workflow);
+      /* With "none" this level's definition is still the one loaded. */
+      if (none && !workflow->inner_refused &&
+          erc7730_workflow_inner_token_call(workflow))
+        show_erc7730_token_call(workflow);
+      else
+        show_erc7730_embedded(workflow);
       return;
     }
     if (!complete) {

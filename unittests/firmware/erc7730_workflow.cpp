@@ -612,6 +612,68 @@ TEST(Erc7730Workflow, EmbeddedApproveIsClassifiedLikeATopLevelOne) {
   EXPECT_EQ(workflow.field.inner_selector[0], 0xa9);
 }
 
+static std::vector<uint8_t> innerTransfer(uint8_t amount_byte) {
+  std::vector<uint8_t> call = {0xa9, 0x05, 0x9c, 0xbb};
+  call.resize(68, 0);
+  for (size_t i = 16; i < 36; i++) call[i] = 0x33;  // recipient
+  call[67] = amount_byte;
+  return call;
+}
+
+// Round 2: a whole inner transfer() or approve() keeps its two words for the
+// device's own screens when no definition describes it. Anything longer,
+// shorter, dirty or of another selector is not a native token call.
+TEST(Erc7730Workflow, InnerTokenCallsAreReadNativelyOnlyWhenWhole) {
+  Erc7730Workflow workflow{};
+  ASSERT_TRUE(locateEmbedded(&workflow, innerTransfer(0x2a)));
+  workflow.field.has_address = true;
+  EXPECT_TRUE(workflow.field.token_words);
+  EXPECT_TRUE(erc7730_workflow_inner_token_call(&workflow));
+  EXPECT_EQ(workflow.field.approve_spender[0], 0x33);
+  EXPECT_EQ(workflow.field.approve_spender[19], 0x33);
+  EXPECT_EQ(workflow.field.approval_amount[31], 0x2a);
+  // As the Safe's delegatecall it is never a token call.
+  workflow.safe_delegatecall = true;
+  EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+  workflow.safe_delegatecall = false;
+  // No callee: nothing to name as the token.
+  workflow.field.has_address = false;
+  EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+
+  ASSERT_TRUE(locateEmbedded(&workflow, innerApprove(0x01)));
+  workflow.field.has_address = true;
+  EXPECT_TRUE(erc7730_workflow_inner_token_call(&workflow));
+
+  auto longer = innerTransfer(0x2a);
+  longer.resize(100, 0);
+  ASSERT_TRUE(locateEmbedded(&workflow, longer));
+  workflow.field.has_address = true;
+  EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+
+  auto dirty = innerTransfer(0x2a);
+  dirty[4] = 1;
+  ASSERT_TRUE(locateEmbedded(&workflow, dirty));
+  workflow.field.has_address = true;
+  EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+
+  auto other = innerTransfer(0x2a);
+  other[0] = 0x23;  // transferFrom's first byte: three words, not two
+  ASSERT_TRUE(locateEmbedded(&workflow, other));
+  workflow.field.has_address = true;
+  EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+}
+
+// The review's inner calls are bounded: ERC7730_EMBED_MAX_CALLS, then no more.
+TEST(Erc7730Workflow, EmbeddedCallsHaveAFixedBudget) {
+  Erc7730Workflow workflow{};
+  for (unsigned i = 0; i < ERC7730_EMBED_MAX_CALLS; i++)
+    ASSERT_TRUE(erc7730_workflow_count_embedded(&workflow));
+  EXPECT_FALSE(erc7730_workflow_count_embedded(&workflow));
+  EXPECT_FALSE(erc7730_workflow_count_embedded(&workflow));
+  EXPECT_EQ(workflow.embedded_calls, ERC7730_EMBED_MAX_CALLS);
+  EXPECT_FALSE(erc7730_workflow_count_embedded(nullptr));
+}
+
 // A Safe exec (to, value, data, operation): one full calldata pass, fed in
 // `chunk`-byte pieces, of a 68-byte inner call with `operation` in the
 // operation word's byte `operation_at` (argument byte 96..127). A byte above

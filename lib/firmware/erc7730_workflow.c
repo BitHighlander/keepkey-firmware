@@ -1254,6 +1254,38 @@ bool erc7730_workflow_inner_fetchable(const Erc7730Workflow* workflow) {
          field->inner_length >= 4 && (field->inner_length - 4u) % 32u == 0;
 }
 
+bool erc7730_workflow_count_embedded(Erc7730Workflow* workflow) {
+  if (!workflow || workflow->embedded_calls >= ERC7730_EMBED_MAX_CALLS)
+    return false;
+  workflow->embedded_calls++;
+  return true;
+}
+
+/* Keep the two words of a whole ERC-20 transfer() or approve() located as an
+ * inner call (its first bytes in `prefix`), for the device's own screens. */
+static void note_token_words(Erc7730Field* field, const uint8_t* prefix,
+                             size_t prefix_length) {
+  static const uint8_t transfer[4] = {0xa9, 0x05, 0x9c, 0xbb};
+  static const uint8_t approve[4] = {0x09, 0x5e, 0xa7, 0xb3};
+  field->token_words = false;
+  if (field->inner_length != 68 || prefix_length < 68 ||
+      (memcmp(prefix, transfer, 4) != 0 && memcmp(prefix, approve, 4) != 0))
+    return;
+  for (size_t i = 4; i < 16; i++)
+    if (prefix[i]) return;
+  memcpy(field->approve_spender, prefix + 16, 20);
+  memcpy(field->approval_amount, prefix + 36, 32);
+  field->token_words = true;
+}
+
+bool erc7730_workflow_inner_token_call(const Erc7730Workflow* workflow) {
+  if (!workflow) return false;
+  const Erc7730Field* field = &workflow->field;
+  return field->kind == 13 && field->has_inner && field->has_address &&
+         field->token_words && field->inner_length == 68 &&
+         !workflow->safe_delegatecall;
+}
+
 bool erc7730_workflow_inner_empty_call(const Erc7730Workflow* workflow) {
   static const uint8_t nobody[20] = {0};
   if (!workflow) return false;
@@ -1370,6 +1402,7 @@ bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
     memcpy(f->approve_spender, b->prefix + 16, 20);
     memcpy(f->approval_amount, b->prefix + 36, 32);
   }
+  note_token_words(f, b->prefix, b->prefix_length);
   workflow->safe_delegatecall = false;
   workflow->batch_active = true;
   workflow->batch_depth = workflow->depth;
@@ -1621,6 +1654,7 @@ bool erc7730_workflow_field_embedded(Erc7730Workflow* workflow) {
   }
   field->inner_length = (uint32_t)workflow->calldata.located_length;
   field->inner_offset = base + (uint32_t)workflow->calldata.located_offset;
+  note_token_words(field, capture.data, capture.length);
   field->has_inner = true;
   memzero(&capture, sizeof(capture));
   return true;
