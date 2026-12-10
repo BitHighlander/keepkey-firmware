@@ -295,14 +295,14 @@ typedef struct {
 } HiveSlice;
 
 typedef struct {
-  HiveSlice asset_in;     // "hive" / "hbd" in the case the host wrote it
+  HiveSlice asset_in;     // "hive" / "hbd", all lower or all upper case
   HiveSlice amount_in;    // integer, 3 implied decimals (intents limit agrees)
   HiveSlice asset_out;    // "hive" / "hbd" / "btc"
   HiveSlice min_out;      // integer in asset_out's smallest unit
   HiveSlice recipient;    // full recipient, e.g. "hive:name" or a BTC address
   HiveSlice dest_chain;   // optional, n == 0 when absent
   HiveSlice beneficiary;  // optional referral account, n == 0 when absent
-  HiveSlice ref_bps;      // optional referral basis points (digits)
+  HiveSlice ref_bps;      // optional referral basis points, 0..10000
 } HiveVscSwap;
 
 /**

@@ -1226,8 +1226,9 @@ static bool vsc_lit(VscCur* c, const char* t) {
   return true;
 }
 
-// A value of [A-Za-z0-9:._-] (or digits only), 1..max bytes. Stops at the
-// first other byte, which the next template literal must then match.
+// A value of [A-Za-z0-9:._-], or digits with no leading zero (canonical JSON
+// and BigInt output), 1..max bytes. Stops at the first other byte, which the
+// next template literal must then match.
 static bool vsc_val(VscCur* c, HiveSlice* s, uint16_t max, bool digits) {
   const uint8_t* b = c->p;
   while (c->p < c->end) {
@@ -1240,24 +1241,33 @@ static bool vsc_val(VscCur* c, HiveSlice* s, uint16_t max, bool digits) {
     c->p++;
   }
   size_t n = (size_t)(c->p - b);
-  if (n == 0 || n > max) return false;
+  if (n == 0 || n > max || (digits && n > 1 && *b == '0')) return false;
   s->p = b;
   s->n = (uint16_t)n;
   return true;
 }
 
+// Exact, case-sensitive: the router matches payload keys the same way.
 static bool vsc_eq(const HiveSlice* s, const char* t) {
-  size_t n = strlen(t);
-  if (s->n != n) return false;
-  for (size_t i = 0; i < n; i++)
-    if ((s->p[i] | 0x20) != (uint8_t)(t[i] | 0x20)) return false;
+  return s->n == strlen(t) && memcmp(s->p, t, s->n) == 0;
+}
+
+// An asset name as emitters write it, all lower or all upper case. The router
+// lowercases asset names, so both are the same asset; mixed case is nobody's
+// output and keeps the raw screens.
+static bool vsc_asset(const HiveSlice* s, const char* lower) {
+  if (s->n != strlen(lower)) return false;
+  if (memcmp(s->p, lower, s->n) == 0) return true;
+  for (uint16_t i = 0; i < s->n; i++)
+    if (s->p[i] != (uint8_t)(lower[i] - 0x20)) return false;
   return true;
 }
 
-// The intents limit is "<int>.<3 decimals>"; with the dot removed it must be
-// the same non-zero integer as amount_in, ignoring leading zeros.
+// The intents limit is "<int>.<3 decimals>" with no leading zero in <int>;
+// with the dot removed it must be the same non-zero integer as amount_in.
 static bool vsc_limit_matches(const HiveSlice* limit, const HiveSlice* amt) {
   if (limit->n < 5 || limit->p[limit->n - 4] != '.') return false;
+  if (limit->n > 5 && limit->p[0] == '0') return false;
   uint8_t l[24];
   size_t n = 0;
   for (uint16_t i = 0; i < limit->n; i++) {
@@ -1318,9 +1328,12 @@ bool hive_vsc_swap_decode(const uint8_t* json, uint16_t len,
     else
       return false;
     if (dst->n) return false;
-    if (num && c.p < c.end && *c.p != '\\') {
-      if (!vsc_val(&c, dst, 5, true)) return false;
-    } else if (!vsc_lit(&c, "'") || !vsc_val(&c, dst, num ? 5 : 32, num) ||
+    if (num) {
+      // A JSON number 0..10000: the router refuses a string and the pool
+      // refuses more than 10000.
+      if (!vsc_val(&c, dst, 5, true) || (dst->n == 5 && !vsc_eq(dst, "10000")))
+        return false;
+    } else if (!vsc_lit(&c, "'") || !vsc_val(&c, dst, 32, false) ||
                !vsc_lit(&c, "'")) {
       return false;
     }
@@ -1336,15 +1349,16 @@ bool hive_vsc_swap_decode(const uint8_t* json, uint16_t len,
     return false;
 
   // The intent is what the Magi ledger actually lets the router spend: it
-  // must be exactly the amount and asset the screens will show.
-  if (!(vsc_eq(&out->asset_in, "hive") || vsc_eq(&out->asset_in, "hbd")) ||
-      !(vsc_eq(&out->asset_out, "hive") || vsc_eq(&out->asset_out, "hbd") ||
-        vsc_eq(&out->asset_out, "btc")) ||
-      token.n != out->asset_in.n || !vsc_limit_matches(&limit, &out->amount_in))
-    return false;
-  for (uint16_t i = 0; i < token.n; i++)
-    if ((token.p[i] | 0x20) != (out->asset_in.p[i] | 0x20)) return false;
-  return true;
+  // must be exactly the amount and asset the screens will show. Its token is
+  // the lower-case asset name, as crosschain-core writes it.
+  const char* in = vsc_asset(&out->asset_in, "hive")  ? "hive"
+                   : vsc_asset(&out->asset_in, "hbd") ? "hbd"
+                                                      : NULL;
+  return in && vsc_eq(&token, in) &&
+         (vsc_asset(&out->asset_out, "hive") ||
+          vsc_asset(&out->asset_out, "hbd") ||
+          vsc_asset(&out->asset_out, "btc")) &&
+         vsc_limit_matches(&limit, &out->amount_in);
 }
 
 void hive_vsc_format_units(const HiveSlice* digits, uint8_t decimals, char* out,
