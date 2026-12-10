@@ -30,10 +30,11 @@ def main():
         json.dump(doc, open(os.path.join(out, "erc7730", p["id"] + ".json"), "w"), indent=1)
         index.append((p["rows"], p["chain"], doc["contract"], doc["selector"], p["id"]))
     for id_, chain, router, title in flat.ROUTERS:
-        body = flat.decoder_body(chain, router, title, NAMED.get(id_, ()))
+        named = NAMED.get(flat.deadline_id(id_), [])
+        body = flat.decoder_body(chain, router, title, named, flat.selector(id_))
         doc = {"id": id_, "rows": [135, 136, 148] if "aerodrome" not in id_ else [148],
-               "chain": chain, "contract": "0x" + router, "selector": "0x3593564c",
-               "title": title, "named_tokens": NAMED.get(id_, []), "body_hex": body.hex()}
+               "chain": chain, "contract": "0x" + router, "selector": "0x" + flat.selector(id_).hex(),
+               "title": title, "named_tokens": named, "body_hex": body.hex()}
         json.dump(doc, open(os.path.join(out, "flat-0x07", id_ + ".json"), "w"), indent=1)
         index.append((doc["rows"], chain, doc["contract"], doc["selector"], id_))
     json.dump([dict(rows=r, chain=c, contract=a, selector=s, id=i) for r, c, a, s, i in index],

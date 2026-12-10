@@ -202,12 +202,27 @@ class EvmRouters(_Base):
                         "bsc-v3-swap-211", "ur-uniswap-v211-56")
         self.assertTrue(len(s) >= 3, s)
 
-    def test_row72_split_route_with_transfer_from_is_not_reviewed(self):
-        s = self.run_ur([72, 79], "Uniswap UR 2.1.1 on Polygon, PERMIT2_TRANSFER_FROM + V4 + V3 split route",
-                        "poly-split-route-xfer", "ur-uniswap-v211-137",
-                        note="the decoder refuses this shape; what the device does instead is shown",
-                        expect_refused=True)
-        self.assertFalse(any(t in ("Aerodrome", "Uniswap") for t, _ in s), self.shows(s))
+    def test_row72_split_route_with_transfer_from_is_reviewed(self):
+        """Exact output paid by PERMIT2_TRANSFER_FROM: V3 + V4 legs, the WETH
+        rest swapped back to USDC and swept to the user, two SETTLE-only V4
+        commands (no-ops). Was refused in round 1."""
+        s = self.run_ur([72], "Uniswap UR 2.1.1 on Polygon, PERMIT2_TRANSFER_FROM + V4 + V3 split route",
+                        "poly-split-route-xfer", "ur-uniswap-v211-137")
+        t = self.shows(s)
+        self.assertIn("You spend at most", t)
+        self.assertIn("2153411 units of unverified token", t)  # Polygon native USDC: not in the token table
+        self.assertIn("0x7e13b43065380acdec1c2d138c579cbbbafa0731", t.lower())
+        self.assertIn("0x0841e37760942d6a0842bd196d8f926c8abb3c9f", t.lower())
+
+    def test_row79_zora_coin_sell_single_hop_v4(self):
+        """A real Zora coin sell for ETH on Base UR 2.0: one V4 pool,
+        SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL (refused before round 2)."""
+        s = self.run_ur([79], "Uniswap UR 2.0 on Base, Zora coin sold for ETH (V4 single hop)",
+                        "base-zora-sell", "ur-uniswap-v20-8453-nd")
+        t = self.shows(s)
+        self.assertIn("You receive at least", t)
+        self.assertIn("ETH", t)
+        self.assertIn("0xae411a0cd47e34ba4aad0a50e672425c717ec8fe", t.lower())
 
     def test_baseline_ur_without_definition(self):
         """The same Aerodrome call with no definition: what the device shows today."""
@@ -268,6 +283,10 @@ class EvmRoutersPrograms(_Base):
         self.record(rows, label, chain, to, value, data, envelope, screens, note)
         return screens
 
+    def flat(self, screens):
+        """Every screen's text joined: a long value pages across screens."""
+        return "".join(b.replace("\n", "") for _, b in screens)
+
     def has(self, screens, text):
         self.assertTrue(any(text in b for _, b in screens), "%r not in\n%s" % (text, self.shows(screens)))
 
@@ -311,14 +330,52 @@ class EvmRoutersPrograms(_Base):
         data = sel("c04b8d59") + word(32) + params
         s = self.run_program([140, 67], "SwapRouter exactInput along a packed path (Ethereum)",
                              "v3-exactInput-1", 1, V3_ROUTER, 0, data,
-                             note="path is shown as hex bytes: the language cannot split a packed path")
+                             note="the firmware reads the packed path (uniswapV3Path): every token and fee")
         self.has(s, "Path")
+        self.has(s, "via 500")
+        self.has(s, "1 WETH")
+        self.has(s, "2000 USDC")
+        self.assertIn("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", self.flat(s))
+        self.assertIn("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", self.flat(s))
         single02 = enc([aword(WETH_BASE), aword(USDC_BASE), word(500), aword(WALLET),
                         word(10**18), word(2000 * 10**6), word(0)])
         data = sel("04e45aaf") + single02
         s = self.run_program([140, 67], "SwapRouter02 exactInputSingle, 1 WETH for at least 2000 raw USDC (Base)",
                              "r02-exactInputSingle-8453", 8453, ROUTER02_BASE, 0, data)
         self.has(s, "unknown token")
+
+    def test_rows140_67_multi_hop_and_exact_output_paths(self):
+        """Every hop of a packed path, and exact output (path written output first)."""
+        dai = H("6b175474e89094c44da98b954eedeac495271d0f")
+        path = USDC_ETH + (100).to_bytes(3, "big") + WETH_ETH + (3000).to_bytes(3, "big") + dai
+        params = enc([dyn(path), aword(WALLET), word(DEADLINE), word(2500 * 10**6), word(2400 * ETH)])
+        s = self.run_program([140, 67], "SwapRouter exactInput, two hops USDC -> WETH -> DAI (Ethereum)",
+                             "v3-exactInput-1", 1, V3_ROUTER, 0, sel("c04b8d59") + word(32) + params)
+        t = self.flat(s)
+        for want in ("via 100", "via 3000", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+                     "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "0x6B175474E89094C44Da98b954EedeAC495271d0F"):
+            self.assertIn(want, t)
+        self.has(s, "2500 USDC")
+        self.has(s, "2400 DAI")
+        # exactOutput: receive exactly 2000 USDC (the path's first token), spend at most 1 WETH (its last)
+        out_path = USDC_ETH + (500).to_bytes(3, "big") + WETH_ETH
+        params = enc([dyn(out_path), aword(WALLET), word(DEADLINE), word(2000 * 10**6), word(ETH)])
+        s = self.run_program([140, 67], "SwapRouter exactOutput, receive exactly 2000 USDC for at most 1 WETH (Ethereum)",
+                             "v3-exactOutput-1", 1, V3_ROUTER, 0, sel("f28c0498") + word(32) + params)
+        self.has(s, "Receive exactly:\n2000 USDC")
+        self.has(s, "Spend at most:\n1 WETH")
+        self.has(s, "via 500")
+
+    def test_row149_slipstream_exact_input_path(self):
+        path = WETH_BASE + (100).to_bytes(3, "big") + USDC_BASE
+        params = enc([dyn(path), aword(WALLET), word(DEADLINE), word(ETH), word(2000 * 10**6)])
+        s = self.run_program([149], "Slipstream exactInput along a path, WETH -> USDC, tick spacing 100 (Base)",
+                             "slip-exactInput-8453", 8453, SLIP_ROUTER, 0,
+                             SEL["slip-exactInput-8453"] + word(32) + params)
+        t = self.flat(s)
+        self.assertIn("via 100", t)
+        self.assertIn("0x4200000000000000000000000000000000000006", t)
+        self.assertIn("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", t)
 
     # ---- rows 65, 66, 68, 141: SwapRouter02 multicall -----------------------
     def multicall(self, steps):
@@ -335,6 +392,8 @@ class EvmRoutersPrograms(_Base):
                              "r02-multicall-deadline-1", 1, r02, 0, self.multicall([swap, unwrap]),
                              inner=inner, note="every step is its own certified definition")
         self.assertTrue(any(t == "Inner action" for t, _ in s), self.shows(s))
+        self.has(s, "via 500")
+        self.has(s, "1 WETH")
 
     def test_rows65_66_multicall_with_fees(self):
         r02 = ROUTER02_ETH
@@ -357,6 +416,7 @@ class EvmRoutersPrograms(_Base):
                              "r02-multicall-deadline-1", 1, r02, 0, self.multicall([swap2, sweep]),
                              inner=inner)
         self.assertTrue(any("Fee goes to" in b for _, b in s), self.shows(s))
+        self.has(s, "via 500")
 
     # ---- rows 142, 143: NonfungiblePositionManager -------------------------
     def test_rows142_143_position_manager(self):
@@ -389,6 +449,40 @@ class EvmRoutersPrograms(_Base):
                                                                     word(ETH), word(0), word(0), aword(WALLET), word(DEADLINE)]))
         self.has(s, "Token A")
 
+    def test_rows146_147_aerodrome_eth_variants_and_liquidity(self):
+        """The ETH-in / ETH-out swaps, addLiquidityETH and removeLiquidity
+        (compile-only in round 1), byte-exact from the verified Router ABI."""
+        factory = H("420dd381b31aef6683db6b902084cb0ffece40da")  # Aerodrome PoolFactory
+        to_aero = [aword(WETH_BASE) + aword(AERO) + word(0) + aword(factory)]
+        data = sel("903638a4") + enc([word(90 * ETH), array(to_aero), aword(WALLET), word(DEADLINE)])
+        s = self.run_program([146], "Aerodrome swapExactETHForTokens, 0.05 ETH for at least 90 AERO (Base)",
+                             "aero-swapExactETHForTokens-8453", 8453, AERO_ROUTER, 5 * 10**16, data,
+                             selector=sel("903638a4"))
+        self.has(s, "0.05 ETH")
+        self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
+        to_weth = [aword(AERO) + aword(WETH_BASE) + word(0) + aword(factory)]
+        data = sel("c6b7f1b6") + enc([word(100 * ETH), word(4 * 10**16), array(to_weth), aword(WALLET),
+                                      word(DEADLINE)])
+        s = self.run_program([146], "Aerodrome swapExactTokensForETH, 100 AERO for at least 0.04 ETH (Base)",
+                             "aero-swapExactTokensForETH-8453", 8453, AERO_ROUTER, 0, data,
+                             selector=sel("c6b7f1b6"))
+        self.has(s, "0.04 ETH")
+        self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
+        data = sel("b7e0d4c0") + enc([aword(AERO), word(0), word(100 * ETH), word(99 * ETH),
+                                      word(4 * 10**16), aword(WALLET), word(DEADLINE)])
+        s = self.run_program([147], "Aerodrome addLiquidityETH, 100 AERO + 0.05 ETH, volatile pool (Base)",
+                             "aero-addLiquidityETH-8453", 8453, AERO_ROUTER, 5 * 10**16, data,
+                             selector=sel("b7e0d4c0"))
+        self.has(s, "0.05 ETH")
+        self.has(s, "LP tokens go to")
+        data = sel("0dede6c4") + enc([aword(AERO), aword(WETH_BASE), word(0), word(3 * 10**18),
+                                      word(10 * ETH), word(10**16), aword(WALLET), word(DEADLINE)])
+        s = self.run_program([147], "Aerodrome removeLiquidity, AERO/WETH volatile (Base)",
+                             "aero-removeLiquidity-8453", 8453, AERO_ROUTER, 0, data,
+                             selector=sel("0dede6c4"))
+        self.has(s, "LP tokens to burn")
+        self.has(s, "Tokens go to")
+
     # ---- row 149: Slipstream ----------------------------------------------
     def test_row149_slipstream(self):
         single = enc([aword(WETH_BASE), aword(USDC_BASE), word(100), aword(WALLET), word(DEADLINE),
@@ -410,6 +504,46 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([151], "veAERO createLock, 1000 AERO for 4 years (Base)", "veaero-createLock-8453", 8453,
                              VEAERO, 0, sel("b52c05fe") + word(1000 * ETH) + word(4 * 365 * 86400))
         self.has(s, "AERO to lock")
+
+    def test_row151_veaero_vote_and_claims(self):
+        """Voter and RewardsDistributor (addresses read from VotingEscrow on
+        chain); real Base pools, gauges and their fee / bribe contracts."""
+        voter, dist = H("16613524e02ad97edfef371bc883f2f5d6c480a5"), H("227f65131a261548b057215bb1d5ab2997964c7d")
+        pools = [H("cdac0d6c6c59727a65f871236188350531885c43"), H("7f670f78b17dec44d5ef68a48740b6f8849cc2e6")]
+        gauges = [H("519bbd1dd8c6a94c46080e24f316c14ee758c025"), H("96a24ab830d4ec8b1f6f04ceac104f1a3b211a01")]
+        fees = [H("14df87824a11dc27aff185d3149e05aaa4735f60"), H("146433c5480d8136eece2a52951d8bd05fd6bab6")]
+        bribes = [H("3371753209ea6975be5df825aece63766e374441"), H("51ae0fbffbe6770cade1423fb873e83758be00e3")]
+        lock = 21497
+        s = self.run_program([151], "Aerodrome Voter vote, lock 21497 split 70/30 over two pools (Base)",
+                             "veaero-vote-8453", 8453, voter, 0,
+                             sel("7ac09bf7") + enc([word(lock), array([aword(p) for p in pools]),
+                                                    array([word(7000), word(3000)])]))
+        self.has(s, "Weight (per vote)")
+        self.assertIn("0xcdac0d6c6c59727a65f871236188350531885c43", self.flat(s).lower())
+        self.assertIn("0x7f670f78b17dec44d5ef68a48740b6f8849cc2e6", self.flat(s).lower())
+        for sig, id_, label in (("310bd74b", "veaero-reset-8453", "reset"), ("32145f90", "veaero-poke-8453", "poke")):
+            s = self.run_program([151], "Aerodrome Voter %s, lock 21497 (Base)" % label, id_, 8453, voter, 0,
+                                 sel(sig) + word(lock))
+            self.has(s, "21497")
+        toks = ("d", word(2) + enc([array([aword(WETH_BASE), aword(USDC_BASE)]), array([aword(AERO)])]))
+        for sig, id_, contracts in (("7715ee75", "veaero-claimBribes-8453", bribes),
+                                    ("666256aa", "veaero-claimFees-8453", fees)):
+            s = self.run_program([151], "Aerodrome Voter %s, lock 21497, two reward contracts (Base)" % id_.split("-")[1],
+                                 id_, 8453, voter, 0,
+                                 sel(sig) + enc([array([aword(c) for c in contracts]), toks, word(lock)]))
+            self.has(s, "21497")
+            for c in contracts:
+                self.assertIn(c.hex(), self.flat(s).lower())
+        s = self.run_program([151], "Aerodrome Voter claimRewards, two gauges (Base)", "veaero-claimRewards-8453", 8453,
+                             voter, 0, sel("f9f031df") + enc([array([aword(g) for g in gauges])]))
+        self.assertIn("0x519bbd1dd8c6a94c46080e24f316c14ee758c025", self.flat(s).lower())
+        s = self.run_program([151], "Aerodrome RewardsDistributor claim, lock 21497 (Base)", "veaero-rebase-claim-8453",
+                             8453, dist, 0, sel("379607f5") + word(lock))
+        self.has(s, "21497")
+        s = self.run_program([151], "Aerodrome RewardsDistributor claimMany, locks 21497 and 21498 (Base)",
+                             "veaero-rebase-claimMany-8453", 8453, dist, 0,
+                             sel("925489a8") + enc([array([word(lock), word(lock + 1)])]))
+        self.has(s, "21498")
 
     # ---- rows 18, 80: 0x AllowanceHolder ---------------------------------
     def test_rows18_80_zerox_exec(self):

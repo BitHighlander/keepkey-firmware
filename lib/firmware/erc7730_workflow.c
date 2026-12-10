@@ -5,6 +5,7 @@
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_capabilities.h"
 #include "keepkey/firmware/ethereum.h"
+#include "keepkey/firmware/uniswap_v3_path.h"
 #include "trezor/crypto/memzero.h"
 
 static Erc7730Workflow active_workflow;
@@ -1661,6 +1662,22 @@ bool erc7730_workflow_field_value(Erc7730Workflow* workflow, uint8_t cls,
       field->has_value = true;
       return true;
     case 2: /* tokenAmount token */
+      /* A bytes token: the first (or under V3_PATH_LAST the last) token of
+       * a packed V3 path. */
+      if (cls != ERC7730_CLASS_BYTES &&
+          (field->flags & ERC7730_FORMATTER_FLAG_V3_PATH_LAST) != 0)
+        return false;
+      if (cls == ERC7730_CLASS_BYTES) {
+        if (field->has_address || workflow->typed_data ||
+            !uniswap_v3_path_token(
+                value, value_len,
+                (field->flags & ERC7730_FORMATTER_FLAG_V3_PATH_LAST) != 0,
+                field->address))
+          return false;
+        field->has_address = true;
+        return true;
+      }
+      /* fall through */
     case 3: /* nftName collection: a word from calldata, or 20 bytes */
       if (field->has_address || (value_len != 20 && value_len != 32))
         return false;

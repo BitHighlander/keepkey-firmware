@@ -27,6 +27,10 @@ AERO_ROUTER = {8453: "0xcf77a3ba9a5ca399b7c97c74d54e5b1beb874e43"}
 SLIP_ROUTER = {8453: "0xbe6d8f0d05cc4be24d5167a3ef062215be6d18a5"}
 SLIP_NPM = {8453: "0x827922686190790b37229fd06084350e74485b72"}
 VEAERO = {8453: "0xebf418fe2512e7e6bd9b87a8f0f294acdc67e6b4"}
+# VotingEscrow.voter() / .distributor() on chain, each pointing back (ve());
+# ABIs from sourcify (full match).
+VOTER = {8453: "0x16613524e02ad97edfef371bc883f2f5d6c480a5"}
+REWARDS_DISTRIBUTOR = {8453: "0x227f65131a261548b057215bb1d5ab2997964c7d"}
 # Aerodrome gauges on Base: Voter.gauges(pool), stakingToken() == pool and
 # rewardToken() == AERO read on chain (definitions/gauges-base.json). A gauge
 # is one contract per pool, so each is its own entry: the firmware's
@@ -157,15 +161,19 @@ def definitions():
              addr("params.tokenIn", "Token you spend"), addr("params.tokenOut", "Token you receive"),
              field("params.fee", "Pool fee (hundredths of a bip)"), addr("params.recipient", "Recipient", recipient=True)] + dl, where)
         path_args = "bytes path,address recipient,%suint256 amountIn,uint256 amountOutMinimum" % deadline
-        path_fields = [field("params.path", "Path (token, fee, token, ...)"),
-                       field("params.amountIn", "Spend (raw units of the first path token)"),
-                       field("params.amountOutMinimum", "Receive at least (raw units of the last path token)"),
+        # The packed path is read by the firmware (uniswapV3Path, alpha): every
+        # token and fee, and each amount's token is an end of it.
+        path_fields = [field("params.path", "Path (token, fee, token, ...)", "uniswapV3Path"),
+                       tok("params.amountIn", "Spend", "params.path.[0:20]"),
+                       tok("params.amountOutMinimum", "Receive at least", "params.path.[-20:]"),
                        addr("params.recipient", "Recipient", recipient=True)] + dl
         add(tag + "-exactInput", rows, "exactInput((%s) params)" % path_args, "Uniswap V3 swap along a path", path_fields, where)
         add(tag + "-exactOutput", rows, "exactOutput((%s) params)" % path_args.replace("amountIn,uint256 amountOutMinimum", "amountOut,uint256 amountInMaximum"),
             "Uniswap V3 swap along a path, exact out",
-            [field("params.path", "Path, output token first"), field("params.amountOut", "Receive exactly (raw units)"),
-             field("params.amountInMaximum", "Spend at most (raw units)"), addr("params.recipient", "Recipient", recipient=True)] + dl, where)
+            [field("params.path", "Path, output token first (token, fee, token, ...)", "uniswapV3Path"),
+             tok("params.amountOut", "Receive exactly", "params.path.[0:20]"),
+             tok("params.amountInMaximum", "Spend at most", "params.path.[-20:]"),
+             addr("params.recipient", "Recipient", recipient=True)] + dl, where)
 
     # ---- rows 65, 66, 68, 142: SwapRouter02 multicall and its steps ---------
     add("r02-multicall-deadline", [65, 66, 68, 141], "multicall(uint256 deadline,bytes[] data)", "Uniswap swap steps",
@@ -258,8 +266,9 @@ def definitions():
          addr("params.recipient", "Recipient", recipient=True), date("params.deadline")], SLIP_ROUTER)
     add("slip-exactInput", [149], "exactInput((bytes path,address recipient,uint256 deadline,uint256 amountIn,uint256 amountOutMinimum) params)",
         "Aerodrome Slipstream swap along a path",
-        [field("params.path", "Path (token, tick spacing, token, ...)"), field("params.amountIn", "Spend (raw units of the first path token)"),
-         field("params.amountOutMinimum", "Receive at least (raw units of the last path token)"),
+        [field("params.path", "Path (token, tick spacing, token, ...)", "uniswapV3Path"),
+         tok("params.amountIn", "Spend", "params.path.[0:20]"),
+         tok("params.amountOutMinimum", "Receive at least", "params.path.[-20:]"),
          addr("params.recipient", "Recipient", recipient=True), date("params.deadline")], SLIP_ROUTER)
     add("slip-mint", [149], "mint((address token0,address token1,int24 tickSpacing,int24 tickLower,int24 tickUpper,uint256 amount0Desired,uint256 amount1Desired,uint256 amount0Min,uint256 amount1Min,address recipient,uint256 deadline,uint160 sqrtPriceX96) params)",
         "Aerodrome Slipstream add liquidity (new position)",
@@ -286,6 +295,32 @@ def definitions():
         [field("tokenId", "Lock (NFT id)"), field("lockDuration", "New duration", "duration")], VEAERO)
     add("veaero-withdraw", [151], "withdraw(uint256 tokenId)", "Withdraw an expired lock",
         [field("tokenId", "Lock (NFT id)")], VEAERO)
+    # Voter: votes and claims for a lock. Bribe and fee rewards go to the
+    # lock's owner (Reward.getReward), gauge rewards to the sender.
+    add("veaero-vote", [151], "vote(uint256 _tokenId,address[] _poolVote,uint256[] _weights)",
+        "Vote with a veAERO lock",
+        [field("_tokenId", "Lock (NFT id)"), addr("_poolVote.[]", "Pool (per vote)"),
+         field("_weights.[]", "Weight (per vote)")], VOTER)
+    add("veaero-reset", [151], "reset(uint256 _tokenId)", "Clear a lock's votes",
+        [field("_tokenId", "Lock (NFT id)")], VOTER)
+    add("veaero-poke", [151], "poke(uint256 _tokenId)", "Recount a lock's votes",
+        [field("_tokenId", "Lock (NFT id)")], VOTER)
+    for name, what in (("claimBribes", "Bribe contract"), ("claimFees", "Fee contract")):
+        add("veaero-" + name, [151], "%s(address[] _%s,address[][] _tokens,uint256 _tokenId)" % (
+            name, "bribes" if name == "claimBribes" else "fees"),
+            "Claim voting rewards to the lock's owner",
+            [field("_tokenId", "Lock (NFT id)"),
+             addr("_%s.[]" % ("bribes" if name == "claimBribes" else "fees"), what)], VOTER)
+        # ponytail: _tokens (address[][]) is not shown: the device iterates
+        # one array level (compiler: "iterates more than one array"). It only
+        # picks which of the contract's reward tokens are paid; the payee is
+        # the lock's owner either way.
+    add("veaero-claimRewards", [151], "claimRewards(address[] _gauges)", "Claim gauge rewards to you",
+        [addr("_gauges.[]", "Gauge")], VOTER)
+    add("veaero-rebase-claim", [151], "claim(uint256 _tokenId)", "Claim a lock's rebase",
+        [field("_tokenId", "Lock (NFT id)")], REWARDS_DISTRIBUTOR)
+    add("veaero-rebase-claimMany", [151], "claimMany(uint256[] _tokenIds)", "Claim rebases of several locks",
+        [field("_tokenIds.[]", "Lock (NFT id)")], REWARDS_DISTRIBUTOR)
 
     # ---- row 18, 80: 0x AllowanceHolder ---------------------------------
     add("zerox-exec", [18, 80], "exec(address operator,address token,uint256 amount,address target,bytes data)",

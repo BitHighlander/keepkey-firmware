@@ -28,7 +28,9 @@
    ERC7730_CAP_BIT(7) | ERC7730_CAP_BIT(8) | ERC7730_CAP_BIT(10))
 /* Formatter kinds: 1 raw, 2 amount (native), 3 tokenAmount, 4 nftName,
  * 5 date, 6 duration, 7 unit, 8 enum, 10 addressName, 13 embedded calldata,
- * 15 solanaAddress (a bytes32 shown as the base58 Solana address it is).
+ * 15 solanaAddress (a bytes32 shown as the base58 Solana address it is),
+ * 16 uniswapV3Path (a packed V3 path shown token by token, every hop's pool
+ * parameter between them: uniswap_v3_path.h).
  * Embedded calldata is executed for calldata definitions only; its roles are
  * 1 the inner calldata (bytes), 15 the callee, 17 the value it moves and
  * 18 whose authority it runs with (16, the selector, is not executed: the
@@ -37,7 +39,7 @@
   (ERC7730_CAP_BIT(1) | ERC7730_CAP_BIT(2) | ERC7730_CAP_BIT(3) |  \
    ERC7730_CAP_BIT(4) | ERC7730_CAP_BIT(5) | ERC7730_CAP_BIT(6) |  \
    ERC7730_CAP_BIT(7) | ERC7730_CAP_BIT(8) | ERC7730_CAP_BIT(10) | \
-   ERC7730_CAP_BIT(13) | ERC7730_CAP_BIT(15))
+   ERC7730_CAP_BIT(13) | ERC7730_CAP_BIT(15) | ERC7730_CAP_BIT(16))
 /* Formatter flags (7.17), byte 1 of a formatter entry. Descriptor-level
  * constraints the device checks against the signed bytes:
  * RECIPIENT, addressName only: the address receives what the call pays out;
@@ -55,6 +57,11 @@
 #define ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT 32u
 #define ERC7730_FORMATTER_FLAG_SETTLE_TO 64u
 #define ERC7730_FORMATTER_FLAGS_SETTLE 0x78u
+/* tokenAmount (alpha), calldata only: a token argument that is bytes is a
+ * packed V3 path, and the token is its first token (ERC-7730 tokenPath
+ * "path.[0:20]"), or its last ("path.[-20:]") under V3_PATH_LAST, which
+ * needs such a token. Flag 4 stays unused (erc7730_settle.cpp). */
+#define ERC7730_FORMATTER_FLAG_V3_PATH_LAST 128u
 /* Path sources: 1 value, 2 container, 3 literal. Path step opcodes: 1 index.
  */
 #define ERC7730_CAP_PATH_SOURCES \

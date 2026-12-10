@@ -776,6 +776,19 @@ static void deliver_erc7730_capture(Erc7730Workflow* workflow) {
       show_erc7730_field(workflow, solana);
     }
     memzero(solana, sizeof(solana));
+  } else if (workflow->field.kind == 16) {
+    /* A packed Uniswap V3 path: every token and hop, nothing shortened. */
+    char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
+    if (cls != ERC7730_CLASS_BYTES || workflow->calldata.capture_overflow ||
+        !uniswap_v3_path_format(capture.data, capture.length,
+                                workflow->identity.chain_id, formatted,
+                                sizeof(formatted))) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Unable to format ERC-7730 field"));
+    } else {
+      show_erc7730_field(workflow, formatted);
+    }
+    memzero(formatted, sizeof(formatted));
   } else if (workflow->field.kind == 1 && workflow->calldata.capture_overflow) {
     if (workflow->identity.settlement &&
         (workflow->field.flags & (ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
