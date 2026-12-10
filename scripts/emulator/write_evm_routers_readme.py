@@ -40,7 +40,8 @@ for p in progs.compile_all():
     c = "any address" if p['any_address'] else p['contract']
     w("| %s | %s | %d | `%s` | `0x%s` | `%s` |" % (p['id'], ",".join(map(str, p['rows'])), p['chain'], c, p['selector'], p['sig'].replace("|", "\\|")))
 for i, c, r, t in flat.ROUTERS:
-    w("| %s | %s | %d | `0x%s` | `0x3593564c` | `execute(bytes,bytes[],uint256)` (flat 0x07, title %s) |" % (i, "148" if "aerodrome" in i else "134,135,136,72,79", c, r, t))
+    sig = "execute(bytes,bytes[])" if i.endswith("-nd") else "execute(bytes,bytes[],uint256)"
+    w("| %s | %s | %d | `0x%s` | `0x%s` | `%s` (flat 0x07, title %s) |" % (i, "148" if "aerodrome" in i else "134,135,136,72,79", c, r, flat.selector(i).hex(), sig, t))
 w("\n## Row-by-row notes\n")
 w("""- Row 133 (ERC-20 approve to router / Permit2 / position manager / gauge): already covered by the signed catalog's generic approve entries and the tokens-simple group; nothing new is drafted here.
 - Rows 134-136 (Universal Router execute) and 148 (Aerodrome Universal Router): flat 0x07 decoder entries above plus the firmware changes in this branch. An entry may name no token: every token not named by the entry or in the firmware table prints as raw units with a full-address screen ("Not identified by KeepKey").

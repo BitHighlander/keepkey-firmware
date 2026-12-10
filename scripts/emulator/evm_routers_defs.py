@@ -15,6 +15,9 @@ import struct
 
 DELEGATE_KEY_ID = 0x80
 EXECUTE = bytes.fromhex("3593564c")
+# execute(bytes,bytes[]): the same router, no deadline. Apps send it too (the
+# real Zora sell, row 79); each router gets an entry for it, id suffix -nd.
+EXECUTE_NO_DEADLINE = bytes.fromhex("24856bc3")
 
 # (id, chain, router, title) -- router sources verified at sourcify; see
 # definitions/README.md for the per-address on-chain check.
@@ -31,10 +34,20 @@ ROUTERS = [
     ("ur-uniswap-v211-43114", 43114, "8b844f885672f333bc0042cb669255f93a4c1e6b", "Uniswap"),
     ("ur-uniswap-v212-43114", 43114, "661e93cca42afacb172121ef892830ca3b70f08d", "Uniswap"),
 ]
+ROUTERS += [(i + "-nd", c, r, t) for i, c, r, t in ROUTERS]
 
 
-def decoder_body(chain, router_hex, title, tokens=()):
-    b = bytes([7]) + struct.pack(">I", chain) + bytes.fromhex(router_hex) + EXECUTE
+def selector(id_):
+    return EXECUTE_NO_DEADLINE if id_.endswith("-nd") else EXECUTE
+
+
+def deadline_id(id_):
+    """The execute(...,uint256) entry an -nd entry mirrors (named tokens)."""
+    return id_[:-3] if id_.endswith("-nd") else id_
+
+
+def decoder_body(chain, router_hex, title, tokens=(), sel=EXECUTE):
+    b = bytes([7]) + struct.pack(">I", chain) + bytes.fromhex(router_hex) + sel
     b += struct.pack(">H", 7) + b"execute" + bytes([1])
     b += bytes([len(title)]) + title.encode()
     b += bytes([len(tokens)])
@@ -45,5 +58,6 @@ def decoder_body(chain, router_hex, title, tokens=()):
 
 def unsigned_bodies(named_tokens):
     """{id: {kind: flat, body_hex}}; named_tokens maps id -> token tuples."""
-    return {i: {"kind": "flat", "body_hex": decoder_body(c, r, t, named_tokens.get(i, ())).hex()}
+    return {i: {"kind": "flat", "body_hex": decoder_body(
+                c, r, t, named_tokens.get(deadline_id(i), ()), selector(i)).hex()}
             for i, c, r, t in ROUTERS}

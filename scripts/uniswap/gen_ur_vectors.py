@@ -255,6 +255,39 @@ def v4_steps(inp, hooks, min_hop):
     params = [b.bytes_at(po + 32, 32 * k) for k in range(n)]
     acts = list(actions)
     SW_IN, SW_OUT, SETTLE, TAKE, TAKE_PORTION = 0x07, 0x09, 0x0b, 0x0e, 0x10
+    SW_IN_SINGLE, SETTLE_ALL, TAKE_ALL = 0x06, 0x0c, 0x0f
+    if acts in ([SETTLE], [SETTLE, SETTLE]):
+        # The router's whole balance, by the router: a non-zero one leaves a
+        # credit nothing takes (the unlock reverts), a zero one pays nothing.
+        for p in params:
+            q = Body(p)
+            q.addr(0)
+            need(q.word(32) == CONTRACT_BALANCE and not q.boolean(64))
+        return []
+    if acts == [SW_IN_SINGLE, SETTLE_ALL, TAKE_ALL] and not min_hop:
+        # ExactInputSingleParams(PoolKey(currency0, currency1, uint24 fee,
+        # int24 tickSpacing, hooks), bool zeroForOne, uint128 amountIn,
+        # uint128 amountOutMinimum, bytes hookData) at params + its first word.
+        q = Body(params[0])
+        sb = q.ofs(0)
+        c0, c1 = q.addr(sb), q.addr(sb + 32)
+        q.uint(sb + 64, 24)
+        q.int24(sb + 96)
+        h = q.addr(sb + 128)
+        zf = q.boolean(sb + 160)
+        amount = q.uint(sb + 192, 128)
+        limit = q.uint(sb + 224, 128)
+        need(len(q.bytes_at(sb, 256)) == 0)
+        need(amount != 0)
+        if h and h not in hooks:
+            need(len(hooks) < MAX_HOOKS)
+            hooks.append(h)
+        tin, tout = (c0, c1) if zf else (c1, c0)
+        settle, take = Body(params[1]), Body(params[2])
+        need(settle.addr(0) == tin and take.addr(0) == tout and tin != tout)
+        settle.word(32)
+        limit = max(limit, take.word(32))
+        return [step(V4_IN, tin, tout, MSG_SENDER, amount, limit, payer=tin != 0)]
     shapes = [[SW_IN, SETTLE, TAKE], [SW_OUT, SETTLE, TAKE], [SETTLE, SW_IN, TAKE],
               [SW_IN, SETTLE, TAKE_PORTION, TAKE], [SETTLE, SW_IN, TAKE_PORTION, TAKE]]
     need(acts in shapes)
@@ -408,16 +441,31 @@ def summarize(steps, hooks, router, value):
     need(swaps and all(s['kind'] in SWAPS + (PERMIT, WRAP, UNWRAP, SWEEP, PAY_PORTION, V4_TAKE_PORTION, TRANSFER, XFER)
                        for s in steps))
     exact_in = swaps[0]['kind'] in EXACT_IN
+    xfers = [k for k, s in enumerate(steps) if s['kind'] == XFER]
+    xtok = steps[xfers[0]]['token_in'] if xfers else None
+
+    def refund(s):
+        # An exact-output route paid by PERMIT2_TRANSFER_FROM may turn the
+        # router's whole balance of a leftover back into the pulled token.
+        return (not exact_in and xtok is not None and s['kind'] in (V3_IN, V2_IN) and not s['payer'] and
+                s['token_in'] != 0 and s['amount'] == CONTRACT_BALANCE and
+                is_router(s['recipient'], router) and s['token_out'] == xtok)
+    swaps = [s for s in swaps if not refund(s)]
     need(all((s['kind'] in EXACT_IN) == exact_in for s in swaps))
     permits = [k for k, s in enumerate(steps) if s['kind'] == PERMIT]
     need(permits in ([], [0]))
     eth = value != 0
     # V4 only where its layout was checked; exact output only where the
     # router reverts unless it is delivered in full.
+    swept_only = False
     for s in swaps:
         if s['kind'] in (V4_IN, V4_OUT):
             need(router in V4_LAYOUT)
-            need(s['kind'] == V4_IN or V4_LAYOUT[router][1])
+            if s['kind'] == V4_OUT and not V4_LAYOUT[router][1]:
+                # may deliver less: only into the router, for a SWEEP whose
+                # minimum is then all that is shown
+                need(is_router(s['recipient'], router))
+                swept_only = True
     for s in swaps:
         if s['kind'] not in (V4_IN, V4_OUT):
             need(s['token_in'] != 0 and s['token_out'] != 0)
@@ -425,20 +473,22 @@ def summarize(steps, hooks, router, value):
         if s['kind'] == WRAP:
             need(is_router(s['recipient'], router) and (s['amount'] == CONTRACT_BALANCE or (eth and s['amount'] == value)))
     user = [s for s in swaps if s['payer']]
-    xfers = [k for k, s in enumerate(steps) if s['kind'] == XFER]
     need(len(xfers) <= 1)
     xfer = steps[xfers[0]] if xfers else None
     if xfer:
         # The user's token pulled into the router before any swap: the swaps
         # are router-paid, exact-in, and spend exactly what was pulled (or
         # one spends the router's whole balance).
-        need(not eth and not user and exact_in and is_router(xfer['recipient'], router))
+        # Exact output: the user pays at most what was pulled.
+        need(not eth and not user and is_router(xfer['recipient'], router))
         need(xfer['token_in'] != 0 and xfer['amount'] != 0)
         need(all(steps[k]['kind'] != XFER or all(steps[j]['kind'] not in SWAPS for j in range(k)) for k in xfers))
         used = [s for s in swaps if s['token_in'] == xfer['token_in']]
         whole = [s for s in used if s['amount'] == CONTRACT_BALANCE]
         need(len(whole) <= 1)
-        if whole:
+        if not exact_in:
+            pass
+        elif whole:
             need(sum(s['amount'] for s in used if s not in whole) == 0)
         else:
             need(sum(s['amount'] for s in used) == xfer['amount'])
@@ -473,7 +523,7 @@ def summarize(steps, hooks, router, value):
     else:
         z = None
         for s in steps:
-            if s['kind'] == SWEEP:
+            if s['kind'] == SWEEP and s['token_in'] != xtok:
                 z = 'ETH' if s['token_in'] == 0 else s['token_in']
                 break
             if s['kind'] == UNWRAP and not is_router(s['recipient'], router):
@@ -503,13 +553,14 @@ def summarize(steps, hooks, router, value):
             rcpts.add(s['recipient'])
             asset = 'ETH' if s['kind'] == UNWRAP or s['token_in'] == 0 else s['token_in']
             if asset != z:
-                need(asset == 'ETH')   # clean-up: leftover ETH back to the recipient
+                # clean-up: leftover ETH, or of the pulled token, back to the recipient
+                need(asset == 'ETH' or (s['kind'] == SWEEP and s['token_in'] == xtok))
                 continue
             need(s['amount'] != CONTRACT_BALANCE)
             swept += s['amount']
             router_delivery = True
             unswept = False
-        elif s['kind'] in SWAPS:
+        elif s['kind'] in SWAPS and s in swaps:
             g = s['limit'] if exact_in else s['amount']
             if not is_router(s['recipient'], router):
                 rcpts.add(s['recipient'])
@@ -539,7 +590,8 @@ def summarize(steps, hooks, router, value):
         k = steps.index(fee)
         need(k > 0 and steps[k - 1]['kind'] == V4_IN and not is_router(steps[k - 1]['recipient'], router))
     from_router = swept
-    if (not fee or fee['kind'] == V4_TAKE_PORTION) and not consumed and z != 'ETH' and held > swept:
+    if (not fee or fee['kind'] == V4_TAKE_PORTION) and not consumed and z != 'ETH' and not swept_only \
+            and held > swept:
         from_router = held
     total = direct_sum + from_router
     need(total <= U and swept <= U and held <= U)

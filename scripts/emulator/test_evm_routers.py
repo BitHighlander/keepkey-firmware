@@ -214,6 +214,16 @@ class EvmRouters(_Base):
         self.assertIn("0x7e13b43065380acdec1c2d138c579cbbbafa0731", t.lower())
         self.assertIn("0x0841e37760942d6a0842bd196d8f926c8abb3c9f", t.lower())
 
+    def test_row79_zora_coin_sell_single_hop_v4(self):
+        """A real Zora coin sell for ETH on Base UR 2.0: one V4 pool,
+        SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL (refused before round 2)."""
+        s = self.run_ur([79], "Uniswap UR 2.0 on Base, Zora coin sold for ETH (V4 single hop)",
+                        "base-zora-sell", "ur-uniswap-v20-8453-nd")
+        t = self.shows(s)
+        self.assertIn("You receive at least", t)
+        self.assertIn("ETH", t)
+        self.assertIn("0xae411a0cd47e34ba4aad0a50e672425c717ec8fe", t.lower())
+
     def test_baseline_ur_without_definition(self):
         """The same Aerodrome call with no definition: what the device shows today."""
         t = TXS["aero-slipstream-token-to-usdc"]

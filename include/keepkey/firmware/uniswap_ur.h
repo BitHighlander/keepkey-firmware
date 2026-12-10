@@ -134,6 +134,7 @@ typedef struct {
     uint8_t take_cur[20];
     bool swap_done;
     bool settle_only; /* SETTLEs alone: no step (uniswap_ur.c) */
+    bool single;      /* SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL */
   } v4;
 } UrStream;
 

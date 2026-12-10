@@ -1741,3 +1741,101 @@ TEST(UniswapUr, TransferFromExactOutputWithRefundIsReviewed) {
   x[709] = 0x0e;
   EXPECT_FALSE(ur_decode(x.data(), x.size(), r211.data(), &plan));
 }
+
+/* A real Base UR 2.0 call (0xc08b33ed...): a Zora coin (0xae411a0c..., its
+ * platformReferrer / protocolRewardRecipient / airlock getters answer)
+ * sold for ETH in one V4 pool: SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL.
+ * The app encodes the struct in place (its offset word is currency0, 0). */
+namespace {
+const char kBaseZoraSell[] =
+    "24856bc30000000000000000000000000000000000000000000000000000000000000040"
+    "000000000000000000000000000000000000000000000000000000000000008000000000"
+    "000000000000000000000000000000000000000000000000000000011000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000100000000000000000000000000000000"
+    "000000000000000000000000000000200000000000000000000000000000000000000000"
+    "000000000000000000000320000000000000000000000000000000000000000000000000"
+    "000000000000004000000000000000000000000000000000000000000000000000000000"
+    "000000800000000000000000000000000000000000000000000000000000000000000003"
+    "060c0f000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000030000000000000000"
+    "000000000000000000000000000000000000000000000060000000000000000000000000"
+    "00000000000000000000000000000000000001c000000000000000000000000000000000"
+    "000000000000000000000000000002200000000000000000000000000000000000000000"
+    "000000000000000000000140000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000ae411a0cd47e34ba4aad0a50e672425c"
+    "717ec8fe0000000000000000000000000000000000000000000000000000000000001388"
+    "000000000000000000000000000000000000000000000000000000000000006400000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000001b11d5e55ce406ebc2e52d00000000000000000000000000000000"
+    "0000000000000000000000e8d4a510000000000000000000000000000000000000000000"
+    "000000000000000000000120000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "00000040000000000000000000000000ae411a0cd47e34ba4aad0a50e672425c717ec8fe"
+    "0000000000000000000000000000000000000000001b11d5e55ce406ebc2e52d00000000"
+    "000000000000000000000000000000000000000000000000000000400000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000e8d4a51000";
+}  // namespace
+
+TEST(UniswapUrV4, SingleHopExactInputReviews) {
+  const std::vector<uint8_t> r20 =
+      unhex("6ff5693b99212da76ad316178a184ab56d299b43");
+  const std::vector<uint8_t> cd = unhex(kBaseZoraSell);
+  const uint8_t value[32] = {0};
+  UrPlan plan;
+  UrSummary s;
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), r20.data(), &plan));
+  ASSERT_EQ(plan.n, 1);
+  EXPECT_EQ(plan.steps[0].kind, UR_V4_SWAP_EXACT_IN);
+  EXPECT_TRUE(plan.steps[0].payer_is_user);
+  ASSERT_TRUE(ur_summarize(&plan, r20.data(), value, &s));
+  EXPECT_TRUE(s.exact_in);
+  EXPECT_TRUE(s.out_is_eth);
+  EXPECT_TRUE(s.recipient_is_sender);
+  EXPECT_EQ(hex(s.token_in, 20), "ae411a0cd47e34ba4aad0a50e672425c717ec8fe");
+  EXPECT_EQ(hex(s.amount_in, 32),
+            std::string(42, '0') + "1b11d5e55ce406ebc2e52d");
+  EXPECT_EQ(hex(s.amount_out, 32), std::string(54, '0') + "e8d4a51000");
+  EXPECT_EQ(s.n_hooks, 0);
+
+  /* Offsets into the call: selector + body offset. */
+  const size_t acts = 4 + 320, hooks = 4 + 640, zf = 4 + 672, in = 4 + 704,
+               hook_data = 4 + 800, take_cur = 4 + 960, take_min = 4 + 992;
+  auto refused = [&](std::vector<uint8_t> x) {
+    UrPlan p;
+    return !ur_decode(x.data(), x.size(), r20.data(), &p);
+  };
+  std::vector<uint8_t> x = cd;  // 2.1.x routers: layout not checked
+  EXPECT_FALSE(ur_decode(
+      x.data(), x.size(),
+      unhex("23617e59a5925b2a4bf75d73ff6711cd0b29de85").data(), &plan));
+  x = cd;  // TAKE_ALL before SETTLE_ALL
+  std::swap(x[acts + 1], x[acts + 2]);
+  EXPECT_TRUE(refused(x));
+  x = cd;  // zeroForOne flipped: the swap pays ETH, SETTLE_ALL the coin
+  x[zf + 31] = 1;
+  EXPECT_TRUE(refused(x));
+  x = cd;  // zeroForOne not a bool
+  x[zf + 31] = 2;
+  EXPECT_TRUE(refused(x));
+  x = cd;  // amountIn OPEN_DELTA
+  memset(&x[in], 0, 32);
+  EXPECT_TRUE(refused(x));
+  x = cd;  // TAKE_ALL of another currency
+  x[take_cur + 31] = 1;
+  EXPECT_TRUE(refused(x));
+  x = cd;  // hookData not empty
+  x[hook_data + 31] = 1;
+  EXPECT_TRUE(refused(x));
+  x = cd;  // a hook: always in the review
+  x[hooks + 31] = 0x40;
+  ASSERT_TRUE(ur_decode(x.data(), x.size(), r20.data(), &plan));
+  EXPECT_EQ(plan.n_hooks, 1);
+  x = cd;  // TAKE_ALL's floor above amountOutMinimum: the larger is shown
+  x[take_min + 20] = 1;
+  ASSERT_TRUE(ur_decode(x.data(), x.size(), r20.data(), &plan));
+  ASSERT_TRUE(ur_summarize(&plan, r20.data(), value, &s));
+  EXPECT_EQ(s.amount_out[20], 1);
+}
