@@ -3534,21 +3534,20 @@ TEST_F(SignedMetadataTest, IntentSchemaRelayDepositReviewsWhoWhatWhyLimits) {
   char depositor[43] = "0x", router[43] = "0x";
   ethereum_address_checksum(DEPOSITOR, depositor + 2, false, 1);
   ethereum_address_checksum(s.v2.contract.data(), router + 2, false, 1);
-  const std::string short_dep =
-      std::string(depositor, 6) + "..." + std::string(depositor + 38);
-  ASSERT_EQ(got.size(), 6u);
+  // The whole address, in the sentence: never shortened, so no second
+  // screen repeats it.
+  ASSERT_EQ(got.size(), 5u);
   EXPECT_EQ(got[0].title, "Relay");
-  EXPECT_EQ(got[0].body, "Bridge 0.007988 ETH through Relay for " + short_dep +
-                             "; delivery is by Relay");
+  EXPECT_EQ(got[0].body, std::string("Bridge 0.007988 ETH through Relay for ") +
+                             depositor + "; delivery is by Relay");
+  EXPECT_EQ(got[0].body.find("..."), std::string::npos);
   EXPECT_EQ(got[1].title, "Limits");
   EXPECT_EQ(got[1].body, "You spend\n0.007988 ETH");
   EXPECT_EQ(got[2].title, "Contract");
   EXPECT_EQ(got[2].body, std::string("bridgeDeposit\n") + router);
-  EXPECT_EQ(got[3].title, "depositor");  // shortened in the sentence
-  EXPECT_EQ(got[3].body, depositor);
-  EXPECT_EQ(got[4].title, "orderId");  // paged bytes
-  EXPECT_EQ(got[5].title, "KeepKey ClearSign");
-  EXPECT_EQ(got[5].body,
+  EXPECT_EQ(got[3].title, "orderId");  // paged bytes
+  EXPECT_EQ(got[4].title, "KeepKey ClearSign");
+  EXPECT_EQ(got[4].body,
             "Described by KeepKey Vault A9531B9D\n"
             "certified by KeepKey");
 
@@ -3607,6 +3606,13 @@ TEST_F(SignedMetadataTest, IntentSchemaRejectsBadRolesCoverageAndPlaceholders) {
   s = relay_intent();
   s.intent = "{v}{v}{v}{v}";  // 4 x 90 > 280
   EXPECT_EQ(verdict(s), METADATA_MALFORMED);
+  // An address is sized whole (42), never shortened to fit: 90 + 4 x 42 =
+  // 258 fits; 90 + 5 x 42 = 300 does not.
+  s = relay_intent();
+  s.intent = "{v}{0}{0}{0}{0}";
+  EXPECT_EQ(verdict(s), METADATA_VERIFIED);
+  s.intent = "{v}{0}{0}{0}{0}{0}";
+  EXPECT_EQ(verdict(s), METADATA_MALFORMED);
   s = relay_intent();
   s.intent = "Bridge {v} for {2}";  // out of range
   EXPECT_EQ(verdict(s), METADATA_MALFORMED);
@@ -3653,8 +3659,9 @@ TEST_F(CertifiedMetadataTest, IntentSchemaCertifiedReviewReplacesRawAndValue) {
   ASSERT_TRUE(signed_metadata_matches_tx(&msg));
   EXPECT_FALSE(signed_metadata_schema_moves_value());
 
-  // Summary, Limits, Contract, depositor, orderId (2 pages), Who.
-  ASSERT_TRUE(kkconfirm_preload(7, 0));
+  // Summary (the depositor whole, no screen of its own), Limits, Contract,
+  // orderId (2 pages), Who.
+  ASSERT_TRUE(kkconfirm_preload(6, 0));
   EXPECT_TRUE(signed_metadata_confirm());
   EXPECT_EQ(0, kkconfirm_drain());
   EXPECT_TRUE(signed_metadata_relied());
