@@ -549,14 +549,14 @@ TEST_F(BodyFits, ALineOpeningTokenKeepsItsLabelLineOnItsPage) {
   // key to a page the mark is not on. The key may run onto the next page, as
   // before, but never start on one without the mark.
   const std::string mark = "[from lookup table, not verified by KeepKey]\n";
-  const std::string key = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const std::string mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
   for (size_t filler = 0; filler < 12; filler++) {
     std::string body = "Token mint\n";
     for (size_t i = 0; i < filler; i++) body += "ab ";
-    body += "\n" + mark + key;
+    body += "\n" + mark + mint;
     const auto pages = PageLikeTheDevice(body, /*allow_split=*/true);
     for (const auto& page : pages) {
-      const size_t at = page.find(key.substr(0, 8));
+      const size_t at = page.find(mint.substr(0, 8));
       // A page that opens on the key is the old exact-fit break at the mark's
       // newline, which this change neither causes nor alters.
       if (at != std::string::npos && at != 0) {
