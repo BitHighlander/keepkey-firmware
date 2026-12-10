@@ -157,15 +157,19 @@ def definitions():
              addr("params.tokenIn", "Token you spend"), addr("params.tokenOut", "Token you receive"),
              field("params.fee", "Pool fee (hundredths of a bip)"), addr("params.recipient", "Recipient", recipient=True)] + dl, where)
         path_args = "bytes path,address recipient,%suint256 amountIn,uint256 amountOutMinimum" % deadline
-        path_fields = [field("params.path", "Path (token, fee, token, ...)"),
-                       field("params.amountIn", "Spend (raw units of the first path token)"),
-                       field("params.amountOutMinimum", "Receive at least (raw units of the last path token)"),
+        # The packed path is read by the firmware (uniswapV3Path, alpha): every
+        # token and fee, and each amount's token is an end of it.
+        path_fields = [field("params.path", "Path (token, fee, token, ...)", "uniswapV3Path"),
+                       tok("params.amountIn", "Spend", "params.path.[0:20]"),
+                       tok("params.amountOutMinimum", "Receive at least", "params.path.[-20:]"),
                        addr("params.recipient", "Recipient", recipient=True)] + dl
         add(tag + "-exactInput", rows, "exactInput((%s) params)" % path_args, "Uniswap V3 swap along a path", path_fields, where)
         add(tag + "-exactOutput", rows, "exactOutput((%s) params)" % path_args.replace("amountIn,uint256 amountOutMinimum", "amountOut,uint256 amountInMaximum"),
             "Uniswap V3 swap along a path, exact out",
-            [field("params.path", "Path, output token first"), field("params.amountOut", "Receive exactly (raw units)"),
-             field("params.amountInMaximum", "Spend at most (raw units)"), addr("params.recipient", "Recipient", recipient=True)] + dl, where)
+            [field("params.path", "Path, output token first (token, fee, token, ...)", "uniswapV3Path"),
+             tok("params.amountOut", "Receive exactly", "params.path.[0:20]"),
+             tok("params.amountInMaximum", "Spend at most", "params.path.[-20:]"),
+             addr("params.recipient", "Recipient", recipient=True)] + dl, where)
 
     # ---- rows 65, 66, 68, 142: SwapRouter02 multicall and its steps ---------
     add("r02-multicall-deadline", [65, 66, 68, 141], "multicall(uint256 deadline,bytes[] data)", "Uniswap swap steps",
@@ -258,8 +262,9 @@ def definitions():
          addr("params.recipient", "Recipient", recipient=True), date("params.deadline")], SLIP_ROUTER)
     add("slip-exactInput", [149], "exactInput((bytes path,address recipient,uint256 deadline,uint256 amountIn,uint256 amountOutMinimum) params)",
         "Aerodrome Slipstream swap along a path",
-        [field("params.path", "Path (token, tick spacing, token, ...)"), field("params.amountIn", "Spend (raw units of the first path token)"),
-         field("params.amountOutMinimum", "Receive at least (raw units of the last path token)"),
+        [field("params.path", "Path (token, tick spacing, token, ...)", "uniswapV3Path"),
+         tok("params.amountIn", "Spend", "params.path.[0:20]"),
+         tok("params.amountOutMinimum", "Receive at least", "params.path.[-20:]"),
          addr("params.recipient", "Recipient", recipient=True), date("params.deadline")], SLIP_ROUTER)
     add("slip-mint", [149], "mint((address token0,address token1,int24 tickSpacing,int24 tickLower,int24 tickUpper,uint256 amount0Desired,uint256 amount1Desired,uint256 amount0Min,uint256 amount1Min,address recipient,uint256 deadline,uint160 sqrtPriceX96) params)",
         "Aerodrome Slipstream add liquidity (new position)",

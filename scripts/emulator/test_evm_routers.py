@@ -268,6 +268,10 @@ class EvmRoutersPrograms(_Base):
         self.record(rows, label, chain, to, value, data, envelope, screens, note)
         return screens
 
+    def flat(self, screens):
+        """Every screen's text joined: a long value pages across screens."""
+        return "".join(b.replace("\n", "") for _, b in screens)
+
     def has(self, screens, text):
         self.assertTrue(any(text in b for _, b in screens), "%r not in\n%s" % (text, self.shows(screens)))
 
@@ -311,14 +315,52 @@ class EvmRoutersPrograms(_Base):
         data = sel("c04b8d59") + word(32) + params
         s = self.run_program([140, 67], "SwapRouter exactInput along a packed path (Ethereum)",
                              "v3-exactInput-1", 1, V3_ROUTER, 0, data,
-                             note="path is shown as hex bytes: the language cannot split a packed path")
+                             note="the firmware reads the packed path (uniswapV3Path): every token and fee")
         self.has(s, "Path")
+        self.has(s, "via 500")
+        self.has(s, "1 WETH")
+        self.has(s, "2000 USDC")
+        self.assertIn("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", self.flat(s))
+        self.assertIn("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", self.flat(s))
         single02 = enc([aword(WETH_BASE), aword(USDC_BASE), word(500), aword(WALLET),
                         word(10**18), word(2000 * 10**6), word(0)])
         data = sel("04e45aaf") + single02
         s = self.run_program([140, 67], "SwapRouter02 exactInputSingle, 1 WETH for at least 2000 raw USDC (Base)",
                              "r02-exactInputSingle-8453", 8453, ROUTER02_BASE, 0, data)
         self.has(s, "unknown token")
+
+    def test_rows140_67_multi_hop_and_exact_output_paths(self):
+        """Every hop of a packed path, and exact output (path written output first)."""
+        dai = H("6b175474e89094c44da98b954eedeac495271d0f")
+        path = USDC_ETH + (100).to_bytes(3, "big") + WETH_ETH + (3000).to_bytes(3, "big") + dai
+        params = enc([dyn(path), aword(WALLET), word(DEADLINE), word(2500 * 10**6), word(2400 * ETH)])
+        s = self.run_program([140, 67], "SwapRouter exactInput, two hops USDC -> WETH -> DAI (Ethereum)",
+                             "v3-exactInput-1", 1, V3_ROUTER, 0, sel("c04b8d59") + word(32) + params)
+        t = self.flat(s)
+        for want in ("via 100", "via 3000", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+                     "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "0x6B175474E89094C44Da98b954EedeAC495271d0F"):
+            self.assertIn(want, t)
+        self.has(s, "2500 USDC")
+        self.has(s, "2400 DAI")
+        # exactOutput: receive exactly 2000 USDC (the path's first token), spend at most 1 WETH (its last)
+        out_path = USDC_ETH + (500).to_bytes(3, "big") + WETH_ETH
+        params = enc([dyn(out_path), aword(WALLET), word(DEADLINE), word(2000 * 10**6), word(ETH)])
+        s = self.run_program([140, 67], "SwapRouter exactOutput, receive exactly 2000 USDC for at most 1 WETH (Ethereum)",
+                             "v3-exactOutput-1", 1, V3_ROUTER, 0, sel("f28c0498") + word(32) + params)
+        self.has(s, "Receive exactly:\n2000 USDC")
+        self.has(s, "Spend at most:\n1 WETH")
+        self.has(s, "via 500")
+
+    def test_row149_slipstream_exact_input_path(self):
+        path = WETH_BASE + (100).to_bytes(3, "big") + USDC_BASE
+        params = enc([dyn(path), aword(WALLET), word(DEADLINE), word(ETH), word(2000 * 10**6)])
+        s = self.run_program([149], "Slipstream exactInput along a path, WETH -> USDC, tick spacing 100 (Base)",
+                             "slip-exactInput-8453", 8453, SLIP_ROUTER, 0,
+                             SEL["slip-exactInput-8453"] + word(32) + params)
+        t = self.flat(s)
+        self.assertIn("via 100", t)
+        self.assertIn("0x4200000000000000000000000000000000000006", t)
+        self.assertIn("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", t)
 
     # ---- rows 65, 66, 68, 141: SwapRouter02 multicall -----------------------
     def multicall(self, steps):
@@ -335,6 +377,8 @@ class EvmRoutersPrograms(_Base):
                              "r02-multicall-deadline-1", 1, r02, 0, self.multicall([swap, unwrap]),
                              inner=inner, note="every step is its own certified definition")
         self.assertTrue(any(t == "Inner action" for t, _ in s), self.shows(s))
+        self.has(s, "via 500")
+        self.has(s, "1 WETH")
 
     def test_rows65_66_multicall_with_fees(self):
         r02 = ROUTER02_ETH
@@ -357,6 +401,7 @@ class EvmRoutersPrograms(_Base):
                              "r02-multicall-deadline-1", 1, r02, 0, self.multicall([swap2, sweep]),
                              inner=inner)
         self.assertTrue(any("Fee goes to" in b for _, b in s), self.shows(s))
+        self.has(s, "via 500")
 
     # ---- rows 142, 143: NonfungiblePositionManager -------------------------
     def test_rows142_143_position_manager(self):

@@ -55,6 +55,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       signed_metadata.cpp
       uniswap_ur.cpp
       uniswap_ur_velo.cpp
+      uniswap_v3_path.cpp
       uniswap_ur_oracle.c
       erc7730_abi.cpp
       erc7730_abi_stream.cpp

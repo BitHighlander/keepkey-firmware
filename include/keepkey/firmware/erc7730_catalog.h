@@ -189,6 +189,7 @@ typedef struct {
   uint16_t literal_previous;
   uint32_t formatter_roles;
   uint8_t formatter_kind;
+  uint8_t formatter_flags;
   uint8_t formatter_arg_count;
   uint8_t formatter_arg_index;
   uint8_t formatter_last_role;

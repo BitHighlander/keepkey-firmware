@@ -693,6 +693,7 @@ static uint32_t formatter_allowed_roles(uint8_t kind) {
     case 6:  /* duration */
     case 9:  /* chain id */
     case 15: /* solana address */
+    case 16: /* Uniswap V3 path */
       return value;
     case 3: /* token amount */
       return value | FORMAT_ROLE_BIT(2) | FORMAT_ROLE_BIT(7) |
@@ -768,6 +769,7 @@ static bool finish_formatter(Erc7730CatalogVerifier* v) {
   v->formatter_value_literal = false;
   v->entry_index++;
   v->formatter_kind = 0;
+  v->formatter_flags = 0;
   v->formatter_arg_count = 0;
   v->formatter_arg_index = 0;
   v->formatter_last_role = 0;
@@ -782,6 +784,13 @@ static bool settle_flags_ok(uint8_t program_flags, uint8_t flags) {
   return settle == 0 ||
          ((program_flags & ERC7730_PROGRAM_FLAG_SETTLEMENT) != 0 &&
           (settle & (settle - 1u)) == 0);
+}
+
+/* V3_PATH_* flags: calldata definitions only, one at most. */
+static bool v3_path_flags_ok(uint8_t definition_kind, uint8_t flags) {
+  const unsigned path = flags & ERC7730_FORMATTER_FLAGS_V3_PATH;
+  return path == 0 || (definition_kind == ERC7730_DEFINITION_CALLDATA &&
+                       path != ERC7730_FORMATTER_FLAGS_V3_PATH);
 }
 
 static bool vault_selector(const uint8_t selector[4]) {
@@ -826,15 +835,17 @@ static bool consume_formatter_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
     v->formatter_kind = v->sibling[0];
     v->formatter_arg_count = v->sibling[2];
     v->field_received = 0;
-    if (v->formatter_kind < 1 || v->formatter_kind > 15 ||
+    if (v->formatter_kind < 1 || v->formatter_kind > 16 ||
         !any_address_formatter_ok(v, v->formatter_kind) ||
         (v->sibling[1] & ~erc7730_cap_formatter_flags(v->formatter_kind)) !=
             0 ||
         ((v->sibling[1] & ERC7730_FORMATTER_FLAG_TX_VALUE) != 0 &&
          v->header[7] != ERC7730_DEFINITION_CALLDATA) ||
         !settle_flags_ok(v->header[6], v->sibling[1]) ||
+        !v3_path_flags_ok(v->header[7], v->sibling[1]) ||
         v->formatter_arg_count == 0 || v->formatter_arg_count > 23)
       return false;
+    v->formatter_flags = v->sibling[1];
     /* A field checked against @.value reads it, as a path to it does. */
     if (v->sibling[1] & ERC7730_FORMATTER_FLAG_TX_VALUE) v->reads_value = true;
     return true;
@@ -863,6 +874,11 @@ static bool consume_formatter_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
     if (source == 1 && (cls & 0x40u) != 0) cls = literal_class(v, cls & 0x3fu);
   }
   if (!erc7730_cap_value(v->formatter_kind, role, cls)) return false;
+  /* A tokenAmount's token is a bytes path exactly under a V3_PATH flag. */
+  if (v->formatter_kind == 3 && role == 2 &&
+      (cls == ERC7730_CLASS_BYTES) !=
+          ((v->formatter_flags & ERC7730_FORMATTER_FLAGS_V3_PATH) != 0))
+    return false;
   /* Signer text shown in a value's screen stays short enough to render. */
   if (source == 3 && (role == 5 || role == 8) && !short_string(v, index))
     return false;

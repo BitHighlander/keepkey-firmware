@@ -1801,9 +1801,41 @@ TEST(Erc7730Catalog, SolanaAddressFormatterAcceptsOnlyAFixedBytesValue) {
   EXPECT_TRUE(erc7730_cap_formatter(&formatter));
   formatter.arguments[0] = {1, 3, 0};  // a program string, not a path
   EXPECT_FALSE(erc7730_cap_formatter(&formatter));
-  formatter.kind = 16;  // the next kind does not exist
+  formatter.kind = 17;  // the next free kind does not exist
   formatter.arguments[0] = {1, 1, 0};
   EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+}
+
+/* Kind 16 (alpha): a packed Uniswap V3 path, shown token by token. Only a
+ * bytes value, only role 1, no flags. tokenAmount may name its token as an
+ * end of such a path under exactly one V3_PATH flag. */
+TEST(Erc7730Catalog, UniswapV3PathFormatterAcceptsOnlyABytesValue) {
+  EXPECT_TRUE(erc7730_cap_value(16, 1, ERC7730_CLASS_BYTES));
+  for (uint8_t cls :
+       {ERC7730_CLASS_UINT, ERC7730_CLASS_INT, ERC7730_CLASS_ADDRESS,
+        ERC7730_CLASS_BOOL, ERC7730_CLASS_FIXED_BYTES, ERC7730_CLASS_STRING,
+        ERC7730_CLASS_STRING_REF, ERC7730_CLASS_UINT_SMALL})
+    EXPECT_FALSE(erc7730_cap_value(16, 1, cls)) << (int)cls;
+  for (uint8_t role = 2; role <= 23; role++)
+    EXPECT_FALSE(erc7730_cap_value(16, role, ERC7730_CLASS_BYTES)) << (int)role;
+  EXPECT_EQ(erc7730_cap_formatter_flags(16), 0u);
+  EXPECT_EQ(erc7730_cap_formatter_roles(16), 2u);  // role 1 only
+  Erc7730Formatter formatter = {};
+  formatter.kind = 16;
+  formatter.argument_count = 1;
+  formatter.arguments[0] = {1, 1, 0};
+  EXPECT_TRUE(erc7730_cap_formatter(&formatter));
+  formatter.arguments[0] = {1, 2, 0};  // a literal, not a path
+  EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+  formatter.arguments[0] = {1, 1, 0};
+  formatter.flags = ERC7730_FORMATTER_FLAG_V3_PATH_FIRST;
+  EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+  // tokenAmount: the token may be a bytes path; its flags include both ends.
+  EXPECT_TRUE(erc7730_cap_value(3, 2, ERC7730_CLASS_BYTES));
+  EXPECT_EQ(erc7730_cap_formatter_flags(3) & ERC7730_FORMATTER_FLAGS_V3_PATH,
+            ERC7730_FORMATTER_FLAGS_V3_PATH);
+  EXPECT_FALSE(erc7730_cap_value(3, 1, ERC7730_CLASS_BYTES));
+  EXPECT_FALSE(erc7730_cap_value(10, 1, ERC7730_CLASS_BYTES));
 }
 
 TEST(Erc7730Catalog, PreloadWalksEveryPathAgainstTheAbi) {
