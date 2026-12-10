@@ -34,6 +34,7 @@ PROD_PICKS = {
     (1, "dc035d45d973e3ec169d2276ddab16f1e407384f", "095ea7b3"): "prod-usds-approve",
     (1, "a3931d71877c0e7a3148cb7eb4463524fec27fbd", "a9059cbb"): "prod-susds-transfer",
     (42161, "af88d065e77c8cc2239327c5edb3a432268e5831", "a9059cbb"): "prod-arb-usdc-transfer",
+    (8453, "1111111111166b7fe7bd91427724b487980afc69", "095ea7b3"): "prod-base-zora-approve",
 }
 
 
