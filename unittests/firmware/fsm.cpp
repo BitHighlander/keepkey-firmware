@@ -2662,11 +2662,11 @@ TEST(Fsm, TypedDataFinalScreenFlagsAnEmptyDomain) {
     const char* final_screen;
   };
   const Case cases[] = {
-      {"Mail", &named, 2, "Sign Mail\nfrom 0x"},
-      {"Mail", &empty, 1, "Sign Mail (EMPTY domain)\nfrom 0x"},
-      {"EIP712Domain", &named, 1, "Sign EIP712Domain (domain only)\nfrom 0x"},
+      {"Mail", &named, 2, "Sign Mail\nfrom"},
+      {"Mail", &empty, 1, "Sign Mail (EMPTY domain)\nfrom"},
+      {"EIP712Domain", &named, 1, "Sign EIP712Domain (domain only)\nfrom"},
       {"EIP712Domain", &empty, 0,
-       "Sign EMPTY EIP712Domain (domain only)\nfrom 0x"},
+       "Sign EMPTY EIP712Domain (domain only)\nfrom"},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.final_screen);
@@ -2700,7 +2700,8 @@ TEST(Fsm, TypedDataFinalScreenFlagsAnEmptyDomain) {
     }
     const std::vector<std::string> bodies = kkconfirm_capture_finish();
     kkconfirm_drain();
-    // The leaves, then the final screen: two pages with or without the flag.
+    // The leaves, then the final screen: two pages with or without the flag
+    // (the address moves whole to the second page).
     ASSERT_EQ(bodies.size(), c.leaves + 2);
     EXPECT_EQ(0u, bodies[c.leaves].rfind(c.final_screen, 0))
         << bodies[c.leaves];
@@ -3616,6 +3617,148 @@ TEST(Fsm, UnlimitedApprovalSignsAfterTheWarning) {
   EXPECT_EQ("Transaction", shown.titles[2]);
 }
 
+namespace {
+
+// A call to a contract the token table does not list (0x4242...), zero value.
+EthereumSignTx unlistedCall(const char* selector, size_t length) {
+  EthereumSignTx msg = usdcApproval(0x00);
+  memset(msg.to.bytes, 0x42, 20);
+  msg.data_length = msg.data_initial_chunk.size = length;
+  memset(msg.data_initial_chunk.bytes, 0, sizeof(msg.data_initial_chunk.bytes));
+  memcpy(msg.data_initial_chunk.bytes, selector, 4);
+  memset(msg.data_initial_chunk.bytes + 16, 0x22, 20);
+  if (length == 100) memset(msg.data_initial_chunk.bytes + 48, 0x33, 20);
+  msg.data_initial_chunk.bytes[length - 1] = 7;
+  return msg;
+}
+
+std::string lastBody(const Shown& shown, const char* title) {
+  for (size_t i = shown.titles.size(); i-- > 0;)
+    if (shown.titles[i] == title) return shown.bodies[i];
+  return "";
+}
+
+}  // namespace
+
+// The last screen says what the transaction sends, not "the message".
+TEST(Fsm, FinalScreenNamesWhatIsSent) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const struct {
+    const char* selector;
+    size_t length;
+    const char* phrase;
+  } cases[] = {
+      {"\x09\x5e\xa7\xb3", 68, "Send the approval from your wallet"},
+      {"\xa2\x2c\xb4\x65", 68, "Send the approval from your wallet"},
+      {"\x39\x50\x93\x51", 68, "Send the approval from your wallet"},
+      {"\xa9\x05\x9c\xbb", 68, "Send the tokens from your wallet"},
+      {"\x23\xb8\x72\xdd", 100, "Send the tokens from your wallet"},
+      {"\x42\x84\x2e\x0e", 100, "Send the tokens from your wallet"},
+  };
+  for (const auto& c : cases) {
+    EthereumSignTx msg = unlistedCall(c.selector, c.length);
+    if (memcmp(c.selector, "\xa2\x2c\xb4\x65", 4) == 0) {
+      msg.data_initial_chunk.bytes[67] = 1;
+    }
+    Shown shown = signApproval(&msg, 20);
+    EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+        << fsm_test_lastFailureMessage();
+    const std::string last = lastBody(shown, "Transaction");
+    EXPECT_EQ(0u, last.find(c.phrase))
+        << ::testing::PrintToString(shown.bodies);
+    EXPECT_EQ(std::string::npos, last.find("message"));
+  }
+  // Unreviewed contract data, accepted through the NOT VERIFIED warning.
+  EthereumSignTx other = unlistedCall("\xde\xad\xbe\xef", 68);
+  Shown shown = signApproval(&other, 20);
+  EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+      << fsm_test_lastFailureMessage();
+  EXPECT_EQ(
+      0u,
+      lastBody(shown, "Transaction").find("Send the request from your wallet"))
+      << ::testing::PrintToString(shown.bodies);
+}
+
+// A refusal of the request's shape is not the user declining it.
+TEST(Fsm, ShortFirstChunkIsRefusedAsMalformedNotDeclined) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  EthereumSignTx msg = unlistedCall("\xde\xad\xbe\xef", 68);
+  msg.data_initial_chunk.size = 3;  // less than min(data_total, 132)
+  Shown shown = signApproval(&msg, 20);
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_EQ(std::string("Data arrived in a shape the device will not sign"),
+            fsm_test_lastFailureMessage());
+  EXPECT_FALSE(ethereum_signing_isInProgress());
+  EXPECT_EQ(
+      0u, std::count(shown.titles.begin(), shown.titles.end(), "NOT VERIFIED"));
+  // Control: the same call with its whole first chunk reaches the warning, and
+  // declining it is a decline. The Send screen comes first and is accepted.
+  EthereumSignTx whole = unlistedCall("\xde\xad\xbe\xef", 68);
+  shown = signApproval(&whole, 1);
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(
+      1u, std::count(shown.titles.begin(), shown.titles.end(), "NOT VERIFIED"))
+      << ::testing::PrintToString(shown.titles);
+}
+
+// A standard token call that also moves native value is not reviewed as one.
+TEST(Fsm, TokenCallWithNativeValueStillHitsNotVerified) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  for (const auto& c : {std::make_pair("\x23\xb8\x72\xdd", (size_t)100),
+                        std::make_pair("\x39\x50\x93\x51", (size_t)68),
+                        std::make_pair("\x42\x84\x2e\x0e", (size_t)100)}) {
+    EthereumSignTx msg = unlistedCall(c.first, c.second);
+    msg.has_value = true;
+    msg.value.size = 1;
+    msg.value.bytes[0] = 1;
+    // The Send screen is accepted; the warning that follows is declined.
+    Shown shown = signApproval(&msg, 1);
+    EXPECT_EQ(1u, std::count(shown.titles.begin(), shown.titles.end(),
+                             "NOT VERIFIED"))
+        << ::testing::PrintToString(shown.titles);
+    EXPECT_EQ(0u, std::count(shown.titles.begin(), shown.titles.end(),
+                             "Token transfer"));
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  }
+}
+
+// A 78-digit amount is never split across screens, and an unlimited approve
+// still shows its own warning first.
+TEST(Fsm, LargeAmountsStayWholeOnOneScreen) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const std::string max256 =
+      "11579208923731619542357098500868790785326998466564056403945758400791312"
+      "9639935";
+  const std::string max255 =
+      "57896044618658097711785492504343953926634992332820282019728792003956564"
+      "819967";
+  for (const auto& c : {std::make_pair("\xa9\x05\x9c\xbb", max256),
+                        std::make_pair("\x09\x5e\xa7\xb3", max255),
+                        std::make_pair("\x23\xb8\x72\xdd", max256)}) {
+    const size_t length =
+        memcmp(c.first, "\x23\xb8\x72\xdd", 4) == 0 ? 100 : 68;
+    EthereumSignTx msg = unlistedCall(c.first, length);
+    memset(msg.data_initial_chunk.bytes + length - 32, 0xff, 32);
+    if (c.second == max255) msg.data_initial_chunk.bytes[length - 32] = 0x7f;
+    Shown shown = signApproval(&msg, 20);
+    EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+        << fsm_test_lastFailureMessage();
+    size_t holders = 0;
+    for (const auto& body : shown.bodies)
+      if (body.find(c.second) != std::string::npos) holders++;
+    EXPECT_EQ(1u, holders) << ::testing::PrintToString(shown.bodies);
+  }
+  EthereumSignTx unlimited = unlistedCall("\x09\x5e\xa7\xb3", 68);
+  memset(unlimited.data_initial_chunk.bytes + 36, 0xff, 32);
+  Shown shown = signApproval(&unlimited, 1);  // page 1 of 2 accepted
+  ASSERT_GE(shown.titles.size(), 2u);
+  EXPECT_EQ(0u, shown.titles[0].find("UNLIMITED approval"));
+  EXPECT_EQ(std::string("Allow 0x2222222222222222222222222222222222222222 to "
+                        "spend ALL your "
+                        "0x4242424242424242424242424242424242424242"),
+            shown.bodies[0] + shown.bodies[1]);
+}
+
 TEST(Fsm, DecliningTheUnlimitedWarningSignsNothing) {
   EthereumSignTx msg = usdcApproval(0xff);
   Shown shown = signApproval(&msg, 0);
@@ -4106,9 +4249,9 @@ TEST_F(ContactBookSigning, NeverLabelsAnApprovalOrAnUnknownToken) {
   auto screens = contactReview(approve, 0);
   ASSERT_EQ(1u, screens.size());
   EXPECT_EQ(std::string::npos, screens[0].find("Alice")) << screens[0];
-  /* The body pages; the spender's address starts on this one. */
-  EXPECT_NE(std::string::npos, screens[0].find("by 0xd8dA6BF26964aF9D7eEd"))
-      << screens[0];
+  /* The body pages; the spender's address moves whole to the next one. */
+  EXPECT_NE(std::string::npos, screens[0].find("by")) << screens[0];
+  EXPECT_EQ(std::string::npos, screens[0].find("0xd8dA")) << screens[0];
 
   const uint8_t unknown_token[20] = {0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,
                                      0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,

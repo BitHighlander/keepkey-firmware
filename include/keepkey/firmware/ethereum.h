@@ -55,7 +55,7 @@ bool ethereum_isAllowanceSelector(const uint8_t* data, size_t len);
 bool ethereum_allowanceAmountIsUnlimited(const uint8_t amount[32]);
 bool ethereum_confirmUnlimitedApproval(uint32_t cid,
                                        const uint8_t* spender_address,
-                                       const uint8_t* token_address);
+                                       const uint8_t* token_address, bool safe);
 bool ethereum_chainIdIsValid(const EthereumSignTx* msg);
 bool ethereumFormatTransferAmount(const EthereumSignTx* msg, char* buf,
                                   int buflen)

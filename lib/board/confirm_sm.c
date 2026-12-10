@@ -427,13 +427,37 @@ bool confirm_body_fits_constant_power(const char* body, uint16_t body_width) {
                           font_height(body_font) + BODY_FONT_LINE_PADDING);
 }
 
+/// Pull a cut back to the start of the word or number it lands in, so that
+/// token is never split across pages. The space before it stays at the end of
+/// the page, so the pages read back as the body, joined as they are. `cut`
+/// characters of `body` fit; body[cut] is the first that did not. Keep the cut
+/// when it is already on a boundary, when the token has no space before it,
+/// when the token opens a line (the line above labels it, and a mark must stay
+/// on the page of the value it marks), or when the token is too long for a page
+/// of its own (a hex dump). `buf` is scratch of `buf_size` bytes.
+static size_t page_word_break(const char* body, size_t cut, uint16_t body_width,
+                              char* buf, size_t buf_size) {
+  if (body[cut] == '\0' || body[cut] == ' ' || body[cut] == '\n') return cut;
+  size_t start = cut;
+  while (start > 0 && body[start - 1] != ' ' && body[start - 1] != '\n')
+    start--;
+  if (start < 2 || body[start - 1] != ' ') return cut;
+  size_t n = 0;
+  while (body[start + n] && body[start + n] != ' ' && body[start + n] != '\n')
+    n++;
+  if (n >= buf_size) return cut;
+  memcpy(buf, body + start, n);
+  buf[n] = '\0';
+  return confirm_body_fits(buf, body_width) ? start : cut;
+}
+
 /// How many characters of `body` fit one screen, starting from `body[0]`?
 ///
-/// Binary search over confirm_body_fits(), which replays the real placement.
-/// Returns at least 1 so a body of unrenderable glyphs still advances rather
-/// than looping forever.
-static size_t page_take(const char* body, uint16_t body_width, char* buf,
-                        size_t buf_size) {
+/// Binary search over confirm_body_fits(), which replays the real placement,
+/// then pulled back to a word boundary. Returns at least 1 so a body of
+/// unrenderable glyphs still advances rather than looping forever.
+size_t confirm_page_take(const char* body, uint16_t body_width, char* buf,
+                         size_t buf_size) {
   const size_t len = strlen(body);
   if (len == 0) return 0;
 
@@ -453,7 +477,7 @@ static size_t page_take(const char* body, uint16_t body_width, char* buf,
       hi = mid - 1;
     }
   }
-  return best;
+  return page_word_break(body, best, body_width, buf, buf_size);
 }
 
 /// Show `body` across as many screens as it needs.
@@ -497,7 +521,8 @@ static bool page_body_confirm(const char* request_title, const char* body,
   {
     const char* p = body;
     while (*p) {
-      const size_t take = page_take(p, body_width, page_buf, sizeof(page_buf));
+      const size_t take =
+          confirm_page_take(p, body_width, page_buf, sizeof(page_buf));
       if (take == 0) break;
       p += take;
       while (*p == ' ') p++; /* a leading space is dropped at a line start */
@@ -518,7 +543,8 @@ static bool page_body_confirm(const char* request_title, const char* body,
   bool ok = false;
   const char* p = body;
   for (size_t page = 0; page < pages && *p; page++) {
-    const size_t take = page_take(p, body_width, page_buf, sizeof(page_buf));
+    const size_t take =
+        confirm_page_take(p, body_width, page_buf, sizeof(page_buf));
     if (take == 0) break;
     memcpy(page_buf, p, take);
     page_buf[take] = '\0';

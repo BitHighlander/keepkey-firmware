@@ -1890,11 +1890,13 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
       {"eip2612-Permit-unlimited", {"value\nuint256: UNLIMITED"}},
       {"dai-Permit-allowed", {"allowed\nbool: UNLIMITED (allowed)"}},
       {"safe-SafeTx-approve-unlimited",
-       {"Allow 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45 to spend ALL your "
+       {"Allow 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45 to spend ALL the "
+        "Safe's "
         "USDC"}},
       // A real MultiSend: approve(max) inside, then a CoW swap order.
       {"safe-SafeTx-multisend-approve-unlimited",
-       {"Allow 0xC92E8bdf79f0507f65a392b0ab4667716BFE0110 to spend ALL your "
+       {"Allow 0xC92E8bdf79f0507f65a392b0ab4667716BFE0110 to spend ALL the "
+        "Safe's "
         "WETH"}},
   };
   const std::set<std::string> unbindable = {"evmos-MsgSend",
@@ -2087,9 +2089,12 @@ TEST(Eip712Stream, StringsDifferingByOneSpaceNeverShareAScreen) {
 
     EXPECT_TRUE(noteScreens(spaced) != noteScreens(joined));
   }
-  // The sweep reached both kinds of dropped space.
-  EXPECT_TRUE(wrap_covered);
-  EXPECT_TRUE(page_covered);
+  // Pages end at word boundaries and keep their space, so no space is dropped
+  // invisibly at a page edge: the screens themselves differ, with no collision
+  // left to disambiguate. (Before word-boundary paging both kinds were
+  // reached.)
+  EXPECT_FALSE(page_covered);
+  EXPECT_FALSE(wrap_covered);
 }
 
 // A control byte draws as an escape, and a backslash is escaped too, so the
@@ -2235,19 +2240,19 @@ TEST(Eip712Stream, EmbeddedUnlimitedApproveSignsAfterTheWarning) {
   for (size_t i = 0; i < titles.size(); i++)
     if (titles[i] == "UNLIMITED approval") warned.push_back(bodies[i]);
   ASSERT_EQ(warned.size(), 1u);
-  EXPECT_NE(warned[0].find("to spend ALL your USDC"), std::string::npos);
+  EXPECT_NE(warned[0].find("to spend ALL the Safe's USDC"), std::string::npos);
   char checksummed[41];
   const Bytes call = approveCall(0, 0xff);
   ethereum_address_checksum(call.data() + 16, checksummed, false, 1);
-  snprintf(expected, sizeof(expected), "Allow 0x%s to spend ALL your USDC",
-           checksummed);
+  snprintf(expected, sizeof(expected),
+           "Allow 0x%s to spend ALL the Safe's USDC", checksummed);
   EXPECT_EQ(warned[0], expected);
 
   // `data` before `to`: the token is pointed at, not guessed.
   EXPECT_EQ(walkSafeTx(approveCall(0, 0xff), true, 20, &titles, &bodies),
             EIP712_REQ_DONE);
   snprintf(expected, sizeof(expected),
-           "Allow 0x%s to spend ALL your tokens of the contract in 'to'",
+           "Allow 0x%s to spend ALL the Safe's tokens of the contract in 'to'",
            checksummed);
   EXPECT_EQ(std::count(bodies.begin(), bodies.end(), std::string(expected)), 1);
 
@@ -2499,6 +2504,11 @@ std::string joinParts(const LongRun& r, const std::string& type,
       return "<misnumbered: " + body.substr(0, 40) + ">";
     total = n;
     const std::string label = type + ": ";
+    // A short last part pages at the label: the value follows on its own page.
+    if (body.compare(used, std::string::npos, type + ":") == 0) {
+      in_part = true;
+      continue;
+    }
     if (body.compare(used, label.size(), label) != 0) return "<unlabelled>";
     joined += body.substr(used + label.size());
     in_part = true;
@@ -2891,7 +2901,8 @@ Bytes swapCall(size_t n) {
 std::string allowText(const Bytes& call, const char* token) {
   char checksummed[41];
   ethereum_address_checksum(call.data() + 16, checksummed, false, 1);
-  return std::string("Allow 0x") + checksummed + " to spend ALL your " + token;
+  return std::string("Allow 0x") + checksummed + " to spend ALL the Safe's " +
+         token;
 }
 
 struct MsRun {
@@ -2988,9 +2999,14 @@ TEST(Eip712Stream, MultiSendApproveSplitAcrossChunksWarnsWhenComplete) {
   // shown so far ends exactly at the boundary.
   std::string before;
   for (size_t i = r.first_data; i < r.warned[0]; i++) {
-    const size_t colon = r.bodies[i].find("bytes: ");
-    before += colon == std::string::npos ? r.bodies[i]
-                                         : r.bodies[i].substr(colon + 7);
+    // A part that pages at its label leaves "bytes:" alone on its page.
+    const size_t colon = r.bodies[i].find("bytes:");
+    std::string part = colon == std::string::npos
+                           ? r.bodies[i]
+                           : r.bodies[i].substr(colon + 6);
+    if (colon != std::string::npos && !part.empty() && part[0] == ' ')
+      part.erase(0, 1);
+    before += part;
   }
   EXPECT_EQ(before, "0x" + hexOf(data.data(), EIP712_MAX_LEAF));
 }
@@ -4513,7 +4529,8 @@ TEST(Eip712Stream, NonCanonicalPermit2ShowsQueuedDomainScreensInOrder) {
     EXPECT_EQ(screens[2] + screens[3],
               "verifyingContract\naddress: "
               "0x000000000022D473030F116dDEE9F6B43aC78BA3");
-    EXPECT_EQ(screens[4].rfind("spender\naddress: 0x3333", 0), 0u) << name;
+    EXPECT_EQ(screens[4], "spender\naddress: ") << name;
+    EXPECT_EQ(screens[5].rfind("0x3333", 0), 0u) << name;
     eip712_stream_abort();
   }
 }

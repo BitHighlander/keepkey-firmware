@@ -200,10 +200,12 @@ static bool ethereum_allowanceIsUnlimited(const EthereumSignTx* msg) {
 }
 
 /* An unlimited approve signs only after this warning, with the full spender
- * and the token named by symbol, or by contract when the table lacks it. */
+ * and the token named by symbol, or by contract when the table lacks it.
+ * `safe`: the approval runs as a Safe, so the funds are the Safe's. */
 bool ethereum_confirmUnlimitedApproval(uint32_t cid,
                                        const uint8_t* spender_address,
-                                       const uint8_t* token_address) {
+                                       const uint8_t* token_address,
+                                       bool safe) {
   char spender[43] = "0x";
   ethereum_address_checksum(spender_address, spender + 2, false, cid);
   char asset[43] = "0x";
@@ -214,8 +216,8 @@ bool ethereum_confirmUnlimitedApproval(uint32_t cid,
     ethereum_address_checksum(token_address, asset + 2, false, cid);
   }
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "UNLIMITED approval", "Allow %s to spend ALL your %s", spender,
-                 asset);
+                 "UNLIMITED approval", "Allow %s to spend ALL %s %s", spender,
+                 safe ? "the Safe's" : "your", asset);
 }
 
 bool ethereum_isStandardERC20Approve(const EthereumSignTx* msg) {
@@ -809,7 +811,7 @@ static bool layoutEthereumConfirmTx(const uint8_t* to, uint32_t to_len,
   char amount[96];
   if (token == NULL) {
     if (bn_is_zero(&val)) {
-      strcpy(amount, _("message"));
+      strcpy(amount, _("request"));
     } else {
       if (!ethereumFormatAmount(&val, NULL, chain_id, amount, sizeof(amount)))
         return false;
@@ -914,7 +916,7 @@ static void formatEthereumFeeEIP1559(bignum256* fee,
   bn_add(fee, &max_fee);
 }
 
-static bool layoutEthereumFee(const EthereumSignTx* msg, bool is_token,
+static bool layoutEthereumFee(const EthereumSignTx* msg, const char* what,
                               bool name_to, char* out_str, size_t out_str_len) {
   bignum256 val, gas;
   /* Sized like the Send screen's amount: a value that screen showed and the
@@ -946,7 +948,7 @@ static bool layoutEthereumFee(const EthereumSignTx* msg, bool is_token,
   bn_read_be(pad_val, &val);
 
   if (bn_is_zero(&val)) {
-    strcpy(tx_value, is_token ? _("the tokens") : _("the message"));
+    strcpy(tx_value, what);
   } else {
     if (!ethereumFormatAmount(&val, NULL, chain_id, tx_value, sizeof(tx_value)))
       return false;
@@ -1015,7 +1017,7 @@ static bool ethereum_signing_check(const EthereumSignTx* msg) {
 static bool ethereum_warnUnlimitedOrAbort(const EthereumSignTx* msg) {
   if (ethereum_confirmUnlimitedApproval(msg->has_chain_id ? msg->chain_id : 0,
                                         msg->data_initial_chunk.bytes + 16,
-                                        msg->to.bytes)) {
+                                        msg->to.bytes, false)) {
     return true;
   }
   fsm_sendFailure(FailureType_Failure_ActionCancelled,
@@ -1092,10 +1094,6 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
     to[1] = 'x';
     ethereum_address_checksum(msg->to.bytes, to + 2, false, chain_id);
   }
-  /* A host may not keep the selector or a Safe's operation off the warning
-   * by sending a tiny first chunk. */
-  if (msg->data_initial_chunk.size < (data_total < 132 ? data_total : 132))
-    return false;
   if (msg->data_initial_chunk.size >= 4) {
     data2hex(msg->data_initial_chunk.bytes, 4, selector + 2);
     selector[0] = '0';
@@ -1456,8 +1454,8 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                  erc7730_workflow_state()->phase == ERC7730_WORKFLOW_IDLE &&
                  (token == NULL ? data_total == 0 : token != UnknownToken);
   const uint8_t* recipient = NULL;
+  const char* call_title = NULL;
   if (needs_confirm) {
-    const char* call_title = NULL;
     if (data_needs_confirm && token == NULL &&
         data_total == msg->data_initial_chunk.size &&
         ethereumFormatTokenCallReview(msg, confirm_body_message,
@@ -1545,12 +1543,22 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   if (token == NULL && data_total > 0 && data_needs_confirm) {
     /* Unrecognised contract data. With AdvancedMode off it takes a one-off
      * warning; the answer must be honoured (GH #433). */
-    if (!storage_isPolicyEnabled("AdvancedMode") &&
-        !ethereum_confirmUnverified(msg)) {
-      fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                      "Signing cancelled by user");
-      ethereum_signing_abort();
-      return;
+    if (!storage_isPolicyEnabled("AdvancedMode")) {
+      /* A host may not keep the selector or a Safe's operation off the warning
+       * by sending a tiny first chunk. That is a refusal, not a decline. */
+      if (msg->data_initial_chunk.size <
+          (data_total < 132 ? data_total : 132)) {
+        fsm_sendFailure(FailureType_Failure_SyntaxError,
+                        _("Data arrived in a shape the device will not sign"));
+        ethereum_signing_abort();
+        return;
+      }
+      if (!ethereum_confirmUnverified(msg)) {
+        fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                        "Signing cancelled by user");
+        ethereum_signing_abort();
+        return;
+      }
     }
 
     /* The initial protobuf carries at most 1024 bytes, while data_total may be
@@ -1569,7 +1577,13 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   }
 
   memset(confirm_body_message, 0, sizeof(confirm_body_message));
-  if (!layoutEthereumFee(msg, token != NULL, fee_names_to, confirm_body_message,
+  const char* what =
+      token        ? _("the tokens")
+      : is_approve ? _("the approval")
+      : call_title ? (msg->data_initial_chunk.size == 100 ? _("the tokens")
+                                                          : _("the approval"))
+                   : _("the request");
+  if (!layoutEthereumFee(msg, what, fee_names_to, confirm_body_message,
                          sizeof(confirm_body_message))) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Ethereum fee too large"));
