@@ -1616,11 +1616,13 @@ bool solana_rawMessageIsPlainText(const uint8_t* msg, size_t len,
 
 /* Messages whose signature is a secret derivation input, not a statement:
  * swaps.pro derives the Token-2022 confidential-balance keys from the
- * signature over exactly this text, so anyone holding it reads every private
- * balance of the account. */
+ * signature over this text, so anyone holding it reads every private balance
+ * of the account. The standard derivation signs exactly this text; the
+ * seed-scoped one signs it followed by a seed, so the prefix decides
+ * (spl-token-2022 asks wallets to treat any message starting with it so). */
 const char* solana_knownMessageWarning(const uint8_t* msg, size_t len) {
   static const char kConfBal[] = "solana-conf-bal/v1";
-  if (msg && len == sizeof(kConfBal) - 1 &&
+  if (msg && len >= sizeof(kConfBal) - 1 &&
       memcmp(msg, kConfBal, sizeof(kConfBal) - 1) == 0) {
     return "Private-balance key. Anyone holding this signature can read all "
            "your private balances. Never share it.";

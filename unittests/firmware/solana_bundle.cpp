@@ -599,3 +599,24 @@ TEST(SolanaBundle, BadFramingIsRefused) {
   const auto single = a_schema();
   EXPECT_FALSE(solana_isSchemaBundle(single.data(), single.size()));
 }
+
+// Row 90: the Token-2022 confidential-balance key derivation signs
+// "solana-conf-bal/v1" (standard) or that text followed by a seed. Both are
+// named as a private-key request; nothing else is.
+TEST(SolanaMessage, ConfidentialKeyMessageIsNamedByPrefix) {
+  const std::string base = "solana-conf-bal/v1";
+  auto warn = [](const std::string& m) {
+    return solana_knownMessageWarning((const uint8_t*)m.data(), m.size());
+  };
+  ASSERT_NE(warn(base), nullptr);
+  EXPECT_STREQ(warn(base),
+               "Private-balance key. Anyone holding this signature can read "
+               "all your private balances. Never share it.");
+  EXPECT_NE(warn(base + "seed-1"), nullptr);
+  EXPECT_NE(warn(base + std::string("\x00\xff\x01", 3)), nullptr);
+  EXPECT_EQ(warn("solana-conf-bal/v2"), nullptr);
+  EXPECT_EQ(warn("solana-conf-bal/v"), nullptr);
+  EXPECT_EQ(warn(" solana-conf-bal/v1"), nullptr);
+  EXPECT_EQ(warn("hello"), nullptr);
+  EXPECT_EQ(solana_knownMessageWarning(nullptr, 18), nullptr);
+}
