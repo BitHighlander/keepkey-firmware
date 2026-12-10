@@ -2791,7 +2791,7 @@ TEST(Erc7730Certified, SignsWithoutAdvancedModeAndShowsItsScreens) {
   EXPECT_TRUE(shows(run, "describes this transaction."));
   EXPECT_TRUE(shows(run, "Test"));
   EXPECT_FALSE(shows(run, "NOT verified by KeepKey"));
-  EXPECT_TRUE(shows(run, "Send message to 0x1100"));
+  EXPECT_TRUE(shows(run, "Send request to 0x1100"));
   EXPECT_EQ(run.screens, 4);
   EXPECT_EQ(run.bodies.size(), 4u);
 
@@ -3360,6 +3360,46 @@ TEST_F(EmbeddedTest, SafeExecOfATokenTransferNamesTheRecipient) {
                         "Execution signer:\n"
                         "0x73d0385F4d8E00C5e6504C6030F47BF6212736A8\n"
                         "(this wallet)"));
+}
+
+// The Safe's inner approve(max) spends the Safe's funds, not the signer's: the
+// warning says so. The inner definition is the token_transfer program with its
+// selector changed to approve(); the ABI types are the same.
+TEST_F(EmbeddedTest, SafeExecInnerUnlimitedApproveNamesTheSafesFunds) {
+  TestRoot root(catalog.fixture.root_pubkey);
+  ScopedWallet wallet;
+  catalog.add("safe_exec_a");
+  for (const auto& p : e7730v::kPrograms) {
+    if (strcmp(p.name, "token_transfer") != 0) continue;
+    auto program = unhex(p.hex);
+    const uint8_t approve[4] = {0x09, 0x5e, 0xa7, 0xb3};
+    memcpy(program.data() + 38, approve, 4);
+    EmbeddedEntry entry;
+    entry.envelope = certifiedEnvelope(
+        catalog.fixture, program,
+        rootCert(catalog.fixture.root_key, catalog.fixture.delegate.pubkey));
+    entry.id = digest(entry.envelope);
+    entry.contract.assign(program.begin() + 18, program.begin() + 38);
+    entry.selector.assign(program.begin() + 38, program.begin() + 42);
+    catalog.entries.push_back(entry);
+    break;
+  }
+  const auto& tx = realTx("safe_exec_transfer");
+  auto data = unhex(tx.data);
+  // The inner call's selector, then its amount word: 2^256-1.
+  ASSERT_EQ(data[356], 0xa9);
+  const uint8_t approve[4] = {0x09, 0x5e, 0xa7, 0xb3};
+  memcpy(data.data() + 356, approve, 4);
+  memset(data.data() + 356 + 36, 0xff, 32);
+  const EmbeddedRun run = signEmbedded(catalog, "safe_exec_a", tx, &data);
+  ASSERT_EQ(run.code, (FailureType)0) << dump(run);
+  EXPECT_TRUE(run.signature);
+  EXPECT_TRUE(hasScreen(
+      run, "UNLIMITED approval",
+      "Allow 0xbd757963C857c884153d24B4589A94F45762e7D5 to spend ALL the "
+      "Safe's 0x8292Bb45bf1Ee4d140127049757C2E0fF06317eD"))
+      << dump(run);
+  EXPECT_FALSE(run.shows("ALL your")) << dump(run);
 }
 
 // G13: a real Safe execTransaction sending ETH with no data (tx

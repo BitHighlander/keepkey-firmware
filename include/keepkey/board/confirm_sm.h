@@ -98,6 +98,12 @@ typedef void (*layout_notification_t)(const char* str1, const char* str2,
 /// \returns true iff the whole body will be on screen.
 bool confirm_body_fits(const char* body, uint16_t body_width);
 
+/// How many characters of `body` fit one screen, ending on a word boundary
+/// when the cut would otherwise fall inside a word or number. `buf` is scratch
+/// of `buf_size` bytes. Exposed for tests; page_body_confirm() uses it.
+size_t confirm_page_take(const char* body, uint16_t body_width, char* buf,
+                         size_t buf_size);
+
 /// Constant-power confirmation that pages locally inside ONE ButtonRequest.
 ///
 /// Content grouped for BODY_WIDTH does not always fit the real constant-power

@@ -1120,14 +1120,14 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
   if (!ethereum_allowanceAmountIsUnlimited(value + 36) || !warning_shown())
     return EIP712_LEAF_OK;
   if (to)
-    return ethereum_confirmUnlimitedApproval(cid, value + 16, to)
+    return ethereum_confirmUnlimitedApproval(cid, value + 16, to, true)
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   char spender[43] = "0x";
   ethereum_address_checksum(value + 16, spender + 2, false, cid);
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "UNLIMITED approval",
-                 "Allow %s to spend ALL your tokens of %s", spender,
+                 "UNLIMITED approval", "Allow %s to spend ALL %s tokens of %s",
+                 spender, in_safe_tx() ? "the Safe's" : "your",
                  in_safe_tx() ? "the contract in 'to'" : "the contract called")
              ? EIP712_LEAF_OK
              : EIP712_LEAF_CANCELLED;

@@ -1199,9 +1199,10 @@ static bool erc7730_enum_key_word(const Erc7730Literal* key, uint8_t word[32]) {
 static bool confirm_erc7730_approval(uint32_t chain_id, const uint8_t token[20],
                                      const uint8_t spender[20],
                                      const uint8_t amount[32],
-                                     bool shared_selector, bool certified_nft) {
+                                     bool shared_selector, bool certified_nft,
+                                     bool safe) {
   if (!certified_nft && ethereum_allowanceAmountIsUnlimited(amount))
-    return ethereum_confirmUnlimitedApproval(chain_id, spender, token);
+    return ethereum_confirmUnlimitedApproval(chain_id, spender, token, safe);
   char address[43], contract[43], digits[80];
   bignum256 number;
   bn_read_be(amount, &number);
@@ -1232,11 +1233,11 @@ static bool erc7730_allowance_policy(Erc7730Workflow* workflow,
   /* ERC-721 approve(to, tokenId) shares approve()'s selector; a certified
    * definition that shows the second word only as a token id grants one
    * token, so a high id (an ENS-style hash) is not an UNLIMITED allowance. */
-  if (!confirm_erc7730_approval(tx->chain_id, tx->to.bytes,
-                                workflow->allowance_spender,
-                                workflow->field.approval_amount,
-                                tx->data_initial_chunk.bytes[0] == 0x09,
-                                erc7730_workflow_token_id_exempt(workflow))) {
+  if (!confirm_erc7730_approval(
+          tx->chain_id, tx->to.bytes, workflow->allowance_spender,
+          workflow->field.approval_amount,
+          tx->data_initial_chunk.bytes[0] == 0x09,
+          erc7730_workflow_token_id_exempt(workflow), false)) {
     fail_erc7730_field(workflow, FailureType_Failure_ActionCancelled,
                        _("Signing cancelled by user"));
     return false;
@@ -1679,7 +1680,8 @@ void fsm_msgEthereumClearSignDefinitionChunk(
            confirm_erc7730_approval((uint32_t)workflow->identity.chain_id,
                                     field->address, field->approve_spender,
                                     field->approval_amount,
-                                    field->inner_selector[0] == 0x09, nft)) &&
+                                    field->inner_selector[0] == 0x09, nft,
+                                    workflow->safe_reviewed)) &&
           confirm_erc7730_field(title, workflow->label, formatted);
       memzero(formatted, sizeof(formatted));
       if (!confirmed) {

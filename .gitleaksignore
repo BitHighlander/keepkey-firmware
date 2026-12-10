@@ -50,3 +50,6 @@ docs/release/audit-units/715-12-resume-evidence-20260927.json:generic-api-key:11
 8ea25a5528298298e42a6ca33be4668c97e72427:unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:18
 scripts/erc7730/gen_embedded_vectors.py:generic-api-key:32
 unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:22
+
+# Public USDC mint used as a pager test string (renamed to mint in the next commit); reviewed 2026-12-10
+4bdc1540297c5d69c0360c7dec39d04ec4971821:unittests/board/board.cpp:generic-api-key:552

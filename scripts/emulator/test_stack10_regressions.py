@@ -1,5 +1,6 @@
 """Stack 10 disclosure contract, using only the public test mnemonic."""
 import os
+import re
 
 import common
 from keepkeylib import messages_ethereum_pb2 as eth
@@ -32,6 +33,16 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
         for key, value in fields.items():
             setattr(tx, key, value)
         return tx
+
+    def _first_confirmation_pages(self):
+        """The bodies of the first confirmation's pages, as the device drew
+        them: its numbered continuation pages follow the first."""
+        pages = []
+        for _, title, body in self.confirmations.raw:
+            if pages and not re.search(r" ([2-9]|[1-9][0-9]+)/[0-9]+$", title):
+                break
+            pages.append(body)
+        return pages
 
     def _signed(self, tx, **kwargs):
         result, _, _, _ = self._walk(tx, **kwargs)
@@ -79,6 +90,11 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
                              "Send " + str(amount) + " base units to 0x" +
                              "24" * 20 + "?")
                 self.assertEqual(body, expected)
+                pages = self._first_confirmation_pages()
+                if amount > 10 ** 20:
+                    # A page break never lands inside the number.
+                    self.assertEqual(
+                        len([p for p in pages if str(amount) in p]), 1)
                 # The review states every argument: no raw-data screen.
                 self.assertEqual([t for t, _ in self._first_pages()],
                                  [title, "Transaction"])
@@ -134,8 +150,9 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
             if representation in ("split", "streamed_trailing"):
                 # A first chunk shorter than min(data_total, 132) is refused:
                 # only the payment screen, no warning and no signature.
-                assert_failure(self, result, types.Failure_ActionCancelled,
-                               "Signing cancelled by user")
+                assert_failure(self, result, types.Failure_SyntaxError,
+                               "Data arrived in a shape the device will not "
+                               "sign")
                 self.assertEqual(buttons, 1)
                 self.assertEqual(self.screens, [advanced[0]])
                 continue
