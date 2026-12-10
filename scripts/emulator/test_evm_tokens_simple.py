@@ -12,6 +12,7 @@ Run: pytest scripts/emulator/test_evm_tokens_simple.py from python-keepkey's
 tests directory, as the other scripts/emulator tests do.
 """
 import os
+import re
 
 import common
 from keepkeylib import messages_pb2 as proto
@@ -24,6 +25,9 @@ from keepkeylib.tools import parse_path
 TEST_KEY_ID = 3
 PATH = "44'/60'/0'/0/0"
 WALLET = bytes.fromhex("d8da6bf26964af9d7eed9e03e53415d37aa96045")
+WALLET_CS = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"  # as the device shows it
+PERMIT2_CS = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+ROUTER02_CS = "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45"
 
 STETH = bytes.fromhex("ae7ab96520de3a18e5e111b5eaab095312d7fe84")
 PERMIT2 = bytes.fromhex("000000000022d473030f116ddee9f6b43ac78ba3")
@@ -140,6 +144,26 @@ class EvmTokensSimple(common.KeepKeyTest):
     def assertShows(self, screens, title, body):
         self.assertIn((title, body), screens, "\n".join(self.texts(screens)))
 
+    def assertSays(self, screens, title, sentence):
+        """A sentence is shown whole: on one screen, or paged as `title k/n`
+        screens that read back as it, joined. No address is shortened."""
+        self.assertNotIn("...", sentence)
+        said, run = [], None
+        for t, b in screens:
+            m = re.match(r"^(.*) (\d+)/(\d+)$", t)
+            if m and m.group(1) == title:
+                run = (run or "") + (" " if run and not run.endswith(" ") else "") + b
+                if m.group(2) == m.group(3):
+                    said.append(run)
+                    run = None
+            elif t == title:
+                said.append(b)
+        norm = lambda x: " ".join(x.split())
+        self.assertIn(norm(sentence), [norm(x) for x in said],
+                      "\n".join(self.texts(screens)))
+        self.assertFalse(any("..." in b for _, b in screens),
+                         "\n".join(self.texts(screens)))
+
     # ---- flat definitions, one replay per definition -------------------
     def flat(self, id_, value, args, label, rows=None):
         d = VALUE_ROLE[id_]
@@ -182,27 +206,26 @@ class EvmTokensSimple(common.KeepKeyTest):
                          "Start unstaking 1000 sUSDe for USDe after the cooldown")
         s = self.flat("susde-unstake", 0, [aword(WALLET)],
                       "sUSDe unstake(receiver)")
-        self.assertShows(s, "Ethena unstake",
-                         "Claim cooled-down USDe from sUSDe to 0xd8dA...6045")
-        self.assertShows(s, "receiver", "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045")
+        self.assertSays(s, "Ethena unstake",
+                        "Claim cooled-down USDe from sUSDe to " + WALLET_CS)
 
     def test_rows109_110_113_vaults(self):
         for name, (chain, contract, share, under, dec) in defs.VAULTS.items():
             n = name.lower()
             s = self.flat(n + "-deposit", 0, [word(2500 * ETH), aword(WALLET)],
                           "%s deposit(2500 %s, receiver)" % (name, under))
-            self.assertShows(s, "Deposit " + under,
-                             "Deposit 2500 %s into %s, shares go to 0xd8dA...6045" % (under, share))
+            self.assertSays(s, "Deposit " + under,
+                            "Deposit 2500 %s into %s, shares go to %s" % (under, share, WALLET_CS))
             s = self.flat(n + "-redeem", 0,
                           [word(2400 * ETH), aword(WALLET), aword(WALLET)],
                           "%s redeem(2400 %s, receiver, owner)" % (name, share))
-            self.assertShows(s, "Redeem " + share,
-                             "Redeem 2400 %s for %s, sent to 0xd8dA...6045" % (share, under))
+            self.assertSays(s, "Redeem " + share,
+                            "Redeem 2400 %s for %s, sent to %s" % (share, under, WALLET_CS))
             s = self.flat(n + "-withdraw", 0,
                           [word(1000 * ETH), aword(WALLET), aword(WALLET)],
                           "%s withdraw(1000 %s, receiver, owner)" % (name, under))
-            self.assertShows(s, "Withdraw " + under,
-                             "Withdraw 1000 %s from %s, sent to 0xd8dA...6045" % (under, share))
+            self.assertSays(s, "Withdraw " + under,
+                            "Withdraw 1000 %s from %s, sent to %s" % (under, share, WALLET_CS))
 
     def test_row113_susdai_request_redeem(self):
         s = self.flat("susdai-request-redeem", 0,
@@ -348,7 +371,7 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
         s = self.run_tx([75], "native fee transfer 0.0005 ETH, no data", 1, WALLET, 5 * 10**14, b"")
         self.assertTrue(any("0.0005 ETH" in b for _, b in s), s)
         s = self.run_tx([123], "native EVM send 1.25 ETH, no data", 1, WALLET, 125 * 10**16, b"")
-        s = self.run_tx([76], "burn: transfer 100 USDC to 0x...dEaD", 1, USDC_ETH, 0,
+        s = self.run_tx([76], "burn: transfer 100 USDC to 0x000000000000000000000000000000000000dEaD", 1, USDC_ETH, 0,
                         TRANSFER + aword(DEAD) + word(100 * 10**6))
         self.assertTrue(any("100 USDC" in b for _, b in s), s)
         for i, amount in enumerate((10, 25, 40), 1):
@@ -358,14 +381,20 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
         s = self.run_tx([122], "Hyperliquid bridge deposit: plain USDC transfer to Bridge2 (Arbitrum), signed entry",
                         42161, USDC_ARB, 0, TRANSFER + aword(HL_BRIDGE) + word(20 * 10**6),
                         "prod-arb-usdc-transfer")
-        self.assertShows(s, "Token transfer", "Send 20 USDC to 0x2Df1...3dF7")
+        self.assertSays(s, "Token transfer", "Send 20 USDC to 0x2Df1c51E09aECF9cacB7bc98cB1742757f163dF7")
         s = self.run_tx([122], "Hyperliquid bridge deposit, same call with no definition (Arbitrum USDC is not in the firmware table)",
                         42161, USDC_ARB, 0, TRANSFER + aword(HL_BRIDGE) + word(20 * 10**6))
 
     def test_rows_catalogued_token_transfer_and_approve(self):
         s = self.run_tx([124], "transfer 12.5 USDC on Base (signed entry)", 8453, USDC_BASE, 0,
                         TRANSFER + aword(WALLET) + word(12_500_000), "prod-base-usdc-transfer")
-        self.assertShows(s, "Token transfer", "Send 12.5 USDC to 0xd8dA...6045")
+        self.assertSays(s, "Token transfer", "Send 12.5 USDC to " + WALLET_CS)
+        # NEAR Intents deposit: a plain USDC transfer to the quote's deposit
+        # address (here the public wallet stands in for it), same signed entry.
+        s = self.run_tx([39], "NEAR Intents deposit: transfer 25 USDC on Base to the deposit address (signed entry)",
+                        8453, USDC_BASE, 0, TRANSFER + aword(WALLET) + word(25 * 10**6),
+                        "prod-base-usdc-transfer")
+        self.assertSays(s, "Token transfer", "Send 25 USDC to " + WALLET_CS)
         s = self.run_tx([126], "approve 500 USDC to the 0x AllowanceHolder on Base (signed entry)", 8453,
                         USDC_BASE, 0, APPROVE + aword(ALLOWANCE_HOLDER) + word(500 * 10**6),
                         "prod-base-usdc-approve")
@@ -377,6 +406,13 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
                         TRANSFER + aword(WALLET) + word(100 * ETH), "prod-susds-transfer")
         s = self.run_tx([70], "approve ZORA 1000 to Permit2 on Base, no definition", 8453, ZORA_TOKEN, 0,
                         APPROVE + aword(PERMIT2) + word(1000 * ETH))
+        # The same call with the ZORA approve entry the issuer already signed
+        # (batch 3a-B, served): symbol, decimals, the spender whole.
+        s = self.run_tx([70], "approve ZORA 1000 to Permit2 on Base (signed entry)", 8453, ZORA_TOKEN, 0,
+                        APPROVE + aword(PERMIT2) + word(1000 * ETH), "prod-base-zora-approve")
+        self.assertTrue(any("1000 ZORA" in b for _, b in s), s)
+        self.assertTrue(any(PERMIT2_CS in b for _, b in s), s)
+        self.assertFalse(any("..." in b or "unknown" in b.lower() for _, b in s), s)
 
     def test_rows125_127_token_in_no_table(self):
         # A Base token in neither the firmware table nor the signed catalog.
@@ -399,12 +435,12 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
             s = self.run_tx([125], "transfer 25 %s on chain %d, drafted entry" % (sym, chain), chain, t, 0,
                             TRANSFER + aword(WALLET) + word(amount),
                             "token-transfer-%d-%s" % (chain, ids))
-            self.assertShows(s, "Token transfer", "Send 25 %s to 0xd8dA...6045" % sym)
+            self.assertSays(s, "Token transfer", "Send 25 %s to %s" % (sym, WALLET_CS))
             s = self.run_tx([127], "approve 25 %s to Permit2 on chain %d, drafted entry" % (sym, chain), chain, t, 0,
                             APPROVE + aword(PERMIT2) + word(amount),
                             "token-approve-%d-%s" % (chain, ids))
-            self.assertShows(s, "Token approval",
-                             "Allow 0x0000...8BA3 to spend up to 25 %s; only approve apps you trust" % sym)
+            self.assertSays(s, "Token approval",
+                            "Allow %s to spend up to 25 %s; only approve apps you trust" % (PERMIT2_CS, sym))
 
     def test_row152_nft_approve_with_a_definition(self):
         for chain, npm, id_, label in (
@@ -434,10 +470,23 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
 
     def test_row152_nft_calls(self):
         token_id = 987654
+        npm_cs = {UNI_NPM: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
+                  AERO_NPM: "0x827922686190790b37229fd06084350E74485b72"}
         for chain, npm, label in ((1, UNI_NPM, "Uniswap v3 position NFT"), (8453, AERO_NPM, "Aerodrome Slipstream position NFT")):
-            self.run_tx([152], "%s approve(spender, id %d)" % (label, token_id), chain, npm, 0,
-                        sel("095ea7b3") + aword(SWAP_ROUTER02) + word(token_id))
-            self.run_tx([152], "%s setApprovalForAll(operator, true)" % label, chain, npm, 0,
-                        sel("a22cb465") + aword(SWAP_ROUTER02) + word(1))
-            self.run_tx([152], "%s safeTransferFrom(from, to, id %d)" % (label, token_id), chain, npm, 0,
-                        sel("42842e0e") + aword(WALLET) + aword(SWAP_ROUTER02) + word(token_id))
+            s = self.run_tx([152], "%s approve(spender, id %d)" % (label, token_id), chain, npm, 0,
+                            sel("095ea7b3") + aword(SWAP_ROUTER02) + word(token_id))
+            joined = " ".join(b for _, b in s)
+            for want in (npm_cs[npm], ROUTER02_CS, "token ID: %d" % token_id):
+                self.assertIn(want, joined)
+            s = self.run_tx([152], "%s setApprovalForAll(operator, true)" % label, chain, npm, 0,
+                            sel("a22cb465") + aword(SWAP_ROUTER02) + word(1))
+            joined = " ".join(b for _, b in s)
+            for want in (npm_cs[npm], ROUTER02_CS, "ALL your NFTs"):
+                self.assertIn(want, joined)
+            s = self.run_tx([152], "%s safeTransferFrom(from, to, id %d)" % (label, token_id), chain, npm, 0,
+                            sel("42842e0e") + aword(WALLET) + aword(SWAP_ROUTER02) + word(token_id))
+            # With no definition the firmware shows the contract, both parties
+            # and the ID, every address whole.
+            joined = " ".join(b for _, b in s)
+            for want in (npm_cs[npm], WALLET_CS, ROUTER02_CS, "Token ID: %d" % token_id):
+                self.assertIn(want, joined)
