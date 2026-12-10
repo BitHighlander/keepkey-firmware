@@ -2,6 +2,7 @@ extern "C" {
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/mayachain.h"
+#include "keepkey/firmware/thorchain.h"
 #include "keepkey/firmware/tendermint.h"
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/secp256k1.h"
@@ -906,4 +907,86 @@ TEST(Mayachain, SendSerializerRefusesInvalidDenomWithoutConsumingMessage) {
   EXPECT_TRUE(mayachain_signTxUpdateMsgSend(1, recipient, "cacao"));
   EXPECT_TRUE(mayachain_signingIsFinished());
   mayachain_signAbort();
+}
+
+/* A swap memo whose carrier does not name the network (a BTC OP_RETURN, a
+ * Cosmos send memo) is shown by the Mayachain parser only when its chain field
+ * is one THORChain does not have. Anything else keeps the THORChain screens. */
+TEST(Mayachain, MemoIsMayaOnlyFollowsTheChainField) {
+  auto mayaOnly = [](const char* m) {
+    return mayachain_memoIsMayaOnly(m, strlen(m));
+  };
+  EXPECT_TRUE(
+      mayaOnly("=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm"));
+  EXPECT_TRUE(mayaOnly("=:DASH.DASH:XdestAddress"));
+  EXPECT_TRUE(mayaOnly("SWAP:KUJI.KUJI:kujira1dest:0"));
+  EXPECT_TRUE(mayaOnly("=:maya.cacao:maya1dest"));
+  EXPECT_TRUE(mayaOnly("+:MAYA.CACAO"));
+  // Chains both networks serve cannot be told apart from the bytes.
+  EXPECT_FALSE(mayaOnly("=:BTC.BTC:bc1qdest"));
+  EXPECT_FALSE(
+      mayaOnly("=:ETH.ETH:0x41e5560054824ea6b0732e656e3ad64e20e94e45"));
+  EXPECT_FALSE(mayaOnly("=:THOR.RUNE:thor1dest"));
+  // Near misses and malformed shapes.
+  EXPECT_FALSE(mayaOnly("=:MAYAX.CACAO:x"));
+  EXPECT_FALSE(mayaOnly("=:MAY.CACAO:x"));
+  EXPECT_FALSE(mayaOnly("=:MAYA:CACAO"));
+  EXPECT_FALSE(mayaOnly("=:MAYA"));
+  EXPECT_FALSE(mayaOnly("=:"));
+  EXPECT_FALSE(mayaOnly("="));
+  EXPECT_FALSE(mayaOnly(""));
+  EXPECT_FALSE(mayaOnly("=:MA\x01A.CACAO:x"));
+  EXPECT_FALSE(mayaOnly("=:M@YA.CACAO:x"));
+  // The declared length bounds the scan: a chain field cut short is not Maya.
+  const char* m = "=:MAYA.CACAO:x";
+  EXPECT_FALSE(mayachain_memoIsMayaOnly(m, 6));
+  EXPECT_TRUE(mayachain_memoIsMayaOnly(m, 7));
+}
+
+TEST(Mayachain, AnyMemoShowsMayaTitleOnlyForMayaOnlyChains) {
+  const char* maya =
+      "=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm:0:kk:30";
+  ASSERT_TRUE(kkconfirm_preload(10, 0));
+  kkconfirm_capture_start();
+  EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED,
+            thorchain_parseConfirmAnyMemo(maya, strlen(maya)));
+  std::vector<std::string> titles = kkconfirm_captured_titles();
+  kkconfirm_capture_finish();
+  kkconfirm_drain();
+  ASSERT_FALSE(titles.empty());
+  for (const auto& t : titles) EXPECT_EQ("Mayachain swap", t);
+
+  // A BTC.BTC memo exists on both networks, so it keeps the THORChain screens.
+  const char* shared =
+      "=:BTC.BTC:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq:0/1/0:kk:30";
+  ASSERT_TRUE(kkconfirm_preload(10, 0));
+  kkconfirm_capture_start();
+  EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED,
+            thorchain_parseConfirmAnyMemo(shared, strlen(shared)));
+  titles = kkconfirm_captured_titles();
+  kkconfirm_capture_finish();
+  kkconfirm_drain();
+  ASSERT_FALSE(titles.empty());
+  for (const auto& t : titles) EXPECT_EQ("Thorchain swap", t);
+}
+
+TEST(Mayachain, AnyMemoKeepsRefusalAndUnparsedDistinct) {
+  const char* maya = "=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm";
+  // A refused screen is a refusal, not a parse failure.
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_EQ(THORCHAIN_MEMO_CANCELLED,
+            thorchain_parseConfirmAnyMemo(maya, strlen(maya)));
+  kkconfirm_drain();
+  // Not a memo: nothing shown, the caller must disclose the raw bytes.
+  const char* text = "hello world";
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  EXPECT_EQ(THORCHAIN_MEMO_UNPARSED,
+            thorchain_parseConfirmAnyMemo(text, strlen(text)));
+  EXPECT_EQ(0, kkconfirm_drain());
+  // A declared length that includes an embedded NUL is refused by both parsers.
+  const char embedded[] = "=:MAYA.CACAO:maya1dest\0:kk:30";
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  EXPECT_EQ(THORCHAIN_MEMO_UNPARSED,
+            thorchain_parseConfirmAnyMemo(embedded, sizeof(embedded) - 1));
+  EXPECT_EQ(0, kkconfirm_drain());
 }

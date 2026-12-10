@@ -356,8 +356,8 @@ int compile_output(const CoinType* coin, const HDNode* root, TxOutputType* in,
         // is this thorchain data?
 #if !BITCOIN_ONLY
         ThorchainMemoResult memo_result =
-            thorchain_parseConfirmMemo((const char*)in->op_return_data.bytes,
-                                       (size_t)in->op_return_data.size);
+            thorchain_parseConfirmAnyMemo((const char*)in->op_return_data.bytes,
+                                          (size_t)in->op_return_data.size);
         if (memo_result == THORCHAIN_MEMO_CANCELLED) {
           // A memo screen was refused. That is a refusal to sign, not a parse
           // failure: never answer it by asking again on the raw-data screen.

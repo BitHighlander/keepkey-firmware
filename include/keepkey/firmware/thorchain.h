@@ -71,6 +71,13 @@ typedef enum {
 ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
                                                size_t size);
 
+// Same contract as thorchain_parseConfirmMemo, for a memo whose carrier does
+// not say which network it is for (a BTC OP_RETURN, a Cosmos send memo). A memo
+// naming a Maya-only chain is shown by the Mayachain parser under its own
+// title; every other memo goes to the THORChain parser.
+ThorchainMemoResult thorchain_parseConfirmAnyMemo(const char* memo,
+                                                  size_t size);
+
 // Pages the COMPLETE raw memo (ASCII as text pages, binary as hex pages) so no
 // byte is ever truncated behind confirm()'s body budget. Native THOR/MAYA
 // deposit/send handlers call this as the authoritative disclosure after their

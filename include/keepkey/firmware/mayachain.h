@@ -76,4 +76,11 @@ typedef enum {
 MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
                                                size_t size);
 
+// True iff the memo's chain field (the text between the first ':' and the
+// following '.') names a chain only MAYAChain routes (MAYA, DASH, KUJI).
+// THORChain has none of these, so such a memo can only be a Maya memo. A memo
+// for a chain both networks serve (BTC.BTC, ETH.ETH) is NOT identifiable from
+// its bytes.
+bool mayachain_memoIsMayaOnly(const char* memo, size_t size);
+
 #endif

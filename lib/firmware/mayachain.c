@@ -400,6 +400,24 @@ static bool mayachain_parse_bps(const char* text, uint16_t* bps) {
   return true;
 }
 
+bool mayachain_memoIsMayaOnly(const char* memo, size_t size) {
+  static const char* const kChains[] = {"MAYA", "DASH", "KUJI"};
+  size_t i = 0, start, len;
+  while (i < size && memo[i] != ':') i++;
+  if (i >= size) return false;
+  start = ++i;
+  while (i < size && memo[i] != '.' && memo[i] != ':') i++;
+  if (i >= size || memo[i] != '.') return false;
+  len = i - start;
+  for (size_t c = 0; c < sizeof(kChains) / sizeof(kChains[0]); c++) {
+    if (len != 4) continue;
+    size_t k = 0;
+    while (k < 4 && (memo[start + k] & 0xDF) == kChains[c][k]) k++;
+    if (k == 4) return true;
+  }
+  return false;
+}
+
 MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
                                                size_t size) {
   /*
