@@ -1711,6 +1711,9 @@ TEST(UniswapUr, TransferFromExactOutputWithRefundIsReviewed) {
   m = plan;  // ... into another token
   m.steps[3].token_out[0] ^= 1;
   EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
+  m = plan;  // ... spending the delivered token: it would drain the output
+  memcpy(m.steps[3].token_in, m.steps[4].token_in, 20);
+  EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
   m = plan;  // 2.1.1's V4 exact output straight to the user
   memcpy(m.steps[2].recipient, m.steps[4].recipient, 20);
   EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));

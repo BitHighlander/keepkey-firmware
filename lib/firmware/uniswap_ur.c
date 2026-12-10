@@ -1393,7 +1393,12 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
         break;
       default:
         if (!is_swap(s->kind)) break;
-        if (!exact_in && is_refund_swap(s, xfer, router)) break;
+        if (!exact_in && is_refund_swap(s, xfer, router)) {
+          /* A refund never spends the delivered token: that would drain
+           * what the review says the user receives exactly. */
+          if (!z.eth && memcmp(s->token_in, z.token, 20) == 0) return false;
+          break;
+        }
         memcpy(g, exact_in ? s->limit : s->amount, 32);
         if (!is_router(s->recipient, router)) {
           const UrStep* next = i + 1 < plan->n ? &plan->steps[i + 1] : NULL;
