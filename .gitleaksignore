@@ -53,3 +53,30 @@ unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:22
 
 # Public USDC mint used as a pager test string (renamed to mint in the next commit); reviewed 2026-12-10
 4bdc1540297c5d69c0360c7dec39d04ec4971821:unittests/board/board.cpp:generic-api-key:552
+
+# Clear-sign coverage fixtures (cov/integration), reviewed 2026-12-10. Each
+# flagged value is a public 20-byte token contract address (40 hex characters,
+# too short to be a private key) next to the word "token". Not credentials.
+# real-data.json order fields sellToken/buyToken of public CoW orders on
+# Ethereum mainnet: line 12 USDT (0xdac17f95...1ec7), 13 and 57 USDC
+# (0xa0b86991...eb48), 34 ONDO (0xfaba6f8e...9be3), 56 WETH (0xc02aaa39...6cc2),
+# 78 WBTC (0x2260fac5...c599), 79 cbBTC (0xcbb7c000...33bf).
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:12
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:13
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:34
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:56
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:57
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:78
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:79
+# gen_evm_routers_fixture.py BASE_TOKENS: USDC on Base (833589fc...2913).
+a4ab62b04138593997538c8117e08edb9b1890a2:scripts/emulator/gen_evm_routers_fixture.py:generic-api-key:28
+
+# Manual/no-git counterparts of the eight lines above.
+scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:12
+scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:13
+scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:34
+scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:56
+scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:57
+scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:78
+scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:79
+scripts/emulator/gen_evm_routers_fixture.py:generic-api-key:28
