@@ -16,6 +16,7 @@
 /* Commands.sol */
 #define CMD_V3_SWAP_EXACT_IN 0x00
 #define CMD_V3_SWAP_EXACT_OUT 0x01
+#define CMD_PERMIT2_TRANSFER_FROM 0x02
 #define CMD_SWEEP 0x04
 #define CMD_TRANSFER 0x05
 #define CMD_PAY_PORTION 0x06
@@ -83,7 +84,8 @@ enum {
   D_AMOUNT,
   D_LIMIT,
   D_EXPIRATION,
-  D_PAYER
+  D_PAYER,
+  D_ISUNI
 };
 
 /* (recipient, amount, limit, path, payerIsUser): a V3 path is bytes, a V2
@@ -101,6 +103,14 @@ static const uint8_t PERMIT_FIELDS[] = {F_ADDR | D_TOKEN_IN,
                                         F_ADDR | D_TOKEN_OUT,
                                         F_U256,
                                         F_OFF};
+/* Velodrome / Aerodrome Universal Router: the same swaps with one more word,
+ * isUni (which factory the path is read for). The path is bytes in all four. */
+static const uint8_t VELO_SWAP_FIELDS[] = {
+    F_ADDR | D_RECIPIENT, F_U256 | D_AMOUNT, F_U256 | D_LIMIT, F_OFF,
+    F_BOOL | D_PAYER,     F_BOOL | D_ISUNI};
+/* PERMIT2_TRANSFER_FROM(token, recipient, uint160 amount) */
+static const uint8_t XFER_FIELDS[] = {F_ADDR | D_TOKEN_IN, F_ADDR | D_RECIPIENT,
+                                      F_U160 | D_AMOUNT};
 static const uint8_t WRAP_FIELDS[] = {F_ADDR | D_RECIPIENT, F_U256 | D_AMOUNT};
 static const uint8_t SWEEP_FIELDS[] = {F_ADDR | D_TOKEN_IN,
                                        F_ADDR | D_RECIPIENT, F_U256 | D_AMOUNT};
@@ -112,11 +122,19 @@ typedef struct {
   const uint8_t* fields;
 } Command;
 
+static const Command VELO_COMMANDS[] = {
+    {CMD_V3_SWAP_EXACT_IN, UR_V3_SWAP_EXACT_IN, 6, VELO_SWAP_FIELDS},
+    {CMD_V3_SWAP_EXACT_OUT, UR_V3_SWAP_EXACT_OUT, 6, VELO_SWAP_FIELDS},
+    {CMD_V2_SWAP_EXACT_IN, UR_V2_SWAP_EXACT_IN, 6, VELO_SWAP_FIELDS},
+    {CMD_V2_SWAP_EXACT_OUT, UR_V2_SWAP_EXACT_OUT, 6, VELO_SWAP_FIELDS},
+};
+
 static const Command COMMANDS[] = {
     {CMD_V3_SWAP_EXACT_IN, UR_V3_SWAP_EXACT_IN, 5, SWAP_FIELDS},
     {CMD_V3_SWAP_EXACT_OUT, UR_V3_SWAP_EXACT_OUT, 5, SWAP_FIELDS},
     {CMD_V2_SWAP_EXACT_IN, UR_V2_SWAP_EXACT_IN, 5, SWAP_FIELDS},
     {CMD_V2_SWAP_EXACT_OUT, UR_V2_SWAP_EXACT_OUT, 5, SWAP_FIELDS},
+    {CMD_PERMIT2_TRANSFER_FROM, UR_PERMIT2_TRANSFER_FROM, 3, XFER_FIELDS},
     {CMD_PERMIT2_PERMIT, UR_PERMIT2_PERMIT, 7, PERMIT_FIELDS},
     {CMD_WRAP_ETH, UR_WRAP_ETH, 2, WRAP_FIELDS},
     {CMD_UNWRAP_WETH, UR_UNWRAP_WETH, 2, WRAP_FIELDS},
@@ -142,6 +160,10 @@ static const Command COMMANDS[] = {
  * delivers its full amount (V4ExactOutputUnfilled). Earlier routers take
  * what the pool delivered: "you receive exactly" would not hold. */
 #define V4_EXACT_OUT 0x04
+/* The Velodrome / Aerodrome Universal Router (a fork of UR 2.x that adds an
+ * isUni word to every V2/V3 swap and reads their paths as bytes). Its
+ * V4_SWAP layout is not known here, so V4_DECODED is not set. */
+#define UR_VELO 0x08
 
 static const struct {
   uint8_t addr[20];
@@ -171,6 +193,38 @@ static const struct {
     {{0x2d, 0x01, 0x41, 0x17, 0x73, 0xc8, 0xc2, 0x48, 0x05, 0x30,
       0x6e, 0x89, 0xa4, 0x1f, 0x78, 0x55, 0xc3, 0xc4, 0xfe, 0x65},
      V4_DECODED | V4_MIN_HOP | V4_EXACT_OUT},
+    /* 2.0 Polygon, BNB Chain: v4-periphery sources identical to the Base
+       deployment of the same version (sourcify, every file under
+       v4-periphery/src) */
+    {{0x10, 0x95, 0x69, 0x2a, 0x62, 0x37, 0xd8, 0x3c, 0x6a, 0x72,
+      0xf3, 0xf5, 0xef, 0xed, 0xb9, 0xa6, 0x70, 0xc4, 0x92, 0x23},
+     V4_DECODED},
+    {{0x19, 0x06, 0xc1, 0xd6, 0x72, 0xb8, 0x8c, 0xd1, 0xb9, 0xac,
+      0x75, 0x93, 0x30, 0x1c, 0xa9, 0x90, 0xf9, 0x4e, 0xae, 0x07},
+     V4_DECODED},
+    /* 2.1.1 Polygon, BNB Chain, Avalanche: v4-periphery sources identical to
+       the Base deployment of the same version (sourcify, every file under
+       v4-periphery/src) */
+    {{0x8b, 0x84, 0x4f, 0x88, 0x56, 0x72, 0xf3, 0x33, 0xbc, 0x00,
+      0x42, 0xcb, 0x66, 0x92, 0x55, 0xf9, 0x3a, 0x4c, 0x1e, 0x6b},
+     V4_DECODED | V4_MIN_HOP},
+    /* 2.1.2 Polygon, BNB Chain: v4-periphery sources identical to the Base
+       deployment of the same version (sourcify, every file under
+       v4-periphery/src) */
+    {{0xdc, 0x26, 0x47, 0x14, 0xf6, 0x8d, 0x84, 0xcf, 0x29, 0xbc,
+      0x60, 0x55, 0x89, 0x40, 0x5e, 0x78, 0xbd, 0xbe, 0x7c, 0x9f},
+     V4_DECODED | V4_MIN_HOP | V4_EXACT_OUT},
+    /* 2.1.2 Avalanche (also Soneium, Unichain): v4-periphery sources identical
+       to the Base deployment of the same version (sourcify, every file under
+       v4-periphery/src) */
+    {{0x66, 0x1e, 0x93, 0xcc, 0xa4, 0x2a, 0xfa, 0xcb, 0x17, 0x21,
+      0x21, 0xef, 0x89, 0x28, 0x30, 0xca, 0x3b, 0x70, 0xf0, 0x8d},
+     V4_DECODED | V4_MIN_HOP | V4_EXACT_OUT},
+    /* Aerodrome / Velodrome Universal Router (Base 8453; source verified at
+     * sourcify.dev, UniversalRouter.sol Dispatcher, solc 0.8.29). */
+    {{0xca, 0xf2, 0x2c, 0xe3, 0x12, 0x98, 0xcf, 0x2b, 0xf1, 0xd1,
+      0x52, 0x86, 0x2f, 0x80, 0x21, 0x64, 0x78, 0xad, 0x7c, 0x67},
+     UR_VELO},
 };
 
 static uint8_t v4_flags(const uint8_t router[20]) {
@@ -230,7 +284,14 @@ static bool next_in_input(UrStream* s, uint64_t rel) {
 }
 
 static const Command* current(const UrStream* s) {
-  return command(s->cmds[s->step]);
+  const uint8_t cmd = s->cmds[s->step];
+  if (s->v4_layout & UR_VELO) {
+    for (size_t i = 0; i < sizeof(VELO_COMMANDS) / sizeof(VELO_COMMANDS[0]);
+         i++) {
+      if (VELO_COMMANDS[i].cmd == cmd) return &VELO_COMMANDS[i];
+    }
+  }
+  return command(cmd);
 }
 
 static UrStep* current_step(const UrStream* s) {
@@ -272,6 +333,7 @@ static bool head_field(UrStream* s) {
   UrStep* st = current_step(s);
   const uint8_t f = c->fields[s->field];
   uint8_t* dst = NULL;
+  if (s->field == 0) s->short_head = false;
   switch (f & 0x0f) {
     case D_TOKEN_IN:
       dst = st->token_in;
@@ -309,15 +371,34 @@ static bool head_field(UrStream* s) {
       break;
     case F_BOOL:
       if (!narrow(s->word, 1, &v) || v > 1) return fail(s);
-      st->payer_is_user = v == 1;
+      if ((f & 0x0f) == D_ISUNI) {
+        s->is_uni = v == 1;
+      } else {
+        st->payer_is_user = v == 1;
+      }
       break;
     default: /* F_OFF: the dynamic tail, relative to the payload */
       if (!narrow(s->word, 4, &v)) return fail(s);
       s->n = (uint32_t)v;
+      if (c->nfields == 6 && c->fields[5] == (F_BOOL | D_ISUNI)) {
+        /* Velodrome swap: the head has six words, or five as the usual
+         * encoders write it (the path then starts where isUni would be and
+         * the router reads its length word, non-zero, as isUni = true). */
+        if (v == 160) {
+          s->short_head = true;
+          s->is_uni = true;
+        } else if (v == 192) {
+          s->short_head = false;
+        } else {
+          return fail(s);
+        }
+      }
       break;
   }
   s->field++;
-  if (s->field < c->nfields) return next_in_input(s, 32u * s->field);
+  if (s->field < c->nfields - (s->short_head ? 1u : 0u)) {
+    return next_in_input(s, 32u * s->field);
+  }
   bool tail = false;
   for (uint8_t i = 0; i < c->nfields; i++) tail = tail || c->fields[i] == F_OFF;
   if (!tail) return input_done(s); /* static input */
@@ -333,7 +414,9 @@ static bool dyn_len(UrStream* s) {
   if (!word_u32(s, &n)) return false;
   /* The payload starts right after this word. */
   const uint32_t start = s->pos - s->base;
-  if (kind == UR_V2_SWAP_EXACT_IN || kind == UR_V2_SWAP_EXACT_OUT) {
+  const bool velo = (s->v4_layout & UR_VELO) != 0;
+  const bool v2 = kind == UR_V2_SWAP_EXACT_IN || kind == UR_V2_SWAP_EXACT_OUT;
+  if (v2 && !velo) {
     if (n < 2 || n > 8) return fail(s);
     s->n = n;
     s->k = 0;
@@ -342,8 +425,18 @@ static bool dyn_len(UrStream* s) {
   }
   if (n > s->len - start) return fail(s);
   if (kind == UR_PERMIT2_PERMIT) return input_done(s);
-  /* V3 path: token(20) (fee(3) token(20))+ — at least one hop. */
-  if (n < 20 + V3_HOP || (n - 20) % V3_HOP != 0) return fail(s);
+  if (v2) {
+    /* Velodrome router, V2 path as bytes: isUni packs token(20) per hop
+     * (2..8 tokens); otherwise token(20) (stable(1) token(20))+ with at most
+     * 7 hops. Each stable byte is checked as it arrives. */
+    if (s->is_uni ? (n < 40 || n > 160 || n % 20 != 0)
+                  : (n < 41 || n > 20 + 21 * 7 || (n - 20) % 21 != 0)) {
+      return fail(s);
+    }
+  } else if (n < 20 + V3_HOP || (n - 20) % V3_HOP != 0) {
+    /* V3 path: token(20) (fee(3) token(20))+ — at least one hop. */
+    return fail(s);
+  }
   s->n = n;
   s->k = 0;
   s->state = S_V3_PATH;
@@ -352,8 +445,15 @@ static bool dyn_len(UrStream* s) {
 
 static bool v3_path_byte(UrStream* s, uint8_t b) {
   UrStep* st = current_step(s);
-  /* Exact-output paths are encoded output-first. */
-  const bool exact_in = st->kind == UR_V3_SWAP_EXACT_IN;
+  /* Exact-output V3 paths are encoded output-first; V2 paths always run
+   * input to output. */
+  const bool v2 =
+      st->kind == UR_V2_SWAP_EXACT_IN || st->kind == UR_V2_SWAP_EXACT_OUT;
+  const bool exact_in = st->kind == UR_V3_SWAP_EXACT_IN || v2;
+  /* Velodrome stable flag between two tokens: a bool. */
+  if (v2 && !s->is_uni && s->k >= 20 && (s->k - 20) % 21 == 0 && b > 1) {
+    return fail(s);
+  }
   if (s->k < 20) (exact_in ? st->token_in : st->token_out)[s->k] = b;
   if (s->k >= s->n - 20) {
     (exact_in ? st->token_out : st->token_in)[s->k - (s->n - 20)] = b;
@@ -946,6 +1046,7 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
   if (!plan || plan->n == 0 || plan->n > UR_MAX_STEPS) return false;
   const bool eth = !is_zero(value, 32);
   const UrStep* permit = NULL;
+  const UrStep* xfer = NULL;
   const UrStep* first_swap = NULL;
   const UrStep* last_swap = NULL;
   const UrStep* fee = NULL;
@@ -972,6 +1073,15 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
           return false;
         }
         uses_eth = uses_eth || eth;
+        break;
+      case UR_PERMIT2_TRANSFER_FROM:
+        /* The user's token into the router, before any swap spends it; one
+         * such pull, never with msg.value. Checked against the swaps below. */
+        if (xfer || first_swap || eth || !is_router(s->recipient, router) ||
+            is_zero(s->token_in, 20) || is_zero(s->amount, 32)) {
+          return false;
+        }
+        xfer = s;
         break;
       case UR_UNWRAP_WETH:
       case UR_SWEEP:
@@ -1023,6 +1133,33 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
     }
   }
   if (!first_swap) return false;
+
+  /* A PERMIT2_TRANSFER_FROM pays for the route: the swaps are paid from the
+   * router, the amounts are exact-in, and what they spend of that token is
+   * exactly what was pulled (or one swap spends the router's whole balance),
+   * so nothing is left behind and nothing else is spent. */
+  if (xfer) {
+    if (payer_token || !exact_in) return false;
+    uint8_t used[32] = {0};
+    unsigned whole = 0;
+    for (uint8_t i = 0; i < plan->n; i++) {
+      const UrStep* s = &plan->steps[i];
+      if (!is_swap(s->kind) || memcmp(s->token_in, xfer->token_in, 20) != 0) {
+        continue;
+      }
+      if (is_balance_word(s->amount)) {
+        whole++;
+      } else if (!add32(used, s->amount)) {
+        return false;
+      }
+    }
+    if (whole > 1 || (whole == 1 && !is_zero(used, 32)) ||
+        (whole == 0 && memcmp(used, xfer->amount, 32) != 0)) {
+      return false;
+    }
+    payer_token = xfer->token_in;
+    memcpy(spent, xfer->amount, 32);
+  }
 
   /* Input side. */
   if (eth) {

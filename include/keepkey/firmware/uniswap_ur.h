@@ -40,6 +40,9 @@ typedef enum {
   /* The V4 swap's TAKE_PORTION, right after it: token_in is the currency,
    * recipient the fee recipient, amount the bips. */
   UR_V4_TAKE_PORTION,
+  /* PERMIT2_TRANSFER_FROM (0x02): the user's token, pulled through Permit2
+   * into the router. token_in the token, recipient where it goes, amount. */
+  UR_PERMIT2_TRANSFER_FROM,
 } UrKind;
 
 /* Recipient constants the router substitutes (Constants.sol). */
@@ -109,6 +112,9 @@ typedef struct {
   uint8_t pstep;  /* the current input's plan step */
   /* The router's V4Router layout (V4_ROUTERS in uniswap_ur.c). */
   uint8_t v4_layout;
+  /* Velodrome-layout swaps: the current input's isUni word. */
+  bool is_uni;
+  bool short_head;
   bool failed;
   /* V4_SWAP: abi.encode(bytes actions, bytes[] params), one level down. */
   struct {

@@ -170,7 +170,20 @@ V4_LAYOUT = {  # router -> (has minHopPriceX36, exact output delivered in full)
     0x23617e59a5925b2a4bf75d73ff6711cd0b29de85: (True, True),    # mainnet UniversalRouterV2_1_2
     0xd6145b2d3f379919e8cdeda7b97e37c4b2ca9c40: (True, True),    # base UniversalRouterV2_1_2
     0x2d01411773c8c24805306e89a41f7855c3c4fe65: (True, True),    # arbitrum UniversalRouterV2_1_2
+    # Polygon, BNB Chain, Avalanche (v4-periphery sources identical to the
+    # Base deployment of the same version, checked at sourcify)
+    0x1095692a6237d83c6a72f3f5efedb9a670c49223: (False, False),  # polygon UniversalRouterV2
+    0x1906c1d672b88cd1b9ac7593301ca990f94eae07: (False, False),  # bsc UniversalRouterV2
+    0x8b844f885672f333bc0042cb669255f93a4c1e6b: (True, False),   # polygon/bsc/avalanche V2_1_1
+    0xdc264714f68d84cf29bc605589405e78bdbe7c9f: (True, True),    # polygon/bsc V2_1_2
+    0x661e93cca42afacb172121ef892830ca3b70f08d: (True, True),    # avalanche V2_1_2
 }
+
+# Velodrome / Aerodrome Universal Router (Base): V2/V3 swaps take (recipient,
+# amount, limit, bytes path, payerIsUser, isUni) and read every path as bytes.
+# Its V4_SWAP layout is not known, so V4 is refused there.
+VELO_ROUTERS = {0xcaf22ce31298cf2bf1d152862f80216478ad7c67}
+
 
 class Refused(Exception):
     pass
@@ -183,7 +196,7 @@ def need(cond):
 
 # UrKind, in the order of uniswap_ur.h
 (V3_IN, V3_OUT, V2_IN, V2_OUT, PERMIT, WRAP, UNWRAP, SWEEP, PAY_PORTION, TRANSFER,
- V4_IN, V4_OUT, V4_TAKE_PORTION) = range(13)
+ V4_IN, V4_OUT, V4_TAKE_PORTION, XFER) = range(14)
 MAX_STEPS, MAX_HOOKS, V4_MAX_PATH = 8, 3, 4
 CONTRACT_BALANCE = 1 << 255
 MSG_SENDER, ADDRESS_THIS = 1, 2
@@ -321,13 +334,35 @@ def decode_plan(raw, router):
     for k, c in enumerate(cmds):
         need(c & 0xc0 == 0)
         inp = Body(b.bytes_at(io + 32, 32 * k))
-        if c in (0x00, 0x01):
+        if c in (0x00, 0x01) and router not in VELO_ROUTERS:
             # (recipient, amountIn|Out, amountOutMin|InMax, bytes path, payerIsUser[, uint256[]])
             path = inp.bytes_at(0, 96)
             need(len(path) >= 43 and (len(path) - 20) % 23 == 0)
             first, last = int.from_bytes(path[:20], 'big'), int.from_bytes(path[-20:], 'big')
             st = step(V3_IN if c == 0 else V3_OUT, first if c == 0 else last, last if c == 0 else first,
                       inp.addr(0), inp.word(32), inp.word(64), inp.boolean(128))
+        elif c in (0x00, 0x01, 0x08, 0x09) and router in VELO_ROUTERS:
+            path = inp.bytes_at(0, 96)
+            # six head words, or five as the usual encoders write it (the
+            # router then reads the path length word, non-zero, as isUni)
+            po = inp.word(96)
+            need(po in (160, 192))
+            payer = inp.boolean(128)
+            is_uni = True if po == 160 else inp.boolean(160)
+            if c in (0x00, 0x01):
+                need(len(path) >= 43 and (len(path) - 20) % 23 == 0)
+            elif is_uni:
+                need(40 <= len(path) <= 160 and len(path) % 20 == 0)
+            else:
+                need(41 <= len(path) <= 20 + 21 * 7 and (len(path) - 20) % 21 == 0)
+                need(all(path[20 + 21 * i] <= 1 for i in range((len(path) - 20) // 21)))
+            first, last = int.from_bytes(path[:20], 'big'), int.from_bytes(path[-20:], 'big')
+            fwd = c in (0x00, 0x08, 0x09)   # exact-out V3 paths run output first
+            st = step({0: V3_IN, 1: V3_OUT, 8: V2_IN, 9: V2_OUT}[c], first if fwd else last,
+                      last if fwd else first, inp.addr(0), inp.word(32), inp.word(64), payer)
+        elif c == 0x02:
+            # PERMIT2_TRANSFER_FROM(token, recipient, uint160 amount)
+            st = step(XFER, inp.addr(0), recipient=inp.addr(32), amount=inp.uint(64, 160))
         elif c in (0x08, 0x09):
             po = inp.ofs(96)
             m = inp.ofs(po)
@@ -370,7 +405,7 @@ def summarize(steps, hooks, router, value):
     """The review: see ur_summarize() in uniswap_ur.h for the rules."""
     U = (1 << 256) - 1
     swaps = [s for s in steps if s['kind'] in SWAPS]
-    need(swaps and all(s['kind'] in SWAPS + (PERMIT, WRAP, UNWRAP, SWEEP, PAY_PORTION, V4_TAKE_PORTION, TRANSFER)
+    need(swaps and all(s['kind'] in SWAPS + (PERMIT, WRAP, UNWRAP, SWEEP, PAY_PORTION, V4_TAKE_PORTION, TRANSFER, XFER)
                        for s in steps))
     exact_in = swaps[0]['kind'] in EXACT_IN
     need(all((s['kind'] in EXACT_IN) == exact_in for s in swaps))
@@ -390,8 +425,27 @@ def summarize(steps, hooks, router, value):
         if s['kind'] == WRAP:
             need(is_router(s['recipient'], router) and (s['amount'] == CONTRACT_BALANCE or (eth and s['amount'] == value)))
     user = [s for s in swaps if s['payer']]
+    xfers = [k for k, s in enumerate(steps) if s['kind'] == XFER]
+    need(len(xfers) <= 1)
+    xfer = steps[xfers[0]] if xfers else None
+    if xfer:
+        # The user's token pulled into the router before any swap: the swaps
+        # are router-paid, exact-in, and spend exactly what was pulled (or
+        # one spends the router's whole balance).
+        need(not eth and not user and exact_in and is_router(xfer['recipient'], router))
+        need(xfer['token_in'] != 0 and xfer['amount'] != 0)
+        need(all(steps[k]['kind'] != XFER or all(steps[j]['kind'] not in SWAPS for j in range(k)) for k in xfers))
+        used = [s for s in swaps if s['token_in'] == xfer['token_in']]
+        whole = [s for s in used if s['amount'] == CONTRACT_BALANCE]
+        need(len(whole) <= 1)
+        if whole:
+            need(sum(s['amount'] for s in used if s not in whole) == 0)
+        else:
+            need(sum(s['amount'] for s in used) == xfer['amount'])
     out = {}
-    if eth:
+    if xfer:
+        out.update(in_is_eth=False, token_in=xfer['token_in'], amount_in=xfer['amount'])
+    elif eth:
         need(not user and not permits)
         need(any(s['kind'] == WRAP for s in steps) or
              any(s['kind'] in (V4_IN, V4_OUT) and s['token_in'] == 0 and not s['payer'] for s in swaps))
