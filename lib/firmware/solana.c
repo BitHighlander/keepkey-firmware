@@ -1074,7 +1074,7 @@ static bool intent_walk(const SolanaInstrSchema* s, IntentVisit visit,
     if (account ? index >= s->num_accounts : index >= s->num_args) {
       return false;
     }
-    if (!account && s->args[index].type == SOL_SCHEMA_ARG_OPAQUE32) {
+    if (!account && solana_schemaArgIsPaged(s->args[index].type)) {
       return false; /* paged bytes cannot sit inside a sentence */
     }
     if (!visit(ctx, true, account, index, NULL, 0)) return false;
@@ -1123,6 +1123,15 @@ static bool intent_width(void* ctx, bool placeholder, bool account,
       case SOL_SCHEMA_ARG_U8:
         w->width += 3;
         break;
+      case SOL_SCHEMA_ARG_U16:
+        w->width += 5;
+        break;
+      case SOL_SCHEMA_ARG_I8:
+        w->width += 4;
+        break;
+      case SOL_SCHEMA_ARG_STRING:
+        w->width += SOL_SCHEMA_STRING_MAX;
+        break;
       default:
         w->width += 11; /* PUBKEY, shortened */
         break;
@@ -1149,7 +1158,16 @@ bool solana_intentTemplateValid(const SolanaInstrSchema* s) {
   return true;
 }
 
-/* Byte width an arg consumes in the instruction data. */
+static bool schema_argKnown(SolanaSchemaArgType t) {
+  return t >= SOL_SCHEMA_ARG_U64 && t <= SOL_SCHEMA_ARG_OPAQUE_TAIL;
+}
+
+bool solana_schemaArgIsPaged(SolanaSchemaArgType t) {
+  return t == SOL_SCHEMA_ARG_OPAQUE32 || t == SOL_SCHEMA_ARG_OPAQUE_FIXED ||
+         t == SOL_SCHEMA_ARG_OPAQUE_TAIL;
+}
+
+/* Byte width a fixed-width arg consumes in the instruction data. */
 uint16_t solana_schemaArgWidth(SolanaSchemaArgType t) {
   switch (t) {
     case SOL_SCHEMA_ARG_U64:
@@ -1158,12 +1176,61 @@ uint16_t solana_schemaArgWidth(SolanaSchemaArgType t) {
     case SOL_SCHEMA_ARG_DURATION:
       return 8;
     case SOL_SCHEMA_ARG_U8:
+    case SOL_SCHEMA_ARG_I8:
       return 1;
+    case SOL_SCHEMA_ARG_U16:
+      return 2;
     case SOL_SCHEMA_ARG_PUBKEY:
     case SOL_SCHEMA_ARG_OPAQUE32:
       return 32;
+    case SOL_SCHEMA_ARG_OPAQUE_FIXED:
+    case SOL_SCHEMA_ARG_STRING:
+    case SOL_SCHEMA_ARG_OPAQUE_TAIL:
+      return 0; /* variable: solana_schemaArgLen */
   }
   return 0; /* unknown type — caller rejects */
+}
+
+int32_t solana_schemaArgLen(const SolanaSchemaArg* arg, const uint8_t* p,
+                            size_t avail, bool last) {
+  if (!arg || !p) return -1;
+  switch (arg->type) {
+    case SOL_SCHEMA_ARG_OPAQUE_FIXED:
+      return (arg->width >= 1 && arg->width <= SOL_SCHEMA_OPAQUE_FIXED_MAX &&
+              avail >= arg->width)
+                 ? (int32_t)arg->width
+                 : -1;
+    case SOL_SCHEMA_ARG_OPAQUE_TAIL:
+      return last ? (int32_t)avail : -1;
+    case SOL_SCHEMA_ARG_STRING: {
+      if (avail < 4) return -1;
+      const uint32_t n = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+      if (n > SOL_SCHEMA_STRING_MAX || avail - 4 < n) return -1;
+      for (uint32_t i = 0; i < n; i++) {
+        if (p[4 + i] < 0x20 || p[4 + i] > 0x7e) return -1;
+      }
+      return (int32_t)(4 + n);
+    }
+    default: {
+      const uint16_t w = solana_schemaArgWidth(arg->type);
+      return (w != 0 && avail >= w) ? (int32_t)w : -1;
+    }
+  }
+}
+
+bool solana_schemaArgOffsets(const SolanaInstrSchema* s, const uint8_t* data,
+                             size_t len, uint16_t off[SOL_SCHEMA_MAX_ARGS]) {
+  if (!s || !data || !off || len < s->disc_len) return false;
+  size_t at = s->disc_len;
+  for (uint8_t a = 0; a < s->num_args; a++) {
+    const int32_t n = solana_schemaArgLen(&s->args[a], data + at, len - at,
+                                          a + 1 == s->num_args);
+    if (n < 0) return false;
+    off[a] = (uint16_t)at;
+    at += (size_t)n;
+  }
+  return at == len;
 }
 
 bool solana_parseInstrSchema(const uint8_t* payload, size_t payload_len,
@@ -1180,7 +1247,7 @@ bool solana_parseInstrSchema(const uint8_t* payload, size_t payload_len,
   if (memcmp(cur, magic, sizeof(magic)) != 0) return false;
   cur += sizeof(magic);
   const uint8_t version = *cur++;
-  if (version < 1 || version > 3) return false;
+  if (version < 1 || version > 4) return false;
   out->version = version;
 
   if ((size_t)(end - cur) < SOL_PUBKEY_SIZE + 1) return false;
@@ -1210,8 +1277,9 @@ bool solana_parseInstrSchema(const uint8_t* payload, size_t payload_len,
   for (uint8_t i = 0; i < out->num_args; i++) {
     if (cur >= end) return false;
     uint8_t type = *cur++;
-    if (solana_schemaArgWidth((SolanaSchemaArgType)type) == 0 ||
-        (version == 1 && type > SOL_SCHEMA_ARG_LAMPORTS)) {
+    if (!schema_argKnown((SolanaSchemaArgType)type) ||
+        (version == 1 && type > SOL_SCHEMA_ARG_LAMPORTS) ||
+        (version < 4 && type > SOL_SCHEMA_ARG_DURATION)) {
       return false;
     }
     out->args[i].type = (SolanaSchemaArgType)type;
@@ -1222,6 +1290,16 @@ bool solana_parseInstrSchema(const uint8_t* payload, size_t payload_len,
     if (type == SOL_SCHEMA_ARG_TOKEN_AMOUNT) {
       if (cur >= end) return false;
       out->args[i].mint_account = *cur++;
+    }
+    if (type == SOL_SCHEMA_ARG_OPAQUE_FIXED) {
+      if (cur >= end || *cur == 0 || *cur > SOL_SCHEMA_OPAQUE_FIXED_MAX) {
+        return false;
+      }
+      out->args[i].width = *cur++;
+    }
+    /* The tail swallows the rest of the data, so nothing may follow it. */
+    if (type == SOL_SCHEMA_ARG_OPAQUE_TAIL && i + 1 != out->num_args) {
+      return false;
     }
     if (version >= 3) {
       if (cur >= end) return false;
@@ -1337,6 +1415,68 @@ static bool schema_programIsNative(const uint8_t program_id[SOL_PUBKEY_SIZE]) {
   return false;
 }
 
+/* One instruction against one schema: the same program, discriminator, exact
+ * data consumption and displayed accounts. */
+static bool schema_ixMatches(const SolanaInstrSchema* schema,
+                             const SolanaParsedTx* tx,
+                             const SolanaParsedInstruction* ix,
+                             bool certified) {
+  /* A lookup key keeps a native program from being decoded; a schema
+   * must not stand in for that decoder (a Transfer would lose its shown
+   * destination). */
+  if (ix->external && (!certified || schema_programIsNative(ix->program_id))) {
+    return false;
+  }
+  /* Schemas never override a native decoder. */
+  if (ix->type != SOL_INSTR_UNKNOWN) return false;
+  if (memcmp(ix->program_id, schema->program_id, SOL_PUBKEY_SIZE) != 0) {
+    return false;
+  }
+  if (!ix->data || ix->data_len < schema->disc_len ||
+      memcmp(ix->data, schema->disc, schema->disc_len) != 0) {
+    return false;
+  }
+
+  /* Discriminator + args must consume the data EXACTLY: leftover bytes
+   * could carry an unshown effect. */
+  uint16_t arg_off[SOL_SCHEMA_MAX_ARGS];
+  if (!solana_schemaArgOffsets(schema, ix->data, ix->data_len, arg_off)) {
+    return false;
+  }
+
+  /* Every displayed account must exist in this instruction and be a key
+   * the device holds: static, or bound by a certified lookup proof. */
+  for (uint8_t a = 0; a < schema->num_accounts; a++) {
+    if (!schema_accountKnown(tx, ix, schema->accounts[a].index)) return false;
+  }
+  for (uint8_t a = 0; a < schema->num_args; a++) {
+    if (schema->args[a].type == SOL_SCHEMA_ARG_TOKEN_AMOUNT &&
+        !schema_accountKnown(tx, ix, schema->args[a].mint_account)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* An instruction no schema describes: inert, or (certified) a static Transfer
+ * or the device key's own wrap/unwrap accounts. */
+static bool schema_companionOk(const SolanaParsedTx* tx,
+                               const SolanaParsedInstruction* companion,
+                               const uint8_t* signer) {
+  if (companion->external) return false;
+  if (solana_schemaCompanionIsInert(companion->type)) return true;
+  if (signer && schema_signerAccountCompanion(tx, companion, signer)) {
+    return true;
+  }
+  /* A static Transfer, or a static CreateAccount (a proof or record account a
+   * flow stages): both move SOL, so the review states the funder, the new
+   * account and the amount. */
+  return signer &&
+         (companion->type == SOL_INSTR_SYSTEM_TRANSFER ||
+          companion->type == SOL_INSTR_SYSTEM_CREATE_ACCOUNT) &&
+         schema_transferIsStatic(tx, companion);
+}
+
 /* `signer` (the device key) is set only on the certified tier. */
 static bool schema_applies(const SolanaInstrSchema* schema,
                            const SolanaParsedTx* tx, const uint8_t* signer,
@@ -1350,47 +1490,9 @@ static bool schema_applies(const SolanaInstrSchema* schema,
   bool found = false;
   uint8_t match = 0;
   for (uint8_t i = 0; i < tx->num_instructions; i++) {
-    const SolanaParsedInstruction* ix = &tx->instructions[i];
-    /* A lookup key keeps a native program from being decoded; a schema
-     * must not stand in for that decoder (a Transfer would lose its shown
-     * destination). */
-    if (ix->external && (!certified || schema_programIsNative(ix->program_id)))
-      continue;
-    /* Schemas never override a native decoder. */
-    if (ix->type != SOL_INSTR_UNKNOWN) continue;
-    if (memcmp(ix->program_id, schema->program_id, SOL_PUBKEY_SIZE) != 0) {
+    if (!schema_ixMatches(schema, tx, &tx->instructions[i], certified)) {
       continue;
     }
-    if (!ix->data || ix->data_len < schema->disc_len ||
-        memcmp(ix->data, schema->disc, schema->disc_len) != 0) {
-      continue;
-    }
-
-    /* Discriminator + args must consume the data EXACTLY: leftover bytes
-     * could carry an unshown effect. */
-    uint32_t consumed = schema->disc_len;
-    for (uint8_t a = 0; a < schema->num_args; a++) {
-      consumed += solana_schemaArgWidth(schema->args[a].type);
-    }
-    if (consumed != ix->data_len) continue;
-
-    /* Every displayed account must exist in this instruction and be a key
-     * the device holds: static, or bound by a certified lookup proof. */
-    bool accounts_ok = true;
-    for (uint8_t a = 0; a < schema->num_accounts; a++) {
-      if (!schema_accountKnown(tx, ix, schema->accounts[a].index)) {
-        accounts_ok = false;
-        break;
-      }
-    }
-    for (uint8_t a = 0; accounts_ok && a < schema->num_args; a++) {
-      if (schema->args[a].type == SOL_SCHEMA_ARG_TOKEN_AMOUNT &&
-          !schema_accountKnown(tx, ix, schema->args[a].mint_account)) {
-        accounts_ok = false;
-      }
-    }
-    if (!accounts_ok) continue;
-
     if (found) return false; /* ambiguous: two instructions match */
     found = true;
     match = i;
@@ -1400,15 +1502,7 @@ static bool schema_applies(const SolanaInstrSchema* schema,
   /* Every other instruction must be inert (or, certified, a static
    * Transfer): see solana_schemaCompanionIsInert. */
   for (uint8_t i = 0; i < tx->num_instructions; i++) {
-    if (i == match) continue;
-    const SolanaParsedInstruction* companion = &tx->instructions[i];
-    if (companion->external) return false;
-    if (solana_schemaCompanionIsInert(companion->type)) continue;
-    if (certified && schema_signerAccountCompanion(tx, companion, signer)) {
-      continue;
-    }
-    if (!certified || companion->type != SOL_INSTR_SYSTEM_TRANSFER ||
-        !schema_transferIsStatic(tx, companion)) {
+    if (i != match && !schema_companionOk(tx, &tx->instructions[i], signer)) {
       return false;
     }
   }
@@ -1427,6 +1521,72 @@ bool solana_schemaAppliesCertified(const SolanaInstrSchema* schema,
                                    const uint8_t signer[SOL_PUBKEY_SIZE],
                                    uint8_t* out_index) {
   return schema_applies(schema, tx, signer, out_index);
+}
+
+/* KKSOLSCM: see solana.h. */
+static const uint8_t kBundleMagic[8] = {'K', 'K', 'S', 'O', 'L', 'S', 'C', 'M'};
+
+bool solana_isSchemaBundle(const uint8_t* payload, size_t len) {
+  return payload && len > sizeof(kBundleMagic) &&
+         memcmp(payload, kBundleMagic, sizeof(kBundleMagic)) == 0;
+}
+
+/* Walk the entries; `index` selects one to parse into `out` (NULL: only
+ * validate framing). Returns the entry count, or -1 on bad framing. */
+static int bundle_walk(const uint8_t* payload, size_t len, int index,
+                       SolanaInstrSchema* out) {
+  if (!solana_isSchemaBundle(payload, len)) return -1;
+  const uint8_t* cur = payload + sizeof(kBundleMagic);
+  const uint8_t* end = payload + len;
+  const uint8_t count = *cur++;
+  if (count < 1 || count > SOL_BUNDLE_MAX_ENTRIES) return -1;
+  for (uint8_t e = 0; e < count; e++) {
+    if (end - cur < 2) return -1;
+    const size_t n = (size_t)cur[0] | ((size_t)cur[1] << 8);
+    cur += 2;
+    if (n == 0 || (size_t)(end - cur) < n) return -1;
+    if (index == e && out && !solana_parseInstrSchema(cur, n, out)) return -1;
+    cur += n;
+  }
+  return cur == end ? (int)count : -1;
+}
+
+bool solana_parseBundleEntry(const uint8_t* payload, size_t len, uint8_t index,
+                             SolanaInstrSchema* out) {
+  if (!out) return false;
+  const int count = bundle_walk(payload, len, index, out);
+  return count > 0 && index < count;
+}
+
+bool solana_schemaBundleAppliesCertified(const uint8_t* payload, size_t len,
+                                         const SolanaParsedTx* tx,
+                                         const uint8_t signer[SOL_PUBKEY_SIZE],
+                                         SolanaInstrSchema* scratch,
+                                         SolanaBundleMatch* match) {
+  if (!tx || !signer || !scratch || !match) return false;
+  const int count = bundle_walk(payload, len, -1, NULL);
+  if (count < 1) return false;
+  memset(match->entry, SOL_BUNDLE_NONE, sizeof(match->entry));
+  match->num_matched = 0;
+  for (uint8_t e = 0; e < count; e++) {
+    if (!solana_parseBundleEntry(payload, len, e, scratch)) return false;
+    for (uint8_t i = 0; i < tx->num_instructions; i++) {
+      if (!schema_ixMatches(scratch, tx, &tx->instructions[i], true)) continue;
+      /* Two entries describing one instruction: the review could not say
+       * which one the user is being shown. */
+      if (match->entry[i] != SOL_BUNDLE_NONE) return false;
+      match->entry[i] = e;
+      match->num_matched++;
+    }
+  }
+  if (match->num_matched == 0) return false;
+  for (uint8_t i = 0; i < tx->num_instructions; i++) {
+    if (match->entry[i] == SOL_BUNDLE_NONE &&
+        !schema_companionOk(tx, &tx->instructions[i], signer)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool solana_certifiedLutShapeMatches(const SolanaParsedTx* tx,
@@ -1451,6 +1611,20 @@ bool solana_rawMessageIsPlainText(const uint8_t* msg, size_t len,
     if ((msg[i] < 0x20 || msg[i] > 0x7e) && msg[i] != '\n') return false;
   }
   return !solana_messageCarriesKey(msg, len, pubkey);
+}
+
+/* Messages whose signature is a secret derivation input, not a statement:
+ * swaps.pro derives the Token-2022 confidential-balance keys from the
+ * signature over exactly this text, so anyone holding it reads every private
+ * balance of the account. */
+const char* solana_knownMessageWarning(const uint8_t* msg, size_t len) {
+  static const char kConfBal[] = "solana-conf-bal/v1";
+  if (msg && len == sizeof(kConfBal) - 1 &&
+      memcmp(msg, kConfBal, sizeof(kConfBal) - 1) == 0) {
+    return "Private-balance key. Anyone holding this signature can read all "
+           "your private balances. Never share it.";
+  }
+  return NULL;
 }
 
 bool solana_parseTx(const uint8_t* raw, size_t raw_len, SolanaParsedTx* tx) {
@@ -1862,6 +2036,28 @@ bool solana_schemaArgValue(const SolanaSignTx* msg, bool certified,
     case SOL_SCHEMA_ARG_U8:
       snprintf(buf, len, "%u", (unsigned)data[0]);
       return true;
+    case SOL_SCHEMA_ARG_U16:
+      snprintf(buf, len, "%u", (unsigned)(data[0] | (data[1] << 8)));
+      return true;
+    case SOL_SCHEMA_ARG_I8:
+      snprintf(buf, len, "%d", (int)(int8_t)data[0]);
+      return true;
+    case SOL_SCHEMA_ARG_STRING: {
+      /* Length and bytes were checked by solana_schemaArgLen. */
+      const uint32_t n = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+                         ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+      if (n >= len) return false;
+      memcpy(buf, data + 4, n);
+      buf[n] = '\0';
+      return true;
+    }
+    case SOL_SCHEMA_ARG_OPAQUE_TAIL: {
+      const size_t used = (size_t)(data - ix->data);
+      if (!ix->data || used > ix->data_len) return false;
+      snprintf(buf, len, "%u bytes, not decoded",
+               (unsigned)(ix->data_len - used));
+      return true;
+    }
     case SOL_SCHEMA_ARG_U64:
       snprintf(buf, len, "%llu", (unsigned long long)read_le64(data));
       return true;
@@ -1889,6 +2085,7 @@ bool solana_schemaArgValue(const SolanaSignTx* msg, bool certified,
                                             cache->token);
     }
     case SOL_SCHEMA_ARG_OPAQUE32:
+    case SOL_SCHEMA_ARG_OPAQUE_FIXED:
       break; /* no text form: the caller pages the bytes */
   }
   return false;
@@ -2163,13 +2360,17 @@ static bool review_amount(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   return true;
 }
 
+/* The schema applied, so the walk cannot fail; a failure returns the
+ * discriminator's end, which no caller shows. */
 static const uint8_t* review_arg_data(const SolanaInstrSchema* s,
                                       const SolanaParsedInstruction* ix,
                                       uint8_t arg) {
-  uint16_t off = s->disc_len;
-  for (uint8_t a = 0; a < arg; a++)
-    off += solana_schemaArgWidth(s->args[a].type);
-  return ix->data + off;
+  uint16_t off[SOL_SCHEMA_MAX_ARGS] = {0};
+  if (!solana_schemaArgOffsets(s, ix->data, ix->data_len, off) ||
+      arg >= s->num_args) {
+    return ix->data + s->disc_len;
+  }
+  return ix->data + off[arg];
 }
 
 typedef struct {
@@ -2188,7 +2389,7 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
     intent_fill_append(f, lit, lit_len);
     return f->ok;
   }
-  char v[96] = {0};
+  char v[SOL_SCHEMA_STRING_MAX + 12] = {0};
   if (account) {
     const uint8_t* key =
         review_ix_account(c->tx, c->ix, c->s->accounts[index].index);
@@ -2206,8 +2407,16 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
         }
         break;
       case SOL_SCHEMA_ARG_U8:
-        snprintf(v, sizeof(v), "%u", (unsigned)data[0]);
+      case SOL_SCHEMA_ARG_U16:
+      case SOL_SCHEMA_ARG_I8:
+      case SOL_SCHEMA_ARG_STRING: {
+        SolanaSchemaTokenCache none = {NULL, NULL};
+        if (!solana_schemaArgValue(c->msg, c->certified, c->tx, c->ix, arg,
+                                   data, &none, v, sizeof(v))) {
+          return false;
+        }
         break;
+      }
       case SOL_SCHEMA_ARG_U64:
         snprintf(v, sizeof(v), "%llu", (unsigned long long)read_le64(data));
         break;
@@ -2241,10 +2450,11 @@ static bool solana_fillIntent(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   return intent_walk(s, intent_fill_visit, &f) && f.ok;
 }
 
-static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
-                          const SolanaInstrSchema* s, uint8_t ix_index,
-                          const uint8_t signer[SOL_PUBKEY_SIZE], bool certified,
-                          ReviewEmit emit, void* ctx) {
+/* The limit screens of one schema's amounts. */
+static bool review_limit_roles(const SolanaSignTx* msg,
+                               const SolanaParsedTx* tx,
+                               const SolanaInstrSchema* s, uint8_t ix_index,
+                               bool certified, ReviewEmit emit, void* ctx) {
   const SolanaParsedInstruction* ix = &tx->instructions[ix_index];
   char body[BODY_CHAR_MAX];
   for (uint8_t a = 0; a < s->num_args; a++) {
@@ -2258,10 +2468,43 @@ static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
     snprintf(body, sizeof(body), "%s\n%s", role, v);
     if (!emit(ctx, "Limits", body, NULL, 0)) return false;
   }
+  return true;
+}
+
+/* Native SOL transfers beside the action(s) and the network fee bound. `skip`
+ * marks the instructions the schemas describe. */
+static bool review_limit_rest(const SolanaParsedTx* tx,
+                              const bool skip[SOL_MAX_INSTRUCTIONS],
+                              const uint8_t signer[SOL_PUBKEY_SIZE],
+                              ReviewEmit emit, void* ctx) {
+  char body[BODY_CHAR_MAX];
   /* Every native SOL transfer the device decodes beside the action. */
   for (uint8_t i = 0; i < tx->num_instructions; i++) {
     const SolanaParsedInstruction* pi = &tx->instructions[i];
-    if (i == ix_index || pi->type != SOL_INSTR_SYSTEM_TRANSFER) continue;
+    if (skip[i] || pi->type != SOL_INSTR_SYSTEM_CREATE_ACCOUNT) continue;
+    char amount[40], from[48], to[48], owner[48];
+    solana_formatAmount(amount, sizeof(amount), pi->lamports);
+    review_b58(pi->from, from, sizeof(from));
+    review_b58(pi->to, to, sizeof(to));
+    review_b58(pi->extra, owner, sizeof(owner));
+    /* One fact per screen: three lines is all the display holds, and an
+     * address needs two. */
+    snprintf(body, sizeof(body), "%s", to);
+    if (!emit(ctx, "New account", body, NULL, 0)) return false;
+    if (memcmp(pi->from, signer, SOL_PUBKEY_SIZE) == 0) {
+      snprintf(body, sizeof(body), "You pay %s", amount);
+    } else {
+      snprintf(body, sizeof(body), "%s", from);
+      if (!emit(ctx, "Funded by", body, NULL, 0)) return false;
+      snprintf(body, sizeof(body), "%s", amount);
+    }
+    if (!emit(ctx, "Funding", body, NULL, 0)) return false;
+    snprintf(body, sizeof(body), "%s", owner);
+    if (!emit(ctx, "Owned by program", body, NULL, 0)) return false;
+  }
+  for (uint8_t i = 0; i < tx->num_instructions; i++) {
+    const SolanaParsedInstruction* pi = &tx->instructions[i];
+    if (skip[i] || pi->type != SOL_INSTR_SYSTEM_TRANSFER) continue;
     char amount[40], to[48];
     solana_formatAmount(amount, sizeof(amount), pi->lamports);
     review_b58(pi->to, to, sizeof(to));
@@ -2306,14 +2549,25 @@ static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   return emit(ctx, "Limits", body, NULL, 0);
 }
 
-static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
+static bool review_limits(const SolanaSignTx* msg, const SolanaParsedTx* tx,
+                          const SolanaInstrSchema* s, uint8_t ix_index,
+                          const uint8_t signer[SOL_PUBKEY_SIZE], bool certified,
+                          ReviewEmit emit, void* ctx) {
+  bool skip[SOL_MAX_INSTRUCTIONS] = {false};
+  skip[ix_index] = true;
+  return review_limit_roles(msg, tx, s, ix_index, certified, emit, ctx) &&
+         review_limit_rest(tx, skip, signer, emit, ctx);
+}
+
+static bool review_side_effects(const SolanaParsedTx* tx,
+                                const bool skip[SOL_MAX_INSTRUCTIONS],
                                 const uint8_t signer[SOL_PUBKEY_SIZE],
                                 ReviewEmit emit, void* ctx) {
   char body[BODY_CHAR_MAX];
   bool close_shown[SOL_MAX_INSTRUCTIONS] = {false};
   for (uint8_t i = 0; i < tx->num_instructions; i++) {
     const SolanaParsedInstruction* pi = &tx->instructions[i];
-    if (i == ix_index) continue;
+    if (skip[i]) continue;
     switch (pi->type) {
       case SOL_INSTR_ATA_CREATE: {
         if (!pi->has_mint) return false; /* never render a zeroed mint */
@@ -2364,8 +2618,9 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
       case SOL_INSTR_MEMO:
         if (!emit(ctx, "Memo", NULL, pi->data, pi->data_len)) return false;
         break;
-      case SOL_INSTR_SYSTEM_TRANSFER:   /* on the limits screen */
-      case SOL_INSTR_TOKEN_SYNC_NATIVE: /* moves nothing */
+      case SOL_INSTR_SYSTEM_TRANSFER:       /* on the limits screen */
+      case SOL_INSTR_SYSTEM_CREATE_ACCOUNT: /* likewise */
+      case SOL_INSTR_TOKEN_SYNC_NATIVE:     /* moves nothing */
       case SOL_INSTR_COMPUTE_BUDGET_HEAP_FRAME:
       case SOL_INSTR_COMPUTE_BUDGET_UNIT_LIMIT:
       case SOL_INSTR_COMPUTE_BUDGET_UNIT_PRICE:
@@ -2377,7 +2632,7 @@ static bool review_side_effects(const SolanaParsedTx* tx, uint8_t ix_index,
   }
   for (uint8_t i = 0; i < tx->num_instructions; i++) {
     const SolanaParsedInstruction* pi = &tx->instructions[i];
-    if (i == ix_index || pi->type != SOL_INSTR_TOKEN_CLOSE_ACCOUNT ||
+    if (skip[i] || pi->type != SOL_INSTR_TOKEN_CLOSE_ACCOUNT ||
         close_shown[i]) {
       continue;
     }
@@ -2415,8 +2670,10 @@ static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
     const SolanaSchemaArg* arg = &s->args[a];
     if (arg->role != METADATA_ROLE_NONE) continue; /* on the limits screen */
     if (in_sentence[a] && arg->type != SOL_SCHEMA_ARG_PUBKEY) continue;
-    if (arg->type == SOL_SCHEMA_ARG_OPAQUE32) {
-      if (!emit(ctx, arg->label, NULL, review_arg_data(s, ix, a), 32)) {
+    if (arg->type == SOL_SCHEMA_ARG_OPAQUE32 ||
+        arg->type == SOL_SCHEMA_ARG_OPAQUE_FIXED) {
+      if (!emit(ctx, arg->label, NULL, review_arg_data(s, ix, a),
+                arg->type == SOL_SCHEMA_ARG_OPAQUE32 ? 32 : arg->width)) {
         return false;
       }
       continue;
@@ -2429,6 +2686,14 @@ static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
       return false;
     }
     if (!emit(ctx, arg->label, v, NULL, 0)) return false;
+    if (arg->type == SOL_SCHEMA_ARG_OPAQUE_TAIL) {
+      /* The parameter block cannot be decoded: its SHA-256 is paged in full
+       * so a host can check it against what it built. */
+      const uint8_t* tail = review_arg_data(s, ix, a);
+      uint8_t digest[SHA256_DIGEST_LENGTH];
+      sha256_Raw(tail, (size_t)(ix->data + ix->data_len - tail), digest);
+      if (!emit(ctx, "SHA-256", NULL, digest, sizeof(digest))) return false;
+    }
   }
   for (uint8_t a = 0; a < s->num_accounts; a++) {
     const uint8_t* key = review_ix_account(tx, ix, s->accounts[a].index);
@@ -2458,11 +2723,50 @@ bool solana_buildIntentReview(const SolanaSignTx* msg, const SolanaParsedTx* tx,
     return intent_emit_unverified(emit, ctx, alias, intent) &&
            review_limits(msg, tx, s, ix_index, signer, false, emit, ctx);
   }
+  bool skip_one[SOL_MAX_INSTRUCTIONS] = {false};
+  skip_one[ix_index] = true;
   if (!emit(ctx, s->program_name, intent, NULL, 0) ||
       !review_limits(msg, tx, s, ix_index, signer, true, emit, ctx) ||
-      !review_side_effects(tx, ix_index, signer, emit, ctx) ||
+      !review_side_effects(tx, skip_one, signer, emit, ctx) ||
       !review_details(msg, tx, s, ix_index, true, emit, ctx)) {
     return false;
+  }
+  return intent_emit_provenance(emit, ctx, alias, fp);
+}
+
+bool solana_buildBundleReview(const SolanaSignTx* msg, const SolanaParsedTx* tx,
+                              const uint8_t* payload, size_t len,
+                              const SolanaBundleMatch* match,
+                              SolanaInstrSchema* scratch,
+                              const uint8_t signer[SOL_PUBKEY_SIZE],
+                              const char* alias, const char* fp,
+                              ReviewEmit emit, void* ctx) {
+  if (!tx || !payload || !match || !scratch || !signer || !emit) return false;
+  bool skip[SOL_MAX_INSTRUCTIONS] = {false};
+  for (uint8_t i = 0; i < tx->num_instructions; i++) {
+    skip[i] = match->entry[i] != SOL_BUNDLE_NONE;
+  }
+  /* What each described instruction does, with its amount limits. */
+  for (uint8_t i = 0; i < tx->num_instructions; i++) {
+    if (!skip[i]) continue;
+    char intent[SOL_INTENT_TEXT_MAX + 1];
+    if (!solana_parseBundleEntry(payload, len, match->entry[i], scratch) ||
+        !solana_fillIntent(msg, tx, scratch, i, true, intent, sizeof(intent)) ||
+        !emit(ctx, scratch->program_name, intent, NULL, 0) ||
+        !review_limit_roles(msg, tx, scratch, i, true, emit, ctx)) {
+      return false;
+    }
+  }
+  if (!review_limit_rest(tx, skip, signer, emit, ctx) ||
+      !review_side_effects(tx, skip, signer, emit, ctx)) {
+    return false;
+  }
+  for (uint8_t i = 0; i < tx->num_instructions; i++) {
+    if (skip[i] &&
+        (!solana_parseBundleEntry(payload, len, match->entry[i], scratch) ||
+         !review_details(msg, tx, scratch, i, true, emit, ctx))) {
+      return false;
+    }
   }
   return intent_emit_provenance(emit, ctx, alias, fp);
 }

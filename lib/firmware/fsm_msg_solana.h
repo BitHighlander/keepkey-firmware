@@ -882,6 +882,12 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
   SolanaInstrSchema schema;
   memset(&schema, 0, sizeof(schema));
   uint8_t schema_ix = 0;
+  /* KKSOLSCM (certified only): several schemas under one signature. */
+  SolanaBundleMatch bundle_match;
+  memset(&bundle_match, 0, sizeof(bundle_match));
+  const bool bundle = certified_request && msg->has_schema_payload &&
+                      solana_isSchemaBundle(msg->schema_payload.bytes,
+                                            msg->schema_payload.size);
   char signer_alias[CLEARSIGN_ALIAS_LEN + 1] = {0};
   char signer_fp[METADATA_FINGERPRINT_LEN] = {0};
   uint8_t lut_keys[SOL_MAX_LUT_ACCOUNTS][SOL_PUBKEY_SIZE];
@@ -940,15 +946,20 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
         if (tx_review == SOL_TX_REVIEW_MALFORMED ||
             /* A lookup proof only for a message with a lookup section. */
             !solana_certifiedLutShapeMatches(&parsed, lut_n) ||
-            !solana_parseInstrSchema(msg->schema_payload.bytes,
-                                     msg->schema_payload.size, &schema) ||
+            (!bundle &&
+             !solana_parseInstrSchema(msg->schema_payload.bytes,
+                                      msg->schema_payload.size, &schema)) ||
             !clearsign_root_verify_delegate_attestation(
                 msg->clearsign_certificate.bytes,
                 msg->clearsign_certificate.size, CLEARSIGN_SCOPE_SOLANA,
                 msg->schema_payload.bytes, msg->schema_payload.size,
                 msg->schema_signature.bytes, msg->schema_signature.size) ||
-            !solana_schemaAppliesCertified(&schema, &parsed,
-                                           node->public_key + 1, &schema_ix)) {
+            !(bundle
+                  ? solana_schemaBundleAppliesCertified(
+                        msg->schema_payload.bytes, msg->schema_payload.size,
+                        &parsed, node->public_key + 1, &schema, &bundle_match)
+                  : solana_schemaAppliesCertified(
+                        &schema, &parsed, node->public_key + 1, &schema_ix))) {
           err = _("Certified Solana schema does not match transaction");
         }
       }
@@ -995,6 +1006,8 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
             (uint8_t)msg->schema_signer_key_id) ||
         !solana_parseInstrSchema(msg->schema_payload.bytes,
                                  msg->schema_payload.size, &schema) ||
+        /* Version 4 (variable-length fields) is certified-only. */
+        schema.version > 3 ||
         !signed_metadata_verify_attestation(
             (uint8_t)msg->schema_signer_key_id, msg->schema_payload.bytes,
             msg->schema_payload.size, msg->schema_signature.bytes,
@@ -1013,9 +1026,15 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
   if (certified_request) {
     /* Root-certified describer: its decode replaces the blind-sign warning. */
     /* Summary, limits, side effects, details, provenance (SRS-7.16 §3.7). */
-    if (!solana_buildIntentReview(msg, &parsed, &schema, schema_ix,
-                                  node->public_key + 1, signer_alias, signer_fp,
-                                  true, solana_review_emit, NULL)) {
+    if (!(bundle
+              ? solana_buildBundleReview(
+                    msg, &parsed, msg->schema_payload.bytes,
+                    msg->schema_payload.size, &bundle_match, &schema,
+                    node->public_key + 1, signer_alias, signer_fp,
+                    solana_review_emit, NULL)
+              : solana_buildIntentReview(
+                    msg, &parsed, &schema, schema_ix, node->public_key + 1,
+                    signer_alias, signer_fp, true, solana_review_emit, NULL))) {
       memzero(node, sizeof(*node));
       memzero(&schema, sizeof(schema));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
@@ -1233,10 +1252,16 @@ void fsm_msgSolanaSignMessage(const SolanaSignMessage* msg) {
       return;
     }
 
-    if (!confirm(ButtonRequestType_ButtonRequest_ProtectCall, "Solana Message",
-                 plain_text
-                     ? "Plain text. It cannot authorize a transaction."
-                     : "Format: raw Ed25519. Version: none. Domain: none.") ||
+    const char* known = plain_text ? solana_knownMessageWarning(
+                                         msg->message.bytes, msg->message.size)
+                                   : NULL;
+    if (!confirm(ButtonRequestType_ButtonRequest_ProtectCall,
+                 known ? "Private Key Request" : "Solana Message", "%s",
+                 known ? known
+                       : (plain_text ? "Plain text. It cannot authorize a "
+                                       "transaction."
+                                     : "Format: raw Ed25519. Version: none. "
+                                       "Domain: none.")) ||
         !confirm_bytes(ButtonRequestType_ButtonRequest_ProtectCall,
                        plain_text ? "Message" : "Raw Message",
                        msg->message.bytes, msg->message.size)) {
