@@ -148,6 +148,10 @@
     "fatal": {
       "_why": "the memory-fault user handler draws an error screen and halts",
       "functions": ["mmhisr"]
+    },
+    "coincidental_words": {
+      "_why": "never stored as a pointer: only direct bl calls reach it (solana.c, fsm_msg_solana.h). The scan matched an instruction, not data: in the merged alpha coverage image the Thumb-2 'adc.w r8, r1, r8' in erc7730_civil_from_days encodes as the word 0x0808eb41, its address plus the Thumb bit",
+      "functions": ["signed_metadata_verify_attestation"]
     }
   }
 }
