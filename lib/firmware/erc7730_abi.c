@@ -50,6 +50,7 @@ bool erc7730_abi_node_dynamic(const Erc7730AbiProgram* p, uint16_t index,
   switch (n->kind) {
     case ERC7730_ABI_BYTES:
     case ERC7730_ABI_STRING:
+    case ERC7730_ABI_BLOB:
       *dynamic = true;
       return true;
     case ERC7730_ABI_ARRAY: {
@@ -151,10 +152,26 @@ Erc7730AbiResult erc7730_abi_validate_program(const Erc7730AbiProgram* p) {
               n->array_length > ERC7730_ABI_MAX_ARRAY_ELEMENTS)))
           return ERC7730_ABI_BAD_PROGRAM;
         break;
+      case ERC7730_ABI_BLOB: {
+        /* One child: a tuple of leaf words, so the payload length is known. */
+        if (n->child_count != 1 || n->first_child <= i ||
+            n->first_child >= p->node_count)
+          return ERC7730_ABI_BAD_PROGRAM;
+        const Erc7730AbiNode* tuple = &p->nodes[n->first_child];
+        if (tuple->kind != ERC7730_ABI_TUPLE || tuple->child_count == 0 ||
+            tuple->first_child >= p->node_count ||
+            tuple->child_count > p->node_count - tuple->first_child)
+          return ERC7730_ABI_BAD_PROGRAM;
+        for (uint16_t k = 0; k < tuple->child_count; k++)
+          if (p->nodes[tuple->first_child + k].kind > ERC7730_ABI_FIXED_BYTES)
+            return ERC7730_ABI_BAD_PROGRAM;
+        break;
+      }
       default:
         return ERC7730_ABI_BAD_PROGRAM;
     }
-    if (n->kind == ERC7730_ABI_TUPLE || n->kind == ERC7730_ABI_ARRAY) {
+    if (n->kind == ERC7730_ABI_TUPLE || n->kind == ERC7730_ABI_ARRAY ||
+        n->kind == ERC7730_ABI_BLOB) {
       for (uint16_t child_index = 0; child_index < n->child_count;
            child_index++) {
         const uint16_t child = (uint16_t)(n->first_child + child_index);
@@ -344,6 +361,18 @@ static Erc7730AbiResult validate_value(AbiContext* ctx, uint16_t node,
     case ERC7730_ABI_TUPLE:
       return validate_sequence(ctx, n->first_child, n->child_count, 0,
                                n->child_count, off, depth, encoded_len);
+    case ERC7730_ABI_BLOB: {
+      size_t payload_len = 0;
+      const uint16_t words = ctx->program->nodes[n->first_child].child_count;
+      if (!read_word_size(ctx, off, &payload_len)) return ERC7730_ABI_BOUNDS;
+      if (payload_len != 32u * words) return ERC7730_ABI_NON_CANONICAL;
+      size_t child_len = 0;
+      Erc7730AbiResult r =
+          validate_value(ctx, n->first_child, off + 32, depth + 1, &child_len);
+      if (r != ERC7730_ABI_OK) return r;
+      *encoded_len = 32u + child_len;
+      return ERC7730_ABI_OK;
+    }
     case ERC7730_ABI_ARRAY: {
       size_t count = n->array_length;
       size_t base = off;
@@ -391,10 +420,11 @@ static Erc7730AbiResult locate_child(AbiContext* ctx, uint16_t parent,
   size_t base = parent_off;
   uint16_t first = 0;
   bool repeated = false;
-  if (n->kind == ERC7730_ABI_TUPLE) {
+  if (n->kind == ERC7730_ABI_TUPLE || n->kind == ERC7730_ABI_BLOB) {
     if (requested < 0) return ERC7730_ABI_BAD_PATH;
     count = n->child_count;
     first = n->first_child;
+    if (n->kind == ERC7730_ABI_BLOB) base += 32;
   } else if (n->kind == ERC7730_ABI_ARRAY) {
     count = n->array_length;
     if (count == ERC7730_ABI_DYNAMIC_ARRAY) {

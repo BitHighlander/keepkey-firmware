@@ -1250,6 +1250,40 @@ TEST(Erc7730Catalog, CalldataIdentityMatchesExactLookupTuple) {
       &identity, 1, identity.contract_address, selector));
 }
 
+/* A zero header contract describes a call at any address, but only for the
+ * Safe's own functions and the ERC-4626 four.
+ * setDomainVerifier(bytes32,address) is the extensible fallback handler's,
+ * reached through every Safe. */
+TEST(Erc7730Catalog, AnyAddressCoversSafeSettingsAndNothingElse) {
+  Erc7730CatalogIdentity identity{};
+  identity.kind = ERC7730_DEFINITION_CALLDATA;
+  identity.chain_id = 1;
+  uint8_t safe[20];
+  memset(safe, 0x5a, sizeof(safe));
+  const uint8_t covered[][4] = {{0x6a, 0x76, 0x12, 0x02},
+                                {0x0d, 0x58, 0x2f, 0x13},
+                                {0xf0, 0x8a, 0x03, 0x23},
+                                {0x33, 0x65, 0x58, 0x2c},
+                                {0x6e, 0x55, 0x3f, 0x65}};
+  for (const auto& selector : covered) {
+    memcpy(identity.selector_or_type_hash, selector, 4);
+    EXPECT_TRUE(erc7730_catalog_matches_calldata(&identity, 1, safe, selector));
+    EXPECT_FALSE(
+        erc7730_catalog_matches_calldata(&identity, 10, safe, selector));
+  }
+  /* transfer(address,uint256), createWithContext and remove(bytes32) are
+   * never any-address: they name their contract. */
+  const uint8_t refused[][4] = {{0xa9, 0x05, 0x9c, 0xbb},
+                                {0x0d, 0x0d, 0x98, 0x00},
+                                {0x33, 0x65, 0x58, 0x2d},
+                                {0x95, 0xea, 0x7b, 0x30}};
+  for (const auto& selector : refused) {
+    memcpy(identity.selector_or_type_hash, selector, 4);
+    EXPECT_FALSE(
+        erc7730_catalog_matches_calldata(&identity, 1, safe, selector));
+  }
+}
+
 TEST(Erc7730Catalog, Eip712IdentityMatchesOnlyDeviceProvenFacts) {
   Erc7730CatalogIdentity identity{};
   identity.kind = ERC7730_DEFINITION_EIP712;

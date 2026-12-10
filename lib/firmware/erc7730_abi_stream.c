@@ -35,6 +35,7 @@ static bool node_dynamic(const Erc7730AbiProgram* p, uint16_t node,
   if (depth > ERC7730_ABI_MAX_DEPTH || node >= p->node_count) return false;
   const Erc7730AbiNode* n = &p->nodes[node];
   if (n->kind == ERC7730_ABI_BYTES || n->kind == ERC7730_ABI_STRING ||
+      n->kind == ERC7730_ABI_BLOB ||
       (n->kind == ERC7730_ABI_ARRAY &&
        n->array_length == ERC7730_ABI_DYNAMIC_ARRAY)) {
     *dynamic = true;
@@ -148,7 +149,8 @@ static Erc7730AbiResult prepare(Erc7730AbiStream* s) {
     const Erc7730AbiNode* n = &s->program.nodes[f->node];
     if (f->mode == STREAM_VALUE) {
       if (n->kind <= ERC7730_ABI_FIXED_BYTES) return ERC7730_ABI_OK;
-      if (n->kind == ERC7730_ABI_BYTES || n->kind == ERC7730_ABI_STRING) {
+      if (n->kind == ERC7730_ABI_BYTES || n->kind == ERC7730_ABI_STRING ||
+          n->kind == ERC7730_ABI_BLOB) {
         f->mode = STREAM_BYTES_LENGTH;
         return ERC7730_ABI_OK;
       }
@@ -318,6 +320,13 @@ static Erc7730AbiResult consume_word(Erc7730AbiStream* s) {
     child_target(s, f, n, item_index, &path_depth, &target_prefix);
     s->pending[f->pending_start + f->pending_count - 1u - f->pending_index++] =
         (Erc7730AbiPending){declared, child, path_depth, target_prefix};
+  } else if (f->mode == STREAM_BYTES_LENGTH && n->kind == ERC7730_ABI_BLOB) {
+    /* The payload is exactly the child tuple's words; they follow in place. */
+    size_t length = 0;
+    if (!word_size(s->word, &length)) return ERC7730_ABI_BOUNDS;
+    if (length != 32u * s->program.nodes[n->first_child].child_count)
+      return ERC7730_ABI_NON_CANONICAL;
+    r = make_sequence(s, f, n->first_child, 1, false, s->received);
   } else if (f->mode == STREAM_BYTES_LENGTH) {
     size_t length = 0;
     if (!word_size(s->word, &length)) return ERC7730_ABI_BOUNDS;

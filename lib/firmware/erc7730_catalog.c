@@ -162,6 +162,8 @@ static void merkle_parent(uint8_t node[32], const uint8_t sibling[32]) {
   memzero(input, sizeof(input));
 }
 
+static uint16_t abi_entry(const Erc7730CatalogVerifier* v, uint8_t node);
+
 static bool validate_abi_node(Erc7730CatalogVerifier* v, const uint8_t* node) {
   const uint8_t kind = node[0];
   const uint16_t size = read_be16(node + 1);
@@ -169,7 +171,7 @@ static bool validate_abi_node(Erc7730CatalogVerifier* v, const uint8_t* node) {
   const uint16_t child_count = read_be16(node + 5);
   const uint16_t array_length = read_be16(node + 7);
 
-  if (kind < 1 || kind > 9) return false;
+  if (kind < 1 || kind > 10) return false;
   if (v->abi_node_index == 0 && kind != 8) return false;
   if (v->abi_node_index == 0) {
     v->signature[0] = 1;
@@ -183,7 +185,7 @@ static bool validate_abi_node(Erc7730CatalogVerifier* v, const uint8_t* node) {
     return false;
   }
 
-  if (kind == 8 || kind == 9) {
+  if (kind >= 8) {
     if (kind == 8 && child_count == 0) {
       if (v->abi_node_index != 0 || v->abi_node_count != 1 ||
           first_child != 0 || array_length != 0)
@@ -200,7 +202,8 @@ static bool validate_abi_node(Erc7730CatalogVerifier* v, const uint8_t* node) {
                       (array_length > ERC7730_ABI_MAX_ARRAY_ELEMENTS &&
                        array_length != UINT16_MAX)))
       return false;
-    if (kind == 8 && array_length != 0) return false;
+    if (kind != 9 && array_length != 0) return false;
+    if (kind == 10 && child_count != 1) return false;
     for (uint16_t i = 0; i < child_count; i++) {
       const uint64_t bit = UINT64_C(1) << (first_child + i);
       if ((v->abi_child_mask & bit) != 0) return false;
@@ -215,10 +218,27 @@ static bool validate_abi_node(Erc7730CatalogVerifier* v, const uint8_t* node) {
   }
   /* Keep what the path walk needs. The delegate record arrives only after the
    * program and no section from the ABI up to the bindings uses cert[], so it
-   * holds the table: kind (10 = dynamic array) << 12 | first_child << 6 |
-   * (child count or fixed array length) - 1. */
-  const uint8_t stored_kind =
-      kind == 9 && array_length == UINT16_MAX ? 10 : kind;
+   * holds the table: kind (10 = dynamic array, 11 = blob) << 12 |
+   * first_child << 6 | (child count or fixed array length) - 1. */
+  /* A blob's child is a tuple of leaf words, so the payload length is known
+   * (the runtime checks the same in erc7730_abi_validate_program). */
+  for (uint16_t j = 0; j < v->abi_node_index; j++) {
+    const uint16_t blob = abi_entry(v, (uint8_t)j);
+    if ((blob >> 12) != 11) continue;
+    const uint8_t tuple_node = (uint8_t)((blob >> 6) & 0x3fu);
+    if (tuple_node == v->abi_node_index) {
+      if (kind != 8 || child_count == 0) return false;
+    } else if (tuple_node < v->abi_node_index) {
+      const uint16_t tuple = abi_entry(v, tuple_node);
+      const uint8_t first = (uint8_t)((tuple >> 6) & 0x3fu);
+      if (v->abi_node_index >= first &&
+          v->abi_node_index < first + (tuple & 0x3fu) + 1u && kind > 5)
+        return false;
+    }
+  }
+  const uint8_t stored_kind = kind == 10                                ? 11
+                              : kind == 9 && array_length == UINT16_MAX ? 10
+                                                                        : kind;
   const uint16_t extent = kind == 8   ? child_count
                           : kind == 9 ? array_length
                                       : 1;
@@ -247,7 +267,7 @@ static bool walk_path_index(Erc7730CatalogVerifier* v, int32_t index,
   const uint8_t kind = (uint8_t)(entry >> 12);
   const uint8_t first_child = (uint8_t)((entry >> 6) & 0x3fu);
   const uint32_t extent = (entry & 0x3fu) + 1u;
-  if (kind == 8) {
+  if (kind == 8 || kind == 11) {
     /* first_child 0 marks the argumentless root, which has no children. */
     if (whole_array || first_child == 0 || index < 0 ||
         (uint32_t)index >= extent)
@@ -1654,15 +1674,16 @@ Erc7730CatalogResult erc7730_catalog_preloaded_replay_feed(
 
 /* A definition with a zero header contract describes these calls at any
  * address: every Safe and vault is its own contract, and no catalog can list
- * them. Only the Safe's own functions and the ERC-4626 four; the device cannot
- * check what the contract is. */
+ * them. Only the Safe's own functions (setFallbackHandler and the extensible
+ * handler's setDomainVerifier among them) and the ERC-4626 four; the device
+ * cannot check what the contract is. */
 static bool any_address_selector(const uint8_t selector[4]) {
   static const uint8_t selectors[][4] = {
       {0x6a, 0x76, 0x12, 0x02}, {0x0d, 0x58, 0x2f, 0x13},
       {0xf8, 0xdc, 0x5d, 0xd9}, {0xe3, 0x18, 0xb5, 0x2b},
       {0x69, 0x4e, 0x80, 0xc3}, {0x61, 0x0b, 0x59, 0x25},
       {0xe0, 0x09, 0xcf, 0xde}, {0xe1, 0x9a, 0x9d, 0xd9},
-      {0xf0, 0x8a, 0x03, 0x23}};
+      {0xf0, 0x8a, 0x03, 0x23}, {0x33, 0x65, 0x58, 0x2c}};
   for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
     if (memcmp(selector, selectors[i], 4) == 0) return true;
   return vault_selector(selector);
