@@ -24,6 +24,10 @@ typedef enum {
   ERC7730_ABI_STRING = 7,
   ERC7730_ABI_TUPLE = 8,
   ERC7730_ABI_ARRAY = 9,
+  /* `bytes` whose payload is the ABI encoding of its one child, a tuple of
+   * leaf words (a TWAP's staticInput): the length word, then the words. A
+   * path steps through it as through a tuple of one member. */
+  ERC7730_ABI_BLOB = 10,
 } Erc7730AbiKind;
 
 /* A flat, forward-only type graph. Tuple children occupy

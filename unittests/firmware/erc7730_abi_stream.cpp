@@ -571,3 +571,132 @@ TEST(Erc7730AbiStream, SuffixedStreamCountsBytesAfterTheEncoding) {
     EXPECT_EQ(suffix, extra);
   }
 }
+
+/* ComposableCoW createWithContext((address,bytes32,bytes),address,bytes,bool):
+ * the first argument's bytes is a TWAP's abi.encode(sell, buy, amount). */
+namespace {
+const Erc7730AbiNode kBlobNodes[] = {
+    {ERC7730_ABI_TUPLE, 0, 1, 4, 0},         // 0 root
+    {ERC7730_ABI_TUPLE, 0, 5, 3, 0},         // 1 params
+    {ERC7730_ABI_ADDRESS, 0, 0, 0, 0},       // 2 factory
+    {ERC7730_ABI_BYTES, 0, 0, 0, 0},         // 3 data
+    {ERC7730_ABI_BOOL, 0, 0, 0, 0},          // 4 dispatch
+    {ERC7730_ABI_ADDRESS, 0, 0, 0, 0},       // 5 handler
+    {ERC7730_ABI_FIXED_BYTES, 32, 0, 0, 0},  // 6 salt
+    {ERC7730_ABI_BLOB, 0, 8, 1, 0},          // 7 staticInput
+    {ERC7730_ABI_TUPLE, 0, 9, 3, 0},         // 8 its words
+    {ERC7730_ABI_ADDRESS, 0, 0, 0, 0},       // 9 sell
+    {ERC7730_ABI_ADDRESS, 0, 0, 0, 0},       // 10 buy
+    {ERC7730_ABI_UINT, 256, 0, 0, 0},        // 11 amount
+};
+
+std::vector<uint8_t> blobCall(uint64_t blob_length = 96) {
+  std::vector<uint8_t> e;
+  word(e, 128);   // params
+  word(e, 0x77);  // factory
+  word(e, 352);   // data
+  word(e, 1);
+  word(e, 0x11);  // handler
+  word(e, 0x22);  // salt
+  word(e, 96);    // staticInput
+  word(e, blob_length);
+  word(e, 0xa1);
+  word(e, 0xb2);
+  word(e, 5000);
+  word(e, 0);  // data length
+  return e;
+}
+}  // namespace
+
+TEST(Erc7730AbiStream, ABlobIsBytesWhoseWordsAreItsChildTuple) {
+  const Erc7730AbiProgram program{kBlobNodes, 12, 0};
+  const auto encoded = blobCall();
+  ASSERT_EQ(erc7730_abi_validate(&program, encoded.data(), encoded.size()),
+            ERC7730_ABI_OK);
+  for (size_t chunk : {size_t{1}, size_t{7}, size_t{32}, size_t{65}})
+    EXPECT_EQ(stream(&program, encoded, chunk), ERC7730_ABI_OK);
+
+  /* [params, staticInput, its words, buy]: the blob is one tuple step. */
+  const struct {
+    int32_t path[4];
+    uint8_t last;
+    uint8_t value;
+  } cases[] = {{{0, 2, 0, 0}, 9, 0xa1}, {{0, 2, 0, 1}, 10, 0xb2}};
+  for (const auto& c : cases) {
+    Erc7730AbiStream state{};
+    ASSERT_EQ(erc7730_abi_stream_begin(&state, &program, encoded.size()),
+              ERC7730_ABI_OK);
+    ASSERT_EQ(erc7730_abi_stream_capture_path(&state, c.path, 4),
+              ERC7730_ABI_OK);
+    for (size_t offset = 0; offset < encoded.size();) {
+      const size_t length = std::min(size_t{9}, encoded.size() - offset);
+      ASSERT_EQ(erc7730_abi_stream_feed(&state, offset, encoded.data() + offset,
+                                        length),
+                ERC7730_ABI_OK);
+      offset += length;
+    }
+    ASSERT_EQ(erc7730_abi_stream_finish(&state), ERC7730_ABI_OK);
+    Erc7730AbiCapture capture{};
+    ASSERT_TRUE(erc7730_abi_stream_captured(&state, &capture));
+    EXPECT_EQ(capture.node, c.last);
+    EXPECT_EQ(capture.data[31], c.value);
+
+    Erc7730AbiValue value{};
+    ASSERT_EQ(erc7730_abi_resolve(&program, encoded.data(), encoded.size(),
+                                  c.path, 4, &value),
+              ERC7730_ABI_OK);
+    EXPECT_EQ(value.node, c.last);
+    EXPECT_EQ(value.data[31], c.value);
+  }
+
+  /* The amount after the blob and the arguments around it still resolve. */
+  Erc7730AbiStream state{};
+  ASSERT_EQ(erc7730_abi_stream_begin(&state, &program, encoded.size()),
+            ERC7730_ABI_OK);
+  const int32_t amount[] = {0, 2, 0, 2};
+  ASSERT_EQ(erc7730_abi_stream_capture_path(&state, amount, 4), ERC7730_ABI_OK);
+  ASSERT_EQ(erc7730_abi_stream_feed(&state, 0, encoded.data(), encoded.size()),
+            ERC7730_ABI_OK);
+  ASSERT_EQ(erc7730_abi_stream_finish(&state), ERC7730_ABI_OK);
+  Erc7730AbiCapture capture{};
+  ASSERT_TRUE(erc7730_abi_stream_captured(&state, &capture));
+  EXPECT_EQ(capture.data[30], 0x13);
+  EXPECT_EQ(capture.data[31], 0x88);
+}
+
+TEST(Erc7730AbiStream, ABlobWithTheWrongLengthOrPaddingIsRefused) {
+  const Erc7730AbiProgram program{kBlobNodes, 12, 0};
+  for (uint64_t length : {uint64_t{0}, uint64_t{64}, uint64_t{95},
+                          uint64_t{128}, uint64_t{1} << 40}) {
+    SCOPED_TRACE(length);
+    const auto encoded = blobCall(length);
+    EXPECT_NE(erc7730_abi_validate(&program, encoded.data(), encoded.size()),
+              ERC7730_ABI_OK);
+    EXPECT_NE(stream(&program, encoded, 32), ERC7730_ABI_OK);
+  }
+  /* Its words are checked as the leaves they are: a dirty address is refused */
+  auto dirty = blobCall();
+  dirty[8 * 32] = 1;
+  EXPECT_EQ(stream(&program, dirty, 32), ERC7730_ABI_NON_CANONICAL);
+  /* ... and a gap before the blob's offset is a non-canonical encoding. */
+  auto gap = blobCall();
+  gap[6 * 32 + 31] = 128;
+  EXPECT_EQ(stream(&program, gap, 32), ERC7730_ABI_NON_CANONICAL);
+}
+
+TEST(Erc7730AbiStream, ABlobProgramMustBeOneTupleOfLeafWords) {
+  Erc7730AbiNode nodes[12];
+  const Erc7730AbiProgram shape{nodes, 12, 0};
+  memcpy(nodes, kBlobNodes, sizeof(nodes));
+  EXPECT_EQ(erc7730_abi_validate_program(&shape), ERC7730_ABI_OK);
+  /* a dynamic member would make the payload length unknown */
+  nodes[10].kind = ERC7730_ABI_BYTES;
+  EXPECT_EQ(erc7730_abi_validate_program(&shape), ERC7730_ABI_BAD_PROGRAM);
+  memcpy(nodes, kBlobNodes, sizeof(nodes));
+  nodes[7].child_count = 2;
+  EXPECT_EQ(erc7730_abi_validate_program(&shape), ERC7730_ABI_BAD_PROGRAM);
+  memcpy(nodes, kBlobNodes, sizeof(nodes));
+  nodes[8].kind = ERC7730_ABI_ADDRESS; /* the child is not a tuple */
+  nodes[8].child_count = 0;
+  EXPECT_NE(erc7730_abi_validate_program(&shape), ERC7730_ABI_OK);
+}
