@@ -3937,16 +3937,23 @@ TEST_F(CertifiedMetadataTest, UniswapSwapReviewsWhoWhatLimitsFromCalldata) {
     EXPECT_EQ(got[i].body, want[i].second) << i;
   }
 
-  // One changed byte (the swap's minimum) and the entry no longer matches.
+  // One changed byte: the review follows the bytes. It either no longer
+  // matches, or it reads as a different swap (a token the entry does not
+  // name is shown by its address, never by the entry's symbol).
+  const UrSummary original = signed_metadata_get()->ur;
   std::vector<uint8_t> other = data;
   other[other.size() - 40] ^= 0x01;
   make_ur_msg(&msg, router, other);
-  EXPECT_FALSE(signed_metadata_matches_tx(&msg) &&
-               memcmp(signed_metadata_get()->ur.amount_out,
-                      ur_unhex(v.steps[1].limit).data(), 32) == 0);
+  EXPECT_FALSE(
+      signed_metadata_matches_tx(&msg) &&
+      memcmp(&signed_metadata_get()->ur, &original, sizeof(original)) == 0);
 }
 
-TEST_F(CertifiedMetadataTest, UniswapSwapWithoutEveryTokenIdentityIsRefused) {
+/* One entry covers every pair the router can swap: a token the entry does not
+ * name is read from the device's token table, else shown as raw units with
+ * its whole address on its own screen. Nothing is invented. */
+TEST_F(CertifiedMetadataTest,
+       UniswapSwapWithATokenTheEntryDoesNotNameIsShownByAddress) {
   const urv::Vec& v = base_permit_swap();
   std::vector<uint8_t> router = ur_unhex(v.router);
   std::vector<uint8_t> data = ur_unhex(v.calldata);
@@ -3956,9 +3963,48 @@ TEST_F(CertifiedMetadataTest, UniswapSwapWithoutEveryTokenIdentityIsRefused) {
   ASSERT_EQ(METADATA_VERIFIED, Process(e));
   EthereumSignTx msg;
   make_ur_msg(&msg, router, data);
-  EXPECT_FALSE(signed_metadata_matches_tx(&msg));
-  // The claim stays visible: SignTx refuses rather than blind-signing.
+  ASSERT_TRUE(signed_metadata_matches_tx(&msg));
   EXPECT_TRUE(signed_metadata_certified_claimed());
+  std::vector<Shown> got;
+  ASSERT_TRUE(signed_metadata_build_ur_review(
+      signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
+  // USDC is named by the entry; the other token is not, and is not in the
+  // device's table on Base.
+  ASSERT_GE(got.size(), 6u);
+  EXPECT_EQ(got[0].body,
+            "Swap 366279323182464682886 units of unverified token for at "
+            "least 17.41144 USDC");
+  EXPECT_EQ(got[1].body,
+            "You spend\n366279323182464682886 units of "
+            "unverified token");
+  EXPECT_EQ(got[3].title, "Token you spend");
+  EXPECT_EQ(
+      got[3].body,
+      "Not identified by KeepKey\n0x41b481c3D2e3960F8f312212AdfeeCF6Ce7C35EF");
+}
+
+/* An entry naming no token at all: both tokens are shown by address with raw
+ * units, so one entry covers a router on a chain whose tokens nobody curated.
+ */
+TEST_F(CertifiedMetadataTest,
+       UniswapSwapEntryWithNoNamedTokensShowsBothByAddress) {
+  const urv::Vec& v = base_permit_swap();
+  std::vector<uint8_t> router = ur_unhex(v.router);
+  std::vector<uint8_t> data = ur_unhex(v.calldata);
+  auto e = envelope(
+      mint_cert(8453, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW, EXPECTED_SLOT3_PUB),
+      sign_body(build_decoder_body(router, 8453, {})));
+  ASSERT_EQ(METADATA_VERIFIED, Process(e));
+  EthereumSignTx msg;
+  make_ur_msg(&msg, router, data);
+  ASSERT_TRUE(signed_metadata_matches_tx(&msg));
+  std::vector<Shown> got;
+  ASSERT_TRUE(signed_metadata_build_ur_review(
+      signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
+  ASSERT_GE(got.size(), 6u);
+  EXPECT_EQ(got[0].body,
+            "Swap 366279323182464682886 units of unverified token for at "
+            "least 17411440 units of unverified token");
 }
 
 /* Ahead of a typed-data request (a Permit2 PermitSingle), a certified 0x07

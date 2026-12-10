@@ -20,6 +20,7 @@
 #define CMD_PAY_PORTION 0x06
 #define CMD_V2_SWAP_EXACT_IN 0x08
 #define CMD_V2_SWAP_EXACT_OUT 0x09
+#define CMD_PERMIT2_TRANSFER_FROM 0x02
 #define CMD_PERMIT2_PERMIT 0x0a
 #define CMD_WRAP_ETH 0x0b
 #define CMD_UNWRAP_WETH 0x0c
@@ -172,6 +173,10 @@ static bool decode_step(uint8_t cmd, Span in, UroStep* st) {
       return decode_v2(in, false, st);
     case CMD_PERMIT2_PERMIT:
       return decode_permit(in, st);
+    case CMD_PERMIT2_TRANSFER_FROM:
+      st->kind = URO_PERMIT2_TRANSFER_FROM;
+      return address_at(in, 0, st->token_in) &&
+             address_at(in, 32, st->recipient) && u160_at(in, 64, st->amount);
     case CMD_WRAP_ETH:
     case CMD_UNWRAP_WETH:
       st->kind = cmd == CMD_WRAP_ETH ? URO_WRAP_ETH : URO_UNWRAP_WETH;

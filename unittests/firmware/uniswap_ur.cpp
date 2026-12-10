@@ -1343,13 +1343,47 @@ TEST(UniswapUrV4Routers, UnlistedRouterDoesNotDecodeV4) {
       ur_decode(c->calldata.data(), c->calldata.size(), other.data(), &plan));
   EXPECT_EQ(plan.n, 0);
   for (const char* r : {"3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad",   // UR 1.2
-                        "8b844f885672f333bc0042cb669255f93a4c1e6b",   // 2.1.1, not listed
+                        "8ac7bee993bb44dab564ea4bc9ea67bf9eb5e743",   // World Chain 2.0, not listed
                         "fdf682f51fe81aa4898f0ae2163d8a55c127fbc7"}) {
     EXPECT_FALSE(ur_decode(c->calldata.data(), c->calldata.size(),
                            unhex(r).data(), &plan)) << r;
   }
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   EXPECT_TRUE(ur_decode(cd.data(), cd.size(), other.data(), &plan));
+}
+
+/* Deployments on Polygon, BNB Chain and Avalanche whose v4-periphery sources
+ * are file-for-file identical to the Base deployment of the same version
+ * (sourcify): each reads the same calls the Base router reads, and not the
+ * other layout's. */
+TEST(UniswapUrV4Routers, SourceIdenticalDeploymentsReadLikeTheirVersion) {
+  const urs::Call* c = v4_swap_call(false);  // UR 2.1.2 layout
+  ASSERT_NE(c, nullptr);
+  UrPlan want;
+  ASSERT_TRUE(ur_decode(c->calldata.data(), c->calldata.size(),
+                        base_router().data(), &want));
+  for (const char* r : {"dc264714f68d84cf29bc605589405e78bdbe7c9f",    // 2.1.2
+                        "661e93cca42afacb172121ef892830ca3b70f08d",    // 2.1.2
+                        "8b844f885672f333bc0042cb669255f93a4c1e6b"}) {  // 2.1.1
+    UrPlan got;
+    ASSERT_TRUE(ur_decode(c->calldata.data(), c->calldata.size(),
+                          unhex(r).data(), &got)) << r;
+    EXPECT_EQ(0, memcmp(&got, &want, sizeof(got))) << r;
+  }
+  /* UR 2.0 layout calls: the older routers read them, the 2.1.x never. */
+  size_t read = 0;
+  for (const auto& h : urv::v4_rejected()) {
+    std::vector<uint8_t> cd = unhex(h);
+    UrPlan plan;
+    for (const char* r : {"1095692a6237d83c6a72f3f5efedb9a670c49223",
+                          "1906c1d672b88cd1b9ac7593301ca990f94eae07"}) {
+      read += ur_decode(cd.data(), cd.size(), unhex(r).data(), &plan);
+    }
+    EXPECT_FALSE(ur_decode(cd.data(), cd.size(),
+                           unhex("dc264714f68d84cf29bc605589405e78bdbe7c9f").data(),
+                           &plan));
+  }
+  EXPECT_GT(read, 0u);
 }
 
 /* ---- Other wallets' public calls (uniswap_ur_realworld.h) ----
