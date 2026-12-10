@@ -234,7 +234,7 @@ typedef struct {
  * TOKEN_AMOUNT, DURATION) are read little-endian, as Solana programs encode
  * them:
  *   magic          8   "KKSOLSC1"
- *   version        1   1, 2 or 3
+ *   version        1   1, 2, 3 or 4
  *   program_id    32
  *   disc_len       1   1..8
  *   discriminator  disc_len
@@ -243,6 +243,7 @@ typedef struct {
  *   n_args         1   0..4 (v1), 0..SOL_SCHEMA_MAX_ARGS (v2)
  *     per arg:     type(1) label_len(1) label
  *     TOKEN_AMOUNT (v2) appends mint_account(1)
+ *     OPAQUE_FIXED (v4) appends width(1), 1..SOL_SCHEMA_OPAQUE_FIXED_MAX
  *     v3 appends role(1): amount types 1..5, all others 0
  *   n_accounts     1   0..SOL_SCHEMA_MAX_ACCOUNTS
  *     per account: index(1) label_len(1) label
@@ -261,6 +262,10 @@ typedef struct {
 #define SOL_SCHEMA_TEMPLATE_MAX 96
 /* Widest filled summary; templates that could exceed it are rejected. */
 #define SOL_INTENT_TEXT_MAX 280
+/* v4 variable-length fields. A Borsh string is u32 LE length + that many
+ * printable-ASCII bytes. */
+#define SOL_SCHEMA_STRING_MAX 100
+#define SOL_SCHEMA_OPAQUE_FIXED_MAX 64
 
 typedef enum {
   SOL_SCHEMA_ARG_U64 = 1,      /* 8 bytes, shown as a decimal integer */
@@ -272,6 +277,18 @@ typedef enum {
    * token definition, else raw beside the full mint. */
   SOL_SCHEMA_ARG_TOKEN_AMOUNT = 6,
   SOL_SCHEMA_ARG_DURATION = 7, /* v2: 8-byte seconds, shown in exact units */
+  /* v4 types. */
+  SOL_SCHEMA_ARG_U16 = 8, /* 2 bytes LE, decimal */
+  SOL_SCHEMA_ARG_I8 = 9,  /* 1 byte, signed decimal (instruction offsets) */
+  /* `width` bytes (1..SOL_SCHEMA_OPAQUE_FIXED_MAX) the device cannot decode
+   * (ciphertext), shown in full over pages; never part of a sentence. */
+  SOL_SCHEMA_ARG_OPAQUE_FIXED = 10,
+  /* Borsh string: u32 LE length + <= SOL_SCHEMA_STRING_MAX printable ASCII
+   * bytes, shown in full. Any other byte refuses the instruction. */
+  SOL_SCHEMA_ARG_STRING = 11,
+  /* Every remaining data byte (an opaque parameter block): shown as its
+   * length and SHA-256, paged in full. Must be the last arg. */
+  SOL_SCHEMA_ARG_OPAQUE_TAIL = 12,
 } SolanaSchemaArgType;
 
 typedef struct {
@@ -279,6 +296,7 @@ typedef struct {
   char label[SOL_SCHEMA_LABEL_MAX + 1];
   uint8_t mint_account; /* TOKEN_AMOUNT only */
   uint8_t role;         /* METADATA_ROLE_*; v3 only, else NONE */
+  uint8_t width;        /* OPAQUE_FIXED only */
 } SolanaSchemaArg;
 
 typedef struct {
@@ -300,8 +318,24 @@ typedef struct {
   char intent[SOL_SCHEMA_TEMPLATE_MAX + 1]; /* v3; "" = none */
 } SolanaInstrSchema;
 
-/* Bytes one arg consumes; 0 = unknown type (rejected). */
+/* Bytes a fixed-width arg consumes; 0 for an unknown type and for the
+ * variable-length ones (OPAQUE_FIXED, STRING, OPAQUE_TAIL), which
+ * solana_schemaArgLen measures. */
 uint16_t solana_schemaArgWidth(SolanaSchemaArgType t);
+
+/* Bytes `arg` consumes at `p` with `avail` bytes left, or -1 when the field is
+ * not well formed (short, string too long or not printable ASCII, tail not
+ * last). */
+int32_t solana_schemaArgLen(const SolanaSchemaArg* arg, const uint8_t* p,
+                            size_t avail, bool last);
+
+/* Offset of every arg inside `data` (disc_len first, args in order). True only
+ * when the discriminator plus every arg consume `len` bytes EXACTLY. */
+bool solana_schemaArgOffsets(const SolanaInstrSchema* s, const uint8_t* data,
+                             size_t len, uint16_t off[SOL_SCHEMA_MAX_ARGS]);
+
+/* Shown over pages instead of as text. */
+bool solana_schemaArgIsPaged(SolanaSchemaArgType t);
 /* Placeholders well-formed and in range, and every amount covered. */
 bool solana_intentTemplateValid(const SolanaInstrSchema* s);
 
@@ -333,6 +367,45 @@ bool solana_schemaAppliesCertified(const SolanaInstrSchema* schema,
                                    const SolanaParsedTx* tx,
                                    const uint8_t signer[SOL_PUBKEY_SIZE],
                                    uint8_t* out_index);
+
+/* ── KKSOLSCM: several schemas in one signed payload (certified tier only).
+ *   magic "KKSOLSCM"  8
+ *   count             1   2..SOL_BUNDLE_MAX_ENTRIES
+ *   per entry:        len(2, LE) then one complete KKSOLSC1 schema
+ * One signature covers the whole payload. Every instruction that is not a
+ * compute-budget / Memo / signer-account companion must be matched by exactly
+ * one entry (same rules as solana_schemaAppliesCertified, per instruction);
+ * every matched instruction is reviewed in transaction order. Entries need
+ * not all match: a payload may list instructions a transaction omits. */
+#define SOL_BUNDLE_MAX_ENTRIES 4
+
+typedef struct {
+  /* Entry index per instruction, SOL_BUNDLE_NONE where none matched. */
+  uint8_t entry[SOL_MAX_INSTRUCTIONS];
+  uint8_t num_matched;
+} SolanaBundleMatch;
+#define SOL_BUNDLE_NONE 0xFF
+
+bool solana_isSchemaBundle(const uint8_t* payload, size_t len);
+/* Parse entry `index` into `out`; false if absent or malformed. */
+bool solana_parseBundleEntry(const uint8_t* payload, size_t len, uint8_t index,
+                             SolanaInstrSchema* out);
+/* Every entry parses; `scratch` is working space for one schema. */
+bool solana_schemaBundleAppliesCertified(const uint8_t* payload, size_t len,
+                                         const SolanaParsedTx* tx,
+                                         const uint8_t signer[SOL_PUBKEY_SIZE],
+                                         SolanaInstrSchema* scratch,
+                                         SolanaBundleMatch* match);
+/* The certified review of a matched bundle: a summary and limits per matched
+ * instruction, the network fee, side effects, every matched instruction's
+ * details, then provenance. `scratch` as above. */
+bool solana_buildBundleReview(const SolanaSignTx* msg, const SolanaParsedTx* tx,
+                              const uint8_t* payload, size_t len,
+                              const SolanaBundleMatch* match,
+                              SolanaInstrSchema* scratch,
+                              const uint8_t signer[SOL_PUBKEY_SIZE],
+                              const char* alias, const char* fp,
+                              ReviewEmit emit, void* ctx);
 
 /* Exact units: "N d", "N h", "N min" or "N s". */
 void solana_formatDuration(char* buf, size_t len, uint64_t seconds);
@@ -410,6 +483,10 @@ bool solana_isHostLutKey(const SolanaParsedTx* tx,
  * authorize a transaction. */
 bool solana_rawMessageIsPlainText(const uint8_t* msg, size_t len,
                                   const uint8_t pubkey[SOL_PUBKEY_SIZE]);
+
+/* A plain-text message the device knows the purpose of (exact bytes only), or
+ * NULL. Signing it hands out a key, so the warning says so. */
+const char* solana_knownMessageWarning(const uint8_t* msg, size_t len);
 
 /* Parse a raw Solana transaction */
 bool solana_parseTx(const uint8_t* raw, size_t raw_len, SolanaParsedTx* tx);

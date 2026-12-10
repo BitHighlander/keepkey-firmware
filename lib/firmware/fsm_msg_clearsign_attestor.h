@@ -66,6 +66,13 @@ static const char* attestor_schemaArgTypeName(SolanaSchemaArgType type) {
       return "token amount (u64 LE)";
     case SOL_SCHEMA_ARG_DURATION:
       return "seconds (u64 LE)";
+    /* Version 4 is certified-only; the attestor refuses it (v >= 3). */
+    case SOL_SCHEMA_ARG_U16:
+    case SOL_SCHEMA_ARG_I8:
+    case SOL_SCHEMA_ARG_OPAQUE_FIXED:
+    case SOL_SCHEMA_ARG_STRING:
+    case SOL_SCHEMA_ARG_OPAQUE_TAIL:
+      return "certified only";
   }
   return "invalid"; /* Parser rejects unknown values; defense in depth. */
 }
