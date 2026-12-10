@@ -1074,8 +1074,12 @@ static bool intent_walk(const SolanaInstrSchema* s, IntentVisit visit,
     if (account ? index >= s->num_accounts : index >= s->num_args) {
       return false;
     }
-    if (!account && solana_schemaArgIsPaged(s->args[index].type)) {
-      return false; /* paged bytes cannot sit inside a sentence */
+    if (!account && (solana_schemaArgIsPaged(s->args[index].type) ||
+                     s->args[index].type == SOL_SCHEMA_ARG_STRING)) {
+      /* Paged bytes cannot sit inside a sentence, and host-written text
+       * must never read as part of the certified one: a string is shown
+       * quoted on its own labelled screen. */
+      return false;
     }
     if (!visit(ctx, true, account, index, NULL, 0)) return false;
     t = d + 2;
@@ -1099,7 +1103,7 @@ typedef struct {
 
 /* Widest text each placeholder can expand to (see intent_fill_visit):
  * u64 token amount "18446744073709551615. " + a 12-char symbol = 34,
- * a short address "ABCD...WXYZ" = 11. */
+ * a full base58 address = 44 (never shortened; a long sentence pages). */
 static bool intent_width(void* ctx, bool placeholder, bool account,
                          uint8_t index, const char* lit, size_t lit_len) {
   IntentWidth* w = (IntentWidth*)ctx;
@@ -1107,7 +1111,7 @@ static bool intent_width(void* ctx, bool placeholder, bool account,
     if (!intent_literal_ok(lit, lit_len)) return false;
     w->width += lit_len;
   } else if (account) {
-    w->width += 11;
+    w->width += 44;
   } else {
     switch (w->s->args[index].type) {
       case SOL_SCHEMA_ARG_LAMPORTS:
@@ -1129,11 +1133,8 @@ static bool intent_width(void* ctx, bool placeholder, bool account,
       case SOL_SCHEMA_ARG_I8:
         w->width += 4;
         break;
-      case SOL_SCHEMA_ARG_STRING:
-        w->width += SOL_SCHEMA_STRING_MAX;
-        break;
       default:
-        w->width += 11; /* PUBKEY, shortened */
+        w->width += 44; /* PUBKEY, in full */
         break;
     }
   }
@@ -2043,12 +2044,15 @@ bool solana_schemaArgValue(const SolanaSignTx* msg, bool certified,
       snprintf(buf, len, "%d", (int)(int8_t)data[0]);
       return true;
     case SOL_SCHEMA_ARG_STRING: {
-      /* Length and bytes were checked by solana_schemaArgLen. */
+      /* Length and bytes were checked by solana_schemaArgLen. Quoted: the
+       * text is the transaction's, not KeepKey's or the issuer's. */
       const uint32_t n = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
                          ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
-      if (n >= len) return false;
-      memcpy(buf, data + 4, n);
-      buf[n] = '\0';
+      if (n + 2 >= len) return false;
+      buf[0] = '"';
+      memcpy(buf + 1, data + 4, n);
+      buf[n + 1] = '"';
+      buf[n + 2] = '\0';
       return true;
     }
     case SOL_SCHEMA_ARG_OPAQUE_TAIL: {
@@ -2302,20 +2306,6 @@ static void review_b58(const uint8_t key[SOL_PUBKEY_SIZE], char* out,
   if (!b58enc(out, &enc, key, SOL_PUBKEY_SIZE)) snprintf(out, len, "?");
 }
 
-/* "ABCD...WXYZ": only inside the sentence; the full form is always shown on
- * a later screen (truncation alone would be a spoofing vector). */
-static void review_short(const uint8_t key[SOL_PUBKEY_SIZE], char* out,
-                         size_t len) {
-  char full[48];
-  review_b58(key, full, sizeof(full));
-  size_t n = strlen(full);
-  if (n <= 11) {
-    snprintf(out, len, "%s", full);
-  } else {
-    snprintf(out, len, "%.4s...%s", full, full + n - 4);
-  }
-}
-
 static const uint8_t* review_ix_account(const SolanaParsedTx* tx,
                                         const SolanaParsedInstruction* ix,
                                         uint8_t slot) {
@@ -2389,12 +2379,12 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
     intent_fill_append(f, lit, lit_len);
     return f->ok;
   }
-  char v[SOL_SCHEMA_STRING_MAX + 12] = {0};
+  char v[64] = {0};
   if (account) {
     const uint8_t* key =
         review_ix_account(c->tx, c->ix, c->s->accounts[index].index);
     if (!key) return false;
-    review_short(key, v, sizeof(v));
+    review_b58(key, v, sizeof(v)); /* in full: never shortened */
   } else {
     const SolanaSchemaArg* arg = &c->s->args[index];
     const uint8_t* data = review_arg_data(c->s, c->ix, index);
@@ -2408,8 +2398,7 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
         break;
       case SOL_SCHEMA_ARG_U8:
       case SOL_SCHEMA_ARG_U16:
-      case SOL_SCHEMA_ARG_I8:
-      case SOL_SCHEMA_ARG_STRING: {
+      case SOL_SCHEMA_ARG_I8: {
         SolanaSchemaTokenCache none = {NULL, NULL};
         if (!solana_schemaArgValue(c->msg, c->certified, c->tx, c->ix, arg,
                                    data, &none, v, sizeof(v))) {
@@ -2424,10 +2413,10 @@ static bool intent_fill_visit(void* ctx, bool placeholder, bool account,
         solana_formatDuration(v, sizeof(v), read_le64(data));
         break;
       case SOL_SCHEMA_ARG_PUBKEY:
-        review_short(data, v, sizeof(v));
+        review_b58(data, v, sizeof(v));
         break;
       default:
-        return false;
+        return false; /* STRING and paged bytes: refused at parse */
     }
   }
   intent_fill_append(f, v, strlen(v));
@@ -2653,15 +2642,15 @@ static bool review_side_effects(const SolanaParsedTx* tx,
   return true;
 }
 
-/* Full forms of everything the sentence shortened, then (pre-template
- * schemas) every labelled value as before. */
+/* Every value the sentence does not state, then every named account, each on
+ * its own labelled screen. */
 static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
                            const SolanaInstrSchema* s, uint8_t ix_index,
                            bool certified, ReviewEmit emit, void* ctx) {
   const SolanaParsedInstruction* ix = &tx->instructions[ix_index];
   char body[BODY_CHAR_MAX];
-  /* Nothing is hidden: a value the sentence does not state, or states only
-   * in short form (an address), gets its own screen. */
+  /* Nothing is hidden: the sentence states its values in full (addresses
+   * too), and every other value gets its own screen. */
   uint8_t in_sentence[SOL_SCHEMA_MAX_ARGS] = {0};
   if (s->intent[0] != '\0' && !intent_walk(s, intent_mark, in_sentence)) {
     return false;
@@ -2669,7 +2658,7 @@ static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   for (uint8_t a = 0; a < s->num_args; a++) {
     const SolanaSchemaArg* arg = &s->args[a];
     if (arg->role != METADATA_ROLE_NONE) continue; /* on the limits screen */
-    if (in_sentence[a] && arg->type != SOL_SCHEMA_ARG_PUBKEY) continue;
+    if (in_sentence[a]) continue;
     if (arg->type == SOL_SCHEMA_ARG_OPAQUE32 ||
         arg->type == SOL_SCHEMA_ARG_OPAQUE_FIXED) {
       if (!emit(ctx, arg->label, NULL, review_arg_data(s, ix, a),
