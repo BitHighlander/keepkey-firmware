@@ -1746,10 +1746,11 @@ TEST(Erc7730Catalog, PreloadRefusesFormatterKindsTheRuntimeCannotRun) {
   formatter.arguments[0] = {1, 1, 0};
   formatter.kind = 1;
   EXPECT_TRUE(erc7730_cap_formatter(&formatter));
-  for (uint8_t kind = 2; kind <= 14; kind++) {
+  for (uint8_t kind = 2; kind <= 15; kind++) {
     // A lone uint256 value runs as amount, date (a timestamp) or duration.
     // tokenAmount, nftName, unit and enum lack a required argument,
-    // addressName needs an address, and kinds 9 and 11-14 never run.
+    // addressName needs an address, solanaAddress (15) needs a bytes32, and
+    // kinds 9 and 11-14 never run.
     const bool runs = kind == 2 || kind == 5 || kind == 6;
     auto p =
         replaceTable(rawFieldProgram(path), 6, {kind, 0, 1, 1, 1, 0, 0}, 1);
@@ -1757,7 +1758,8 @@ TEST(Erc7730Catalog, PreloadRefusesFormatterKindsTheRuntimeCannotRun) {
               runs ? ERC7730_CATALOG_UNTRUSTED : ERC7730_CATALOG_BAD_PROGRAM)
         << (int)kind;
     formatter.kind = kind;
-    EXPECT_EQ(erc7730_cap_formatter(&formatter), runs || kind == 10)
+    EXPECT_EQ(erc7730_cap_formatter(&formatter),
+              runs || kind == 10 || kind == 15)
         << (int)kind;
   }
   // raw with a second, signer-supplied operand is not raw.
@@ -1766,6 +1768,41 @@ TEST(Erc7730Catalog, PreloadRefusesFormatterKindsTheRuntimeCannotRun) {
   formatter.arguments[1] = {9, 3, 0};
   EXPECT_FALSE(erc7730_cap_formatter(&formatter));
   formatter.argument_count = 0;
+  EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+}
+
+TEST(Erc7730Catalog, SolanaAddressFormatterAcceptsOnlyAFixedBytesValue) {
+  // Kind 15 shows a bytes32 as base58. The verifier knows a value's ABI leaf
+  // kind (the width is checked when the value arrives), so it must accept
+  // bytesN and nothing else, and no argument other than the value.
+  EXPECT_TRUE(erc7730_cap_value(15, 1, ERC7730_CLASS_FIXED_BYTES));
+  const uint8_t others[] = {ERC7730_CLASS_NONE,      ERC7730_CLASS_UINT,
+                            ERC7730_CLASS_INT,       ERC7730_CLASS_ADDRESS,
+                            ERC7730_CLASS_BOOL,      ERC7730_CLASS_BYTES,
+                            ERC7730_CLASS_STRING,    ERC7730_CLASS_STRING_REF,
+                            ERC7730_CLASS_UINT_SMALL};
+  for (uint8_t cls : others)
+    EXPECT_FALSE(erc7730_cap_value(15, 1, cls)) << (int)cls;
+  for (uint8_t role = 2; role <= 23; role++)
+    EXPECT_FALSE(erc7730_cap_value(15, role, ERC7730_CLASS_FIXED_BYTES))
+        << (int)role;
+  EXPECT_EQ(erc7730_cap_formatter_flags(15), 0u);
+  EXPECT_EQ(erc7730_cap_formatter_roles(15), 2u);  // role 1 only
+  // No other kind reads a fixed-bytes value as an address or an amount.
+  for (uint8_t kind : {2, 3, 4, 5, 6, 7, 8, 10, 13})
+    EXPECT_FALSE(erc7730_cap_value(kind, 1, ERC7730_CLASS_FIXED_BYTES))
+        << (int)kind;
+  EXPECT_TRUE(erc7730_cap_value(1, 1, ERC7730_CLASS_FIXED_BYTES));  // raw
+  // A signer constant never stands in for the value.
+  Erc7730Formatter formatter = {};
+  formatter.kind = 15;
+  formatter.argument_count = 1;
+  formatter.arguments[0] = {1, 1, 0};
+  EXPECT_TRUE(erc7730_cap_formatter(&formatter));
+  formatter.arguments[0] = {1, 3, 0};  // a program string, not a path
+  EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+  formatter.kind = 16;  // the next kind does not exist
+  formatter.arguments[0] = {1, 1, 0};
   EXPECT_FALSE(erc7730_cap_formatter(&formatter));
 }
 

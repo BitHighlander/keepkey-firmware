@@ -146,6 +146,8 @@ bool erc7730_cap_value(uint8_t kind, uint8_t role, uint8_t cls) {
                            cls == ERC7730_CLASS_UINT_SMALL);
     case 10: /* addressName */
       return role == 1 && cls == ERC7730_CLASS_ADDRESS;
+    case 15: /* solanaAddress: a bytes32 */
+      return role == 1 && cls == ERC7730_CLASS_FIXED_BYTES;
     case 2: /* amount */
     case 6: /* duration */
       return role == 1 && cls == ERC7730_CLASS_UINT;

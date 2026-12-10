@@ -688,10 +688,11 @@ static bool consume_condition_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
 static uint32_t formatter_allowed_roles(uint8_t kind) {
   const uint32_t value = FORMAT_ROLE_BIT(1);
   switch (kind) {
-    case 1: /* raw */
-    case 2: /* native amount */
-    case 6: /* duration */
-    case 9: /* chain id */
+    case 1:  /* raw */
+    case 2:  /* native amount */
+    case 6:  /* duration */
+    case 9:  /* chain id */
+    case 15: /* solana address */
       return value;
     case 3: /* token amount */
       return value | FORMAT_ROLE_BIT(2) | FORMAT_ROLE_BIT(7) |
@@ -825,7 +826,7 @@ static bool consume_formatter_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
     v->formatter_kind = v->sibling[0];
     v->formatter_arg_count = v->sibling[2];
     v->field_received = 0;
-    if (v->formatter_kind < 1 || v->formatter_kind > 14 ||
+    if (v->formatter_kind < 1 || v->formatter_kind > 15 ||
         !any_address_formatter_ok(v, v->formatter_kind) ||
         (v->sibling[1] & ~erc7730_cap_formatter_flags(v->formatter_kind)) !=
             0 ||
