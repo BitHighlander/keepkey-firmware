@@ -871,9 +871,10 @@ TEST(Erc7730Settle, TheNativePlaceholderIsNoToken) {
             screen({}, kSellerNft, "1 WETH"));
 }
 
-// Review r1 (LOW): an NFT item naming 0xEeee...EEeE said "names the token
-// ETH: Seaport moves its ID as an amount of ETH", which is not what happens
-// (it is no contract). It now says what it is.
+// Review r1 (LOW): an NFT item naming the 0xEeee placeholder said "names the
+// token ETH: Seaport moves its ID as an amount of ETH", which is not what
+// happens (it is no contract). It now says what it is, and names no address
+// in part: the item's own line shows it whole.
 TEST(Erc7730Settle, ReviewAnNftItemNamingThePlaceholderSaysWhatItIs) {
   const std::string eeee_nft =
       "NFT ID 7\n0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
@@ -881,8 +882,8 @@ TEST(Erc7730Settle, ReviewAnNftItemNamingThePlaceholderSaysWhatItIs) {
                                .give(2, kEeee, "1", nullptr, "7")
                                .pay(0, kZero, "500000000000000000", true)
                                .review(1, ERC7730_SETTLE_NFT_PLACEHOLDER);
-  EXPECT_EQ(body, screen({"An NFT item names 0xEeee...EEeE, the native "
-                          "coin's placeholder: it is not an NFT contract."},
+  EXPECT_EQ(body, screen({"An NFT item names the native coin's placeholder "
+                          "address: it is not an NFT contract."},
                          eeee_nft, "0.5 ETH"));
   EXPECT_EQ(body.find("ETH:"), std::string::npos);
   // Review r4: with an ID of 2^64 or more, the same one line. The table
@@ -892,8 +893,8 @@ TEST(Erc7730Settle, ReviewAnNftItemNamingThePlaceholderSaysWhatItIs) {
                 .give(2, kEeee, "1", nullptr, "18446744073709551616")
                 .pay(0, kZero, "500000000000000000", true)
                 .review(1, ERC7730_SETTLE_NFT_PLACEHOLDER),
-            screen({"An NFT item names 0xEeee...EEeE, the native "
-                    "coin's placeholder: it is not an NFT contract."},
+            screen({"An NFT item names the native coin's placeholder "
+                    "address: it is not an NFT contract."},
                    "NFT ID 18446744073709551616\n"
                    "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
                    "0.5 ETH"));
