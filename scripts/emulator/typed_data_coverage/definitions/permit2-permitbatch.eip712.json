@@ -1,0 +1,128 @@
+{
+ "rows": [
+  137
+ ],
+ "kind": "eip712",
+ "note": "PermitSingle (type hash f3841cd1...) and PermitTransferFrom (939c21a4...) are already shipped for these chains; PermitBatch (af1b0d30...) is not. Domain name Permit2, no version.",
+ "domain": {
+  "name": "Permit2",
+  "verifyingContract": "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+ },
+ "domain_has_version": false,
+ "chains": [
+  1,
+  10,
+  56,
+  100,
+  130,
+  137,
+  8453,
+  42161,
+  43114,
+  81457
+ ],
+ "typed_data": {
+  "primaryType": "PermitBatch",
+  "types": {
+   "EIP712Domain": [
+    {
+     "name": "name",
+     "type": "string"
+    },
+    {
+     "name": "chainId",
+     "type": "uint256"
+    },
+    {
+     "name": "verifyingContract",
+     "type": "address"
+    }
+   ],
+   "PermitDetails": [
+    {
+     "name": "token",
+     "type": "address"
+    },
+    {
+     "name": "amount",
+     "type": "uint160"
+    },
+    {
+     "name": "expiration",
+     "type": "uint48"
+    },
+    {
+     "name": "nonce",
+     "type": "uint48"
+    }
+   ],
+   "PermitBatch": [
+    {
+     "name": "details",
+     "type": "PermitDetails[]"
+    },
+    {
+     "name": "spender",
+     "type": "address"
+    },
+    {
+     "name": "sigDeadline",
+     "type": "uint256"
+    }
+   ]
+  }
+ },
+ "descriptor": {
+  "display": {
+   "formats": {
+    "PermitBatch(PermitDetails[] details,address spender,uint256 sigDeadline)PermitDetails(address token,uint160 amount,uint48 expiration,uint48 nonce)": {
+     "intent": "Permit2 allowance",
+     "fields": [
+      {
+       "path": "spender",
+       "label": "Spender",
+       "format": "addressName"
+      },
+      {
+       "path": "details.[]",
+       "label": "Allow",
+       "fields": [
+        {
+         "path": "amount",
+         "label": "Amount",
+         "format": "tokenAmount",
+         "params": {
+          "tokenPath": "token",
+          "threshold": "0xffffffffffffffffffffffffffffffffffffffff",
+          "message": "Unlimited"
+         }
+        },
+        {
+         "path": "expiration",
+         "label": "Allowance expires",
+         "format": "date",
+         "params": {
+          "encoding": "timestamp"
+         }
+        },
+        {
+         "path": "nonce",
+         "label": "Nonce",
+         "format": "raw"
+        }
+       ]
+      },
+      {
+       "path": "sigDeadline",
+       "label": "Signature expires",
+       "format": "date",
+       "params": {
+        "encoding": "timestamp"
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

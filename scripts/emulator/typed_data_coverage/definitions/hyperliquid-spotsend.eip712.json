@@ -1,0 +1,97 @@
+{
+ "rows": [
+  119
+ ],
+ "kind": "eip712",
+ "note": "destination/token/amount are STRINGS in the Hyperliquid types, so the device shows them as signed text; the signatureChainId is dApp-chosen, hence one program per chain.",
+ "domain": {
+  "name": "HyperliquidSignTransaction",
+  "version": "1",
+  "verifyingContract": "0x0000000000000000000000000000000000000000"
+ },
+ "chains": [
+  421614,
+  42161
+ ],
+ "typed_data": {
+  "primaryType": "HyperliquidTransaction:SpotSend",
+  "types": {
+   "EIP712Domain": [
+    {
+     "name": "name",
+     "type": "string"
+    },
+    {
+     "name": "version",
+     "type": "string"
+    },
+    {
+     "name": "chainId",
+     "type": "uint256"
+    },
+    {
+     "name": "verifyingContract",
+     "type": "address"
+    }
+   ],
+   "HyperliquidTransaction:SpotSend": [
+    {
+     "name": "hyperliquidChain",
+     "type": "string"
+    },
+    {
+     "name": "destination",
+     "type": "string"
+    },
+    {
+     "name": "token",
+     "type": "string"
+    },
+    {
+     "name": "amount",
+     "type": "string"
+    },
+    {
+     "name": "time",
+     "type": "uint64"
+    }
+   ]
+  }
+ },
+ "descriptor": {
+  "display": {
+   "formats": {
+    "HyperliquidTransaction:SpotSend(string hyperliquidChain,string destination,string token,string amount,uint64 time)": {
+     "intent": "Send spot token on Hyperliquid",
+     "fields": [
+      {
+       "path": "hyperliquidChain",
+       "label": "Network",
+       "format": "raw"
+      },
+      {
+       "path": "destination",
+       "label": "Send to",
+       "format": "raw"
+      },
+      {
+       "path": "token",
+       "label": "Token",
+       "format": "raw"
+      },
+      {
+       "path": "amount",
+       "label": "Amount",
+       "format": "raw"
+      },
+      {
+       "path": "time",
+       "label": "Time",
+       "format": "raw"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

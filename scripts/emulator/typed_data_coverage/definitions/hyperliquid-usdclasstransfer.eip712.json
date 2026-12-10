@@ -1,0 +1,99 @@
+{
+ "rows": [
+  120
+ ],
+ "kind": "eip712",
+ "note": "destination/token/amount are STRINGS in the Hyperliquid types, so the device shows them as signed text; the signatureChainId is dApp-chosen, hence one program per chain.",
+ "domain": {
+  "name": "HyperliquidSignTransaction",
+  "version": "1",
+  "verifyingContract": "0x0000000000000000000000000000000000000000"
+ },
+ "chains": [
+  421614,
+  42161
+ ],
+ "typed_data": {
+  "primaryType": "HyperliquidTransaction:UsdClassTransfer",
+  "types": {
+   "EIP712Domain": [
+    {
+     "name": "name",
+     "type": "string"
+    },
+    {
+     "name": "version",
+     "type": "string"
+    },
+    {
+     "name": "chainId",
+     "type": "uint256"
+    },
+    {
+     "name": "verifyingContract",
+     "type": "address"
+    }
+   ],
+   "HyperliquidTransaction:UsdClassTransfer": [
+    {
+     "name": "hyperliquidChain",
+     "type": "string"
+    },
+    {
+     "name": "amount",
+     "type": "string"
+    },
+    {
+     "name": "toPerp",
+     "type": "bool"
+    },
+    {
+     "name": "nonce",
+     "type": "uint64"
+    }
+   ]
+  }
+ },
+ "descriptor": {
+  "display": {
+   "formats": {
+    "HyperliquidTransaction:UsdClassTransfer(string hyperliquidChain,string amount,bool toPerp,uint64 nonce)": {
+     "intent": "Move USDC between Hyperliquid spot and perps",
+     "fields": [
+      {
+       "path": "hyperliquidChain",
+       "label": "Network",
+       "format": "raw"
+      },
+      {
+       "path": "amount",
+       "label": "USDC amount",
+       "format": "raw"
+      },
+      {
+       "path": "toPerp",
+       "label": "Move to",
+       "format": "enum",
+       "params": {
+        "$ref": "$.metadata.enums.toPerp"
+       }
+      },
+      {
+       "path": "nonce",
+       "label": "Nonce",
+       "format": "raw"
+      }
+     ]
+    }
+   }
+  },
+  "metadata": {
+   "enums": {
+    "toPerp": {
+     "0": "Spot account",
+     "1": "Perps account"
+    }
+   }
+  }
+ }
+}

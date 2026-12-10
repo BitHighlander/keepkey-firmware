@@ -1,0 +1,88 @@
+{
+ "rows": [
+  116
+ ],
+ "kind": "eip712",
+ "note": "destination/token/amount are STRINGS in the Hyperliquid types, so the device shows them as signed text; the signatureChainId is dApp-chosen, hence one program per chain.",
+ "domain": {
+  "name": "HyperliquidSignTransaction",
+  "version": "1",
+  "verifyingContract": "0x0000000000000000000000000000000000000000"
+ },
+ "chains": [
+  421614,
+  42161
+ ],
+ "typed_data": {
+  "primaryType": "HyperliquidTransaction:ApproveAgent",
+  "types": {
+   "EIP712Domain": [
+    {
+     "name": "name",
+     "type": "string"
+    },
+    {
+     "name": "version",
+     "type": "string"
+    },
+    {
+     "name": "chainId",
+     "type": "uint256"
+    },
+    {
+     "name": "verifyingContract",
+     "type": "address"
+    }
+   ],
+   "HyperliquidTransaction:ApproveAgent": [
+    {
+     "name": "hyperliquidChain",
+     "type": "string"
+    },
+    {
+     "name": "agentAddress",
+     "type": "address"
+    },
+    {
+     "name": "agentName",
+     "type": "string"
+    },
+    {
+     "name": "nonce",
+     "type": "uint64"
+    }
+   ]
+  }
+ },
+ "descriptor": {
+  "display": {
+   "formats": {
+    "HyperliquidTransaction:ApproveAgent(string hyperliquidChain,address agentAddress,string agentName,uint64 nonce)": {
+     "intent": "Approve Hyperliquid trading agent",
+     "fields": [
+      {
+       "path": "hyperliquidChain",
+       "label": "Network",
+       "format": "raw"
+      },
+      {
+       "path": "agentAddress",
+       "label": "Agent may trade for you",
+       "format": "addressName"
+      },
+      {
+       "path": "agentName",
+       "label": "Agent name",
+       "format": "raw"
+      },
+      {
+       "path": "nonce",
+       "label": "Nonce",
+       "format": "raw"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

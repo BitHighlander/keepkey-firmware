@@ -1027,8 +1027,16 @@ static bool finish_binding(Erc7730CatalogVerifier* v) {
   switch (v->binding_kind) {
     case 1: {
       const uint64_t chain_id = read_be64(payload);
-      if (chain_id == 0 || chain_id > UINT32_MAX || all_zero(payload + 8, 20))
-        return false;
+      if (chain_id == 0 || chain_id > UINT32_MAX) return false;
+      if (all_zero(payload + 8, 20)) {
+        /* Typed data with no contract (verifyingContract 0x0: an off-chain
+         * exchange such as Hyperliquid) may list the zero deployment, and
+         * only when the section also pins the domain name (see
+         * binding_name_pinned): the name is then what the definition is
+         * bound to. A calldata definition can never name 0x0. */
+        if (v->header[7] != ERC7730_DEFINITION_EIP712) return false;
+        v->binding_zero_deployment = true;
+      }
       const uint8_t* header_address = v->header + 18;
       if (chain_id == read_be64(v->header + 10) &&
           (all_zero(header_address, 20) ||
@@ -1048,6 +1056,8 @@ static bool finish_binding(Erc7730CatalogVerifier* v) {
           (v->binding_domain_fields & (1u << field)) != 0)
         return false;
       v->binding_domain_fields |= (uint8_t)(1u << field);
+      /* Field 1 is the domain name, operation 1 an exact signed string. */
+      if (field == 1 && operation == 1) v->binding_name_pinned = true;
       break;
     }
     case 3: {
@@ -1196,7 +1206,8 @@ static bool finish_section(const Erc7730CatalogVerifier* v) {
   if (v->last_section == 8)
     return v->section_offset >= 2 && v->entry_index == v->entry_count &&
            v->binding_kind == 0 && v->field_received == 0 &&
-           v->binding_header_match;
+           v->binding_header_match &&
+           (!v->binding_zero_deployment || v->binding_name_pinned);
   if (v->last_section == 9) {
     if (v->section_offset != 22) return false;
     for (uint8_t i = 0; i < 8; i++) {
@@ -1272,6 +1283,8 @@ static bool consume_program_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
       v->binding_previous_length = 0;
       v->binding_header_match = false;
       v->binding_domain_fields = 0;
+      v->binding_zero_deployment = false;
+      v->binding_name_pinned = false;
       if ((type == 9 && length != 22) || (type != 9 && length < 2))
         return false;
     }

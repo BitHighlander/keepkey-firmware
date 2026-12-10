@@ -1,0 +1,111 @@
+{
+ "rows": [
+  5,
+  6
+ ],
+ "kind": "calldata",
+ "contract": "0xba3cb449bD2B4ADddBC894D8697F5170800EAdeC",
+ "chains": [
+  1,
+  10,
+  56,
+  100,
+  137,
+  8453,
+  42161,
+  43114,
+  59144,
+  9745,
+  57073,
+  11155111
+ ],
+ "descriptor": {
+  "display": {
+   "formats": {
+    "createOrder((address buyToken,address receiver,uint256 sellAmount,uint256 buyAmount,bytes32 appData,uint256 feeAmount,uint32 validTo,bool partiallyFillable,int64 quoteId) order)": {
+     "intent": "CoW Swap: sell native coin",
+     "fields": [
+      {
+       "path": "@.value",
+       "label": "Sell (native coin)",
+       "format": "amount"
+      },
+      {
+       "path": "order.buyAmount",
+       "label": "Receive at least",
+       "format": "tokenAmount",
+       "params": {
+        "tokenPath": "order.buyToken",
+        "nativeCurrencyAddress": [
+         "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE"
+        ]
+       }
+      },
+      {
+       "path": "order.receiver",
+       "label": "Receiver",
+       "format": "addressName"
+      },
+      {
+       "path": "order.validTo",
+       "label": "Expires",
+       "format": "date",
+       "params": {
+        "encoding": "timestamp"
+       }
+      },
+      {
+       "path": "order.feeAmount",
+       "label": "Fee amount",
+       "format": "raw"
+      },
+      {
+       "path": "order.partiallyFillable",
+       "label": "Partially fillable",
+       "format": "raw"
+      },
+      {
+       "path": "order.appData",
+       "label": "App data (hash)",
+       "format": "raw"
+      }
+     ]
+    },
+    "invalidateOrder((address buyToken,address receiver,uint256 sellAmount,uint256 buyAmount,bytes32 appData,uint256 feeAmount,uint32 validTo,bool partiallyFillable,int64 quoteId) order)": {
+     "intent": "Cancel CoW Swap order and refund native coin",
+     "fields": [
+      {
+       "path": "order.sellAmount",
+       "label": "Refund up to",
+       "format": "amount"
+      },
+      {
+       "path": "order.buyAmount",
+       "label": "Order bought at least",
+       "format": "tokenAmount",
+       "params": {
+        "tokenPath": "order.buyToken",
+        "nativeCurrencyAddress": [
+         "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE"
+        ]
+       }
+      },
+      {
+       "path": "order.receiver",
+       "label": "Receiver",
+       "format": "addressName"
+      },
+      {
+       "path": "order.validTo",
+       "label": "Expires",
+       "format": "date",
+       "params": {
+        "encoding": "timestamp"
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

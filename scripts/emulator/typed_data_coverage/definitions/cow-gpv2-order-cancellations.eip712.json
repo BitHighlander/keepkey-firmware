@@ -1,0 +1,71 @@
+{
+ "rows": [
+  1
+ ],
+ "kind": "eip712",
+ "note": "Each uid is 56 bytes: order digest (32), owner (20), validTo (4). The device shows each whole uid; the owner and validTo slices need a slice formatter the firmware does not have.",
+ "domain": {
+  "name": "Gnosis Protocol",
+  "version": "v2",
+  "verifyingContract": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
+ },
+ "chains": [
+  1,
+  10,
+  56,
+  100,
+  137,
+  8453,
+  42161,
+  43114,
+  59144,
+  9745,
+  57073,
+  11155111
+ ],
+ "typed_data": {
+  "primaryType": "OrderCancellations",
+  "types": {
+   "EIP712Domain": [
+    {
+     "name": "name",
+     "type": "string"
+    },
+    {
+     "name": "version",
+     "type": "string"
+    },
+    {
+     "name": "chainId",
+     "type": "uint256"
+    },
+    {
+     "name": "verifyingContract",
+     "type": "address"
+    }
+   ],
+   "OrderCancellations": [
+    {
+     "name": "orderUids",
+     "type": "bytes[]"
+    }
+   ]
+  }
+ },
+ "descriptor": {
+  "display": {
+   "formats": {
+    "OrderCancellations(bytes[] orderUids)": {
+     "intent": "Cancel CoW Swap orders (off-chain)",
+     "fields": [
+      {
+       "path": "orderUids.[]",
+       "label": "Order UID",
+       "format": "raw"
+      }
+     ]
+    }
+   }
+  }
+ }
+}
