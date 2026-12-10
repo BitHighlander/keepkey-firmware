@@ -786,11 +786,10 @@ static bool settle_flags_ok(uint8_t program_flags, uint8_t flags) {
           (settle & (settle - 1u)) == 0);
 }
 
-/* V3_PATH_* flags: calldata definitions only, one at most. */
+/* V3_PATH_LAST: calldata definitions only. */
 static bool v3_path_flags_ok(uint8_t definition_kind, uint8_t flags) {
-  const unsigned path = flags & ERC7730_FORMATTER_FLAGS_V3_PATH;
-  return path == 0 || (definition_kind == ERC7730_DEFINITION_CALLDATA &&
-                       path != ERC7730_FORMATTER_FLAGS_V3_PATH);
+  return (flags & ERC7730_FORMATTER_FLAG_V3_PATH_LAST) == 0 ||
+         definition_kind == ERC7730_DEFINITION_CALLDATA;
 }
 
 static bool vault_selector(const uint8_t selector[4]) {
@@ -874,10 +873,12 @@ static bool consume_formatter_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
     if (source == 1 && (cls & 0x40u) != 0) cls = literal_class(v, cls & 0x3fu);
   }
   if (!erc7730_cap_value(v->formatter_kind, role, cls)) return false;
-  /* A tokenAmount's token is a bytes path exactly under a V3_PATH flag. */
+  /* A tokenAmount's token: a bytes path only in calldata; V3_PATH_LAST
+   * only with one. */
   if (v->formatter_kind == 3 && role == 2 &&
-      (cls == ERC7730_CLASS_BYTES) !=
-          ((v->formatter_flags & ERC7730_FORMATTER_FLAGS_V3_PATH) != 0))
+      (cls == ERC7730_CLASS_BYTES
+           ? v->header[7] != ERC7730_DEFINITION_CALLDATA
+           : (v->formatter_flags & ERC7730_FORMATTER_FLAG_V3_PATH_LAST) != 0))
     return false;
   /* Signer text shown in a value's screen stays short enough to render. */
   if (source == 3 && (role == 5 || role == 8) && !short_string(v, index))

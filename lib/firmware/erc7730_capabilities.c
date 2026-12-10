@@ -78,7 +78,7 @@ uint8_t erc7730_cap_formatter_flags(uint8_t kind) {
       return ERC7730_FORMATTER_FLAG_TX_VALUE;
     case 3:
       return ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT |
-             ERC7730_FORMATTER_FLAGS_V3_PATH;
+             ERC7730_FORMATTER_FLAG_V3_PATH_LAST;
     case 8:
       return ERC7730_FORMATTER_FLAG_SETTLE_TYPE;
     case 10:
@@ -160,7 +160,7 @@ bool erc7730_cap_value(uint8_t kind, uint8_t role, uint8_t cls) {
           return cls == ERC7730_CLASS_UINT;
         case 7:
           return unsigned_class(cls);
-        case 2: /* bytes only under a V3_PATH flag (the verifier pairs them) */
+        case 2: /* bytes: a V3 path, in calldata only (the verifier checks) */
           return cls == ERC7730_CLASS_ADDRESS || cls == ERC7730_CLASS_BYTES;
         case 8:
           return cls == ERC7730_CLASS_STRING ||

@@ -423,8 +423,10 @@ TEST(Erc7730Settle, FormatterKindsCarryTheirRoles) {
   EXPECT_EQ(
       erc7730_cap_formatter_flags(1),
       ERC7730_FORMATTER_FLAG_SETTLE_TYPE | ERC7730_FORMATTER_FLAG_SETTLE_ID);
+  // tokenAmount also takes V3_PATH_LAST (alpha), which is no SETTLE role.
   EXPECT_EQ(erc7730_cap_formatter_flags(3),
-            ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT);
+            ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT |
+                ERC7730_FORMATTER_FLAG_V3_PATH_LAST);
   EXPECT_EQ(erc7730_cap_formatter_flags(8), ERC7730_FORMATTER_FLAG_SETTLE_TYPE);
   EXPECT_EQ(
       erc7730_cap_formatter_flags(10),

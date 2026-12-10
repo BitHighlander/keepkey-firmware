@@ -1808,7 +1808,7 @@ TEST(Erc7730Catalog, SolanaAddressFormatterAcceptsOnlyAFixedBytesValue) {
 
 /* Kind 16 (alpha): a packed Uniswap V3 path, shown token by token. Only a
  * bytes value, only role 1, no flags. tokenAmount may name its token as an
- * end of such a path under exactly one V3_PATH flag. */
+ * end of such a path (the last under V3_PATH_LAST). */
 TEST(Erc7730Catalog, UniswapV3PathFormatterAcceptsOnlyABytesValue) {
   EXPECT_TRUE(erc7730_cap_value(16, 1, ERC7730_CLASS_BYTES));
   for (uint8_t cls :
@@ -1828,12 +1828,13 @@ TEST(Erc7730Catalog, UniswapV3PathFormatterAcceptsOnlyABytesValue) {
   formatter.arguments[0] = {1, 2, 0};  // a literal, not a path
   EXPECT_FALSE(erc7730_cap_formatter(&formatter));
   formatter.arguments[0] = {1, 1, 0};
-  formatter.flags = ERC7730_FORMATTER_FLAG_V3_PATH_FIRST;
+  formatter.flags = ERC7730_FORMATTER_FLAG_V3_PATH_LAST;
   EXPECT_FALSE(erc7730_cap_formatter(&formatter));
-  // tokenAmount: the token may be a bytes path; its flags include both ends.
+  // tokenAmount: the token may be a bytes path; V3_PATH_LAST picks its end.
   EXPECT_TRUE(erc7730_cap_value(3, 2, ERC7730_CLASS_BYTES));
-  EXPECT_EQ(erc7730_cap_formatter_flags(3) & ERC7730_FORMATTER_FLAGS_V3_PATH,
-            ERC7730_FORMATTER_FLAGS_V3_PATH);
+  EXPECT_EQ(
+      erc7730_cap_formatter_flags(3) & ERC7730_FORMATTER_FLAG_V3_PATH_LAST,
+      ERC7730_FORMATTER_FLAG_V3_PATH_LAST);
   EXPECT_FALSE(erc7730_cap_value(3, 1, ERC7730_CLASS_BYTES));
   EXPECT_FALSE(erc7730_cap_value(10, 1, ERC7730_CLASS_BYTES));
 }

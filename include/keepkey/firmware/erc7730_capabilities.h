@@ -57,13 +57,11 @@
 #define ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT 32u
 #define ERC7730_FORMATTER_FLAG_SETTLE_TO 64u
 #define ERC7730_FORMATTER_FLAGS_SETTLE 0x78u
-/* V3_PATH_* (alpha), tokenAmount only, calldata only, at most one: the token
- * argument is a packed V3 path (bytes) and the token is its first or last
- * token (ERC-7730 tokenPath "path.[0:20]" / "path.[-20:]"). Without one the
- * token argument is an address. */
-#define ERC7730_FORMATTER_FLAG_V3_PATH_FIRST 4u
+/* tokenAmount (alpha), calldata only: a token argument that is bytes is a
+ * packed V3 path, and the token is its first token (ERC-7730 tokenPath
+ * "path.[0:20]"), or its last ("path.[-20:]") under V3_PATH_LAST, which
+ * needs such a token. Flag 4 stays unused (erc7730_settle.cpp). */
 #define ERC7730_FORMATTER_FLAG_V3_PATH_LAST 128u
-#define ERC7730_FORMATTER_FLAGS_V3_PATH 0x84u
 /* Path sources: 1 value, 2 container, 3 literal. Path step opcodes: 1 index.
  */
 #define ERC7730_CAP_PATH_SOURCES \

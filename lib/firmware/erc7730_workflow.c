@@ -1662,9 +1662,10 @@ bool erc7730_workflow_field_value(Erc7730Workflow* workflow, uint8_t cls,
       field->has_value = true;
       return true;
     case 2: /* tokenAmount token */
-      /* Under a V3_PATH flag: the first or last token of a packed path. */
-      if ((cls == ERC7730_CLASS_BYTES) !=
-          ((field->flags & ERC7730_FORMATTER_FLAGS_V3_PATH) != 0))
+      /* A bytes token: the first (or under V3_PATH_LAST the last) token of
+       * a packed V3 path. */
+      if (cls != ERC7730_CLASS_BYTES &&
+          (field->flags & ERC7730_FORMATTER_FLAG_V3_PATH_LAST) != 0)
         return false;
       if (cls == ERC7730_CLASS_BYTES) {
         if (field->has_address || workflow->typed_data ||
