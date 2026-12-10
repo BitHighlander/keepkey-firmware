@@ -381,6 +381,175 @@ TEST(Hive, CustomJsonRetainsAndBoundsEveryAuthorization) {
             hive_parseOperations(duplicate.data(), duplicate.size(), &parsed));
 }
 
+// Magi router swap, shaped exactly like the custom_json crosschain-core emits
+// (and like the vsc.call transactions on the Hive chain). `extra` is the
+// optional payload fields, e.g. ,\"destination_chain\":\"HIVE\".
+namespace {
+
+std::string vsc_json(const std::string& caller, const std::string& ain,
+                     const std::string& aout, const std::string& amount_in,
+                     const std::string& min_out, const std::string& recipient,
+                     const std::string& extra, const std::string& limit,
+                     const std::string& token) {
+  return "{\"net_id\":\"vsc-mainnet\",\"caller\":\"hive:" + caller +
+         "\",\"contract_id\":\"vsc1Brvi4YZHLkocYNAFd7Gf1JpsPjzNnv4i45\","
+         "\"action\":\"execute\",\"payload\":\"{\\\"type\\\":\\\"swap\\\","
+         "\\\"version\\\":\\\"1.0.0\\\",\\\"asset_in\\\":\\\"" +
+         ain + "\\\",\\\"asset_out\\\":\\\"" + aout +
+         "\\\",\\\"amount_in\\\":\\\"" + amount_in +
+         "\\\",\\\"min_amount_out\\\":\\\"" + min_out +
+         "\\\",\\\"recipient\\\":\\\"" + recipient + "\\\"" + extra +
+         "}\",\"rc_limit\":1400,\"intents\":[{\"type\":\"transfer.allow\","
+         "\"args\":{\"limit\":\"" +
+         limit + "\",\"token\":\"" + token + "\"}}]}";
+}
+
+bool vsc_decode(const std::string& json, const std::string& auth,
+                HiveVscSwap* out) {
+  return hive_vsc_swap_decode(
+      reinterpret_cast<const uint8_t*>(json.data()), json.size(),
+      reinterpret_cast<const uint8_t*>(auth.data()), auth.size(), out);
+}
+
+std::string vsc_slice(const HiveSlice& s) {
+  return std::string(reinterpret_cast<const char*>(s.p), s.n);
+}
+
+const char* const kDestHive = ",\\\"destination_chain\\\":\\\"HIVE\\\"";
+const char* const kBtc = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+
+}  // namespace
+
+// Verbatim shape of Hive block 112352217 (trx d8bc64ef...), a real vsc.call.
+TEST(Hive, VscSwapDecodesTheOnChainShape) {
+  HiveVscSwap sw;
+  const std::string onchain =
+      vsc_json("kkplayer", "HBD", "HIVE", "10000", "276198", "hive:kkplayer",
+               kDestHive, "10.000", "hbd");
+  ASSERT_TRUE(vsc_decode(onchain, "kkplayer", &sw));
+  EXPECT_EQ("HBD", vsc_slice(sw.asset_in));
+  EXPECT_EQ("HIVE", vsc_slice(sw.asset_out));
+  EXPECT_EQ("10000", vsc_slice(sw.amount_in));
+  EXPECT_EQ("276198", vsc_slice(sw.min_out));
+  EXPECT_EQ("hive:kkplayer", vsc_slice(sw.recipient));
+  EXPECT_EQ("HIVE", vsc_slice(sw.dest_chain));
+  EXPECT_EQ(0, sw.beneficiary.n);
+
+  // The same swap with no destination_chain (also on chain, block 112363341).
+  ASSERT_TRUE(vsc_decode(vsc_json("kkplayer", "HBD", "HIVE", "6000", "165405",
+                                  "hive:kkplayer", "", "6.000", "hbd"),
+                         "kkplayer", &sw));
+  EXPECT_EQ(0, sw.dest_chain.n);
+}
+
+TEST(Hive, VscSwapDecodesBtcAndReferralInAnyOrder) {
+  HiveVscSwap sw;
+  const char* referral =
+      ",\\\"beneficiary\\\":\\\"hive:sopadevs\\\",\\\"ref_bps\\\":100";
+  const std::string json = vsc_json("vladtest", "hive", "btc", "100000", "6096",
+                                    kBtc, referral, "100.000", "hive");
+  ASSERT_TRUE(vsc_decode(json, "vladtest", &sw));
+  EXPECT_EQ(kBtc, vsc_slice(sw.recipient));
+  EXPECT_EQ("hive:sopadevs", vsc_slice(sw.beneficiary));
+  EXPECT_EQ("100", vsc_slice(sw.ref_bps));
+  // A string ref_bps and the reverse order also decode.
+  ASSERT_TRUE(vsc_decode(
+      vsc_json("vladtest", "hive", "btc", "100000", "6096", kBtc,
+               ",\\\"ref_bps\\\":\\\"100\\\",\\\"beneficiary\\\":\\\"x\\\"",
+               "100.000", "hive"),
+      "vladtest", &sw));
+}
+
+TEST(Hive, VscSwapRejectsAnythingOffTemplate) {
+  HiveVscSwap sw;
+  const std::string good = vsc_json("vladtest", "hive", "btc", "100000", "6096",
+                                    kBtc, "", "100.000", "hive");
+  ASSERT_TRUE(vsc_decode(good, "vladtest", &sw));
+
+  // Not the signing account, or a longer/shorter name.
+  EXPECT_FALSE(vsc_decode(good, "vladtes", &sw));
+  EXPECT_FALSE(vsc_decode(good, "vladtestt", &sw));
+  EXPECT_FALSE(vsc_decode(good, "mallory", &sw));
+
+  // The intent must be the same asset and the same amount the screens show.
+  EXPECT_FALSE(vsc_decode(vsc_json("vladtest", "hive", "btc", "100000", "6096",
+                                   kBtc, "", "100.000", "hbd"),
+                          "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(vsc_json("vladtest", "hive", "btc", "100000", "6096",
+                                   kBtc, "", "1000.000", "hive"),
+                          "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(vsc_json("vladtest", "hive", "btc", "100000", "6096",
+                                   kBtc, "", "100.00", "hive"),
+                          "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(vsc_json("vladtest", "hive", "btc", "0", "6096", kBtc,
+                                   "", "0.000", "hive"),
+                          "vladtest", &sw));
+
+  // Unknown assets fall back to the raw JSON screens.
+  EXPECT_FALSE(vsc_decode(vsc_json("vladtest", "btc", "hive", "100000", "6096",
+                                   kBtc, "", "100.000", "btc"),
+                          "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(vsc_json("vladtest", "hive", "eth", "100000", "6096",
+                                   kBtc, "", "100.000", "hive"),
+                          "vladtest", &sw));
+
+  // Unknown, repeated, or half a referral.
+  EXPECT_FALSE(
+      vsc_decode(vsc_json("vladtest", "hive", "btc", "100000", "6096", kBtc,
+                          ",\\\"fee_to\\\":\\\"x\\\"", "100.000", "hive"),
+                 "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(
+      vsc_json("vladtest", "hive", "btc", "100000", "6096", kBtc,
+               ",\\\"beneficiary\\\":\\\"a\\\",\\\"beneficiary\\\":\\\"b\\\"",
+               "100.000", "hive"),
+      "vladtest", &sw));
+  EXPECT_FALSE(
+      vsc_decode(vsc_json("vladtest", "hive", "btc", "100000", "6096", kBtc,
+                          ",\\\"beneficiary\\\":\\\"a\\\"", "100.000", "hive"),
+                 "vladtest", &sw));
+
+  // Another contract, another network, another action, a second intent, a
+  // renamed key, trailing bytes, or a smuggled quote: none is the template.
+  auto replaced = [&](const std::string& from, const std::string& to) {
+    std::string j = good;
+    size_t at = j.find(from);
+    EXPECT_NE(std::string::npos, at) << from;
+    return j.replace(at, from.size(), to);
+  };
+  EXPECT_FALSE(vsc_decode(replaced("Brvi4YZ", "Brvi4YA"), "vladtest", &sw));
+  EXPECT_FALSE(
+      vsc_decode(replaced("vsc-mainnet", "vsc-testnet"), "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(replaced("execute", "withdraw"), "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(replaced("\"intents\":[{", "\"intents\":[{},{"),
+                          "vladtest", &sw));
+  EXPECT_FALSE(
+      vsc_decode(replaced("\"rc_limit\"", "\"rc_limitx\""), "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(good + " ", "vladtest", &sw));
+  EXPECT_FALSE(vsc_decode(replaced(kBtc, "bc1q\\\\\\\"x"), "vladtest", &sw));
+
+  // Every truncation fails closed without reading past the buffer.
+  for (size_t n = 0; n < good.size(); n++) {
+    std::string cut = good.substr(0, n);
+    EXPECT_FALSE(vsc_decode(cut, "vladtest", &sw)) << n;
+  }
+}
+
+TEST(Hive, VscUnitsFormatWithTheAssetsOwnDecimals) {
+  auto fmt = [](const std::string& d, uint8_t dec) {
+    HiveSlice s = {reinterpret_cast<const uint8_t*>(d.data()),
+                   static_cast<uint16_t>(d.size())};
+    char out[32];
+    hive_vsc_format_units(&s, dec, out, sizeof(out));
+    return std::string(out);
+  };
+  EXPECT_EQ("100.000", fmt("100000", 3));
+  EXPECT_EQ("0.006", fmt("6", 3));
+  EXPECT_EQ("0.000", fmt("0", 3));
+  EXPECT_EQ("0.00006096", fmt("6096", 8));
+  EXPECT_EQ("1.00000000", fmt("100000000", 8));
+  EXPECT_EQ("276.198", fmt("276198", 3));
+}
+
 TEST(Hive, DisplayPaginationUsesRenderedBodyRows) {
   const std::string payload =
       "%%%%%%%%%%%%%%%% %%%%%%%%%%%%%%%% %%%%%%%%%%%%%%%% %%%%%%%%%%%%%%%%";
@@ -1328,9 +1497,10 @@ TEST_F(HiveScreens, AccountUpdateRefusedWarningSignsNothing) {
     EXPECT_EQ(0, count("Owner Key"));
   }
   // Control: the refused screen is the second warning, not the owner key.
-  EXPECT_EQ("Owner, active, posting and memo keys are replaced. All app "
-            "grants and other keys are removed.",
-            screens.back());
+  EXPECT_EQ(
+      "Owner, active, posting and memo keys are replaced. All app "
+      "grants and other keys are removed.",
+      screens.back());
 }
 
 // F9-5: a comment op with an existing permlink edits that post, so the
@@ -1513,4 +1683,59 @@ TEST_F(HiveScreens, PagedFieldCountersAreExact) {
       EXPECT_EQ(hex, joined);
     }
   }
+}
+
+// Magi router swap through the real handler: the user approves what is sold,
+// the least accepted back, the full recipient and any referral, instead of
+// paging escaped JSON. Off-template JSON keeps the raw screens.
+TEST_F(HiveScreens, MagiSwapShowsDecodedFieldsAndFullRecipient) {
+  const std::string json =
+      vsc_json("alice", "HIVE", "btc", "100000", "6096", kBtc,
+               ",\\\"beneficiary\\\":\\\"hive:sopadevs\\\",\\\"ref_bps\\\":100",
+               "100.000", "hive");
+  approve(7, [&] {
+    sign_ops(wrap_ops({custom_json_op({"alice"}, {}, "vsc.call", json)}),
+             HIVE_ROLE_ACTIVE, 0);
+  });
+  EXPECT_EQ(1, count("Custom JSON ID"));
+  EXPECT_EQ(0, count("Custom JSON"));
+  EXPECT_EQ("Sell 100.000 HIVE\nfrom @alice", body("Magi Swap"));
+  EXPECT_EQ("Receive at least\n0.00006096 BTC", body("Magi Minimum"));
+  // The recipient is shown whole, never shortened (paged if it must be).
+  std::string recipient;
+  for (size_t i = 0; i < titles.size(); i++)
+    if (titles[i].rfind("Magi Recipient", 0) == 0) recipient += screens[i];
+  EXPECT_EQ(kBtc, recipient);
+  EXPECT_EQ("Referral fee 100 bps\nto hive:sopadevs", body("Magi Referral"));
+}
+
+TEST_F(HiveScreens, MagiSwapRefusalStopsBeforeSigning) {
+  const std::string json = vsc_json("alice", "HBD", "HIVE", "10000", "276198",
+                                    "hive:alice", kDestHive, "10.000", "hbd");
+  refuse_after(3, [&] {
+    sign_ops(wrap_ops({custom_json_op({"alice"}, {}, "vsc.call", json)}),
+             HIVE_ROLE_ACTIVE, 0);
+  });
+  EXPECT_EQ("Sell 10.000 HBD\nfrom @alice", body("Magi Swap"));
+}
+
+TEST_F(HiveScreens, MagiSwapOffTemplateKeepsTheRawJsonScreens) {
+  // An intent limit that disagrees with amount_in is not decoded.
+  const std::string json = vsc_json("alice", "HIVE", "btc", "100000", "6096",
+                                    kBtc, "", "900.000", "hive");
+  const std::vector<uint8_t> tx =
+      wrap_ops({custom_json_op({"alice"}, {}, "vsc.call", json)});
+  ASSERT_TRUE(kkconfirm_preload(200, 0));
+  kkconfirm_capture_start();
+  sign_ops(tx, HIVE_ROLE_ACTIVE, 0);
+  kkconfirm_capture_finish();
+  const int n = (int)kkconfirm_captured_titles().size();
+  kkconfirm_drain();
+  approve(n, [&] { sign_ops(tx, HIVE_ROLE_ACTIVE, 0); });
+  EXPECT_EQ(0, count("Magi Swap"));
+  EXPECT_EQ("Custom JSON ID", titles[1 + 0]);
+  EXPECT_EQ("Custom JSON 1/" + std::to_string(n - 3), titles[2]);
+  std::string joined;
+  for (int i = 2; i < n - 1; i++) joined += screens[i];
+  EXPECT_EQ(json, joined);
 }

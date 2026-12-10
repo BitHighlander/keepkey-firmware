@@ -287,4 +287,40 @@ void hive_signAccountUpdate(const HDNode* signing_node,
                             const uint8_t memo_raw[33],
                             HiveSignedAccountUpdate* resp);
 
+// ── Magi (VSC) router swap decode (custom_json id "vsc.call") ─────────────
+
+typedef struct {
+  const uint8_t* p;  // borrowed from the custom_json `json` field
+  uint16_t n;
+} HiveSlice;
+
+typedef struct {
+  HiveSlice asset_in;     // "hive" / "hbd" in the case the host wrote it
+  HiveSlice amount_in;    // integer, 3 implied decimals (intents limit agrees)
+  HiveSlice asset_out;    // "hive" / "hbd" / "btc"
+  HiveSlice min_out;      // integer in asset_out's smallest unit
+  HiveSlice recipient;    // full recipient, e.g. "hive:name" or a BTC address
+  HiveSlice dest_chain;   // optional, n == 0 when absent
+  HiveSlice beneficiary;  // optional referral account, n == 0 when absent
+  HiveSlice ref_bps;      // optional referral basis points (digits)
+} HiveVscSwap;
+
+/**
+ * Strictly decode the canonical Magi router swap that crosschain-core
+ * emits: the exact outer document (net_id vsc-mainnet, the known router
+ * contract_id, action execute), a nested payload of type swap 1.0.0, and a
+ * single transfer.allow intent whose token and limit equal asset_in and
+ * amount_in. Every byte of `json` is matched against that template, so the
+ * decoded fields are everything the signature covers (rc_limit aside, a
+ * resource cap that moves no funds). `caller` must be the one auth account.
+ * Anything else returns false and the caller falls back to the raw JSON.
+ */
+bool hive_vsc_swap_decode(const uint8_t* json, uint16_t len,
+                          const uint8_t* auth, uint16_t auth_len,
+                          HiveVscSwap* out);
+
+/** Integer digits with `decimals` implied decimals -> "12.345" (no suffix). */
+void hive_vsc_format_units(const HiveSlice* digits, uint8_t decimals, char* out,
+                           size_t out_len);
+
 #endif  // KEEPKEY_FIRMWARE_HIVE_H
