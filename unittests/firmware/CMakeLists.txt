@@ -48,6 +48,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       eip712_stream.cpp
       review_integer.cpp
       mayachain.cpp
+      memo_property.cpp
       nano.cpp
       osmosis.cpp
       ripple.cpp
