@@ -434,6 +434,40 @@ class EvmRoutersPrograms(_Base):
                                                                     word(ETH), word(0), word(0), aword(WALLET), word(DEADLINE)]))
         self.has(s, "Token A")
 
+    def test_rows146_147_aerodrome_eth_variants_and_liquidity(self):
+        """The ETH-in / ETH-out swaps, addLiquidityETH and removeLiquidity
+        (compile-only in round 1), byte-exact from the verified Router ABI."""
+        factory = H("420dd381b31aef6683db6b902084cb0ffece40da")  # Aerodrome PoolFactory
+        to_aero = [aword(WETH_BASE) + aword(AERO) + word(0) + aword(factory)]
+        data = sel("903638a4") + enc([word(90 * ETH), array(to_aero), aword(WALLET), word(DEADLINE)])
+        s = self.run_program([146], "Aerodrome swapExactETHForTokens, 0.05 ETH for at least 90 AERO (Base)",
+                             "aero-swapExactETHForTokens-8453", 8453, AERO_ROUTER, 5 * 10**16, data,
+                             selector=sel("903638a4"))
+        self.has(s, "0.05 ETH")
+        self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
+        to_weth = [aword(AERO) + aword(WETH_BASE) + word(0) + aword(factory)]
+        data = sel("c6b7f1b6") + enc([word(100 * ETH), word(4 * 10**16), array(to_weth), aword(WALLET),
+                                      word(DEADLINE)])
+        s = self.run_program([146], "Aerodrome swapExactTokensForETH, 100 AERO for at least 0.04 ETH (Base)",
+                             "aero-swapExactTokensForETH-8453", 8453, AERO_ROUTER, 0, data,
+                             selector=sel("c6b7f1b6"))
+        self.has(s, "0.04 ETH")
+        self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
+        data = sel("b7e0d4c0") + enc([aword(AERO), word(0), word(100 * ETH), word(99 * ETH),
+                                      word(4 * 10**16), aword(WALLET), word(DEADLINE)])
+        s = self.run_program([147], "Aerodrome addLiquidityETH, 100 AERO + 0.05 ETH, volatile pool (Base)",
+                             "aero-addLiquidityETH-8453", 8453, AERO_ROUTER, 5 * 10**16, data,
+                             selector=sel("b7e0d4c0"))
+        self.has(s, "0.05 ETH")
+        self.has(s, "LP tokens go to")
+        data = sel("0dede6c4") + enc([aword(AERO), aword(WETH_BASE), word(0), word(3 * 10**18),
+                                      word(10 * ETH), word(10**16), aword(WALLET), word(DEADLINE)])
+        s = self.run_program([147], "Aerodrome removeLiquidity, AERO/WETH volatile (Base)",
+                             "aero-removeLiquidity-8453", 8453, AERO_ROUTER, 0, data,
+                             selector=sel("0dede6c4"))
+        self.has(s, "LP tokens to burn")
+        self.has(s, "Tokens go to")
+
     # ---- row 149: Slipstream ----------------------------------------------
     def test_row149_slipstream(self):
         single = enc([aword(WETH_BASE), aword(USDC_BASE), word(100), aword(WALLET), word(DEADLINE),
