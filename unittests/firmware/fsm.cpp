@@ -4924,6 +4924,7 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_ERC7730_TYPED_SETTLEMENT,
       Features_Capability_CAPABILITY_SAFE_TYPED_CALLS,
       Features_Capability_CAPABILITY_UNVERIFIED_TX_CONFIRM,
+      Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
 #endif
 #if MONERO_SIGNING
       Features_Capability_CAPABILITY_MONERO_SIGNING,

@@ -5,6 +5,7 @@
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_capabilities.h"
 #include "keepkey/firmware/ethereum.h"
+#include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/uniswap_v3_path.h"
 #include "trezor/crypto/memzero.h"
 
@@ -1791,6 +1792,9 @@ bool erc7730_workflow_resume_field(Erc7730Workflow* workflow) {
 
 void erc7730_workflow_abort(Erc7730Workflow* workflow) {
   if (!workflow) return;
-  if (workflow->phase != ERC7730_WORKFLOW_IDLE) erc7730_catalog_clear_preload();
+  if (workflow->phase != ERC7730_WORKFLOW_IDLE) {
+    erc7730_catalog_clear_preload();
+    signed_metadata_tokens_clear();
+  }
   memzero(workflow, sizeof(*workflow));
 }

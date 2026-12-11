@@ -3,6 +3,7 @@ extern "C" {
 #include "keepkey/firmware/erc7730_capabilities.h"
 #include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/erc7730_workflow.h"
+#include "keepkey/firmware/signed_metadata.h"
 }
 
 #include "gtest/gtest.h"
@@ -61,6 +62,7 @@ TEST(Erc7730Field, AddressIsEip55AndMarksOnlyTheSigner) {
 // address on another chain, the zero address and an unlisted address are
 // unknown tokens, shown as the exact integer and the address.
 TEST(Erc7730Field, TokenAmountUsesOnlyTheFirmwareTokenTable) {
+  signed_metadata_tokens_clear();  // no certified token identities
   EXPECT_EQ(amount(word(1500000), kUsdc, false, 1), "1.5 USDC");
   EXPECT_EQ(
       amount(word(1500000), kUsdc, false, 137),

@@ -2150,6 +2150,26 @@ void fsm_msgEthereumClearSignDefinitionChunk(
 void fsm_msgEthereumTxMetadata(const EthereumTxMetadata* msg) {
   CHECK_INITIALIZED
 
+  /* A token identity: only a KeepKey-certified entry can pass, and it names a
+   * token without describing a transaction, so it needs no AdvancedMode and
+   * leaves no claim. Sent before the description and the signing request. */
+  if (msg->has_key_id && msg->key_id == METADATA_KEYID_TOKEN_IDENTITY) {
+    CHECK_PIN
+    RESP_INIT(EthereumMetadataAck);
+    const MetadataClassification r =
+        msg->has_signed_payload
+            ? signed_metadata_add_token_identity(msg->signed_payload.bytes,
+                                                 msg->signed_payload.size)
+            : METADATA_MALFORMED;
+    resp->classification = (uint32_t)r;
+    resp->has_display_summary = true;
+    strlcpy(resp->display_summary,
+            r == METADATA_VERIFIED ? "Token identity" : "Invalid",
+            sizeof(resp->display_summary));
+    msg_write(MessageType_MessageType_EthereumMetadataAck, resp);
+    return;
+  }
+
   /* An address-book proof (KKABPRF1) is signed by this wallet's own attestor
    * key and only labels a plain recipient; it never enables blind signing, so
    * it needs no AdvancedMode. */

@@ -7,6 +7,7 @@
 
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
+#include "keepkey/firmware/signed_metadata.h"
 #include "trezor/crypto/address.h"
 #include "trezor/crypto/bignum.h"
 #include "trezor/crypto/memzero.h"
@@ -70,13 +71,30 @@ bool erc7730_format_token_amount(const uint8_t amount[32],
     known = tokenByChainAddress((uint32_t)chain_id, token);
     if (known == UnknownToken) known = NULL;
   }
+  /* Only where the table has no entry: a KeepKey-certified identity for this
+   * contract on this chain (signed_metadata_add_token_identity). */
+  uint8_t id_decimals = 0;
+  const char* id_symbol = NULL;
+  if (!known)
+    signed_metadata_token_identity(chain_id, token, &id_decimals, &id_symbol);
   /* A signer's native-currency alias never overrides the firmware's token
-   * table: a listed token keeps its own ticker and decimals. */
-  if (known) native = false;
+   * table or a certified identity: a named token keeps its own ticker and
+   * decimals. */
+  if (known || id_symbol) native = false;
 
   char value[160]; /* 78 digits + "\nunknown token\n0x" + 40 */
-  bool ok;
-  if (native || known) {
+  bool ok = false;
+  if (id_symbol) {
+    /* As a certified plain transfer reads: "1.5 USDC". */
+    char suffix[METADATA_MAX_TOKEN_SYMBOL_LEN + 2];
+    snprintf(suffix, sizeof(suffix), " %s", id_symbol);
+    bignum256 amnt;
+    bn_read_be(amount, &amnt);
+    ok = bn_format(&amnt, NULL, suffix, id_decimals, 0, false, value,
+                   sizeof(value)) != 0;
+    memzero(&amnt, sizeof(amnt));
+  }
+  if (!ok && (native || known)) {
     bignum256 amnt;
     bn_read_be(amount, &amnt);
     /* The ordinary Ethereum review's own rendering: exact, with the ticker
@@ -100,7 +118,7 @@ bool erc7730_format_token_amount(const uint8_t amount[32],
       if (ok) memcpy(value, disclosed, (size_t)length + 1u);
       memzero(disclosed, sizeof(disclosed));
     }
-  } else {
+  } else if (!ok) {
     char digits[80], checksummed[41];
     ethereum_address_checksum(token, checksummed, false, 0);
     ok = format_integer(amount, digits, sizeof(digits)) &&

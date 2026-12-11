@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #define _(X) (X)
 
@@ -1530,7 +1531,8 @@ bool signed_metadata_build_intent_review(const SignedMetadata* md,
 }
 
 /* How the review names a token: the entry's symbol, else the device's token
- * table, else none (raw units and the full address are shown). */
+ * table, else a certified token identity, else none (raw units and the full
+ * address are shown). */
 static bool ur_token_info(const SignedMetadata* md, const uint8_t address[20],
                           uint8_t* decimals, const char** symbol) {
   const MetadataToken* t = metadata_token(md, address);
@@ -1546,7 +1548,8 @@ static bool ur_token_info(const SignedMetadata* md, const uint8_t address[20],
     while (**symbol == ' ') (*symbol)++;
     return true;
   }
-  return false;
+  return signed_metadata_token_identity(md->chain_id, address, decimals,
+                                        symbol);
 }
 
 /* Amount with symbol; a token's all-ones maximum reads as UNLIMITED. A token
@@ -1577,6 +1580,99 @@ static const char* ur_native_symbol(uint32_t chain_id) {
     default:
       return "native coin"; /* never claim ETH on a chain not known to be */
   }
+}
+
+/* Token identities (METADATA_KEYID_TOKEN_IDENTITY). */
+static struct {
+  uint32_t chain_id;
+  MetadataToken t;
+} token_ids[METADATA_MAX_TOKEN_IDENTITIES];
+static uint8_t token_id_count;
+
+void signed_metadata_tokens_clear(void) {
+  memzero(token_ids, sizeof(token_ids));
+  token_id_count = 0;
+}
+
+/* The chain's own coin as this review or the ordinary one names it. */
+static bool names_native_coin(uint32_t chain_id, const char* symbol) {
+  char text[40];
+  bignum256 one_gwei;
+  bn_read_uint32(1000000000u, &one_gwei);
+  const char* own =
+      ethereumFormatNativeAmount(&one_gwei, chain_id, text, sizeof(text))
+          ? strchr(text, ' ')
+          : NULL;
+  return strcasecmp(symbol, ur_native_symbol(chain_id)) == 0 ||
+         (own && strcasecmp(symbol, own + 1) == 0);
+}
+
+static MetadataClassification token_identity_store(uint32_t chain_id,
+                                                   const MetadataToken* t) {
+  for (uint8_t i = 0; i < token_id_count; i++) {
+    if (token_ids[i].chain_id != chain_id ||
+        memcmp(token_ids[i].t.address, t->address, 20) != 0)
+      continue;
+    if (token_ids[i].t.decimals == t->decimals &&
+        strcmp(token_ids[i].t.symbol, t->symbol) == 0)
+      return METADATA_VERIFIED;
+    signed_metadata_tokens_clear(); /* two identities for one token: none */
+    return METADATA_MALFORMED;
+  }
+  if (token_id_count >= METADATA_MAX_TOKEN_IDENTITIES)
+    return METADATA_MALFORMED;
+  token_ids[token_id_count].chain_id = chain_id;
+  token_ids[token_id_count].t = *t;
+  token_id_count++;
+  return METADATA_VERIFIED;
+}
+
+MetadataClassification signed_metadata_add_token_identity(
+    const uint8_t* payload, size_t payload_len) {
+  static const uint8_t transfer[4] = {0xa9, 0x05, 0x9c, 0xbb};
+  static const uint8_t zero[20] = {0};
+  static const uint8_t eeee[20] = {0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee,
+                                   0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee,
+                                   0xee, 0xee, 0xee, 0xee, 0xee, 0xee};
+  MetadataClassification r = METADATA_MALFORMED;
+  const SignedMetadata* md = &stored_metadata;
+  const MetadataArg* amount = &md->args[1];
+  if (signed_metadata_process(payload, payload_len, METADATA_KEYID_DELEGATE) ==
+          METADATA_VERIFIED &&
+      metadata_available && metadata_tier == METADATA_TIER_KEEPKEY &&
+      (md->version == METADATA_VERSION_SCHEMA ||
+       md->version == METADATA_VERSION_SCHEMA_INTENT) &&
+      memcmp(md->selector, transfer, 4) == 0 && md->num_args == 2 &&
+      md->args[0].format == ARG_FORMAT_ADDRESS &&
+      amount->format == ARG_FORMAT_TOKEN_AMOUNT &&
+      amount->value_len == 2u + amount->value[1] &&
+      memcmp(md->contract_address, zero, 20) != 0 &&
+      memcmp(md->contract_address, eeee, 20) != 0) {
+    MetadataToken t;
+    memset(&t, 0, sizeof(t));
+    memcpy(t.address, md->contract_address, 20);
+    t.decimals = amount->value[0];
+    memcpy(t.symbol, amount->value + 2, amount->value[1]);
+    if (!names_native_coin(md->chain_id, t.symbol))
+      r = token_identity_store(md->chain_id, &t);
+  }
+  /* No description and no claim outlive this message. */
+  signed_metadata_clear();
+  return r;
+}
+
+bool signed_metadata_token_identity(uint64_t chain_id,
+                                    const uint8_t address[20],
+                                    uint8_t* decimals, const char** symbol) {
+  for (uint8_t i = 0; i < token_id_count; i++) {
+    if (token_ids[i].chain_id == chain_id &&
+        memcmp(token_ids[i].t.address, address, 20) == 0) {
+      *decimals = token_ids[i].t.decimals;
+      *symbol = token_ids[i].t.symbol;
+      return true;
+    }
+  }
+  return false;
 }
 
 static bool ur_amount_text(const SignedMetadata* md, bool eth,

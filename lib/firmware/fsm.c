@@ -649,7 +649,11 @@ static bool fsm_dispatchGate(MessageType msg_id) {
        * typed-data stream waiting for its next ack counts as signing too. */
       if (fsm_workflowInProgress())
         return reject_stale_continuation("Metadata not allowed during signing");
-      fsm_abort_signing_workflows();
+      /* As fsm_abort_signing_workflows(), but token identities accumulate
+       * across the metadata messages ahead of one signing request. */
+      abort_signing_engines();
+      erc7730_catalog_clear_preload();
+      contact_book_clear();
       return true;
     case MessageType_MessageType_LoadClearsignSigner:
       /* Storing a signer clears the same binding (signed_metadata_clear()),
@@ -945,6 +949,7 @@ void fsm_abort_signing_workflows(void) {
 #if !BITCOIN_ONLY
   erc7730_catalog_clear_preload();
   contact_book_clear(); /* as the preload: next signing request only */
+  signed_metadata_tokens_clear(); /* likewise */
 #endif
 }
 

@@ -35,6 +35,8 @@ extern "C" {
 #include "trezor/crypto/base58.h"
 #include "keepkey/firmware/clearsign_root.h"
 #include "keepkey/firmware/ethereum.h"
+#include "keepkey/firmware/erc7730_field.h"
+#include "keepkey/firmware/uniswap_v3_path.h"
 
 void setup(void);
 }
@@ -4530,6 +4532,241 @@ TEST_F(CertifiedMetadataTest,
   EXPECT_EQ(body, std::string("Output goes to\n") + who + "\nNOT this wallet");
   signed_metadata_clear();
   EXPECT_FALSE(recipient_screen(&body)) << "cleared with the metadata";
+}
+
+/* ---- Token identities (EthereumTxMetadata key_id 0x81) ---- */
+
+namespace {
+const char* kBaseUsdc = "833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+
+/* A certified ERC-20 transfer entry, shaped as the served ones are (batch2
+ * 538288c2: 0x05, "Recipient", "Amount", "Token transfer"). */
+std::vector<uint8_t> identity_entry(uint32_t chain, const std::string& token,
+                                    uint8_t decimals, const std::string& symbol,
+                                    uint32_t scope = 0,
+                                    const uint8_t* selector = SEL_TRANSFER) {
+  IntentSpec s;
+  s.v2 = v2_base_spec();
+  s.v2.chain_id = chain;
+  s.v2.contract = ur_unhex(token);
+  s.v2.selector.assign(selector, selector + 4);
+  s.v2.args = {v2_addr("Recipient"), v2_token("Amount", decimals, symbol)};
+  s.roles = {METADATA_ROLE_NONE, METADATA_ROLE_SPEND_EXACT};
+  s.value_role = METADATA_ROLE_NONE;
+  s.title = "Token transfer";
+  s.intent = "Send {1} to {0}";
+  return envelope(
+      mint_cert(scope ? scope : chain, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW,
+                EXPECTED_SLOT3_PUB),
+      sign_body(build_intent_body(s)));
+}
+
+MetadataClassification add_identity(const std::vector<uint8_t>& e) {
+  return signed_metadata_add_token_identity(e.data(), e.size());
+}
+
+std::string token_amount(uint64_t value, const std::string& token,
+                         uint64_t chain, bool native = false) {
+  uint8_t amount[32] = {0};
+  for (int i = 0; i < 8; i++) amount[31 - i] = (uint8_t)(value >> (8 * i));
+  const std::vector<uint8_t> t = ur_unhex(token);
+  char out[300];
+  if (!erc7730_format_token_amount(amount, t.data(), native, chain, nullptr,
+                                   out, sizeof(out)))
+    return "<refused>";
+  return out;
+}
+
+std::string unknown_token(uint64_t value, const std::string& token) {
+  const std::vector<uint8_t> t = ur_unhex(token);
+  char checksummed[41];
+  ethereum_address_checksum(t.data(), checksummed, false, 0);
+  return std::to_string(value) + "\nunknown token\n0x" + checksummed;
+}
+
+class TokenIdentityTest : public CertifiedMetadataTest {
+ protected:
+  void SetUp() override {
+    CertifiedMetadataTest::SetUp();
+    signed_metadata_tokens_clear();
+  }
+  void TearDown() override {
+    signed_metadata_tokens_clear();
+    CertifiedMetadataTest::TearDown();
+  }
+};
+}  // namespace
+
+TEST_F(TokenIdentityTest, TokenIdentityNamesOnlyItsChainAndContract) {
+  EXPECT_EQ(token_amount(1500000, kBaseUsdc, 8453),
+            unknown_token(1500000, kBaseUsdc));
+  ASSERT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+  // It names a token and describes no transaction: nothing is claimed.
+  EXPECT_FALSE(signed_metadata_certified_claimed());
+  EXPECT_FALSE(signed_metadata_available());
+  EXPECT_EQ(token_amount(1500000, kBaseUsdc, 8453), "1.5 USDC");
+  // A certified identity is never read as the signer's native alias.
+  EXPECT_EQ(token_amount(1500000, kBaseUsdc, 8453, true), "1.5 USDC");
+  // The same contract on another chain, and another contract: unknown.
+  EXPECT_EQ(token_amount(1500000, kBaseUsdc, 10),
+            unknown_token(1500000, kBaseUsdc));
+  std::string other = kBaseUsdc;
+  other[39] = '2';
+  EXPECT_EQ(token_amount(1500000, other, 8453), unknown_token(1500000, other));
+  // An identity for the same contract on another chain, signed under that
+  // chain's certificate, names it only there.
+  ASSERT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(10, kBaseUsdc, 6, "USDCX")));
+  EXPECT_EQ(token_amount(1500000, kBaseUsdc, 10), "1.5 USDCX");
+  EXPECT_EQ(token_amount(1500000, kBaseUsdc, 8453), "1.5 USDC");
+  // The same identity again is a no-op.
+  EXPECT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+  // Any unrelated message ends them, as it ends the ERC-7730 preload.
+  fsm_abort_signing_workflows();
+  EXPECT_EQ(token_amount(1500000, kBaseUsdc, 8453),
+            unknown_token(1500000, kBaseUsdc));
+}
+
+/* Attacks: each is refused by the firmware itself, and refusing leaves
+ * today's "unknown token" screen. */
+TEST_F(TokenIdentityTest, TokenIdentityRefusesWhatCouldMisnameAToken) {
+  const auto usdc = [] { return token_amount(1500000, kBaseUsdc, 8453); };
+  // A certificate for another chain than the entry's.
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC", 10)));
+  // The chain's own coin, in any case, by this review's or the ordinary
+  // review's name for it.
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(8453, kBaseUsdc, 18, "ETH")));
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(8453, kBaseUsdc, 18, "eth")));
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(56, kBaseUsdc, 18, "BNB")));
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(100, kBaseUsdc, 18, "xDAI")));
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(999999, kBaseUsdc, 18, "Wei")));
+  // The native placeholders are no token's contract.
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(
+                8453, "0000000000000000000000000000000000000000", 6, "USDC")));
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(
+                8453, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", 6, "USDC")));
+  // Only a plain transfer entry is an identity.
+  EXPECT_EQ(
+      METADATA_MALFORMED,
+      add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC", 0, SEL_APPROVE)));
+  // A runtime signer cannot add one, even with AdvancedMode on.
+  set_advanced_mode_for_test(true);
+  V2Spec runtime = v2_base_spec();
+  runtime.chain_id = 8453;
+  runtime.contract = ur_unhex(kBaseUsdc);
+  const std::vector<uint8_t> blob = sign_body(build_v2_body(runtime));
+  EXPECT_EQ(METADATA_MALFORMED, add_identity(blob));
+  set_advanced_mode_for_test(false);
+  EXPECT_EQ(usdc(), unknown_token(1500000, kBaseUsdc));
+
+  // A tampered signature: refused, and the store is unchanged.
+  ASSERT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+  std::vector<uint8_t> tampered = identity_entry(8453, kBaseUsdc, 6, "USDT");
+  tampered[tampered.size() - 10] ^= 0x01;
+  EXPECT_EQ(METADATA_MALFORMED, add_identity(tampered));
+  EXPECT_EQ(usdc(), "1.5 USDC");
+  EXPECT_FALSE(signed_metadata_certified_claimed());
+  // Two identities for one token: neither is trusted.
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDT")));
+  EXPECT_EQ(usdc(), unknown_token(1500000, kBaseUsdc));
+
+  // The firmware table always wins over an identity.
+  const char* kMainnetUsdc = "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+  ASSERT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(1, kMainnetUsdc, 18, "USDX")));
+  EXPECT_EQ(token_amount(1500000, kMainnetUsdc, 1), "1.5 USDC");
+
+  // Four at most; a fifth is refused and the four stay.
+  signed_metadata_tokens_clear();
+  for (char c : std::string("5678")) {
+    std::string token = kBaseUsdc;
+    token[39] = c;
+    ASSERT_EQ(METADATA_VERIFIED,
+              add_identity(identity_entry(8453, token, 6, "TOK")))
+        << c;
+  }
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+  EXPECT_EQ(usdc(), unknown_token(1500000, kBaseUsdc));
+  std::string fourth = kBaseUsdc;
+  fourth[39] = '8';
+  EXPECT_EQ(token_amount(1500000, fourth, 8453), "1.5 TOK");
+}
+
+/* The packed V3 path (field kind 16) and the Uniswap decoder review read the
+ * same identities, after their own tables miss. */
+TEST_F(TokenIdentityTest, TokenIdentityNamesPathAndUniswapTokens) {
+  const std::vector<uint8_t> usdc = ur_unhex(kBaseUsdc);
+  std::vector<uint8_t> path = usdc;
+  path.push_back(0x00);
+  path.push_back(0x01);
+  path.push_back(0xf4);
+  const std::vector<uint8_t> aero =
+      ur_unhex("940181a94a35a4569e4529a3cdfb74e38fd98631");
+  path.insert(path.end(), aero.begin(), aero.end());
+  char checksummed[41];
+  ethereum_address_checksum(usdc.data(), checksummed, false, 0);
+  char out[300];
+  ASSERT_TRUE(
+      uniswap_v3_path_format(path.data(), path.size(), 8453, out, sizeof(out)));
+  EXPECT_EQ(
+      std::string(out).rfind(
+          std::string("unknown token\n0x") + checksummed + "\nvia 500\n", 0),
+      0u)
+      << out;
+  ASSERT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+  ASSERT_TRUE(
+      uniswap_v3_path_format(path.data(), path.size(), 8453, out, sizeof(out)));
+  EXPECT_EQ(std::string(out).rfind(
+                std::string("USDC\n0x") + checksummed + "\nvia 500\n", 0),
+            0u)
+      << out;
+  ASSERT_TRUE(
+      uniswap_v3_path_format(path.data(), path.size(), 10, out, sizeof(out)));
+  EXPECT_EQ(std::string(out).rfind("unknown token\n0x", 0), 0u) << out;
+
+  // A decoder entry naming no token: the swap's output is named by the
+  // identity, and has no "Not identified" screen.
+  static SignedMetadata md;
+  memset(&md, 0, sizeof(md));
+  md.version = METADATA_VERSION_DECODER;
+  md.chain_id = 8453;
+  memcpy(md.contract_address, CONTRACT_B, 20);
+  strlcpy(md.method_name, "execute", sizeof(md.method_name));
+  strlcpy(md.title, "Uniswap", sizeof(md.title));
+  md.ur.exact_in = true;
+  md.ur.in_is_eth = true;
+  memcpy(md.ur.token_out, usdc.data(), 20);
+  md.ur.amount_in[31] = 1;
+  md.ur.amount_out[29] = 0x16;
+  md.ur.amount_out[30] = 0xe3;
+  md.ur.amount_out[31] = 0x60;  // 1,500,000
+  md.ur.recipient_is_sender = true;
+  std::vector<Shown> got;
+  ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
+                                              collect_shown, &got));
+  ASSERT_GE(got.size(), 3u);
+  EXPECT_EQ(got[2].body, "You receive at least\n1.5 USDC");
+  for (const auto& s : got) EXPECT_NE(s.title, "Token you receive");
+  md.chain_id = 10;
+  got.clear();
+  ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
+                                              collect_shown, &got));
+  EXPECT_EQ(got[2].body,
+            "You receive at least\n1500000 units of unverified token");
 }
 
 /* A real exact-output swap on Ethereum UR 1.2 (0x0b11139a...: 0.59 ETH for

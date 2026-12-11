@@ -13,6 +13,7 @@
 
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
+#include "keepkey/firmware/signed_metadata.h"
 #include "trezor/crypto/address.h"
 
 #define V3_TOKEN 20u
@@ -39,6 +40,11 @@ static bool append_token(const uint8_t* token, uint64_t chain_id, char* out,
     if (known && known != UnknownToken && known->ticker) {
       name = known->ticker;
       while (*name == ' ') name++;
+    } else {
+      uint8_t decimals;
+      const char* symbol;
+      if (signed_metadata_token_identity(chain_id, token, &decimals, &symbol))
+        name = symbol;
     }
   }
   char checksummed[41];

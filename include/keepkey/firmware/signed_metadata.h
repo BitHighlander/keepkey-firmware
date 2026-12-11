@@ -89,6 +89,11 @@ typedef enum {
  * The only key writer (signed_metadata_store_signer) rejects such ids, so a
  * host cannot promote a key into the KeepKey tier: no writer exists. */
 #define METADATA_KEYID_DELEGATE 0x80
+/* EthereumTxMetadata key_id for a token identity: a KeepKey-certified ERC-20
+ * transfer entry (v0x02/0x05) whose chain, contract, decimals and symbol name
+ * that token where the firmware's own table does not. Not a runtime slot. */
+#define METADATA_KEYID_TOKEN_IDENTITY 0x81
+#define METADATA_MAX_TOKEN_IDENTITIES 4
 
 typedef enum {
   METADATA_TIER_NONE = 0,
@@ -218,6 +223,20 @@ bool signed_metadata_name_for(uint32_t chain_id, const uint8_t address[20],
 const MetadataToken* signed_metadata_record_token(const MetadataNameRecord* r,
                                                   uint64_t chain_id,
                                                   const uint8_t token[20]);
+/* Token identities, consulted only where the firmware token table has no
+ * entry. add: verifies a certified envelope exactly as a description, keeps
+ * only {chain, contract, decimals, symbol} of a plain ERC-20 transfer entry,
+ * and clears the description slot either way, so it claims no transaction.
+ * MALFORMED for anything else: another shape, a native placeholder contract,
+ * the chain's native ticker, a full store, or a conflicting duplicate (which
+ * also empties the store). lookup: exact chain and all 20 address bytes. */
+MetadataClassification signed_metadata_add_token_identity(
+    const uint8_t* payload, size_t payload_len);
+bool signed_metadata_token_identity(uint64_t chain_id,
+                                    const uint8_t address[20],
+                                    uint8_t* decimals, const char** symbol);
+void signed_metadata_tokens_clear(void);
+
 /* The account this transaction is signed with, derived on device when signing
  * starts; cleared with the metadata. The v0x07 review marks a recipient
  * "(this wallet)" or "NOT this wallet" against it, and refuses without it. */

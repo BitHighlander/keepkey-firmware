@@ -1814,6 +1814,7 @@ void ethereum_signing_abort(void) {
   if (ethereum_signing) {
     memzero(privkey, sizeof(privkey));
     signed_metadata_clear();
+    signed_metadata_tokens_clear();
     data_hash_pending = false;
     fee_confirm_deferred = false;
     memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
