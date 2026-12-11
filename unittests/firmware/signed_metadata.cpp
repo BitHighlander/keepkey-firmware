@@ -4133,6 +4133,7 @@ TEST_F(CertifiedMetadataTest, UniswapTokenToEthIsReviewedAfterTheLastByte) {
   // The floor is the unwrap's minimum, which sits past byte 1024.
   EXPECT_EQ(0,
             memcmp(md->ur.amount_out, ur_unhex(v->steps[2].amount).data(), 32));
+  signed_metadata_set_account(RECIPIENT);  // the signing account
   std::vector<Shown> got;
   ASSERT_TRUE(signed_metadata_build_ur_review(md, "Test Delegate", "A9531B9D",
                                               collect_shown, &got));
@@ -4238,6 +4239,7 @@ TEST_F(CertifiedMetadataTest, UniswapCallPastTheOldBufferIsReviewed) {
   EXPECT_FALSE(signed_metadata_ur_pending());
   const SignedMetadata* md = signed_metadata_get();
   EXPECT_EQ(0, memcmp(&md->ur, &want, sizeof(want))) << call->tx;
+  signed_metadata_set_account(RECIPIENT);  // the signing account
   std::vector<Shown> got;
   ASSERT_TRUE(signed_metadata_build_ur_review(md, "Test Delegate", "A9531B9D",
                                               collect_shown, &got));
@@ -4298,6 +4300,7 @@ void review_v4_call(bool hooked, std::vector<Shown>* got) {
   EXPECT_FALSE(signed_metadata_ur_pending());
   const SignedMetadata* md = signed_metadata_get();
   EXPECT_EQ(0, memcmp(&md->ur, &want, sizeof(want))) << call->tx;
+  signed_metadata_set_account(RECIPIENT);  // the signing account
   ASSERT_TRUE(signed_metadata_build_ur_review(md, "Test Delegate", "A9531B9D",
                                               collect_shown, got));
   printf("%s (%zu B, %s):\n", call->tx.c_str(), data.size(),
@@ -4342,7 +4345,8 @@ TEST_F(CertifiedMetadataTest,
             {"Limits", "You spend\n0.001 ETH"},
             {"Limits", "You receive at least\n2579.065420826155348709 TOKB"},
             {"Recipient",
-             "Output goes to\n0x5f46E5fF883eA67ea5Cc92E77ED32a90dae27170"},
+             "Output goes to\n0x5f46E5fF883eA67ea5Cc92E77ED32a90dae27170\n"
+             "NOT this wallet"},
             {"Contract", "execute\n0x23617e59A5925b2A4Bf75d73ff6711cD0b29De85"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
@@ -4353,7 +4357,8 @@ TEST_F(CertifiedMetadataTest,
             {"Limits", "You spend\n0.151916760629316603 ETH"},
             {"Limits", "You receive at least\n0.000000000305960247 TOKB"},
             {"Recipient",
-             "Output goes to\n0x909Ef6B32DfDc12CA86aA710b54c991af3C5F82E"},
+             "Output goes to\n0x909Ef6B32DfDc12CA86aA710b54c991af3C5F82E\n"
+             "NOT this wallet"},
             {"Contract", "execute\n0x4C82D1fBFe28C977cBB58D8C7FF8FCF9F70a2cCA"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
@@ -4362,7 +4367,8 @@ TEST_F(CertifiedMetadataTest,
             {"Limits", "You spend\n1.3 ETH"},
             {"Limits", "You receive at least\n0.000000003293705049 TOKB"},
             {"Recipient",
-             "Output goes to\n0x141D9959cAe3853b035000490C03991eB70Fc4aC"},
+             "Output goes to\n0x141D9959cAe3853b035000490C03991eB70Fc4aC\n"
+             "NOT this wallet"},
             {"Fee",
              "0.25% of the output to\n"
              "0x000000fee13a103A10D593b9AE06b3e05F2E7E1c"},
@@ -4375,7 +4381,8 @@ TEST_F(CertifiedMetadataTest,
             {"Limits", "You spend\n10000000000 TOKA"},
             {"Limits", "You receive at least\n0.000000000008292364 TOKB"},
             {"Recipient",
-             "Output goes to\n0x141D9959cAe3853b035000490C03991eB70Fc4aC"},
+             "Output goes to\n0x141D9959cAe3853b035000490C03991eB70Fc4aC\n"
+             "NOT this wallet"},
             {"Allowance",
              "This router may spend up to UNLIMITED TOKA until "
              "2026-05-02 UTC"},
@@ -4388,7 +4395,8 @@ TEST_F(CertifiedMetadataTest,
             {"Limits", "You spend\n0.00102 ETH"},
             {"Limits", "You receive at least\n0.000000000002399249 TOKB"},
             {"Recipient",
-             "Output goes to\n0x3Df0742385a6F0688fB6B12a7C25dC7A9E6aAEbe"},
+             "Output goes to\n0x3Df0742385a6F0688fB6B12a7C25dC7A9E6aAEbe\n"
+             "NOT this wallet"},
             {"Contract", "execute\n0x2d01411773c8C24805306E89A41F7855C3c4Fe65"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
@@ -4398,7 +4406,8 @@ TEST_F(CertifiedMetadataTest,
             {"Limits", "You spend\n19.3023 TOKA"},
             {"Limits", "You receive at least\n2.691975216520974078 TOKB"},
             {"Recipient",
-             "Output goes to\n0x041e9e88288C0C62B8549C50A759a74a1a65b6b7"},
+             "Output goes to\n0x041e9e88288C0C62B8549C50A759a74a1a65b6b7\n"
+             "NOT this wallet"},
             {"Contract", "execute\n0xA51afAFe0263b40EdaEf0Df8781eA9aa03E381a3"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
@@ -4459,6 +4468,7 @@ TEST_F(CertifiedMetadataTest,
           << x.tx;
       const SignedMetadata* md = signed_metadata_get();
       EXPECT_EQ(0, memcmp(&md->ur, &want, sizeof(want))) << x.tx;
+      signed_metadata_set_account(RECIPIENT);  // not any call's recipient
       std::vector<Shown> got;
       ASSERT_TRUE(signed_metadata_build_ur_review(
           md, "Test Delegate", "A9531B9D", collect_shown, &got));
@@ -4478,6 +4488,48 @@ TEST_F(CertifiedMetadataTest,
   std::set<std::string> want;
   for (const auto& r : screens) want.insert(r.first);
   EXPECT_EQ(done, want);
+}
+
+/* A recipient the router pays is marked against the signing account, as an
+ * ERC-7730 recipient is: "(this wallet)" or "NOT this wallet", under the
+ * whole address. With no signing account the review is refused. */
+TEST_F(CertifiedMetadataTest,
+       UniswapRecipientIsMarkedAgainstTheSigningAccount) {
+  static SignedMetadata md;
+  memset(&md, 0, sizeof(md));
+  md.version = METADATA_VERSION_DECODER;
+  md.chain_id = 8453;
+  memcpy(md.contract_address, CONTRACT_B, 20);
+  strlcpy(md.method_name, "execute", sizeof(md.method_name));
+  strlcpy(md.title, "Uniswap", sizeof(md.title));
+  md.ur.exact_in = true;
+  md.ur.in_is_eth = true;
+  md.ur.out_is_eth = true;
+  md.ur.amount_in[31] = 1;
+  md.ur.amount_out[31] = 1;
+  memcpy(md.ur.recipient, RECIPIENT, 20);
+  char who[43] = "0x";
+  ethereum_address_checksum(RECIPIENT, who + 2, false, 0);
+  const auto recipient_screen = [&](std::string* body) {
+    std::vector<Shown> got;
+    if (!signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
+                                         collect_shown, &got))
+      return false;
+    for (const auto& s : got)
+      if (s.title == "Recipient") *body = s.body;
+    return true;
+  };
+  std::string body;
+  signed_metadata_clear();
+  EXPECT_FALSE(recipient_screen(&body)) << "no signing account: refused";
+  signed_metadata_set_account(RECIPIENT);
+  ASSERT_TRUE(recipient_screen(&body));
+  EXPECT_EQ(body, std::string("Output goes to\n") + who + "\n(this wallet)");
+  signed_metadata_set_account(CONTRACT_A);
+  ASSERT_TRUE(recipient_screen(&body));
+  EXPECT_EQ(body, std::string("Output goes to\n") + who + "\nNOT this wallet");
+  signed_metadata_clear();
+  EXPECT_FALSE(recipient_screen(&body)) << "cleared with the metadata";
 }
 
 /* A real exact-output swap on Ethereum UR 1.2 (0x0b11139a...: 0.59 ETH for

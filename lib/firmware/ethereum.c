@@ -1381,6 +1381,15 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     }
   }
 
+  /* A Uniswap review marks its recipient against the signing account. */
+  const SignedMetadata* decoder = signed_metadata_get();
+  if (decoder && decoder->version == METADATA_VERSION_DECODER) {
+    uint8_t account[20];
+    if (hdnode_get_ethereum_pubkeyhash(node, account))
+      signed_metadata_set_account(account);
+    memzero(account, sizeof(account));
+  }
+
   /* SRS R-1.4: a certified claim is honoured completely or refused, never
    * downgraded. Checked before any screen, so a failed claim never shows
    * "Verified by KeepKey". */

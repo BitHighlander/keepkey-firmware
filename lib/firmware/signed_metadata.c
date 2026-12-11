@@ -7,6 +7,7 @@
 #include "keepkey/board/layout.h"   // RUNTIME_ICON + layout_set_runtime_icon
 #include "keepkey/board/variant.h"  // Image / AnimationFrame
 #include "keepkey/board/util.h"
+#include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/storage.h"
@@ -36,6 +37,9 @@ static bool certified_claimed;
 static bool metadata_schema_moves_value = false;
 static bool metadata_schema_decoded = false;
 static SignedMetadata stored_metadata;
+/* The signing account (signed_metadata_set_account), for the v0x07 review. */
+static bool account_known;
+static uint8_t account[20];
 /* A v0x07 call, decoded as its chunks arrive and matched at its last byte
  * (signed_metadata_ur_pending). Only the decoder's state is held, never the
  * call; the plan it builds is stored_metadata.ur_plan. */
@@ -671,6 +675,13 @@ void signed_metadata_clear(void) {
   metadata_schema_moves_value = false;
   ur_len = ur_total = 0;
   memzero(&ur_stream, sizeof(ur_stream));
+  account_known = false;
+  memzero(account, sizeof(account));
+}
+
+void signed_metadata_set_account(const uint8_t address[20]) {
+  memcpy(account, address, sizeof(account));
+  account_known = true;
 }
 
 void signed_metadata_clear_signers(void) {
@@ -1650,8 +1661,14 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
     }
   }
   if (!u->recipient_is_sender) {
-    char who[43] = "0x";
-    ethereum_address_checksum(u->recipient, who + 2, false, md->chain_id);
+    /* Marked as an ERC-7730 recipient is: the signing account or not. */
+    char who[64];
+    if (!account_known ||
+        !erc7730_format_recipient(u->recipient,
+                                  memcmp(u->recipient, account, 20) == 0, who,
+                                  sizeof(who))) {
+      return false;
+    }
     snprintf(body, sizeof(body), "Output goes to\n%s", who);
     if (!emit(ctx, "Recipient", body, NULL, 0)) return false;
   }

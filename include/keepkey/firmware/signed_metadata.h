@@ -218,6 +218,10 @@ bool signed_metadata_name_for(uint32_t chain_id, const uint8_t address[20],
 const MetadataToken* signed_metadata_record_token(const MetadataNameRecord* r,
                                                   uint64_t chain_id,
                                                   const uint8_t token[20]);
+/* The account this transaction is signed with, derived on device when signing
+ * starts; cleared with the metadata. The v0x07 review marks a recipient
+ * "(this wallet)" or "NOT this wallet" against it, and refuses without it. */
+void signed_metadata_set_account(const uint8_t address[20]);
 /* The v0x05 review. certified: summary, limits, details, who. Runtime: a
  * NOT-verified heading plus limits; the caller's raw review follows. */
 /* v0x07 Uniswap review: summary, limits, recipient, permit, fee, contract,
