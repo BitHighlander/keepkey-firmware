@@ -412,7 +412,7 @@ KNOWN_CAPABILITIES = frozenset((
     "erc20-unlimited-permit-review", "erc7730-runtime-review",
     "erc7730-typed-iteration", "erc7730-typed-settlement",
     "evm-certified-intent", "evm-max-amount-review", "evm-tx-metadata",
-    "evm-unknown-token-review", "hive-release-review",
+    "evm-signed-token-identity", "evm-unknown-token-review", "hive-release-review",
     "legacy-evm-router-signing", "maya-single-message", "monero-signing",
     "osmosis-wire-guards",
     "permit2-review", "prompt-workflow-unwind", "protected-ping-presence",
