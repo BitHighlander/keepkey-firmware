@@ -1547,6 +1547,17 @@ TEST(UniswapUr, StepLimitIsExact) {
   EXPECT_EQ(plan.n, 0);
 }
 
+/* The routers read the SWEEP minimum as uint160: a wider word would show a
+ * floor they never enforce (2^200 reads as 0 on chain). */
+TEST(UniswapUr, SweepMinimumWiderThanUint160IsNotDecoded) {
+  UrPlan plan;
+  std::vector<uint8_t> cd = sweeps_call(1);
+  cd[cd.size() - 32 + 12] = 0x01;  // 2^152: still a uint160
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
+  cd[cd.size() - 32 + 11] = 0x01;  // bit 160: above it
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
+}
+
 /* A real Base call of seven commands (D-021 sample, 0xdb7e9fc6...): a wrap,
  * three legs into one token (one V3, two V3 into USDC and on through V4),
  * and the sweep that delivers it. */

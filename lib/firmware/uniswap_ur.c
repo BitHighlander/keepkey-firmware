@@ -117,6 +117,10 @@ static const uint8_t XFER_FIELDS[] = {F_ADDR | D_TOKEN_IN, F_ADDR | D_RECIPIENT,
 static const uint8_t WRAP_FIELDS[] = {F_ADDR | D_RECIPIENT, F_U256 | D_AMOUNT};
 static const uint8_t SWEEP_FIELDS[] = {F_ADDR | D_TOKEN_IN,
                                        F_ADDR | D_RECIPIENT, F_U256 | D_AMOUNT};
+/* SWEEP(token, recipient, uint160 amountMin): the routers read the minimum
+ * as uint160, so a wider word would show a floor they never enforce. */
+static const uint8_t SWEEP_MIN_FIELDS[] = {
+    F_ADDR | D_TOKEN_IN, F_ADDR | D_RECIPIENT, F_U160 | D_AMOUNT};
 
 typedef struct {
   uint8_t cmd;
@@ -141,7 +145,7 @@ static const Command COMMANDS[] = {
     {CMD_PERMIT2_PERMIT, UR_PERMIT2_PERMIT, 7, PERMIT_FIELDS},
     {CMD_WRAP_ETH, UR_WRAP_ETH, 2, WRAP_FIELDS},
     {CMD_UNWRAP_WETH, UR_UNWRAP_WETH, 2, WRAP_FIELDS},
-    {CMD_SWEEP, UR_SWEEP, 3, SWEEP_FIELDS},
+    {CMD_SWEEP, UR_SWEEP, 3, SWEEP_MIN_FIELDS},
     {CMD_PAY_PORTION, UR_PAY_PORTION, 3, SWEEP_FIELDS},
     {CMD_TRANSFER, UR_TRANSFER, 3, SWEEP_FIELDS},
     /* Parsed by the S4_ states; the kind is set from its actions. */
