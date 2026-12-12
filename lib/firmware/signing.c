@@ -282,6 +282,10 @@ scriptSig Compute hash_witness
 
 /* A validated signing stage renews the idle deadline before its response. */
 static void send_signing_request(void) {
+  // Legacy signing can release the last signature before TXFINISHED.
+  if ((!to.is_segwit && signatures == inputs_count) ||
+      resp.request_type == RequestType_TXFINISHED)
+    txin_dgst_commit();
   note_workflow_progress();
   msg_write(MessageType_MessageType_TxRequest, &resp);
 }
@@ -1717,6 +1721,14 @@ void signing_txack(TransactionType* tx) {
         return;
       }
 
+      // Fixed-width outpoints for every input. Preserve the claimed amount
+      // for witness inputs, which may skip prevout lookup.
+      txin_dgst_addto(tx->inputs[0].prev_hash.bytes, 32);
+      txin_dgst_addto((const uint8_t*)&tx->inputs[0].prev_index, 4);
+      const uint64_t witness_amount =
+          is_segwit_input_script_type(tx->inputs) ? tx->inputs[0].amount : 0;
+      txin_dgst_addto((const uint8_t*)&witness_amount, sizeof(witness_amount));
+
       tx_weight += tx_input_weight(coin, &tx->inputs[0]);
       if (coin->decred) {
         tx_weight += tx_decred_witness_weight(&tx->inputs[0]);
@@ -1783,14 +1795,6 @@ void signing_txack(TransactionType* tx) {
 #else
         to.is_segwit = true;
 #endif
-
-        /* Preserve the duplicate-payment warning across signing sessions. */
-        txin_dgst_addto(tx->inputs[0].prev_hash.bytes,
-                        sizeof(tx->inputs[0].prev_hash.bytes));
-        txin_dgst_addto((const uint8_t*)&tx->inputs[0].prev_index,
-                        sizeof(tx->inputs[0].prev_index));
-        txin_dgst_addto((const uint8_t*)&tx->inputs[0].amount,
-                        sizeof(tx->inputs[0].amount));
 
         request_amount_proof(&tx->inputs[0]);
       } else {

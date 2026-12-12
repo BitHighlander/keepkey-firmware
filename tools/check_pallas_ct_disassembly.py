@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce the fixed-schedule shape of the ARM Pallas scalar multiplier."""
+"""Check ARM Pallas branch structure. Review loop counters and bounds separately."""
 
 import argparse
 import re
@@ -94,7 +94,7 @@ def verify_full(disassembly):
 
     if len(non_canary_branches) != 1:
         raise ValueError(
-            f"{symbol} must have one fixed loop branch; found "
+            f"{symbol} must have one backward branch; found "
             f"{non_canary_branches}"
         )
 
@@ -150,7 +150,7 @@ def verify_full(disassembly):
         )
     if len(progress_branches) != 1:
         raise ValueError(
-            f"{progress_symbol} must have one fixed loop branch; found "
+            f"{progress_symbol} must have one backward branch; found "
             f"{progress_branches}"
         )
     progress_branch_address, _, progress_target = progress_branches[0]
@@ -190,7 +190,7 @@ def verify_full(disassembly):
 
     # Secret-dependent selects are written as masks.  On the pinned ARM build,
     # every remaining conditional branch in this module must therefore be a
-    # backward, fixed-bound loop (apart from stack-canary failure branches).
+    # backward branch (apart from stack-canary failure branches).
     unexpected_branches = []
     ct_symbols = []
     for line in disassembly.splitlines():
@@ -252,10 +252,10 @@ def verify_full(disassembly):
         )
 
     print(
-        "Pallas ARM disassembly gate: PASS "
-        f"(regular + progress multipliers each have one backward {mnemonic} "
-        "loop; double/add/select all inside; "
-        "only fixed backward loops; no secret IT; no long multiply/divide)"
+        "Pallas ARM structural check: PASS "
+        "(one backward branch per multiplier with double/add/select inside; "
+        "arithmetic branches checked for direction only; "
+        "loop counters and public bounds require separate review)"
     )
 
 
