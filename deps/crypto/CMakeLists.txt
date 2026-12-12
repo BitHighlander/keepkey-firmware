@@ -1,6 +1,17 @@
+# Keep the pinned implementation and word ordering. Build the re-packed
+# translation unit in the build tree so the submodule stays pristine.
+set(crypto_dir "${CMAKE_CURRENT_SOURCE_DIR}/trezor-firmware/crypto")
+set(bip39_src "${CMAKE_CURRENT_BINARY_DIR}/bip39_packed.c")
+add_custom_command(
+    OUTPUT "${bip39_src}"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/pack_bip39.py"
+            "${crypto_dir}" "${bip39_src}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/pack_bip39.py"
+            "${crypto_dir}/bip39.c" "${crypto_dir}/bip39_english.c"
+    VERBATIM)
+
 set(sources
-    trezor-firmware/crypto/bip39.c
-    trezor-firmware/crypto/bip39_english.c
+    "${bip39_src}"
     trezor-firmware/crypto/hmac.c
     trezor-firmware/crypto/hmac_drbg.c
     trezor-firmware/crypto/sha2.c

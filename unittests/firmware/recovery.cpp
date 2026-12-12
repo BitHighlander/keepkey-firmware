@@ -2,6 +2,7 @@ extern "C" {
 #include "keepkey/board/layout.h"
 #include "keepkey/emulator/setup.h"
 #include "keepkey/firmware/app_layout.h"
+#include "keepkey/firmware/bip39_words.h"
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
@@ -10,7 +11,6 @@ extern "C" {
 #include "keepkey/firmware/signing.h"
 #include "keepkey/firmware/storage.h"
 #include "keepkey/rand/rng_health.h"
-#include "trezor/crypto/bip39_english.h"
 }
 
 #include "gtest/gtest.h"
@@ -63,9 +63,39 @@ TEST(Recovery, AutoComplete) {
   ASSERT_TRUE(memcmp(partial_word, "allways\0", sizeof(partial_word)) == 0);
 }
 
+// Compile the original pointer table only into this host test. Compare every
+// byte the recovery cipher may read, including padding after the first NUL.
+namespace original_bip39 {
+#include "trezor/crypto/bip39_english.c"
+}
+
+TEST(Recovery, PackedWordlistParity) {
+  ASSERT_EQ(sizeof(kk_bip39_words), 2048u * 9u);
+  ASSERT_EQ(mnemonic_get_word(-1), nullptr);
+  ASSERT_EQ(mnemonic_get_word(BIP39_WORDS), nullptr);
+  for (int i = 0; i < BIP39_WORDS; ++i) {
+    const char *expected = original_bip39::wordlist[i];
+    ASSERT_NE(expected, nullptr);
+    ASSERT_EQ(memcmp(expected, kk_bip39_words[i], sizeof(kk_bip39_words[i])), 0)
+        << "word index " << i;
+    ASSERT_STREQ(mnemonic_get_word(i), expected);
+    ASSERT_EQ(mnemonic_find_word(expected), i);
+    // Four characters (or the entire shorter word) identify each entry.
+    const int n = std::min<int>(strlen(expected), 4);
+    ASSERT_STREQ(mnemonic_complete_word(expected, n), expected);
+    if (expected[n] != '\0') {
+      const uint32_t bit = 1u << (expected[n] - 'a');
+      ASSERT_EQ(mnemonic_word_completion_mask(expected, n), bit);
+    }
+  }
+  EXPECT_EQ(original_bip39::wordlist[BIP39_WORDS], nullptr);
+  EXPECT_EQ(mnemonic_complete_word("zzzz", 4), nullptr);
+  EXPECT_EQ(mnemonic_word_completion_mask("zzzz", 4), 0u);
+}
+
 TEST(Recovery, WordlistLengths) {
-  for (int i = 0; wordlist[i]; i++) {
-    const char *word = wordlist[i];
+  for (int i = 0; i < BIP39_WORDS; i++) {
+    const char *word = kk_bip39_words[i];
     size_t len = strlen(word);
     for (int c = len; c <= BIP39_MAX_WORD_LEN; c++) {
       ASSERT_EQ(word[c], '\0') << "bip39 word list must be padded";
@@ -205,14 +235,14 @@ TEST_F(RecoveryCipher, BackspaceAcrossTwoWordBoundariesRestoresRawBytes) {
 
 // Generalizes the above to 24 words and 23 boundaries. BIP39's wordlist
 // guarantees every word's first four letters are a globally unique prefix,
-// so wordlist[i]'s first four characters are always a valid, unambiguous
+// so kk_bip39_words[i]'s first four characters are always a valid, unambiguous
 // word to type here.
 TEST_F(RecoveryCipher, BackspaceAcross23WordBoundariesRestoresRawBytes) {
   recovery_debugLinkStart(/*word_count=*/0);
   ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
 
   std::string word1_raw;
-  for (const char *p = wordlist[0]; p < wordlist[0] + 4; ++p) {
+  for (const char *p = kk_bip39_words[0]; p < kk_bip39_words[0] + 4; ++p) {
     char c = CipherCharFor(*p);
     word1_raw += c;
     char buf[2] = {c, '\0'};
@@ -230,7 +260,7 @@ TEST_F(RecoveryCipher, BackspaceAcross23WordBoundariesRestoresRawBytes) {
   int deletes = 1;  // the space just typed after word1
   for (int w = 1; w < 23; w++) {
     char prefix[5] = {0};
-    memcpy(prefix, wordlist[w], 4);
+    memcpy(prefix, kk_bip39_words[w], 4);
     TypeViaCipher(prefix);
     TypeSpace();
     ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY)) << "word index " << w;
@@ -240,7 +270,7 @@ TEST_F(RecoveryCipher, BackspaceAcross23WordBoundariesRestoresRawBytes) {
   }
 
   char last_prefix[5] = {0};
-  memcpy(last_prefix, wordlist[23], 4);
+  memcpy(last_prefix, kk_bip39_words[23], 4);
   TypeViaCipher(last_prefix);
   ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
   deletes += static_cast<int>(strlen(last_prefix));
@@ -248,7 +278,7 @@ TEST_F(RecoveryCipher, BackspaceAcross23WordBoundariesRestoresRawBytes) {
   Backspace(deletes);
 
   EXPECT_STREQ(recovery_get_decoded_mnemonic(),
-               std::string(wordlist[0], 4).c_str());
+               std::string(kk_bip39_words[0], 4).c_str());
   EXPECT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
 }
 
@@ -724,8 +754,8 @@ TEST(Recovery, PrevWordIndicatorFitsOneLine) {
   char info[32];
   int overflows = 0;
   for (uint32_t pos = 1; pos <= 24; pos++) {
-    for (int i = 0; wordlist[i]; i++) {
-      recovery_cipher_prev_word_info(info, sizeof(info), pos, wordlist[i]);
+    for (int i = 0; i < BIP39_WORDS; i++) {
+      recovery_cipher_prev_word_info(info, sizeof(info), pos, kk_bip39_words[i]);
       uint32_t width = calc_str_width(font, info);
       if (width > CIPHER_PREV_WORD_WIDTH) {
         if (overflows++ < 5) ADD_FAILURE() << info << " is " << width << " px";

@@ -33,6 +33,7 @@
 #include "keepkey/board/util.h"
 #include "trezor/crypto/sha2.h"
 #include "keepkey/firmware/app_layout.h"
+#include "keepkey/firmware/bip39_words.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/ctap2.h"
 #include "keepkey/firmware/home_sm.h"
@@ -42,8 +43,6 @@
 #include "keepkey/firmware/u2f/u2f.h"
 #include "keepkey/firmware/u2f/u2f_keys.h"
 #include "keepkey/rand/rng_health.h"
-#include "trezor/crypto/bip39.h"
-#include "trezor/crypto/bip39_english.h"
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/hmac.h"
 #include "trezor/crypto/memzero.h"
@@ -653,8 +652,8 @@ const char* words_from_data(const uint8_t* data, int len) {
       idx <<= 1;
       idx += (data[(i * 11 + j) / 8] & (1 << (7 - ((i * 11 + j) % 8)))) > 0;
     }
-    strcpy(p, wordlist[idx]);
-    p += strlen(wordlist[idx]);
+    strcpy(p, kk_bip39_words[idx]);
+    p += strlen(kk_bip39_words[idx]);
     *p = (i < mlen - 1) ? ' ' : 0;
     p++;
   }
