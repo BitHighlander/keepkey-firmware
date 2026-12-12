@@ -3772,19 +3772,23 @@ TEST_F(ContactBookSigning, MaximumContactBookReachesEveryReviewOverUsb) {
   }
   std::vector<uint8_t> book = {'K', 'K', 'A', 'B', 'R', 'E', 'Q', '1', 1, 0, 0, 0, 1, 16};
   std::string expected = "Approve 16 contacts?\nRevision 1";
+  const std::string network = "nano:" + std::string(58, '1');
   int approvals = 16;  // Summary and labels, less the last address page.
   for (uint8_t i = 0; i < 16; ++i) {
-    const std::string label = "Contact" + std::to_string(i);
+    const std::string label(24, 'a' + i);
     const std::string address(255, 'A' + i);
-    book.insert(book.end(), {6, 'n', 'a', 'n', 'o', ':', '1', CONTACT_BOOK_DEST_ADDRESS_TEXT, 255});
+    book.push_back(network.size());
+    book.insert(book.end(), network.begin(), network.end());
+    book.insert(book.end(), {CONTACT_BOOK_DEST_ADDRESS_TEXT, 255});
     book.insert(book.end(), address.begin(), address.end());
     book.push_back(label.size());
     book.insert(book.end(), label.begin(), label.end());
-    expected += label + "\nnano:1" + address;
+    expected += label + "\n" + network + address;
     char buf[BODY_CHAR_MAX];
     for (auto p = address.c_str(); *p; ++approvals)
       p += confirm_page_take(p, BODY_WIDTH, buf, sizeof(buf));
   }
+  ASSERT_EQ(5550u, book.size());
   ASSERT_TRUE(kkconfirm_preload(approvals, 1));
   fsm_test_clearLastFailure();
   kkconfirm_capture_start();
