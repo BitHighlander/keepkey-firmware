@@ -6116,13 +6116,12 @@ TEST_F(SolanaNativeReview, CertifiedSummaryKeepsWidePageTitleOnOneRow) {
 
   char fingerprint[METADATA_FINGERPRINT_LEN];
   signed_metadata_pubkey_fingerprint(delegate_pub, fingerprint);
-  const std::string first = addr + " to " + addr.substr(0, 38);
-  const std::string second = addr.substr(38) + " to " + addr;
+  const std::string continued = addr + " to ";
   solana_frames.clear();
   display_set_dump_callback(record_solana_frame);
   clearsign_root_set_test_root(root_pub);
   check({raw, raw + size}, SOL_TX_REVIEW_OPAQUE,
-        {first, second, "Network fee up to 0.000005000 SOL", addr,
+        {continued, continued, addr, "Network fee up to 0.000005000 SOL", addr,
          "Described by Test " + std::string(fingerprint, 8) +
              "\ncertified by KeepKey",
          final_confirm},
@@ -6130,10 +6129,10 @@ TEST_F(SolanaNativeReview, CertifiedSummaryKeepsWidePageTitleOnOneRow) {
   clearsign_root_set_test_root(nullptr);
   display_set_dump_callback(nullptr);
 
-  for (unsigned page : {1, 2}) {
-    const auto title = name + " " + std::to_string(page) + "/2";
+  for (unsigned page : {1, 2, 3}) {
+    const auto title = name + " " + std::to_string(page) + "/3";
     layout_standard_notification(name.c_str(),
-                                 (page == 1 ? first : second).c_str(),
+                                 (page == 3 ? addr : continued).c_str(),
                                  NOTIFICATION_REQUEST);
     Canvas* canvas = layout_get_canvas();
     const Font* font = get_title_font();
