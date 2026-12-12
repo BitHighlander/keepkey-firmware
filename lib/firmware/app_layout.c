@@ -23,6 +23,7 @@
 #include "keepkey/board/font.h"
 #include "keepkey/board/keepkey_display.h"
 #include "keepkey/board/layout.h"
+#include "keepkey/board/resources.h"
 #include "keepkey/board/timer.h"
 #include "keepkey/board/variant.h"
 
@@ -391,6 +392,9 @@ void layout_notification_no_title_no_bold(const char* title, const char* body,
   layout_notification_no_title(title, body, type, false);
 }
 
+#define XPUB_BODY_Y (TOP_MARGIN_FOR_THREE_LINES + ADDRESS_XPUB_TOP_MARGIN)
+#define XPUB_WIDTH (TRANSACTION_WIDTH - 25)
+
 /*
  * layout_xpub_notification() - Display extended public address (xpub)
  * notification
@@ -421,13 +425,93 @@ void layout_xpub_notification(const char* desc, const char* xpub,
   }
 
   /* Determine vertical alignment and body width */
-  sp.y = TOP_MARGIN_FOR_THREE_LINES + ADDRESS_XPUB_TOP_MARGIN;
+  sp.y = XPUB_BODY_Y;
   sp.x = LEFT_MARGIN;
   sp.color = BODY_COLOR;
-  draw_string(canvas, xpub_font, xpub, &sp, TRANSACTION_WIDTH - 25,
+  draw_string(canvas, xpub_font, xpub, &sp, XPUB_WIDTH,
               font_height(xpub_font) + BODY_FONT_LINE_PADDING);
 
   layout_notification_icon(type, &sp);
+}
+
+/* Geometry of the address layouts that put a QR code on the left
+ * (Cosmos, Osmosis, Ethereum, Nano): the title and the address share a
+ * column beside it. The title has exactly one row, in the band the confirm
+ * icon occupies; the address wraps below it within a fixed width. */
+#define ADDRESS_TITLE_ICON_GAP 4 /* kept between title and confirm icon */
+
+#define COSMOS_ADDRESS_WIDTH 140
+#define OSMOSIS_ADDRESS_BODY_Y \
+  (TOP_MARGIN_FOR_TWO_LINES + TOP_MARGIN + TOP_MARGIN)
+#define OSMOSIS_ADDRESS_WIDTH 160
+#define ETH_ADDRESS_TITLE_Y TOP_MARGIN_FOR_TWO_LINES
+#define ETH_ADDRESS_BODY_Y (TOP_MARGIN_FOR_TWO_LINES + TOP_MARGIN + TOP_MARGIN)
+#define ETH_ADDRESS_WIDTH 140
+#define NANO_ADDRESS_TITLE_Y TOP_MARGIN
+#define NANO_ADDRESS_BODY_Y (TOP_MARGIN_FOR_TWO_LINES + TOP_MARGIN)
+#define NANO_ADDRESS_WIDTH 140
+
+/* Three body rows end at the bottom of the display: a 52-character
+ * cosmosvaloper1... address needs all three. */
+static uint16_t cosmos_address_body_y(void) {
+  const uint16_t row = font_height(get_body_font()) + BODY_FONT_LINE_PADDING;
+  return KEEPKEY_DISPLAY_HEIGHT - 3 * row + BODY_FONT_LINE_PADDING;
+}
+
+/* True when address renders whole in a body that starts at (x, y) and wraps
+ * at width, replaying the layout's own draw_string() call. A row that would
+ * fall below the display is dropped with no marker, while the QR beside it
+ * still encodes the full address. */
+static bool address_body_fits(const char* address, uint16_t x, uint16_t y,
+                              uint16_t width) {
+  if (!address) return false;
+  const Font* font = get_body_font();
+  DrawableParams sp = {0};
+  sp.x = x;
+  sp.y = y;
+  sp.color = BODY_COLOR;
+  return draw_string_fits(layout_get_canvas(), font, address, &sp, width,
+                          font_height(font) + BODY_FONT_LINE_PADDING);
+}
+
+/* True when desc renders on one title row starting at x: no line break, and
+ * its full width ends before the confirm icon in the top-right corner, in both
+ * its static and its animated (confirming) form. A longer title would run under
+ * the icon, clip at the display edge, or wrap onto the address. */
+bool layout_title_fits_before_icon(const char* desc, uint32_t x) {
+  if (!desc || strchr(desc, '\n')) return false;
+  uint32_t icon_x = get_confirm_icon_frame()->x;
+  const VariantAnimation* confirming = get_confirming_animation();
+  for (int i = 0; i < confirming->count; i++) {
+    if (confirming->frames[i].x < icon_x) icon_x = confirming->frames[i].x;
+  }
+  if (icon_x < x + ADDRESS_TITLE_ICON_GAP) return false;
+  return calc_str_width(get_title_font(), desc) <=
+         icon_x - x - ADDRESS_TITLE_ICON_GAP;
+}
+
+/* layout_xpub_notification() has one title row, beside the confirm icon,
+ * and three key rows below it: the fourth row a long xpub needs falls below
+ * the display. An empty desc draws no title. */
+bool layout_xpub_fits(const char* desc, const char* xpub) {
+  return (desc[0] == '\0' ||
+          layout_title_fits_before_icon(desc, LEFT_MARGIN)) &&
+         address_body_fits(xpub, LEFT_MARGIN, XPUB_BODY_Y, XPUB_WIDTH);
+}
+
+bool layout_cosmos_address_body_fits(const char* address) {
+  return address_body_fits(address, ADDRESS_TEXT_X, cosmos_address_body_y(),
+                           COSMOS_ADDRESS_WIDTH);
+}
+
+bool layout_osmosis_address_body_fits(const char* address) {
+  return address_body_fits(address, ADDRESS_TEXT_X, OSMOSIS_ADDRESS_BODY_Y,
+                           OSMOSIS_ADDRESS_WIDTH);
+}
+
+bool layout_nano_address_body_fits(const char* address) {
+  return address_body_fits(address, ADDRESS_TEXT_X, NANO_ADDRESS_BODY_Y,
+                           NANO_ADDRESS_WIDTH);
 }
 
 /*
@@ -454,7 +538,7 @@ void layout_cosmos_address_notification(const char* desc, const char* address,
   if (strcmp(desc, "") != 0) {
     const Font* title_font = get_title_font();
     sp.y = TOP_MARGIN_FOR_TWO_LINES;
-    sp.x = LEFT_MARGIN + 65;
+    sp.x = ADDRESS_TEXT_X;
     sp.color = BODY_COLOR;
     draw_string(canvas, title_font, desc, &sp, TRANSACTION_WIDTH - 2,
                 font_height(title_font) + BODY_FONT_LINE_PADDING);
@@ -464,11 +548,11 @@ void layout_cosmos_address_notification(const char* desc, const char* address,
      cosmosvaloper1... needs three). Starting one pixel higher than before is
      what lets the third row fit; at y=27 draw_string() silently dropped it. */
   const uint16_t row = font_height(address_font) + BODY_FONT_LINE_PADDING;
-  sp.y = KEEPKEY_DISPLAY_HEIGHT - 3 * row + BODY_FONT_LINE_PADDING;
-  sp.x = LEFT_MARGIN + 65;
+  sp.y = cosmos_address_body_y();
+  sp.x = ADDRESS_TEXT_X;
   sp.color = BODY_COLOR;
 
-  draw_string(canvas, address_font, address, &sp, 140, row);
+  draw_string(canvas, address_font, address, &sp, COSMOS_ADDRESS_WIDTH, row);
 
   layout_address(address, QR_LARGE);
   layout_notification_icon(type, &sp);
@@ -498,22 +582,28 @@ void layout_osmosis_address_notification(const char* desc, const char* address,
   if (strcmp(desc, "") != 0) {
     const Font* title_font = get_title_font();
     sp.y = TOP_MARGIN_FOR_TWO_LINES;
-    sp.x = LEFT_MARGIN + 65;
+    sp.x = ADDRESS_TEXT_X;
     sp.color = BODY_COLOR;
     draw_string(canvas, title_font, desc, &sp, TRANSACTION_WIDTH - 2,
                 font_height(title_font) + BODY_FONT_LINE_PADDING);
   }
 
   /* Body */
-  sp.y = TOP_MARGIN_FOR_TWO_LINES + TOP_MARGIN + TOP_MARGIN;
-  sp.x = LEFT_MARGIN + 65;
+  sp.y = OSMOSIS_ADDRESS_BODY_Y;
+  sp.x = ADDRESS_TEXT_X;
   sp.color = BODY_COLOR;
 
-  draw_string(canvas, address_font, address, &sp, 160,
+  draw_string(canvas, address_font, address, &sp, OSMOSIS_ADDRESS_WIDTH,
               font_height(address_font) + BODY_FONT_LINE_PADDING);
 
   layout_address(address, QR_LARGE);
   layout_notification_icon(type, &sp);
+}
+
+/* A 48-character TON address often needs a third row here. */
+bool layout_ethereum_address_body_fits(const char* address) {
+  return address_body_fits(address, ADDRESS_TEXT_X, ETH_ADDRESS_BODY_Y,
+                           ETH_ADDRESS_WIDTH);
 }
 
 /*
@@ -539,19 +629,19 @@ void layout_ethereum_address_notification(const char* desc, const char* address,
 
   if (strcmp(desc, "") != 0) {
     const Font* title_font = get_title_font();
-    sp.y = TOP_MARGIN_FOR_TWO_LINES;
-    sp.x = LEFT_MARGIN + 65;
+    sp.y = ETH_ADDRESS_TITLE_Y;
+    sp.x = ADDRESS_TEXT_X;
     sp.color = BODY_COLOR;
     draw_string(canvas, title_font, desc, &sp, TRANSACTION_WIDTH - 2,
                 font_height(title_font) + BODY_FONT_LINE_PADDING);
   }
 
   /* Body */
-  sp.y = TOP_MARGIN_FOR_TWO_LINES + TOP_MARGIN + TOP_MARGIN;
-  sp.x = LEFT_MARGIN + 65;
+  sp.y = ETH_ADDRESS_BODY_Y;
+  sp.x = ADDRESS_TEXT_X;
   sp.color = BODY_COLOR;
 
-  draw_string(canvas, address_font, address, &sp, 140,
+  draw_string(canvas, address_font, address, &sp, ETH_ADDRESS_WIDTH,
               font_height(address_font) + BODY_FONT_LINE_PADDING);
 
   layout_address(address, QR_LARGE);
@@ -579,21 +669,24 @@ void layout_nano_address_notification(const char* desc, const char* address,
 
   /* Title */
   if (strcmp(desc, "") != 0) {
+    /* One row, like the other address layouts: confirm_nano_address()
+       pages a title that does not fit before the confirm icon, so a
+       wrap width here would only push a second row onto the address. */
     font = get_title_font();
-    sp.y = TOP_MARGIN;
-    sp.x = LEFT_MARGIN + 65;
+    sp.y = NANO_ADDRESS_TITLE_Y;
+    sp.x = ADDRESS_TEXT_X;
     sp.color = BODY_COLOR;
-    draw_string(canvas, font, desc, &sp, 140,
+    draw_string(canvas, font, desc, &sp, TRANSACTION_WIDTH - 2,
                 font_height(font) + BODY_FONT_LINE_PADDING);
   }
 
   /* Body */
   font = get_body_font();
-  sp.y = TOP_MARGIN_FOR_TWO_LINES + TOP_MARGIN;
-  sp.x = LEFT_MARGIN + 65;
+  sp.y = NANO_ADDRESS_BODY_Y;
+  sp.x = ADDRESS_TEXT_X;
   sp.color = BODY_COLOR;
 
-  draw_string(canvas, font, address, &sp, 140,
+  draw_string(canvas, font, address, &sp, NANO_ADDRESS_WIDTH,
               font_height(font) + BODY_FONT_LINE_PADDING);
 
   layout_address(address, QR_LARGE);
@@ -891,6 +984,15 @@ void layout_address(const char* address, QRSize qr_size) {
   }
 }
 
+#ifdef EMULATOR
+/* Tests read the exact text of FIDO prompts here. */
+__attribute__((weak)) void emulator_u2f_dialog(const char* title,
+                                               const char* body) {
+  (void)title;
+  (void)body;
+}
+#endif
+
 bool layoutU2FDialog(bool request, const char* title, const char* body, ...) {
   char strbuf[BODY_CHAR_MAX];
 
@@ -911,6 +1013,9 @@ bool layoutU2FDialog(bool request, const char* title, const char* body, ...) {
   // approval the user could not fully read.
   bool fits = written >= 0 && (size_t)written < BODY_CHAR_MAX &&
               confirm_body_fits(strbuf, BODY_WIDTH);
+#ifdef EMULATOR
+  emulator_u2f_dialog(title, strbuf);
+#endif
 
   layout_standard_notification(title, strbuf,
                                request ? NOTIFICATION_REQUEST_NO_ANIMATION

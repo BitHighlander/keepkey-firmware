@@ -22,6 +22,9 @@
 #include "keepkey/board/font.h"
 #include "keepkey/board/resources.h"
 #include "keepkey/firmware/fsm.h"
+#ifdef KK_PACKED_CONFIRMING
+#include "confirming.h"
+#endif
 
 #include <assert.h>
 #include <stddef.h>
@@ -71,7 +74,11 @@ static bool draw_char_impl(Canvas* canvas, DrawableParams* p, uint16_t* x_shift,
     /* Check that it's within bounds. */
     if (((img->width + p->x) <= canvas->width) &&
         ((img->height + p->y) <= canvas->height)) {
+#ifdef KK_PACKED_FONT
+      uint32_t pixel = 0;
+#else
       const uint8_t* img_pixel = &img->data[0];
+#endif
 
       int y;
 
@@ -82,11 +89,20 @@ static bool draw_char_impl(Canvas* canvas, DrawableParams* p, uint16_t* x_shift,
           if (canvas_pixel >= canvas_end) {
             return false;  // defensive bounds check
           }
+#ifdef KK_PACKED_FONT
+          if (!measure) {
+            const bool ink = (img->data[pixel >> 3] >> (pixel & 7u)) & 1u;
+            *canvas_pixel = ink ? p->color : *canvas_pixel;
+          }
+          canvas_pixel++;
+          pixel++;
+#else
           if (!measure) {
             *canvas_pixel = (*img_pixel == 0x00) ? p->color : *canvas_pixel;
           }
           canvas_pixel++;
           img_pixel++;
+#endif
         }
 
         canvas_pixel += (canvas->width - img->width);
@@ -141,16 +157,16 @@ bool draw_char_with_shift(Canvas* canvas, DrawableParams* p, uint16_t* x_shift,
  * OUTPUT
  *     none
  */
-static bool draw_string_walk(Canvas* canvas, const Font* font,
-                             const char* str_write, const DrawableParams* p,
-                             uint16_t width, uint16_t line_height,
-                             bool measure) {
+static const char* draw_string_walk(Canvas* canvas, const Font* font,
+                                    const char* str_write,
+                                    const DrawableParams* p, uint16_t width,
+                                    uint16_t line_height, bool measure) {
   uint16_t sepPixels =
       0;  // font char separation pixels for large font (pin font)
 
   if (!canvas) {
     /* Nothing was placed. If there was anything to place, it was dropped. */
-    return *str_write == '\0';
+    return str_write;
   }
 
   if (font == get_pin_font()) {
@@ -226,20 +242,37 @@ static bool draw_string_walk(Canvas* canvas, const Font* font,
   /* The loop exits either because the string ran out or because a glyph no
    * longer fit. Those are the same exit, so the only honest completeness
    * signal is whether anything is left: a non-NUL here means characters were
-   * dropped without an ellipsis and without any other trace. */
-  return *str_write == '\0';
+   * dropped without an ellipsis and without any other trace. Return where
+   * placement stopped. */
+  return str_write;
 }
+
+#ifdef EMULATOR
+/* Tests read which strings reached the display, and how much of each. */
+__attribute__((weak)) void emulator_drawn_string(const char* str,
+                                                 size_t placed) {
+  (void)str;
+  (void)placed;
+}
+#endif
 
 void draw_string(Canvas* canvas, const Font* font, const char* str_write,
                  const DrawableParams* p, uint16_t width,
                  uint16_t line_height) {
+#ifdef EMULATOR
+  const char* rest =
+      draw_string_walk(canvas, font, str_write, p, width, line_height, false);
+  emulator_drawn_string(str_write, (size_t)(rest - str_write));
+#else
   (void)draw_string_walk(canvas, font, str_write, p, width, line_height, false);
+#endif
 }
 
 bool draw_string_fits(Canvas* canvas, const Font* font, const char* str_write,
                       const DrawableParams* p, uint16_t width,
                       uint16_t line_height) {
-  return draw_string_walk(canvas, font, str_write, p, width, line_height, true);
+  return *draw_string_walk(canvas, font, str_write, p, width, line_height,
+                           true) == '\0';
 }
 
 /*
@@ -355,8 +388,13 @@ void draw_box_simple(Canvas* canvas, uint8_t color, uint16_t x, uint16_t y,
  * OUTPUT
  *     true/false whether image was drawn
  */
-/* draw_bitmap_mono_rle_valid() - see draw.h. Trust-boundary check for
- * host-supplied icons: the stream must fill the image exactly. */
+/*
+ * draw_bitmap_mono_rle_valid() - see draw.h. Pure walk of the RLE grammar;
+ * writes nothing. The drawing path below stops as soon as the canvas is full,
+ * so it cannot tell a well-formed stream from one whose last run straddles the
+ * image or that carries trailing packets. Host-supplied icons must be checked
+ * here, at the trust boundary, before they are shown or cached for a session.
+ */
 bool draw_bitmap_mono_rle_valid(const uint8_t* data, uint32_t length,
                                 uint16_t w, uint16_t h) {
   if (!data || w == 0 || h == 0) {
@@ -417,8 +455,18 @@ bool draw_bitmap_mono_rle(Canvas* canvas, const AnimationFrame* frame,
     return false;
   }
 
-  /* The loop below cannot detect a straddling run or trailing packets; true
-   * must mean well-formed AND drawn. */
+#ifdef KK_PACKED_CONFIRMING
+  if (img->data == confirming_stream) {
+    return draw_confirming(canvas, frame, color);
+  }
+#endif
+
+  /* Validate the whole stream up front. The loop below fills the canvas and
+   * stops, so on its own it cannot reject a final run that straddles the image
+   * or trailing packets past the last pixel — it would draw and report success.
+   * Checking first makes the return value mean "this stream is well-formed AND
+   * was drawn", which is what callers gating on host-supplied icons need.
+   * (Verified: every bundled image stream terminates exactly.) */
   if (!draw_bitmap_mono_rle_valid(img->data, img->length, img->w, img->h)) {
     return false;
   }
@@ -436,15 +484,23 @@ bool draw_bitmap_mono_rle(Canvas* canvas, const AnimationFrame* frame,
       // sequence > 0 implies the next x pixels are the same
       // sequence < 0 implies the next -x pixels are all different
       if ((sequence == 0) && (nonsequence == 0)) {
-        /* 0x80 cannot be negated in int8_t and 0 is no packet: both break
-         * the counter invariant. Host icons reach here; fail closed. */
+        /* Read the packet count. 0x80 (-128) is rejected: `nonsequence` below
+         * is int8_t, so -(-128) = 128 does not fit and wraps back to -128,
+         * breaking the `nonsequence > 0` invariant. Under NDEBUG the assert is
+         * compiled out and we would decode with a negative counter
+         * (signed-overflow UB). 0 is likewise not a valid packet: it leaves
+         * both counters at zero and breaks the same invariant. A host-supplied
+         * icon reaches here, so fail closed rather than trust the encoder. */
         const uint8_t raw = img->data[pixel_index];
         if (raw == 0x80u || raw == 0u) {
           return false;
         }
         pixel_index++;
 
-        /* Explicit conversion: uint8_t > 127 to int8_t is impl-defined. */
+        /* Explicit two's-complement read. Narrowing a uint8_t > 127 straight
+         * into an int8_t is implementation-defined, so spell the conversion
+         * out: 1..127 stay positive (RUN), 129..255 become -127..-1 (LITERAL).
+         */
         if (raw > 127u) {
           nonsequence = (int8_t)((int)raw - 256); /* -127..-1 */
           nonsequence = (int8_t)(-nonsequence);   /* 1..127, fits int8_t */

@@ -173,11 +173,10 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
       Features_Capability_CAPABILITY_TENDERMINT_PROGRESS,
       Features_Capability_CAPABILITY_TRON_TRC20_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_LUT_ATTESTATION,
-      Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
-      /* 7.16 */
       Features_Capability_CAPABILITY_EVM_CERTIFIED_INTENT,
       Features_Capability_CAPABILITY_PERMIT2_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_CERTIFIED_REVIEW,
+      Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
 #endif
   };
   _Static_assert(sizeof(capabilities) <= sizeof(resp->capabilities),
@@ -195,7 +194,8 @@ void fsm_msgGetCoinTable(GetCoinTable* msg) {
   _Static_assert(_Alignof(CoinTable) <= 8,
                  "CoinTable requires stronger scratch alignment");
 
-  /* Copy and validate the request before reusing its buffer. */
+  /* The incoming GetCoinTable is held in decode_buffer. Copy its fields and
+   * validate them before reclaiming that storage for the large response. */
   const bool has_start = msg->has_start;
   const bool has_end = msg->has_end;
   const uint32_t start = msg->start;
@@ -238,7 +238,7 @@ void fsm_msgGetCoinTable(GetCoinTable* msg) {
 
     for (size_t i = 0; i < end - start; i++) {
       if (start + i < COINS_COUNT) {
-        resp->table[i] = coins[start + i];
+        coinToProto(&resp->table[i], &coins[start + i]);
 #if !BITCOIN_ONLY
       } else if (start + i < COINS_COUNT + TOKENS_COUNT) {
         coinFromToken(&resp->table[i], &tokens[start + i - COINS_COUNT]);
@@ -757,7 +757,7 @@ void fsm_msgCancel(Cancel* msg) {
   (void)msg;
   fsm_abort_workflows();
   /* See fsm_msgClearSession(): the abort routines for Tendermint, Osmosis,
-     THORChain, MAYAChain, EOS and Nano have no layout side effect, so
+     THORChain, MAYAChain and Nano have no layout side effect, so
      the cancelled transaction's approval screen would otherwise stay up. */
   layoutHome();
   fsm_sendFailure(FailureType_Failure_ActionCancelled, "Aborted");

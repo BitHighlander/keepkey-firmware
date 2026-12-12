@@ -1,3 +1,9 @@
+# Only tests that build against BOTH firmware variants belong here. The
+# multi-chain suites are appended below under NOT KK_BITCOIN_ONLY -- the merge
+# had leaked seven of them (binance, coins, cosmos, ethereum, nano, ripple,
+# solana) into this unconditional list as well, so the bitcoin-only build
+# compiled them anyway and died on ethereum_address_checksum, which is compiled
+# out of that image. recovery.cpp was also listed twice.
 set(sources
     app_confirm.cpp
     block13_confirmation.cpp
@@ -22,6 +28,7 @@ set(sources
     storage_passphrase.cpp
     test_board.cpp
     transaction.cpp
+    udp_probe.c
     usb_rx.cpp
     messages_probe.c
     usb_callbacks.cpp
@@ -29,18 +36,12 @@ set(sources
     ctap2.cpp
     ctap2_cbor.cpp)
 
-# Suites for the coin engines the bitcoin-only image compiles out. Building
-# them against that image fails at the first reference to an absent symbol
-# (ethereum_address_checksum, tokenByTicker, ...), so they follow their
-# subjects out of the build. coins.cpp is here because it asserts the
-# multi-chain coin AND token table, not just the Bitcoin rows.
+# Coin/token unit tests exercise handlers/helpers that are compiled out of the
+# bitcoin-only firmware; they only build against a full-feature firmware.
 if(NOT ${KK_BITCOIN_ONLY})
   list(APPEND sources
       coins.cpp
       cosmos.cpp
-      eos.cpp
-      eos_authorization.cpp
-      eos_authorization_probe.c
       ethereum.cpp
       hive_transfer.cpp
       eip712_stream.cpp
@@ -88,6 +89,8 @@ if(NOT ${KK_BITCOIN_ONLY})
   list(APPEND sources "${eip712_corpus_inc}")
   set_property(SOURCE eip712_stream.cpp APPEND PROPERTY OBJECT_DEPENDS
                "${eip712_corpus_inc}")
+else()
+  list(APPEND sources bitcoin_only.cpp)
 endif()
 
 if(${KK_ZCASH_PRIVACY})
@@ -98,7 +101,7 @@ include_directories(
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/lib/firmware
     ${CMAKE_BINARY_DIR}/include
-    ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-crypto)
+    ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-firmware/crypto)
 
 add_executable(firmware-unit ${sources})
 # Real Base Universal Router calls for the streaming decoder's differential
@@ -128,7 +131,7 @@ target_link_libraries(firmware-unit
 if(NOT KK_BITCOIN_ONLY)
   add_executable(zcash-display-unit
       zcash_display.cpp zcash_display_confirm_probe.c zcash_display_layout_probe.c
-      confirm_test_utils.cpp test_board.cpp)
+      confirm_test_utils.cpp test_board.cpp udp_probe.c)
   get_target_property(FIRMWARE_TEST_LIBS firmware-unit LINK_LIBRARIES)
   target_link_libraries(zcash-display-unit ${FIRMWARE_TEST_LIBS})
 endif()

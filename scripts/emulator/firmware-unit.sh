@@ -1,4 +1,13 @@
 #!/bin/sh
+#
+# Both CI's native job and local Compose use the container exit status.
+# The same results also feed integration report validation.
+#
+# This script used to end with `cp`, so the exit status was the COPY's, not the
+# test run's. A failing `make xunit` wrote its real code into the status file
+# below -- which nothing reads -- and the container still exited 0, so the suite
+# could not fail this job. Capture the status, always extract the reports (the
+# evidence matters most when tests fail), then exit with the status.
 
 mkdir -p /kkemu/test-reports/firmware-unit || exit 1
 # Publish the exact variant binary for python-keepkey's owned power-cycle
@@ -19,8 +28,9 @@ if [ -d /kkemu-emulator-bin ]; then
 fi
 make xunit
 RC=$?
-echo "$RC" > /kkemu/test-reports/firmware-unit/status
-STATUS_RC=$?
+
+STATUS_RC=0
+printf '%s\n' "$RC" > /kkemu/test-reports/firmware-unit/status || STATUS_RC=$?
 cp -r unittests/*.xml /kkemu/test-reports/firmware-unit
 COPY_RC=$?
 if [ "$RC" -ne 0 ]; then exit "$RC"; fi

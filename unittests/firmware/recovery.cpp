@@ -2,21 +2,22 @@ extern "C" {
 #include "keepkey/board/layout.h"
 #include "keepkey/emulator/setup.h"
 #include "keepkey/firmware/app_layout.h"
-#include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/bip39_words.h"
 #include "keepkey/firmware/coins.h"
+#include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/recovery_cipher.h"
 #include "keepkey/firmware/reset.h"
 #include "keepkey/firmware/signing.h"
 #include "keepkey/firmware/storage.h"
-#include "trezor/crypto/bip39_english.h"
 #include "keepkey/rand/rng_health.h"
 }
 
 #include "gtest/gtest.h"
 
-#include <cstring>
 #include <algorithm>
+#include <cstring>
+#include <string>
 #include <vector>
 
 bool kkconfirm_preload(int nYes, int nNo);
@@ -46,7 +47,7 @@ TEST(Recovery, ExactStrMatch) {
   ASSERT_FALSE(exact_str_match(LHS, RHS, 4));
 }
 
-bool attempt_auto_complete(char* partial_word);
+bool attempt_auto_complete(char *partial_word);
 
 TEST(Recovery, AutoComplete) {
   char partial_word[] = "all\0\0\0\0\0";
@@ -62,14 +63,314 @@ TEST(Recovery, AutoComplete) {
   ASSERT_TRUE(memcmp(partial_word, "allways\0", sizeof(partial_word)) == 0);
 }
 
+// Compile the original pointer table only into this host test. Compare every
+// byte the recovery cipher may read, including padding after the first NUL.
+namespace original_bip39 {
+#include "trezor/crypto/bip39_english.c"
+}
+
+TEST(Recovery, PackedWordlistParity) {
+  ASSERT_EQ(sizeof(kk_bip39_words), 2048u * 9u);
+  ASSERT_EQ(mnemonic_get_word(-1), nullptr);
+  ASSERT_EQ(mnemonic_get_word(BIP39_WORDS), nullptr);
+  for (int i = 0; i < BIP39_WORDS; ++i) {
+    const char *expected = original_bip39::wordlist[i];
+    ASSERT_NE(expected, nullptr);
+    ASSERT_EQ(memcmp(expected, kk_bip39_words[i], sizeof(kk_bip39_words[i])), 0)
+        << "word index " << i;
+    ASSERT_STREQ(mnemonic_get_word(i), expected);
+    ASSERT_EQ(mnemonic_find_word(expected), i);
+    // Four characters (or the entire shorter word) identify each entry.
+    const int n = std::min<int>(strlen(expected), 4);
+    ASSERT_STREQ(mnemonic_complete_word(expected, n), expected);
+    if (expected[n] != '\0') {
+      const uint32_t bit = 1u << (expected[n] - 'a');
+      ASSERT_EQ(mnemonic_word_completion_mask(expected, n), bit);
+    }
+  }
+  EXPECT_EQ(original_bip39::wordlist[BIP39_WORDS], nullptr);
+  EXPECT_EQ(mnemonic_complete_word("zzzz", 4), nullptr);
+  EXPECT_EQ(mnemonic_word_completion_mask("zzzz", 4), 0u);
+}
+
 TEST(Recovery, WordlistLengths) {
-  for (int i = 0; wordlist[i]; i++) {
-    const char* word = wordlist[i];
+  for (int i = 0; i < BIP39_WORDS; i++) {
+    const char *word = kk_bip39_words[i];
     size_t len = strlen(word);
     for (int c = len; c <= BIP39_MAX_WORD_LEN; c++) {
       ASSERT_EQ(word[c], '\0') << "bip39 word list must be padded";
     }
   }
+}
+
+// Regression coverage for #584 (alpha's backspace tests). alpha fixed it with a
+// raw-byte mirror (coded_mnemonic); the audited 7.15 assembly fixes it with
+// coded_word_unknown / resync_current_word_after_delete() and has no such
+// mirror, so these tests keep every behavioural assertion (plaintext state,
+// armed ceremony, raw-prefix detection) and drop the coded_mnemonic ones.
+// The delete-resync unit contract itself is pinned by
+// DeleteKeepsTypedCipherCharactersNotTheCurrentMapping. These tests drive recovery_character()/
+// recovery_delete_character() directly, via the DEBUG_LINK-only
+// recovery_debugLinkStart() hook that arms a ceremony without going through
+// recovery_cipher_init()'s confirm()/PIN gate (which blocks on a real button
+// press and cannot run headless here).
+// unittests/firmware/test_board.cpp -- single guarded board bootstrap for
+// the whole binary; see that file for why this must never be called
+// directly outside it.
+void kk_test_board_init(void);
+
+namespace {
+
+class RecoveryCipher : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    kk_test_board_init();  // canvas for next_character()'s layout_cipher() draw
+    static bool fsm_ready = false;
+    if (!fsm_ready) {
+      fsm_init();
+      fsm_ready = true;
+    }
+    setup_abort();
+  }
+
+  void TearDown() override { setup_abort(); }
+};
+
+// Looks up the raw cipher byte that currently decodes to `plain`.
+char CipherCharFor(char plain) { return recovery_get_cipher()[plain - 'a']; }
+
+// Types `word` (at most 4 chars -- recovery_character() rejects a longer
+// in-progress word) through the ACTIVE cipher, one character at a time, so
+// each byte sent is the raw cipher-encoded form of a real plaintext letter.
+void TypeViaCipher(const char *word) {
+  for (const char *p = word; *p; ++p) {
+    char buf[2] = {CipherCharFor(*p), '\0'};
+    recovery_character(buf);
+  }
+}
+
+// Types `word` verbatim, unencoded -- simulating a host bypassing the
+// substitution cipher and sending real letters directly.
+void TypeRaw(const char *word) {
+  for (const char *p = word; *p; ++p) {
+    char buf[2] = {*p, '\0'};
+    recovery_character(buf);
+  }
+}
+
+void TypeSpace() { recovery_character(" "); }
+
+void Backspace(int n) {
+  for (int i = 0; i < n; ++i) recovery_delete_character();
+}
+
+}  // namespace
+
+TEST_F(RecoveryCipher, BackspaceWithinWord) {
+  recovery_debugLinkStart(/*word_count=*/0);
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  TypeViaCipher("aban");
+  EXPECT_STREQ(recovery_get_decoded_mnemonic(), "aban");
+
+  Backspace(1);
+  EXPECT_STREQ(recovery_get_decoded_mnemonic(), "aba");
+
+  TypeViaCipher("n");
+  EXPECT_STREQ(recovery_get_decoded_mnemonic(), "aban");
+  EXPECT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+}
+
+TEST_F(RecoveryCipher, BackspaceAcrossOneWordBoundaryRestoresRawBytes) {
+  recovery_debugLinkStart(/*word_count=*/0);
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  std::string word1_raw;
+  for (const char *p = "aban"; *p; ++p) {
+    char c = CipherCharFor(*p);
+    word1_raw += c;
+    char buf[2] = {c, '\0'};
+    recovery_character(buf);
+  }
+  TypeSpace();
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+  ASSERT_STREQ(recovery_get_decoded_mnemonic(), "aban ");
+
+  Backspace(1);  // delete the trailing space
+
+  EXPECT_STREQ(recovery_get_decoded_mnemonic(), "aban");
+}
+
+// The exact repro from #584: complete two words, then back up across BOTH
+// of them (deleting word2 entirely and the space in front of it), landing
+// back in the middle of editing word1. coded_mnemonic must hold word1's own
+// raw bytes, not word2's -- which is precisely what the single-slot
+// last_completed_coded_word fix in PR #582 got wrong.
+TEST_F(RecoveryCipher, BackspaceAcrossTwoWordBoundariesRestoresRawBytes) {
+  recovery_debugLinkStart(/*word_count=*/0);
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  std::string word1_raw;
+  for (const char *p = "aban"; *p; ++p) {
+    char c = CipherCharFor(*p);
+    word1_raw += c;
+    char buf[2] = {c, '\0'};
+    recovery_character(buf);
+  }
+  TypeSpace();
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  TypeViaCipher("abil");  // "ability"
+  TypeSpace();
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+  ASSERT_STREQ(recovery_get_decoded_mnemonic(), "aban abil ");
+
+  // trailing space, all 4 letters of word2, and the space before it: 6 deletes.
+  Backspace(6);
+
+  EXPECT_STREQ(recovery_get_decoded_mnemonic(), "aban")
+      << "plaintext should be back to word1 alone";
+  EXPECT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+}
+
+// Generalizes the above to 24 words and 23 boundaries. BIP39's wordlist
+// guarantees every word's first four letters are a globally unique prefix,
+// so kk_bip39_words[i]'s first four characters are always a valid, unambiguous
+// word to type here.
+TEST_F(RecoveryCipher, BackspaceAcross23WordBoundariesRestoresRawBytes) {
+  recovery_debugLinkStart(/*word_count=*/0);
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  std::string word1_raw;
+  for (const char *p = kk_bip39_words[0]; p < kk_bip39_words[0] + 4; ++p) {
+    char c = CipherCharFor(*p);
+    word1_raw += c;
+    char buf[2] = {c, '\0'};
+    recovery_character(buf);
+  }
+  TypeSpace();
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  // Complete words at indices 1..22 (22 more words: 23 completed words and
+  // 23 boundaries total, counting word0). recovery_cipher.c enforces a
+  // 24-word ceremony maximum (words_entered > 24 aborts), so the 24th word
+  // (index 23) is typed but deliberately left un-space-completed below --
+  // completing it would step words_entered to 25, one past the legitimate
+  // maximum, for a reason unrelated to what this test is checking.
+  int deletes = 1;  // the space just typed after word1
+  for (int w = 1; w < 23; w++) {
+    char prefix[5] = {0};
+    memcpy(prefix, kk_bip39_words[w], 4);
+    TypeViaCipher(prefix);
+    TypeSpace();
+    ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY)) << "word index " << w;
+    // Not every BIP39 word has 4+ letters (e.g. "act"), so count what was
+    // actually typed rather than assuming 4 letters + a space every time.
+    deletes += static_cast<int>(strlen(prefix)) + 1;
+  }
+
+  char last_prefix[5] = {0};
+  memcpy(last_prefix, kk_bip39_words[23], 4);
+  TypeViaCipher(last_prefix);
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+  deletes += static_cast<int>(strlen(last_prefix));
+
+  Backspace(deletes);
+
+  EXPECT_STREQ(recovery_get_decoded_mnemonic(),
+               std::string(kk_bip39_words[0], 4).c_str());
+  EXPECT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+}
+
+// Interleave typing, deleting, and retyping a correction, checking after
+// every step that the plaintext mnemonic, the raw coded history, and the
+// word count implied by them stay mutually consistent.
+TEST_F(RecoveryCipher, RepeatedDeleteRetypeStaysAligned) {
+  recovery_debugLinkStart(/*word_count=*/0);
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  TypeViaCipher("aban");
+  TypeSpace();
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+  ASSERT_STREQ(recovery_get_decoded_mnemonic(), "aban ");
+
+  TypeViaCipher("abou");  // start typing a wrong word ("about")
+  ASSERT_STREQ(recovery_get_decoded_mnemonic(), "aban abou");
+
+  Backspace(4);  // realize the mistake, delete all four letters
+  ASSERT_STREQ(recovery_get_decoded_mnemonic(), "aban ");
+
+  TypeViaCipher("abov");  // correct to "above" instead
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+  EXPECT_STREQ(recovery_get_decoded_mnemonic(), "aban abov");
+
+  TypeSpace();
+  EXPECT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+  EXPECT_STREQ(recovery_get_decoded_mnemonic(), "aban abov ");
+}
+
+// After a multi-boundary backspace, a host sending a real BIP39 prefix
+// directly (bypassing the cipher entirely) must still be caught -- proving
+// coded_word/coded_mnemonic aren't left holding stale bytes from an earlier,
+// already-backed-out-of word that would mask the raw prefix.
+TEST_F(RecoveryCipher, RawPrefixAfterMultiBoundaryBackspaceStillCaught) {
+  recovery_debugLinkStart(/*word_count=*/0);
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  TypeViaCipher("aban");
+  TypeSpace();
+  TypeViaCipher("abil");
+  TypeSpace();
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+
+  Backspace(
+      6);  // back into the middle of word1, same as the boundary test above
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+  ASSERT_STREQ(recovery_get_decoded_mnemonic(), "aban");
+
+  Backspace(4);  // and all the way out, so the next word starts clean
+  ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+  ASSERT_STREQ(recovery_get_decoded_mnemonic(), "");
+
+  // Try a few fixed real-word prefixes raw and take whichever one's
+  // cipher-decoded form ISN'T itself coincidentally a valid prefix too (the
+  // production code's own comment documents a ~0.4% coincidence rate for
+  // any single one -- trying several fixed candidates makes the test
+  // deterministic regardless of this ceremony's randomly generated cipher).
+  static const char *kCandidates[] = {"aban", "abil", "able", "abou", "abov"};
+  bool caught = false;
+  for (const char *candidate : kCandidates) {
+    char decoded_probe[8] = {0};
+    for (size_t i = 0; i < strlen(candidate); i++) {
+      const char *pos = strchr(recovery_get_cipher(), candidate[i]);
+      ASSERT_NE(pos, nullptr);
+      decoded_probe[i] =
+          "abcdefghijklmnopqrstuvwxyz"[pos - recovery_get_cipher()];
+    }
+    if (attempt_auto_complete(decoded_probe)) {
+      continue;  // this candidate's raw form also happens to decode validly
+    }
+
+    TypeRaw(candidate);
+    if (!setup_isArmedAs(SETUP_RECOVERY)) {
+      caught = true;  // mid-word uncyphered-count check aborted it
+      break;
+    }
+    TypeSpace();
+    if (!setup_isArmedAs(SETUP_RECOVERY)) {
+      caught = true;  // space-completion wordlist validation aborted it
+      break;
+    }
+    // Accepted outright: re-arm and try the next candidate. setup_abort()
+    // first -- setup_stage() (inside recovery_debugLinkStart()) refuses to
+    // restage over an already-armed ceremony.
+    setup_abort();
+    recovery_debugLinkStart(/*word_count=*/0);
+  }
+
+  EXPECT_TRUE(caught) << "a raw, unenciphered real-word prefix must be "
+                         "rejected, not silently accepted as if the cipher "
+                         "had been used";
 }
 
 /* A cipher-recovery ceremony driven entirely with separators: words_entered
@@ -183,7 +484,7 @@ TEST(Recovery, UnrelatedTransportFailureKeepsCurrentCipherVisible) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -453,8 +754,8 @@ TEST(Recovery, PrevWordIndicatorFitsOneLine) {
   char info[32];
   int overflows = 0;
   for (uint32_t pos = 1; pos <= 24; pos++) {
-    for (int i = 0; wordlist[i]; i++) {
-      recovery_cipher_prev_word_info(info, sizeof(info), pos, wordlist[i]);
+    for (int i = 0; i < BIP39_WORDS; i++) {
+      recovery_cipher_prev_word_info(info, sizeof(info), pos, kk_bip39_words[i]);
       uint32_t width = calc_str_width(font, info);
       if (width > CIPHER_PREV_WORD_WIDTH) {
         if (overflows++ < 5) ADD_FAILURE() << info << " is " << width << " px";

@@ -54,7 +54,8 @@ void __attribute__((noreturn)) shutdown(void) { exit(1); }
  * OUTPUT
  *     none
  */
-__attribute__((noreturn)) void __stack_chk_fail(void) {
+/* GCC emits canary calls after LTO resolves symbols. Retain their handler. */
+__attribute__((used, noreturn)) void __stack_chk_fail(void) {
   layout_warning_static("Error Detected.  Reboot Device!");
   shutdown();
 }
@@ -111,22 +112,11 @@ void kk_board_init(void) {
   layout_init(display_canvas_init());
 }
 
-#ifdef EMULATOR
-/// Reverses (reflects) bits in a 32-bit word.
-/// http://www.hackersdelight.org/hdcodetxt/crc.c.txt
-static uint32_t reverse(unsigned x) {
-  x = ((x & 0x55555555) << 1) | ((x >> 1) & 0x55555555);
-  x = ((x & 0x33333333) << 2) | ((x >> 2) & 0x33333333);
-  x = ((x & 0x0F0F0F0F) << 4) | ((x >> 4) & 0x0F0F0F0F);
-  x = (x << 24) | ((x & 0xFF00) << 8) | ((x >> 8) & 0xFF00) | (x >> 24);
-  return x;
-}
-#endif
-
 /* calc_crc32() - Calculate crc32 for block of memory
  *
  * INPUT
- *     none
+ *     data     - word-aligned block of memory
+ *     word_len - length in 32-bit WORDS, not bytes
  * OUTPUT
  *     crc32 of data
  */
