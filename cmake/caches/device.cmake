@@ -27,13 +27,7 @@ set(ARCH_FLAGS
     -fdata-sections \
     -fno-common \
     -fstack-usage \
-    -fstack-protector-strong" CACHE STRING "")
-# gcc-ar/gcc-ranlib index the LTO IR in the static libraries (LTO: see the
-# top-level CMakeLists.txt).
-set(CMAKE_AR arm-none-eabi-gcc-ar CACHE FILEPATH "")
-set(CMAKE_RANLIB arm-none-eabi-gcc-ranlib CACHE FILEPATH "")
-# Firmware overrides the toolchain default with -fstack-protector-all in
-# CMakeLists.txt. Keep bootloader tools on their existing flags.
+    -fstack-protector-all" CACHE STRING "")
 
 set(WARN_FLAGS
     "-Wall \
@@ -55,14 +49,7 @@ set(WARN_FLAGS
     -Werror")
 
 
-# Newlib's snprintf unconditionally links the float engine (_svfprintf_r,
-# _dtoa_r, soft-double libgcc, malloc) — ~22 KB of ROM with zero %f users in
-# the firmware. Route all callers to the integer-only siprintf family instead.
-# %lld/%llu still work (this toolchain's libc.a compiles the integer engine
-# with long-long support). Device builds only; host/emulator keep libc printf.
-set(PRINTF_FLAGS "-Dsnprintf=sniprintf -Dvsnprintf=vsniprintf")
-
-set(KK_C_FLAGS "${ARCH_FLAGS} -std=gnu99 ${WARN_FLAGS} ${PRINTF_FLAGS}" CACHE STRING "")
+set(KK_C_FLAGS "${ARCH_FLAGS} -std=gnu99 ${WARN_FLAGS}" CACHE STRING "")
 set(KK_CXX_FLAGS "${ARCH_FLAGS} -std=gnu++11 ${WARN_FLAGS} \
     -fno-exceptions \
     -fno-rtti \

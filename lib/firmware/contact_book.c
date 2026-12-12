@@ -56,11 +56,15 @@ static bool network_valid(const uint8_t* network, size_t len) {
   if (len == 0 || len > CONTACT_BOOK_NETWORK_MAX) return false;
   bool colon = false;
   for (size_t i = 0; i < len; i++) {
-    if (network[i] == ':') colon = true;
+    if (network[i] == ':') {
+      if (colon || i == 0 || i + 1 == len) return false;
+      colon = true;
+      continue;
+    }
     if (!((network[i] >= 'a' && network[i] <= 'z') ||
           (network[i] >= 'A' && network[i] <= 'Z') ||
-          (network[i] >= '0' && network[i] <= '9') || network[i] == ':' ||
-          network[i] == '-'))
+          (network[i] >= '0' && network[i] <= '9') ||
+          (colon && network[i] == '_') || network[i] == '-'))
       return false;
   }
   return colon;

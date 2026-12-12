@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# verify-repro.sh — one-command reproducible-build verification.
+# verify-repro.sh — reproducible-build verification for full firmware only.
 #
 # Builds the given release tag from source in a clean temporary clone using the
 # official Docker build, then compares the device-verifiable payload hash
@@ -25,7 +25,7 @@ set -euo pipefail
 
 TAG="${1:-}"
 if [ -z "$TAG" ]; then
-  echo "usage: $0 <tag> [--local <signed firmware.keepkey.bin>]" >&2
+  echo "usage: $0 <tag> [--local <signed full firmware image>]" >&2
   exit 2
 fi
 shift
@@ -34,7 +34,7 @@ LOCAL_BIN=""
 if [ $# -gt 0 ]; then
   if [ "$1" != "--local" ]; then
     echo "error: unrecognized argument '$1'" >&2
-    echo "usage: $0 <tag> [--local <signed firmware.keepkey.bin>]" >&2
+    echo "usage: $0 <tag> [--local <signed full firmware image>]" >&2
     exit 2
   fi
   if [ -z "${2:-}" ] || [ ! -f "$2" ]; then
@@ -59,9 +59,18 @@ sha256() {
   fi
 }
 
-check_magic() {
+check_image() {
   if [ "$(head -c 4 "$1")" != "KPKY" ]; then
     echo "error: $1 does not start with KPKY magic — not a firmware image?" >&2
+    exit 1
+  fi
+  local size declared
+  size=$(wc -c < "$1")
+  (( size > 256 )) || { echo "error: truncated image $1" >&2; exit 1; }
+  set -- "$1" $(od -An -tu1 -j4 -N4 "$1")
+  declared=$(( $2 + ($3 << 8) + ($4 << 16) + ($5 << 24) ))
+  if (( declared == 0 || declared + 256 != size )); then
+    echo "error: $1 has an invalid KPKY payload length" >&2
     exit 1
   fi
 }
@@ -91,7 +100,8 @@ if [ -n "$LOCAL_BIN" ]; then
   OFFICIAL_BIN="$LOCAL_BIN"
 else
   OFFICIAL_BIN="$WORK/official.firmware.keepkey.bin"
-  ASSET_URL="$REPO_URL/releases/download/$TAG/firmware.keepkey.bin"
+  VERSION="${TAG#v}"
+  ASSET_URL="$REPO_URL/releases/download/$TAG/firmware.keepkey.v${VERSION%-rc*}.bin"
   echo "==> downloading official release binary: $ASSET_URL"
   if ! curl -fsSL -o "$OFFICIAL_BIN" "$ASSET_URL"; then
     echo "error: could not download the release asset (not published yet?)" >&2
@@ -100,8 +110,8 @@ else
   fi
 fi
 
-check_magic "$BUILT_BIN"
-check_magic "$OFFICIAL_BIN"
+check_image "$BUILT_BIN"
+check_image "$OFFICIAL_BIN"
 
 payload_hash() {
   tail -c +257 "$1" >"$WORK/.payload.tmp"

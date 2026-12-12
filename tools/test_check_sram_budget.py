@@ -91,12 +91,13 @@ class StackUsageRecords(unittest.TestCase):
                 b"u2f.c:2:1:u2f_register\t256\tstatic\n"
                 b"ctap2.c:3:1:make_credential.constprop.0\t320\tstatic\n"
             ),
+            "lto-su/stale.ltrans.su": b"old.c:1:1:gone\t9999\tdynamic\n",
             # Pre-link reports of the same functions, larger than linked.
             "lib/firmware/u2f.c.su": (
                 b"u2f.c:1:1:u2fhid_read\t4000\tstatic\n"
                 b"u2f.c:2:1:u2f_register\t4000\tstatic\n"
             ),
-            "lib/firmware/ctap2.c.su": b"ctap2.c:3:1:make_credential\t9000\tstatic\n",
+            "lib/firmware/ctap2.c.su": b"ctap2.c:3:1:make_credential\t9000\tdynamic\n",
             # Code that LTO did not re-emit is still charged.
             "lib/board/startup.c.su": b"startup.c:1:1:reset_handler\t96\tstatic\n",
         }

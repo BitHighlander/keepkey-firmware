@@ -24,16 +24,14 @@
 #include <stdbool.h>
 
 #define DIGEST_STR_LEN (2 * SHA256_DIGEST_LENGTH) + 1
-#define AMT_STR_LEN 32
-#define ADDR_STR_LEN 130
 
 void txin_dgst_addto(const uint8_t* data, size_t len);
 void txin_dgst_initialize(void);
 void txin_dgst_reset_current(void);
-bool txin_dgst_compare(const char* amt_str, const char* addr_str);
+bool txin_dgst_compare(const uint8_t* key);
 void txin_dgst_final(void);
 void txin_dgst_getstrs(char* prev, char* cur, size_t len);
-// Signing start/abort own the current-hash reset; outputs only save history.
-void txin_dgst_save(const char* amt_str, const char* addr_str);
+void txin_dgst_commit(void);
+void txin_dgst_save(const uint8_t* key);
 
 #endif
