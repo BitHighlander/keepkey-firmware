@@ -122,6 +122,16 @@ static void send_erc7730_definition_request(void) {
                        _("Invalid ERC-7730 replay state"));
     return;
   }
+  note_workflow_progress();
+  /* Never skip an inner-definition fetch or a transaction-data request.
+   * A hit only changes where the replay bytes come from. Always finish the
+   * current envelope before falling back to the wire. */
+  size_t cached_len;
+  if (local_replays &&
+      erc7730_catalog_cached_chunk(offset, total_length, &cached_len)) {
+    replay_pending = true;
+    return;
+  }
   RESP_INIT(EthereumClearSignDefinitionRequest);
   resp->kind = identity->kind == ERC7730_DEFINITION_EIP712
                    ? EthereumClearSignDefinitionKind_ERC7730_EIP712
@@ -145,8 +155,50 @@ static void send_erc7730_definition_request(void) {
                      ? remaining
                      : ERC7730_TRANSPORT_CHUNK_MAX;
   memzero(definition_id, sizeof(definition_id));
-  note_workflow_progress();
   msg_write(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
+}
+
+/* HDWallet checks for a definition request to detect a dropped preload in
+ * both signing protocols. Keep the first request on the wire even on a hit. */
+static void request_first_definition(void) {
+  local_replays = 0;
+  send_erc7730_definition_request();
+}
+
+/* dispatch() still exclusively owns the decoded request buffer. The
+ * original handler has returned and retained no pointers into that buffer.
+ * Reuse it instead of nesting 1 KiB messages on the signing stack. */
+static void drain_local_replays(void) {
+  while (replay_pending) {
+    replay_pending = false;
+    fsm_clearDerivedNode();
+    auto_lock_if_due();
+    if (msg_handler_rejected()) {
+      fsm_abort_signing_workflows();
+      return;
+    }
+    Erc7730Workflow* workflow = erc7730_workflow_state();
+    EthereumClearSignDefinitionChunk* chunk =
+        msg_decoded_request_response_scratch();
+    memzero(chunk, sizeof(*chunk));
+    size_t len = 0;
+    const uint8_t* bytes = NULL;
+    if (local_replays &&
+        erc7730_workflow_waiting(workflow, chunk->definition_id.bytes,
+                                 &chunk->offset, &chunk->total_length))
+      bytes = erc7730_catalog_cached_chunk(chunk->offset, chunk->total_length,
+                                           &len);
+    if (!bytes || !len || len > sizeof(chunk->data.bytes)) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Invalid ERC-7730 replay state"));
+      return;
+    }
+    chunk->definition_id.size = 32;
+    chunk->data.size = (pb_size_t)len;
+    memcpy(chunk->data.bytes, bytes, len);
+    if (len == chunk->total_length - chunk->offset) local_replays--;
+    fsm_msgEthereumClearSignDefinitionChunk(chunk);
+  }
 }
 
 /* Phase E2: ask for the inner definition by what the signed calldata says
@@ -1546,7 +1598,7 @@ void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
       return;
     }
     memzero(&definition, sizeof(definition));
-    send_erc7730_definition_request();
+    request_first_definition();
     return;
   }
   memzero(&definition, sizeof(definition));
@@ -2659,7 +2711,7 @@ static void eip712_pump(void) {
       }
       memzero(&facts, sizeof(facts));
       memzero(&identity, sizeof(identity));
-      send_erc7730_definition_request();
+      request_first_definition();
       return;
     }
     case EIP712_REQ_STRUCT: {

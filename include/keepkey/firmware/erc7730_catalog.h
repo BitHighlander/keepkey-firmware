@@ -57,7 +57,8 @@
 #define ERC7730_PROGRAM_MAX_DISPLAY_INSTRUCTIONS 64u
 #define ERC7730_LITERAL_MAX_LENGTH 258u
 
-/* Revocation lever. The device keeps no revocation state and never writes
+/* Epoch floor, in addition to the firmware's explicit revoked leaves.
+ * The device keeps no host-updatable revocation state and never writes
  * flash for it: a firmware update that raises this floor refuses every
  * definition whose signed issuance epoch is below it. Enforced facts are
  * exactly: issuance_epoch >= ERC7730_MIN_ISSUANCE_EPOCH and
@@ -85,7 +86,8 @@ typedef enum {
 } Erc7730CatalogResult;
 
 /* Authenticated lookup facts retained after a streamed envelope is accepted.
- * No pointer refers into a transport message and no descriptor bytes survive.
+ * No pointer refers into a transport message. A small certified envelope may
+ * be retained separately in the single preload slot for local replay.
  */
 typedef struct {
   uint8_t definition_id[32];
@@ -233,6 +235,12 @@ Erc7730CatalogResult erc7730_catalog_preload_chunk(
     const uint8_t* data, size_t data_len, uint32_t* next_offset,
     bool* complete);
 bool erc7730_catalog_preloaded(Erc7730CatalogIdentity* identity);
+/* At most two chunks. Larger envelopes and runtime signatures always replay
+ * via the host. The returned span is valid only until the next catalog call.
+ * It must pass the same complete authentication as an incoming chunk. */
+#define ERC7730_REPLAY_CACHE_BYTES 1152u
+const uint8_t* erc7730_catalog_cached_chunk(uint32_t offset, uint32_t total,
+                                            size_t* length);
 /* Whether the preloaded definition shows @.value. */
 bool erc7730_catalog_preloaded_reads_value(void);
 bool erc7730_catalog_preloaded_replay_begin(uint8_t definition_id[32],

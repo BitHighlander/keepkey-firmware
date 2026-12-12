@@ -27,6 +27,8 @@ static struct {
   bool active;
   bool available;
   bool replaying;
+  bool cached;
+  uint8_t envelope[ERC7730_REPLAY_CACHE_BYTES];
   uint32_t replay_program_length;
   union {
     Erc7730CatalogVerifier verifier;
@@ -146,6 +148,21 @@ static bool validate_header(const Erc7730CatalogVerifier* v) {
 #endif
   if (h[178] == 0 || h[178] > ERC7730_PROGRAM_MAX_SECTIONS) return false;
   return true;
+}
+
+/* Firmware-pinned revocations apply to SHA256(0x00 || program) before the
+ * Merkle fold. Repackaging the same leaf under a different proof, certificate
+ * or runtime signer cannot bring it back. No host-provided rollback state.
+ * The initial set is the worker's WITHHELD entries at 2c5fb10fa8 (incorrect
+ * token labels or cancellation scope). Keep revoked leaves across updates. */
+static bool revoked_leaf(const uint8_t leaf[32]) {
+  static const uint8_t revoked[][32] = {
+#include "erc7730_revoked.inc"
+  };
+  for (size_t i = 0; i < sizeof(revoked) / sizeof(revoked[0]); ++i) {
+    if (memcmp(leaf, revoked[i], 32) == 0) return true;
+  }
+  return false;
 }
 
 static void merkle_parent(uint8_t node[32], const uint8_t sibling[32]) {
@@ -1483,6 +1500,10 @@ Erc7730CatalogResult erc7730_catalog_feed(Erc7730CatalogVerifier* v,
             return ERC7730_CATALOG_BAD_PROGRAM;
           }
           sha256_Final(&v->leaf_hash, v->merkle);
+          if (revoked_leaf(v->merkle)) {
+            v->failed = true;
+            return ERC7730_CATALOG_BAD_PROGRAM;
+          }
           v->leaf_finalized = true;
           v->state = STREAM_PROOF_COUNT;
         }
@@ -1576,6 +1597,17 @@ Erc7730CatalogResult erc7730_catalog_preload_chunk(
   memzero(&accepted, sizeof(accepted));
   const Erc7730CatalogResult result = erc7730_catalog_feed(
       &preload.data.verifier, offset, data, data_len, &accepted);
+  /* feed validated the sequence, offset and extent. Keep a private copy
+   * until the next replacement, abort or completion of this workflow. It
+   * cannot be read until finish() authenticates the complete envelope. */
+  if ((result == ERC7730_CATALOG_MORE || result == ERC7730_CATALOG_COMPLETE) &&
+      total_length <= sizeof(preload.envelope)) {
+    memcpy(preload.envelope + offset, data, data_len);
+    if (result == ERC7730_CATALOG_COMPLETE) {
+      preload.cached = accepted.tier == METADATA_TIER_KEEPKEY;
+      if (!preload.cached) memzero(preload.envelope, sizeof(preload.envelope));
+    }
+  }
   if (result == ERC7730_CATALOG_MORE) {
     *next_offset = preload.data.verifier.received;
     return result;
@@ -1600,6 +1632,22 @@ bool erc7730_catalog_preloaded(Erc7730CatalogIdentity* identity) {
   if (!identity || !preload.available) return false;
   memcpy(identity, &preload.data.identity, sizeof(*identity));
   return true;
+}
+
+const uint8_t* erc7730_catalog_cached_chunk(uint32_t offset, uint32_t total,
+                                            size_t* length) {
+  if (!length) return NULL;
+  *length = 0;
+  if (!preload.cached || !preload.replaying || preload.data.verifier.failed ||
+      total != preload.data.verifier.total_length ||
+      offset != preload.data.verifier.received ||
+      total > sizeof(preload.envelope) || offset >= total)
+    return NULL;
+  const size_t remaining = total - offset;
+  *length = remaining < ERC7730_TRANSPORT_CHUNK_MAX
+                ? remaining
+                : ERC7730_TRANSPORT_CHUNK_MAX;
+  return preload.envelope + offset;
 }
 
 bool erc7730_catalog_preloaded_reads_value(void) {
