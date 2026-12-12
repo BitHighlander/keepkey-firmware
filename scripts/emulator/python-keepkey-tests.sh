@@ -19,9 +19,10 @@ set -e
 # corpus) takes about 75s locally and longer on a hosted runner.
 # See #466. Applied to the broad suites; the dedicated contract suites below
 # keep the invocation the audit proved.
-run_bounded_pytest() {
-  pytest --timeout=300 --timeout-method=signal "$@"
-}
+# Export the UDP endpoints explicitly. The pinned Alpine shell can lose
+# temporary assignments when forwarding them through a shell function.
+export KK_TRANSPORT_MAIN=kkemu:11044
+export KK_TRANSPORT_DEBUG=kkemu:11045
 
 # The product under test is declared by the workflow matrix, never inferred
 # from the device, so a regressed full build cannot select the smaller
@@ -129,9 +130,7 @@ if [ "$part" = all ] || [ "$part" = screenshots ]; then
   SCREENSHOT_DIR=/kkemu/test-reports/screenshots \
   KEEPKEY_SCREENSHOT_TESTS="$SCREENSHOT_TESTS" \
   KK_EXPECT_PERSIST_REJECTED=1 \
-  KK_TRANSPORT_MAIN=kkemu:11044 \
-  KK_TRANSPORT_DEBUG=kkemu:11045 \
-  run_bounded_pytest -v --tb=short \
+  pytest --timeout=300 --timeout-method=signal -v --tb=short \
     --junitxml=/kkemu/test-reports/python-keepkey/junit-screenshots.xml \
     -s 2>&1 || RC=1
   # A failing selected test is a FAILURE (RC=1), not a shrug: the audit relies on
@@ -181,9 +180,7 @@ if [ "$part" = all ] || [ "$part" = broad ]; then
   fi
   KK_EXPECT_PERSIST_REJECTED=1 \
   KK_EXPECT_ENTROPY_BUDGET=1 \
-  KK_TRANSPORT_MAIN=kkemu:11044 \
-  KK_TRANSPORT_DEBUG=kkemu:11045 \
-  run_bounded_pytest -v "$@" . /kkemu/unittests/host/test_p02_transport.py \
+  pytest --timeout=300 --timeout-method=signal -v "$@" . /kkemu/unittests/host/test_p02_transport.py \
     /kkemu/unittests/host/test_p03_recovery.py \
     --junitxml=/kkemu/test-reports/python-keepkey/junit.xml || RC=1
 fi
@@ -201,8 +198,6 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
       --junit /kkemu/test-reports/python-keepkey/junit-native-contacts.xml || RC=1
   fi
 
-  KK_TRANSPORT_MAIN=kkemu:11044 \
-  KK_TRANSPORT_DEBUG=kkemu:11045 \
   pytest -v --tb=short \
     test_msg_ethereum_clearsign_additive.py \
     test_msg_session_trust_lifetime.py \
@@ -212,36 +207,26 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
   echo "=== Stack 07 signing contract regressions ==="
   PYTHONPATH=/kkemu/deps/python-keepkey:/kkemu/deps/python-keepkey/tests \
   KK_STACK07_FIRMWARE_VARIANT="$KK_FIRMWARE_VARIANT" \
-  KK_TRANSPORT_MAIN=kkemu:11044 \
-  KK_TRANSPORT_DEBUG=kkemu:11045 \
   pytest -v /kkemu/scripts/emulator/test_stack07_regressions.py \
     --junitxml=/kkemu/test-reports/python-keepkey/junit-stack07.xml || RC=1
 
   echo "=== Combined authenticator slot boundary ==="
   PYTHONPATH=/kkemu/deps/python-keepkey:/kkemu/deps/python-keepkey/tests \
-  KK_TRANSPORT_MAIN=kkemu:11044 \
-  KK_TRANSPORT_DEBUG=kkemu:11045 \
   pytest -v /kkemu/scripts/emulator/test_stack09_integration.py \
     --junitxml=/kkemu/test-reports/python-keepkey/junit-stack09-integration.xml || RC=1
 
   echo "=== Stack 10 EVM disclosure regressions ==="
   PYTHONPATH=/kkemu/deps/python-keepkey:/kkemu/deps/python-keepkey/tests \
-  KK_TRANSPORT_MAIN=kkemu:11044 \
-  KK_TRANSPORT_DEBUG=kkemu:11045 \
   pytest -v /kkemu/scripts/emulator/test_stack10_regressions.py \
     --junitxml=/kkemu/test-reports/python-keepkey/junit-stack10.xml || RC=1
 
   echo "=== Stack 12 Hive validation and consent regressions ==="
   PYTHONPATH=/kkemu/deps/python-keepkey:/kkemu/deps/python-keepkey/tests \
-  KK_TRANSPORT_MAIN=kkemu:11044 \
-  KK_TRANSPORT_DEBUG=kkemu:11045 \
   pytest -v /kkemu/scripts/emulator/test_stack12_regressions.py \
     --junitxml=/kkemu/test-reports/python-keepkey/junit-stack12.xml || RC=1
 
   echo "=== Stack 13 entropy contract regressions ==="
   KK_FORCE_UDP=1 \
-  KK_TRANSPORT_MAIN=kkemu:11044 \
-  KK_TRANSPORT_DEBUG=kkemu:11045 \
   pytest -v /kkemu/scripts/tests/test_block13_entropy.py \
     --junitxml=/kkemu/test-reports/python-keepkey/junit-stack13.xml || RC=1
 fi

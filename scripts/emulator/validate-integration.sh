@@ -5,6 +5,18 @@ set -eu
 : "${KK_FIRMWARE_VARIANT:?missing firmware variant}"
 REPORT_ROOT=$(cd "$1" && pwd)
 export REPORT_ROOT
+
+# Require the independent contract reports after transfer, even for suites
+# that don't have their own entry in the general report catalog.
+for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts; do
+    case "$KK_FIRMWARE_VARIANT:$suite" in
+        bitcoin-only:safe-incident|bitcoin-only:native-contacts) continue ;;
+    esac
+    if [ ! -s "$REPORT_ROOT/python-keepkey/junit-$suite.xml" ]; then
+        echo "Missing integration evidence for $suite" >&2
+        exit 1
+    fi
+done
 cd "$(dirname "$0")/../../deps/python-keepkey/tests"
 
 # Stack contract suites have separate gates. Merging them here would duplicate
