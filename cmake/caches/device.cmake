@@ -32,10 +32,8 @@ set(ARCH_FLAGS
 # top-level CMakeLists.txt).
 set(CMAKE_AR arm-none-eabi-gcc-ar CACHE FILEPATH "")
 set(CMAKE_RANLIB arm-none-eabi-gcc-ranlib CACHE FILEPATH "")
-# -strong, not -all: a canary on every function with a local array or an
-# address-taken local, which are the functions a stack overflow can start in
-# (812 of the 1,920 that -all instruments). It frees about 50 KB of flash;
-# with -all this image is 25 KB over the bootloader's upload limit.
+# Firmware overrides the toolchain default with -fstack-protector-all in
+# CMakeLists.txt. Keep bootloader tools on their existing flags.
 
 set(WARN_FLAGS
     "-Wall \
