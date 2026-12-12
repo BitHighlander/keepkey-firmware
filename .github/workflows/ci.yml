@@ -9,13 +9,15 @@
 #   └─ check-submodules   verify all deps present
 #
 # Stage 2: BUILD (parallel, gated by Stage 1)
+#   ├─ build-python-tests Python test environment for each product
 #   ├─ build-emulator     Docker image → artifact  [matrix: full / bitcoin-only]
 #   └─ build-arm-firmware cross-compile → .bin/.elf (downloadable)  [same matrix]
 #
 # Stage 3: TEST (parallel, gated by Stage 2)
 #   ├─ unit-tests              GoogleTest (make xunit)  [same matrix — proves each
 #   │                          variant's coin/token gating actually compiles+passes]
-#   └─ python-integration      full test suite  [same matrix]
+#   ├─ python-workers          isolated screenshots, contracts and broad tests
+#   └─ python-integration-tests  verify and combine evidence for each product
 #
 # Stage 4: PUBLISH (manual trigger, all tests must pass)
 #   └─ publish-emulator   DockerHub push, full/default variant only (workflow_dispatch only)
@@ -67,6 +69,7 @@ env:
   # automatically when the mirror is absent or unreadable.
   BASE_IMAGE_MIRROR: ghcr.io/${{ github.repository_owner }}/firmware:sha256-7438e53933d47d53157ed6d96d864cb208597e62dce26235ace09d1063427fa2
   EMU_IMAGE: kkemu-ci
+  FULL_PYTHON_SHARDS: 6
 
 jobs:
   # ═══════════════════════════════════════════════════════════
@@ -286,6 +289,7 @@ jobs:
       - name: Validate release report evidence gates
         run: |
           python3 -B -m unittest tools/test_build_entrypoints.py
+          python3 -B -m unittest scripts/emulator/test_ci_shard.py
           python3 -B -m unittest scripts/test_preflight_cppcheck.py scripts/test_preflight_checks.py
           python3 -B -m unittest discover -s unittests/firmware -p test_eip712_corpus_gen.py -v
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.
@@ -481,6 +485,23 @@ jobs:
             --build-arg coinsupport="${{ matrix.cmake_flags }}" \
             -f scripts/emulator/Dockerfile \
             .
+
+      # Use the same binaries for the service and the tests that restart it.
+      # tar preserves the executable bits across artifact upload/download.
+      - name: Extract integration tools
+        run: |
+          bins=(kkemu)
+          if [ "${{ matrix.variant }}" = full ]; then bins+=(erc7730-validate); fi
+          docker run --rm --entrypoint tar "${{ env.EMU_IMAGE }}-${{ matrix.variant }}" \
+            -C /kkemu/bin -cf - "${bins[@]}" > /tmp/tools.tar
+
+      - name: Upload integration tools
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: emu-tools-${{ matrix.variant }}
+          path: /tmp/tools.tar
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Save emulator image
         run: docker save ${{ env.EMU_IMAGE }}-${{ matrix.variant }} -o /tmp/emu-image.tar
@@ -758,27 +779,21 @@ jobs:
 
       - name: Run unit tests (${{ matrix.variant }})
         run: |
-          # make xunit returns non-zero if any test fails — capture
-          # exit code so JUnit XML still gets copied for reporting
           docker run --rm \
-            -v ${{ github.workspace }}/test-reports:/kkemu/test-reports \
-            --entrypoint /bin/sh \
-            ${{ env.EMU_IMAGE }}-${{ matrix.variant }} \
-            -c "mkdir -p /kkemu/test-reports/firmware-unit && \
-                make xunit; RC=\$?; \
-                cp -r unittests/*.xml /kkemu/test-reports/firmware-unit/ 2>/dev/null; \
-                exit \$RC"
+            -v "${{ github.workspace }}/test-reports:/kkemu/test-reports" \
+            --entrypoint /kkemu/scripts/emulator/firmware-unit.sh \
+            "${{ env.EMU_IMAGE }}-${{ matrix.variant }}"
 
-      # The cp above sends its errors to /dev/null, so a build that stops
-      # emitting JUnit XML would leave the report rendering "0 tests". No XML
-      # is an infrastructure failure, distinct from a test failure.
       - name: Require unit test JUnit evidence (${{ matrix.variant }})
         if: always()
         run: |
-          if ! compgen -G "${{ github.workspace }}/test-reports/firmware-unit/*.xml" > /dev/null; then
-            echo "::error::make xunit produced no JUnit XML — unit test evidence was lost"
-            exit 1
-          fi
+          cd test-reports/firmware-unit
+          test "$(cat status)" = 0
+          suites=(firmware board crypto)
+          if [ "${{ matrix.variant }}" = full ]; then suites+=(zcash-display pallas-ct); fi
+          for suite in "${suites[@]}"; do
+            test -s "$suite.xml" || { echo "::error::Missing $suite.xml"; exit 1; }
+          done
 
       - name: Upload unit test results
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -788,25 +803,17 @@ jobs:
           path: test-reports/firmware-unit/
           retention-days: 30
 
-  python-integration-tests:
+  build-python-tests:
     needs: [lint-format, check-submodules, secret-scan]
     permissions:
       contents: read
       packages: read
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: full
-            project: kkci-full
-            python_artifact: python-test-results
-            oled_artifact: oled-screenshots
-          - variant: bitcoin-only
-            project: kkci-bitcoin-only
-            python_artifact: python-test-results-bitcoin-only
-            oled_artifact: oled-screenshots-bitcoin-only
+        variant: [full, bitcoin-only]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -879,97 +886,163 @@ jobs:
           test "$(git -C build-inputs/erc7730-registry rev-parse HEAD)" = \
             9f37816afde954ff6617fb5baa346133e5af26c5
 
-      - name: Size native-test UDP receive queues
-        run: sudo sysctl -w net.core.rmem_max=4194304
+      - name: Build the Python environment once for this product
+        run: |
+          docker build --build-arg BASE_IMAGE="$RESOLVED_BASE" \
+            -t kk-python-tests:${{ matrix.variant }} \
+            -f scripts/emulator/python-keepkey.Dockerfile .
+          docker save kk-python-tests:${{ matrix.variant }} -o /tmp/python-tests.tar
 
-      - name: Build and run tests (docker compose)
-        working-directory: scripts/emulator
+      - name: Share the Python environment with the test workers
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: python-image-${{ matrix.variant }}
+          path: /tmp/python-tests.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  python-workers:
+    needs: [build-emulator, build-python-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [full, bitcoin-only]
+        part: [screenshots, contracts, broad-0]
+        include:
+          # Bitcoin-only skips most of the broad suite. Keep it on one worker.
+          - {variant: full, part: broad-1}
+          - {variant: full, part: broad-2}
+          - {variant: full, part: broad-3}
+          - {variant: full, part: broad-4}
+          - {variant: full, part: broad-5}
+    steps:
+      - name: Download Python environment
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: python-image-${{ matrix.variant }}
+          path: /tmp
+
+      - name: Download emulator tools
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: emu-tools-${{ matrix.variant }}
+          path: /tmp
+
+      - name: Run suite with a private emulator
         env:
           KK_FIRMWARE_VARIANT: ${{ matrix.variant }}
           KK_CI_REHEARSAL: ${{ vars.KK_CI_REHEARSAL }}
-          # docker-compose.yml passes this to every image it builds.
-          BASE_IMAGE: ${{ env.RESOLVED_BASE }}
-          # The certified fixtures are signed by the alpha root; the emulator
-          # reads it from the environment at startup (DEBUG_LINK builds only),
-          # so no image or release binary carries it.
+          PART: ${{ matrix.part }}
+          KK_SHARD_COUNT: ${{ matrix.variant == 'full' && env.FULL_PYTHON_SHARDS || '1' }}
+          # Only the debug emulators receive the public key for certified fixtures.
           KK_CLEARSIGN_TEST_ROOT: 02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7
         run: |
-          COMPOSE_ARGS=(-f docker-compose.yml)
-          if [ "${{ matrix.variant }}" = "bitcoin-only" ]; then
-            COMPOSE_ARGS+=(-f docker-compose.bitcoin-only.yml)
+          set -euo pipefail
+          docker load -i /tmp/python-tests.tar
+          image="kk-python-tests:$KK_FIRMWARE_VARIANT"
+          bins="$RUNNER_TEMP/tools"
+          mkdir "$bins"
+          tar -xf /tmp/tools.tar -C "$bins"
+          test -x "$bins/kkemu"
+          if [ "$KK_FIRMWARE_VARIANT" = full ]; then
+            test -x "$bins/erc7730-validate"
           fi
+          sudo sysctl -w net.core.rmem_max=4194304
+          docker network create --internal kk-tests
+          docker run -d --name kkemu --network kk-tests \
+            -v "$bins:/kkemu/bin:ro" -e KK_CLEARSIGN_TEST_ROOT \
+            --entrypoint /kkemu/scripts/emulator/run.sh "$image"
+          docker run --name python-tests --network kk-tests \
+            -v "$bins:/kkemu-emulator-bin:ro" -e KK_EMULATOR_BIN=/kkemu-emulator-bin/kkemu \
+            -e KK_FIRMWARE_VARIANT -e KK_CLEARSIGN_TEST_ROOT -e KK_CI_REHEARSAL \
+            -e KK_TEST_PART="${PART%%-*}" -e KK_SHARD_COUNT -e KK_SHARD_INDEX="${PART##*-}" \
+            "$image"
 
-          # Run each test container — capture exit codes, always extract reports
-          FW_RC=0
-          PY_RC=0
-          BUILD_RC=0
-          set +e
-          # Build once, up twice. The base image was resolved above (GHCR
-          # mirror, else Docker Hub) and is passed in as BASE_IMAGE. `|| RC=$?`, never `; RC=$?`: this
-          # step runs under bash -e, and the semicolon form aborts before the
-          # assignment -- and before the evidence below is extracted.
-          docker compose "${COMPOSE_ARGS[@]}" -p ${{ matrix.project }} build || BUILD_RC=$?
-          if [ "$BUILD_RC" -eq 0 ]; then
-            docker compose "${COMPOSE_ARGS[@]}" -p ${{ matrix.project }} \
-              up --exit-code-from firmware-unit firmware-unit || FW_RC=$?
-            # --no-deps: python-keepkey depends on firmware-unit completing,
-            # and without it this `up` starts that exited container again --
-            # a second full unit build and run (~11 minutes on full) that
-            # nobody reads. The first `up` already ran it and published the
-            # emulator binary to the shared volume; FW_RC gates its result.
-            # kkemu is named so it still starts; only the tests' log is shown,
-            # as before.
-            docker compose "${COMPOSE_ARGS[@]}" -p ${{ matrix.project }} \
-              up --no-deps --attach python-keepkey \
-              --exit-code-from python-keepkey kkemu python-keepkey || PY_RC=$?
-          fi
-          set -e
+      - name: Recover worker evidence even on failure
+        if: always()
+        run: |
+          mkdir -p test-reports
+          docker cp python-tests:/kkemu/test-reports/. test-reports/
+          test "$(cat test-reports/python-keepkey/status)" = 0
+          test "$(docker inspect -f '{{.State.Running}}' kkemu)" = true
 
-          REPORT_ROOT=${{ github.workspace }}/test-reports/${{ matrix.variant }}
-          mkdir -p "$REPORT_ROOT"
+      - name: Upload worker evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: python-part-${{ matrix.variant }}-${{ matrix.part }}
+          path: test-reports/
+          retention-days: 3
+          if-no-files-found: error
 
-          echo "=== Extracting test reports from Docker ==="
-          PY_CONTAINER=$(docker compose "${COMPOSE_ARGS[@]}" -p ${{ matrix.project }} ps -a -q python-keepkey)
-          FW_CONTAINER=$(docker compose "${COMPOSE_ARGS[@]}" -p ${{ matrix.project }} ps -a -q firmware-unit)
+  python-integration-tests:
+    needs: [unit-tests, python-workers]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: full
+            python_artifact: python-test-results
+            oled_artifact: oled-screenshots
+          - variant: bitcoin-only
+            python_artifact: python-test-results-bitcoin-only
+            oled_artifact: oled-screenshots-bitcoin-only
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-          docker cp "$FW_CONTAINER":/kkemu/test-reports/. "$REPORT_ROOT/" || echo "WARN: firmware-unit docker cp failed"
-          docker cp "$PY_CONTAINER":/kkemu/test-reports/. "$REPORT_ROOT/" || echo "WARN: python-keepkey docker cp failed"
+      - name: Checkout pinned test catalog
+        run: git submodule update --init deps/python-keepkey
 
-          echo "=== Extracted files ==="
-          find "$REPORT_ROOT" -type f | head -30
-          echo "=== Screenshot PNGs ==="
-          find "$REPORT_ROOT/screenshots" -name '*.png' 2>/dev/null | wc -l
-          echo "PNGs on host"
+      - name: Download native evidence
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: unit-test-results-${{ matrix.variant }}
+          path: test-reports/firmware-unit/
 
-          echo "firmware-unit exit code: $FW_RC"
-          echo "python-keepkey exit code: $PY_RC"
-          echo "compose build exit code: $BUILD_RC"
+      - name: Download workers separately to prevent reports overwriting each other
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: python-part-${{ matrix.variant }}-*
+          path: parts
+          merge-multiple: false
 
-          if [ "$BUILD_RC" -ne 0 ]; then
-            echo "::error::compose build failed (exit code $BUILD_RC)"
-          fi
-
-          if [ "$FW_RC" -ne 0 ]; then
-            echo "::error::firmware-unit tests failed (exit code $FW_RC)"
-          fi
-          if [ "$PY_RC" -ne 0 ]; then
-            echo "::error::python-keepkey tests failed (exit code $PY_RC)"
-          fi
-          [ "$BUILD_RC" -eq 0 ] && [ "$FW_RC" -eq 0 ] && [ "$PY_RC" -eq 0 ] || exit 1
-
-          # Extraction is gated, not warned about. A silent `docker cp` failure
-          # once let this job go green having lost every integration result.
-          if [ ! -s "$REPORT_ROOT/python-keepkey/junit.xml" ]; then
-            echo "::error::python-keepkey junit.xml missing or empty after extraction — test results were lost"
-            exit 1
-          fi
+      - name: Verify complete coverage and validate the product catalog
+        env:
+          KK_FIRMWARE_VARIANT: ${{ matrix.variant }}
+          KK_SHARD_COUNT: ${{ matrix.variant == 'full' && env.FULL_PYTHON_SHARDS || '1' }}
+        run: |
+          set -euo pipefail
+          prefix="parts/python-part-$KK_FIRMWARE_VARIANT-"
+          for dir in "$prefix"*; do
+            test "$(cat "$dir/python-keepkey/status")" = 0
+            mv "$dir" "parts/${dir#"$prefix"}"
+          done
+          test "$(cat test-reports/firmware-unit/status)" = 0
+          dest=test-reports/python-keepkey
+          mkdir -p "$dest"
+          cp -R parts/contracts/python-keepkey/. "$dest/"
+          cp parts/screenshots/python-keepkey/junit-screenshots.xml "$dest/"
+          mv parts/screenshots/screenshots test-reports/screenshots
+          python3 scripts/emulator/ci_shard.py --parts parts --count "$KK_SHARD_COUNT" \
+            --output "$dest/junit.xml"
+          FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+')
+          export FW_VERSION
+          sh scripts/emulator/validate-integration.sh test-reports
 
       - name: Upload Python test results
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
           name: ${{ matrix.python_artifact }}
-          path: test-reports/${{ matrix.variant }}/python-keepkey/
+          path: test-reports/python-keepkey/
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload native test results
@@ -977,7 +1050,8 @@ jobs:
         if: always()
         with:
           name: firmware-unit-results-${{ matrix.variant }}
-          path: test-reports/${{ matrix.variant }}/firmware-unit/
+          path: test-reports/firmware-unit/
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload OLED screenshots
@@ -985,19 +1059,9 @@ jobs:
         if: always()
         with:
           name: ${{ matrix.oled_artifact }}
-          path: test-reports/${{ matrix.variant }}/screenshots/
+          path: test-reports/screenshots/
           retention-days: 90
           if-no-files-found: ${{ vars.KK_CI_REHEARSAL == '1' && 'ignore' || 'error' }}
-
-      - name: Tear down
-        if: always()
-        working-directory: scripts/emulator
-        run: |
-          COMPOSE_ARGS=(-f docker-compose.yml)
-          if [ "${{ matrix.variant }}" = "bitcoin-only" ]; then
-            COMPOSE_ARGS+=(-f docker-compose.bitcoin-only.yml)
-          fi
-          docker compose "${COMPOSE_ARGS[@]}" -p ${{ matrix.project }} down -v || true
 
   # ═══════════════════════════════════════════════════════════
   # STAGE 3a-bis: DYLIB TESTS — libkkemu shared lib via python-keepkey
@@ -1514,6 +1578,8 @@ jobs:
       - build-emulator
       - build-arm-firmware
       - unit-tests
+      - build-python-tests
+      - python-workers
       - python-integration-tests
       - python-dylib-tests
       - windows-dylib-build
