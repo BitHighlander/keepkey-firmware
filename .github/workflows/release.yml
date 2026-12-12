@@ -273,6 +273,13 @@ jobs:
                           str(release / 'presign-evidence-manifest.json'))
           PY
 
+      - name: Check the product boundary (${{ matrix.variant }})
+        run: |
+          python3 tools/check_bitcoin_only_identity.py \
+            --artifact release/firmware.keepkey.bin \
+            --elf release/firmware.keepkey.elf \
+            --variant '${{ matrix.variant }}'
+
       # The ALPHA ClearSign root (02de9231...dae7) must never ship. 7.16
       # compiles in the production root (027c1fde...e321); tests use the alpha
       # key only as the emulator-only test root (KK_CLEARSIGN_TEST_ROOT), so

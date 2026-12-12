@@ -18,6 +18,7 @@
  * along with this library.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/transaction.h"
 
 #include "keepkey/board/confirm_sm.h"
@@ -115,7 +116,7 @@ uint32_t op_push(uint32_t i, uint8_t* out) {
   return 5;
 }
 
-bool address_to_script_pubkey(const CoinType* coin, const char* address,
+bool address_to_script_pubkey(const CoinInfo* coin, const char* address,
                               uint8_t* script_pubkey, size_t* script_pubkey_len,
                               size_t script_pubkey_size) {
   uint8_t addr_raw[MAX_ADDR_RAW_SIZE];
@@ -182,7 +183,7 @@ bool address_to_script_pubkey(const CoinType* coin, const char* address,
   return false;
 }
 
-bool fill_input_script_pubkey(const CoinType* coin, const HDNode* root,
+bool fill_input_script_pubkey(const CoinInfo* coin, const HDNode* root,
                               const TxInputType* in, uint8_t* script_pubkey,
                               size_t* script_pubkey_len,
                               size_t script_pubkey_size) {
@@ -204,7 +205,7 @@ bool fill_input_script_pubkey(const CoinType* coin, const HDNode* root,
                                          script_pubkey_len, script_pubkey_size);
 }
 
-bool compute_address(const CoinType* coin, InputScriptType script_type,
+bool compute_address(const CoinInfo* coin, InputScriptType script_type,
                      const HDNode* node, bool has_multisig,
                      const MultisigRedeemScriptType* multisig,
                      char address[MAX_ADDR_SIZE]) {
@@ -258,7 +259,7 @@ bool compute_address(const CoinType* coin, InputScriptType script_type,
     } else if (coin->has_cashaddr_prefix) {
       raw[0] = CASHADDR_P2SH | CASHADDR_160;
       ripemd160(digest, 32, raw + 1);
-      if (!cash_addr_encode(address, coin->cashaddr_prefix, raw, 21)) {
+      if (!cash_addr_encode(address, coin->network->cashaddr_prefix, raw, 21)) {
         return 0;
       }
     } else {
@@ -318,7 +319,7 @@ bool compute_address(const CoinType* coin, InputScriptType script_type,
   } else if (coin->has_cashaddr_prefix) {
     ecdsa_get_address_raw(node->public_key, CASHADDR_P2KH | CASHADDR_160,
                           curve->hasher_pubkey, raw);
-    if (!cash_addr_encode(address, coin->cashaddr_prefix, raw, 21)) {
+    if (!cash_addr_encode(address, coin->network->cashaddr_prefix, raw, 21)) {
       return 0;
     }
   } else {
@@ -329,7 +330,27 @@ bool compute_address(const CoinType* coin, InputScriptType script_type,
   return 1;
 }
 
-int compile_output(const CoinType* coin, const HDNode* root, TxOutputType* in,
+static int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out) {
+  SHA256_CTX ctx;
+  uint8_t key[SHA256_DIGEST_LENGTH];
+  sha256_Init(&ctx);
+  sha256_Update(&ctx, (const uint8_t*)coin->coin_name,
+                strlen(coin->coin_name) + 1);
+  sha256_Update(&ctx, (const uint8_t*)&out->amount, sizeof(out->amount));
+  sha256_Update(&ctx, out->script_pubkey.bytes, out->script_pubkey.size);
+  sha256_Final(&ctx, key);
+  if (txin_dgst_compare(key)) {
+    review(ButtonRequestType_ButtonRequest_Other,
+           "WARNING: Duplicate Transaction!",
+           "Already signed a tx with the same outputs\n"
+           "To try again, unplug/replug KeepKey.");
+    return TXOUT_CANCEL;
+  }
+  txin_dgst_save(key);
+  return out->script_pubkey.size;
+}
+
+int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
                    TxOutputBinType* out, bool needs_confirm) {
   memset(out, 0, sizeof(TxOutputBinType));
   out->amount = in->amount;
@@ -389,6 +410,8 @@ int compile_output(const CoinType* coin, const HDNode* root, TxOutputType* in,
            in->op_return_data.size);
     r += in->op_return_data.size;
     out->script_pubkey.size = r;
+    // OP_RETURN has no payment comparison key. Preserve the transaction's
+    // input hash for any following outputs.
     return r;
   }
 
@@ -422,12 +445,13 @@ int compile_output(const CoinType* coin, const HDNode* root, TxOutputType* in,
       return 0;  // failed to compile output
     }
     hdnode_fill_public_key(&node);
-    if (!compute_address(coin, input_script_type, &node, in->has_multisig,
-                         &in->multisig, in->address)) {
-      memzero(&node, sizeof(node));
+    const bool address_ok =
+        compute_address(coin, input_script_type, &node, in->has_multisig,
+                        &in->multisig, in->address);
+    memzero(&node, sizeof(node));
+    if (!address_ok) {
       return 0;  // failed to compile output
     }
-    memzero(&node, sizeof(node));
   } else if (!in->has_address) {
     return 0;  // failed to compile output
   }
@@ -461,7 +485,7 @@ int compile_output(const CoinType* coin, const HDNode* root, TxOutputType* in,
 
     // If the user is sending sending to a 3 address warn them that they could
     // be burning their coins I.E. sending bch to a btc segwit address
-    if (memcmp(coin->coin_name, "BitcoinCash", sizeof("BitcoinCash")) == 0) {
+    if (strcmp(coin->coin_name, "BitcoinCash") == 0) {
       if (!confirm_without_button_request(
               "WARNING",
               "Sending to \"3\" addresses is not recommended for BCH. "
@@ -470,8 +494,8 @@ int compile_output(const CoinType* coin, const HDNode* root, TxOutputType* in,
       }
     }
   } else if (coin->has_cashaddr_prefix &&
-             cash_addr_decode(addr_raw, &addr_raw_len, coin->cashaddr_prefix,
-                              in->address)) {
+             cash_addr_decode(addr_raw, &addr_raw_len,
+                              coin->network->cashaddr_prefix, in->address)) {
     if (addr_raw_len == 21 && addr_raw[0] == (CASHADDR_P2KH | CASHADDR_160)) {
       out->script_pubkey.bytes[0] = 0x76;  // OP_DUP
       out->script_pubkey.bytes[1] = 0xA9;  // OP_HASH_160
@@ -551,51 +575,30 @@ int compile_output(const CoinType* coin, const HDNode* root, TxOutputType* in,
                 ButtonRequestType_ButtonRequest_ConfirmTransferToAccount,
                 amount_str, node_str))
           return TXOUT_CANCEL;
-        return out->script_pubkey.size;
+        return reviewed_payment(coin, out);
       }
     }
   }
 
   if (needs_confirm) {
     char amount_str[32];
-    int retval = 0;
     coin_amnt_to_str(coin, in->amount, amount_str, sizeof(amount_str));
     if (coin->has_cashaddr_prefix) {
-      prefix_len = strlen(coin->cashaddr_prefix) + 1;
-      if (memcmp(coin->cashaddr_prefix, in->address, prefix_len) != 0)
+      prefix_len = strlen(coin->network->cashaddr_prefix) + 1;
+      if (memcmp(coin->network->cashaddr_prefix, in->address, prefix_len) != 0)
         prefix_len = 0;
     } else {
       prefix_len = 0;
     }
 
-    if (!confirm_transaction_output(
+    if (!contact_book_confirm_coin(coin->coin_name, in->address) ||
+        !confirm_transaction_output(
             ButtonRequestType_ButtonRequest_ConfirmOutput, amount_str,
             prefix_len + in->address)) {
       return -1;  // user aborted
     }
 
-    /*
-    This vuln fix prevents two identical transactions to be signed sequentially.
-    Thus it also prevents potential valid multisig transactions that submit the
-    same tx twice in a row with different signing keys. If a multisig client is
-    built then this fix will need to be modified.
-    */
-    // Check for tx with the same output as previous but different inputs. Could
-    // be host malware
-    if (txin_dgst_compare(amount_str, prefix_len + in->address)) {
-      char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
-      txin_dgst_getstrs(prev, cur, DIGEST_STR_LEN);
-      review(ButtonRequestType_ButtonRequest_Other,
-             "WARNING: Duplicate Transaction!",
-             "Already signed a tx with the same outputs\n"
-             "To try again, unplug/replug KeepKey.");
-      retval = -1;  // abort
-    }
-    if (retval == -1) {
-      return retval;
-    }
-    // A refused output must not replace the comparison key for the next retry.
-    txin_dgst_save(amount_str, prefix_len + in->address);
+    return reviewed_payment(coin, out);
   }
 
   return out->script_pubkey.size;
@@ -616,6 +619,14 @@ uint32_t compile_script_sig(uint32_t address_type, const uint8_t* pubkeyhash,
   }
 }
 
+bool transaction_multisig_quorum_is_valid(
+    const MultisigRedeemScriptType* multisig) {
+  if (multisig == NULL || !multisig->has_m) return false;
+  const uint32_t m = multisig->m;
+  const uint32_t n = multisig->pubkeys_count;
+  return m >= 1 && m <= 15 && n >= 1 && n <= 15 && m <= n;
+}
+
 // if out == NULL just compute the length
 bool multisig_quorum_is_valid(const MultisigRedeemScriptType* multisig) {
   if (multisig == NULL || !multisig->has_m) return false;
@@ -624,10 +635,10 @@ bool multisig_quorum_is_valid(const MultisigRedeemScriptType* multisig) {
   return m >= 1 && m <= n && n <= 15;
 }
 
-uint32_t compile_script_multisig(const CoinType* coin,
+uint32_t compile_script_multisig(const CoinInfo* coin,
                                  const MultisigRedeemScriptType* multisig,
                                  uint8_t* out) {
-  if (!multisig_quorum_is_valid(multisig)) return 0;
+  if (!transaction_multisig_quorum_is_valid(multisig)) return 0;
   const uint32_t m = multisig->m;
   const uint32_t n = multisig->pubkeys_count;
   uint32_t r = 0;
@@ -653,10 +664,10 @@ uint32_t compile_script_multisig(const CoinType* coin,
   return r;
 }
 
-uint32_t compile_script_multisig_hash(const CoinType* coin,
+uint32_t compile_script_multisig_hash(const CoinInfo* coin,
                                       const MultisigRedeemScriptType* multisig,
                                       uint8_t* hash) {
-  if (!multisig_quorum_is_valid(multisig)) return 0;
+  if (!transaction_multisig_quorum_is_valid(multisig)) return 0;
   const uint32_t m = multisig->m;
   const uint32_t n = multisig->pubkeys_count;
 
@@ -701,7 +712,7 @@ uint32_t serialize_script_sig(const uint8_t* signature, uint32_t signature_len,
   return r;
 }
 
-uint32_t serialize_script_multisig(const CoinType* coin,
+uint32_t serialize_script_multisig(const CoinInfo* coin,
                                    const MultisigRedeemScriptType* multisig,
                                    uint8_t sighash, uint8_t* out,
                                    size_t out_len) {
@@ -965,17 +976,17 @@ uint32_t tx_serialize_footer(const TxStruct* tx, uint8_t* out) {
 }
 
 uint32_t tx_serialize_footer_hash(TxStruct* tx) {
-  hasher_Update(&(tx->hasher), (const uint8_t*)&(tx->lock_time), 4);
-  if (tx->overwintered) {
-    hasher_Update(&(tx->hasher), (const uint8_t*)&(tx->expiry), 4);
-    hasher_Update(&(tx->hasher), (const uint8_t*)"\x00", 1);  // nJoinSplit
-    return 9;
+  uint8_t footer[19];
+  /* Funding transactions with additional Zcash components supply the full
+   * tail after lock_time through TXEXTRADATA. Transparent transactions with
+   * an empty tail use the same canonical footer as wire serialization. */
+  if (tx->overwintered && tx->extra_data_len) {
+    hasher_Update(&tx->hasher, (const uint8_t*)&tx->lock_time, 4);
+    return 4;
   }
-  if (tx->is_decred) {
-    hasher_Update(&(tx->hasher), (const uint8_t*)&(tx->expiry), 4);
-    return 8;
-  }
-  return 4;
+  uint32_t len = tx_serialize_footer(tx, footer);
+  hasher_Update(&tx->hasher, footer, len);
+  return len;
 }
 
 uint32_t tx_serialize_output(TxStruct* tx, const TxOutputBinType* output,
@@ -1099,7 +1110,7 @@ static uint32_t tx_input_script_size(const TxInputType* txinput) {
   return input_script_size;
 }
 
-uint32_t tx_input_weight(const CoinType* coin, const TxInputType* txinput) {
+uint32_t tx_input_weight(const CoinInfo* coin, const TxInputType* txinput) {
   if (coin->decred) {
     return 4 * (TXSIZE_INPUT + 1);  // Decred tree
   }
@@ -1126,7 +1137,7 @@ uint32_t tx_input_weight(const CoinType* coin, const TxInputType* txinput) {
   return weight;
 }
 
-uint32_t tx_output_weight(const CoinType* coin, const curve_info* curve,
+uint32_t tx_output_weight(const CoinInfo* coin, const curve_info* curve,
                           const TxOutputType* txoutput) {
   uint32_t output_script_size = 0;
   if (txoutput->script_type == OutputScriptType_PAYTOOPRETURN) {
@@ -1149,8 +1160,8 @@ uint32_t tx_output_weight(const CoinType* coin, const curve_info* curve,
     int witver;
     size_t addr_raw_len;
     if (coin->has_cashaddr_prefix &&
-        cash_addr_decode(addr_raw, &addr_raw_len, coin->cashaddr_prefix,
-                         txoutput->address)) {
+        cash_addr_decode(addr_raw, &addr_raw_len,
+                         coin->network->cashaddr_prefix, txoutput->address)) {
       if (addr_raw_len == 21 && addr_raw[0] == (CASHADDR_P2KH | CASHADDR_160)) {
         output_script_size = TXSIZE_P2PKHASH;
       } else if (addr_raw_len == 21 &&

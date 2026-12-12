@@ -273,8 +273,8 @@ void layout_has_icon(bool tf) {
  * OUTPUT
  *     none
  */
-void layout_standard_notification(const char* str1, const char* str2,
-                                  NotificationType type) {
+static void layout_notification(const char* str1, const char* str2,
+                                NotificationType type, uint16_t title_width) {
   call_leaving_handler();
   layout_clear();
 
@@ -283,16 +283,15 @@ void layout_standard_notification(const char* str1, const char* str2,
 
   const Font* body_font = get_body_font();
   uint32_t body_line_count;
-  uint16_t left_margin, body_width, title_width;
+  uint16_t left_margin, body_width;
 
   if (iconLayout) {
     left_margin = LEFT_MARGIN_WITH_ICON;
     body_width = BODY_WIDTH_WITH_ICON;
-    title_width = TITLE_WIDTH_WITH_ICON;
+    title_width -= LEFT_MARGIN_WITH_ICON;
   } else {
     left_margin = LEFT_MARGIN;
     body_width = BODY_WIDTH;
-    title_width = TITLE_WIDTH;
   }
 
   body_line_count = calc_str_line(body_font, str2, body_width);
@@ -327,6 +326,18 @@ void layout_standard_notification(const char* str1, const char* str2,
   layout_notification_icon(type, &sp);
 }
 
+void layout_standard_notification(const char* str1, const char* str2,
+                                  NotificationType type) {
+  layout_notification(str1, str2, type, TITLE_WIDTH);
+}
+
+void layout_standard_notification_wide_title(const char* str1, const char* str2,
+                                             NotificationType type) {
+  /* Use the body width for the title too. The confirmation animation starts
+   * at x=231, past the text area ending at LEFT_MARGIN + BODY_WIDTH. */
+  layout_notification(str1, str2, type, BODY_WIDTH);
+}
+
 /*
  * layout_add_icon() - Display standard notification
  *
@@ -346,7 +357,9 @@ void layout_set_runtime_icon(const struct AnimationFrame_* frame) {
 void layout_add_icon(IconType type) {
   switch (type) {
     case ETHEREUM_ICON:
-    /* The ETH glyph doubles as the "verified" mark. */
+    /* ponytail: reuse the ETH glyph as the "verified" mark — it's an ETH tx.
+     * Swap in a dedicated checkmark bitmap if the trust mark needs to differ.
+     */
     case VERIFIED_ICON:
       draw_bitmap_mono_rle(canvas, get_ethereum_icon_frame(), false);
       break;
@@ -398,6 +411,9 @@ void layout_constant_power_notification(const char* str1, const char* str2,
   sp.y += font_height(body_font) + BODY_TOP_MARGIN;
   sp.x = 128 + LEFT_MARGIN;
   sp.color = BODY_COLOR;
+  /* The real budget from x = 128 + LEFT_MARGIN, not BODY_WIDTH: passing 225
+   * here is what let the walk run off the canvas edge and silently drop the
+   * tail of the body. */
   draw_string(canvas, body_font, str2, &sp, CONSTANT_POWER_BODY_WIDTH,
               font_height(body_font) + BODY_FONT_LINE_PADDING);
 
@@ -735,8 +751,13 @@ static const char* _otpStr = "";
  * OTP in large font desc - text to display permil - progress in units of 1 to
  * 1000 OUTPUT none
  */
-/* Render WITHOUT clearing the animation queue, so a callback can redraw itself.
- * marker_phase: 0..999 glint on the fill's leading edge; -1 for none. */
+/* Render the progress bar into the framebuffer WITHOUT clearing the animation
+ * queue, so an animation callback (trickle_progress_callback) can redraw itself
+ * every frame without removing itself from the queue.
+ *
+ * marker_phase: 0..999 breathes a glint on the fill's leading segment (a
+ * perpetual "working" cue that keeps the display visibly moving even after
+ * the eased fill has pixel-saturated); pass -1 for no glint. */
 static void progress_render_ex(const char* desc, int permil, int marker_phase) {
   if (!canvas) return;
 
@@ -808,7 +829,11 @@ static void progress_render_ex(const char* desc, int permil, int marker_phase) {
     draw_box(canvas, &bp);
   }
 
-  // Front glint: the fill's leading segment breathes while the trickle runs.
+  // Front glint: the fill's leading segment breathes (dim <-> bright) while
+  // the trickle is active. Activity always shows exactly at the progress
+  // front — unlike a marker sweeping the track, it cannot detach from the
+  // fill and open a gap, and it cannot run out of travel as the unfilled
+  // span shrinks near 100% (long final-action proofs).
   if (marker_phase >= 0 && finished_width > 4) {
     const uint32_t glint_max = 10;
     uint32_t glint_w =
@@ -831,7 +856,9 @@ static void progress_render(const char* desc, int permil) {
   progress_render_ex(desc, permil, -1);
 }
 
-/* Clears queued animations first, so none can redraw over this screen. */
+/* One-shot progress draw: clears any queued animation (historical behaviour, so
+ * a stray animation cannot redraw over a static progress screen) then renders.
+ */
 void animating_progress_handler(const char* desc, int permil) {
   if (!canvas) return;
   call_leaving_handler();
@@ -879,9 +906,14 @@ void layout_add_animation(AnimateCallback callback, void* data,
   animation_queue_push(&active_queue, animation);
 }
 
-/* Trickle progress while the host generates Zcash zk-proofs: ramps toward,
- * never reaching, the next real milestone. Pumped from usbPoll() only while
- * trickle_active. */
+/* --- Trickle progress for long host-driven operations -----------------------
+ * Shielded Zcash signing blocks on the host generating zk-proofs, so the device
+ * would otherwise sit on a frozen progress bar and look like it has failed.
+ * This ramps a "trickle" smoothly through most of the gap to the next real
+ * milestone over the expected host-proof duration, holding short of it (so it
+ * never falsely shows work done). It is driven off the animation timer, which
+ * layout_animate_poll() pumps from usbPoll() while the device blocks on host
+ * I/O. A dedicated flag gates that pump so no other flow is affected. */
 static volatile bool trickle_active = false;
 static struct {
   const char* desc;
@@ -893,8 +925,13 @@ static void trickle_progress_callback(void* data, uint32_t duration,
                                       uint32_t elapsed) {
   (void)data;
   (void)duration;
-  /* Ramp to 90% of the span over a guessed ~45s, then hold: only a REAL
-   * milestone crosses the last 10%. EXPECTED_MS is a guess, not measured. */
+  /* Host proof windows between milestones run ~40-50s. Ramp linearly through
+   * 90% of the milestone span over that guessed duration, then hold — the
+   * last 10% is only crossed by the next REAL milestone, so the bar never
+   * claims work that hasn't happened. The breathing glint keeps signalling
+   * activity while the ramp holds.
+   * ponytail: EXPECTED_MS is a guess, not a measurement — retune if host
+   * proof times change materially. */
   const uint32_t EXPECTED_MS = 45000;
   int span = trickle.target - trickle.base;
   int cap = (span * 9) / 10;
@@ -904,12 +941,18 @@ static void trickle_progress_callback(void* data, uint32_t duration,
               ? cap
               : (int)(((uint64_t)cap * elapsed) / EXPECTED_MS);
   }
+  /* Glint phase loops forever, so the display keeps changing even after the
+   * eased fill has stopped producing new pixels (long zk-proof waits). */
   const uint32_t BREATH_PERIOD = 1600; /* ms per dim<->bright breath cycle */
   int phase = (int)(((elapsed % BREATH_PERIOD) * 1000) / BREATH_PERIOD);
+  /* Draw via progress_render_ex (not animating_progress_handler) so redrawing
+   * the frame does not clear the animation queue and remove this callback. */
   progress_render_ex(trickle.desc, trickle.base + add, phase);
 }
 
-/* (Re-)arm the trickle from base_permil toward target_permil. */
+/* (Re-)arm the trickle to ease from base_permil toward target_permil. Re-adding
+ * the callback resets its elapsed to 0 so the ease restarts from base_permil.
+ */
 void layoutProgressTrickle(const char* desc, int base_permil,
                            int target_permil) {
   trickle.desc = desc;
@@ -918,7 +961,9 @@ void layoutProgressTrickle(const char* desc, int base_permil,
   trickle_active = true;
   layout_add_animation(&trickle_progress_callback, NULL, 0 /* loop forever */);
   force_animation_start();
-  /* First frame now, before the timer fires. */
+  /* Draw the first frame now (at base, glint at its dimmest) so the bar
+   * appears immediately, before the animation timer next fires.
+   * progress_render_ex keeps the animation queue intact. */
   progress_render_ex(desc, base_permil, 0);
 }
 
@@ -931,7 +976,10 @@ void layoutProgressTrickleStop(void) {
   }
 }
 
-/* Called from usbPoll(); a no-op unless trickle_active. */
+/* Advance a queued progress animation one step if the timer has ticked. Called
+ * from usbPoll() so the trickle keeps moving while we block on host I/O. Gated
+ * on trickle_active so it is a no-op for every other flow (confirm dialogs,
+ * PIN entry, etc. are untouched). */
 void layout_animate_poll(void) {
   if (trickle_active && is_animating()) {
     animate();

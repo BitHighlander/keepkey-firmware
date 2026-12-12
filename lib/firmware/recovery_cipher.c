@@ -25,6 +25,7 @@
 #include "keepkey/board/messages.h"
 #include "keepkey/board/util.h"
 #include "keepkey/firmware/app_layout.h"
+#include "keepkey/firmware/bip39_words.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/pin_sm.h"
@@ -32,8 +33,6 @@
 #include "keepkey/firmware/storage.h"
 #include "keepkey/rand/rng.h"
 #include "keepkey/rand/rng_health.h"
-#include "trezor/crypto/bip39.h"
-#include "trezor/crypto/bip39_english.h"
 #include "trezor/crypto/memzero.h"
 
 #include <string.h>
@@ -53,7 +52,7 @@ static bool awaiting_character;
 static bool cipher_layout_visible;
 static uint32_t cipher_layout_generation;
 static CONFIDENTIAL char mnemonic[MNEMONIC_BUF];
-static char english_alphabet[ENGLISH_ALPHABET_BUF] =
+static const char english_alphabet[ENGLISH_ALPHABET_BUF] =
     "abcdefghijklmnopqrstuvwxyz";
 static CONFIDENTIAL char cipher[ENGLISH_ALPHABET_BUF];
 static int uncyphered_word_count = 0;
@@ -194,13 +193,10 @@ bool exact_str_match(const char* str1, const char* str2, uint32_t len) {
   return match == len;
 }
 
-#define BIP39_MAX_WORD_LEN 8
-
 bool attempt_auto_complete(char* partial_word) {
   // Do lookup through volatile pointers to prevent the compiler from
   // optimizing this loop into something that can leak timing information.
-  const char* const volatile* volatile words =
-      (const char* const volatile*)wordlist;
+  const char (*volatile words)[BIP39_MAX_WORD_LEN + 1] = kk_bip39_words;
 
   uint32_t partial_word_len = strlen(partial_word), match = 0, found = 0;
   bool precise_match = false;
@@ -215,13 +211,15 @@ bool attempt_auto_complete(char* partial_word) {
     return false;
   }
 
-  /* 4 KB table in the frame arena; memzero'd on every exit and no USB
-   * response is encoded while live (FrameArena contract, messages.c). */
+  /* 4 KB permutation table lives in the shared frame arena: too big for the
+   * stack, wasteful as its own static. Transient within this call (memzero'd
+   * on every exit), and this function never encodes a USB response while the
+   * table is live — see the FrameArena contract in messages.c. */
   uint16_t* permute = frame_arena_scratch2049();
   for (int i = 0; i < 2049; i++) {
     permute[i] = i;
   }
-  random_permute_u16(permute, 2048);
+  random_permute_u16(permute, BIP39_WORDS);
 
   // We don't want the compiler to see through the fact that we're randomly
   // permuting the order of iteration of the next few loops, in case it's
@@ -231,7 +229,7 @@ bool attempt_auto_complete(char* partial_word) {
   asm volatile("" ::: "memory");
 
   // Look for precise matches first (including null termination)
-  for (uint32_t volatile i = 0; words[permute[i]] != 0; i++) {
+  for (uint32_t volatile i = 0; i < BIP39_WORDS; i++) {
     if (exact_str_match(partial_word, words[permute[i]],
                         partial_word_len + 1)) {
       strlcpy(partial_word, words[permute[i]], CURRENT_WORD_BUF);
@@ -239,11 +237,11 @@ bool attempt_auto_complete(char* partial_word) {
     }
   }
 
-  random_permute_u16(permute, 2048);
+  random_permute_u16(permute, BIP39_WORDS);
   asm volatile("" ::: "memory");
 
   // Followed by partial matches (ignoring null termination)
-  for (uint32_t volatile i = 0; words[permute[i]] != 0; i++) {
+  for (uint32_t volatile i = 0; i < BIP39_WORDS; i++) {
     if (exact_str_match(partial_word, words[permute[i]], partial_word_len)) {
       match++;
       found = i;
@@ -842,5 +840,32 @@ const char* recovery_get_cipher(void) { return cipher; }
  */
 const char* recovery_get_auto_completed_word(void) {
   return auto_completed_word;
+}
+
+/*
+ * recovery_get_decoded_mnemonic() - Gets the plaintext mnemonic decoded so
+ * far. Test-only: production code never exposes this outside the CONFIDENTIAL
+ * section.
+ */
+const char* recovery_get_decoded_mnemonic(void) { return mnemonic; }
+
+/// Test-only: arms a recovery ceremony and generates the first cipher,
+/// bypassing recovery_cipher_init()'s confirm()/PIN gates so
+/// recovery_character()/recovery_delete_character() can be driven directly
+/// from a unit test. Mirrors the tail of recovery_cipher_init() exactly.
+void recovery_debugLinkStart(uint32_t _word_count) {
+  if (!setup_stage(/*passphrase_protection=*/false, "english", "test",
+                   /*auto_lock_delay_ms=*/0, /*u2f_counter=*/0,
+                   /*no_backup=*/false)) {
+    return;
+  }
+  word_count = _word_count;
+  enforce_wordlist = true;
+  dry_run = true;
+  memset(mnemonic, 0, sizeof(mnemonic));
+  awaiting_character = true;
+  words_entered = 1;
+  setup_arm(SETUP_RECOVERY);
+  next_character();
 }
 #endif

@@ -1,12 +1,12 @@
 set(sources
-    ctap2.c
-    ctap2_cbor.c
     app_confirm.c
     app_layout.c
     authenticator.c
     bip85.c
     coins.c
     crypto.c
+    ctap2.c
+    ctap2_cbor.c
     dice_input.c
     fsm.c
     home_sm.c
@@ -27,9 +27,6 @@ if(NOT ${KK_BITCOIN_ONLY})
   list(APPEND sources
       eip712.c
       eip712_stream.c
-      eos.c
-      eos-contracts/eosio.system.c
-      eos-contracts/eosio.token.c
       ethereum.c
       ethereum_contracts.c
       erc7730_abi.c
@@ -82,11 +79,12 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/scm_revision.h.in"
 
 include_directories(
   ${CMAKE_BINARY_DIR}/include
-  ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-crypto
+  ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-firmware/crypto
   ${CMAKE_SOURCE_DIR}/lib/firmware
   ${CMAKE_CURRENT_BINARY_DIR})
 
 add_library(kkfirmware ${sources})
+
 add_dependencies(kkfirmware kktransport.pb trezorcrypto qrcodegenerator ethereum_tokens.def)
 
 set(ETHEREUM_TOKENS ${CMAKE_BINARY_DIR}/include/keepkey/firmware/ethereum_tokens)
@@ -99,7 +97,12 @@ add_custom_target(ethereum_tokens.def
   # 7.16 (D-014): stablecoins plus what coins[] and the fixtures need; the long
   # tail is named by signed ClearSign metadata instead of flash.
   COMMAND python3 ${CMAKE_SOURCE_DIR}/deps/python-keepkey/keepkeylib/eth/ethereum_tokens.py ${ETHEREUM_TOKENS}.def --profile priority-only
+  # The Uniswap list keeps its full 7.16.0 selection (WETH, WBTC, LINK, UNI,
+  # ...): 7.17 must name every token 7.16.0 named.
   COMMAND python3 ${CMAKE_SOURCE_DIR}/deps/python-keepkey/keepkeylib/eth/uniswap_tokens.py ${UNISWAP_TOKENS}.def
+  # Both tables land in one tokens[] array: store each (chain, address) once.
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/dedupe-token-def.py
+          ${ETHEREUM_TOKENS}.def ${UNISWAP_TOKENS}.def
   COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/tron_tokens.py
           ${CMAKE_SOURCE_DIR}/scripts/tron_tokens.json ${TRON_TOKENS}.def
   COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/verify-token-def.py

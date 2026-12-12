@@ -4,7 +4,6 @@ extern "C" {
 #include "keepkey/board/keepkey_display.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/board/keepkey_flash.h"
-#include "keepkey/board/keepkey_board.h"
 #include "pb_encode.h"
 #include "trezor/crypto/sha2.h"
 #include "trezor/crypto/bip32.h"
@@ -18,7 +17,6 @@ extern "C" {
 #include "trezor/crypto/nist256p1.h"
 #include "keepkey/firmware/bip85.h"
 #include "keepkey/firmware/coins.h"
-#include "keepkey/firmware/eos.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/ethereum_contracts/thortx.h"
@@ -32,7 +30,9 @@ extern "C" {
 #include "keepkey/firmware/osmosis.h"
 #include "keepkey/firmware/pin_sm.h"
 #include "keepkey/firmware/reset.h"
+#include "keepkey/firmware/txin_check.h"
 #include "keepkey/firmware/signing.h"
+#include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/contact_book.h"
@@ -274,16 +274,10 @@ static void expectSigningSessionsCleared(bool initialize) {
   std::strcpy(mayachain.chain_id, "mayachain-mainnet-v1");
   ASSERT_TRUE(mayachain_signTxInit(&node, &mayachain));
 
-  uint8_t eos_chain_id[32] = {};
-  EosTxHeader eos_header = {};
-  uint32_t eos_path[8] = {};
-  eos_signingInit(eos_chain_id, 1, &eos_header, &node, eos_path, 0);
-
   ASSERT_TRUE(tendermint_signingIsInited(TENDERMINT_SIGNING_GENERIC));
   ASSERT_TRUE(osmosis_signingIsInited());
   ASSERT_TRUE(thorchain_signingIsInited());
   ASSERT_TRUE(mayachain_signingIsInited());
-  ASSERT_TRUE(eos_signingIsInited());
 
   if (initialize) {
     kk_test_board_init();
@@ -297,7 +291,6 @@ static void expectSigningSessionsCleared(bool initialize) {
   EXPECT_FALSE(osmosis_signingIsInited());
   EXPECT_FALSE(thorchain_signingIsInited());
   EXPECT_FALSE(mayachain_signingIsInited());
-  EXPECT_FALSE(eos_signingIsInited());
 }
 
 TEST(Fsm, AbortWorkflowsClearsEveryObservableSigningSession) {
@@ -317,7 +310,7 @@ TEST(Fsm, MissingBitcoinAckPayloadTerminatesSigning) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
 
   signing_init(&start, coin, &root);
@@ -347,7 +340,7 @@ TEST(Fsm, AutoLockTerminatesSigningWhileWaitingAwayFromHome) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -378,7 +371,7 @@ TEST(Fsm, AutoLockKeepsTheScreensaverAfterAbortingSigning) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -536,6 +529,103 @@ TEST(Fsm, TaprootPublicKeyRefusesCoinsWithoutTaproot) {
   EXPECT_TRUE(fsm_test_derivedNodeIsZero());
 }
 #endif
+
+// Groestlcoin left the coin table in 7.17. Every coin_name handler must answer
+// a clean Failure, never fall back to Bitcoin, and the curve is gone too.
+TEST(Fsm, RetiredGroestlcoinIsRefusedByEveryCoinHandler) {
+  kk_test_board_init();
+  fsm_init();
+  ScopedFlash flash;
+  LoadDevice load = {};
+  load.has_mnemonic = true;
+  std::strcpy(load.mnemonic, "all all all all all all all all all all all all");
+  storage_loadDevice(&load);
+  storage_commit();
+  const uint32_t path[] = {0x80000000u | 44, 0x80000000u | 17, 0x80000000u, 0,
+                           0};
+
+  for (const char* name : {"Groestlcoin", "GRS Testnet"}) {
+    SCOPED_TRACE(name);
+
+    GetAddress address = {};
+    address.has_coin_name = true;
+    std::strcpy(address.coin_name, name);
+    std::memcpy(address.address_n, path, sizeof(path));
+    address.address_n_count = 5;
+    fsm_test_clearLastFailure();
+    receiveMessage(MessageType_MessageType_GetAddress, GetAddress_fields,
+                   &address);
+    EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+    EXPECT_STREQ("Invalid coin name", fsm_test_lastFailureMessage());
+    EXPECT_TRUE(fsm_test_derivedNodeIsZero());
+
+    GetPublicKey pub = {};
+    pub.has_coin_name = true;
+    std::strcpy(pub.coin_name, name);
+    std::memcpy(pub.address_n, path, 3 * sizeof(path[0]));
+    pub.address_n_count = 3;
+    fsm_test_clearLastFailure();
+    receiveMessage(MessageType_MessageType_GetPublicKey, GetPublicKey_fields,
+                   &pub);
+    EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+    EXPECT_STREQ("Invalid coin name", fsm_test_lastFailureMessage());
+
+    SignTx sign = {};
+    sign.has_coin_name = true;
+    std::strcpy(sign.coin_name, name);
+    sign.inputs_count = 1;
+    sign.outputs_count = 1;
+    fsm_test_clearLastFailure();
+    receiveMessage(MessageType_MessageType_SignTx, SignTx_fields, &sign);
+    EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+    EXPECT_STREQ("Invalid coin name", fsm_test_lastFailureMessage());
+    EXPECT_FALSE(signing_is_active());
+
+    SignMessage sm = {};
+    sm.has_coin_name = true;
+    std::strcpy(sm.coin_name, name);
+    std::memcpy(sm.address_n, path, sizeof(path));
+    sm.address_n_count = 5;
+    sm.message.size = 5;
+    std::memcpy(sm.message.bytes, "hello", 5);
+    fsm_test_clearLastFailure();
+    receiveMessage(MessageType_MessageType_SignMessage, SignMessage_fields,
+                   &sm);
+    EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+    EXPECT_STREQ("Invalid coin name", fsm_test_lastFailureMessage());
+
+    VerifyMessage vm = {};
+    vm.has_coin_name = true;
+    std::strcpy(vm.coin_name, name);
+    vm.has_address = true;
+    std::strcpy(vm.address, "FtM4zAn9aVYgHgxmamWBgWPyZsb6RhvkA9");
+    vm.has_message = true;
+    vm.message.size = 5;
+    std::memcpy(vm.message.bytes, "hello", 5);
+    vm.has_signature = true;
+    vm.signature.size = 65;
+    fsm_test_clearLastFailure();
+    receiveMessage(MessageType_MessageType_VerifyMessage, VerifyMessage_fields,
+                   &vm);
+    EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+    EXPECT_STREQ("Invalid coin name", fsm_test_lastFailureMessage());
+  }
+
+  // Asking for the Groestl curve by name under Bitcoin is refused as well.
+  GetPublicKey curve = {};
+  curve.has_coin_name = true;
+  std::strcpy(curve.coin_name, "Bitcoin");
+  std::memcpy(curve.address_n, path, 3 * sizeof(path[0]));
+  curve.address_n_count = 3;
+  curve.has_ecdsa_curve_name = true;
+  std::strcpy(curve.ecdsa_curve_name, "secp256k1-groestl");
+  fsm_test_clearLastFailure();
+  receiveMessage(MessageType_MessageType_GetPublicKey, GetPublicKey_fields,
+                 &curve);
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Unknown ecdsa curve", fsm_test_lastFailureMessage());
+  EXPECT_TRUE(fsm_test_derivedNodeIsZero());
+}
 
 LoadDevice allLoad() {
   LoadDevice load = {};
@@ -920,8 +1010,10 @@ struct PinResponder {
       if (id == MessageType_MessageType_ButtonRequest && approve_confirmation) {
         ++confirmations;
         static const uint8_t yes[] = {0x08, 0x01};
-        EXPECT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_ButtonAck, nullptr, 0));
-        EXPECT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_DebugLinkDecision, yes, 2));
+        EXPECT_TRUE(
+            kkconfirm_sendTiny(MessageType_MessageType_ButtonAck, nullptr, 0));
+        EXPECT_TRUE(kkconfirm_sendTiny(
+            MessageType_MessageType_DebugLinkDecision, yes, 2));
       }
     });
     kk_test_set_poll_hook([this] {
@@ -1121,9 +1213,9 @@ TEST(Fsm, HostOnlyMessagesDoNotRenewTheAutoLockDeadline) {
   kk_test_board_init();
   ScopedFlash flash;
   fsm_init();
-  for (auto id : {MessageType_MessageType_Ping,
-                  MessageType_MessageType_GetFeatures,
-                  MessageType_MessageType_Initialize}) {
+  for (auto id :
+       {MessageType_MessageType_Ping, MessageType_MessageType_GetFeatures,
+        MessageType_MessageType_Initialize}) {
     SCOPED_TRACE((int)id);
     loadAllWallet();
     storage_setPin("1234");
@@ -1187,7 +1279,7 @@ void checkButtonInterruptDuringIdleSample(bool wrap_clock) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -1578,7 +1670,6 @@ TEST(Fsm, SolanaHandlersRefuseAnotherCoinsPath) {
   layoutHomeForced();
 }
 #endif
-
 TEST_F(AutoLockProgress, InvalidBitcoinAckEndsTheStream) {
   advance_clock(STORAGE_MIN_SCREENSAVER_TIMEOUT - 1);
   TxAck invalid = {};
@@ -1951,9 +2042,10 @@ TEST_F(AutoLockProgress, DryRunRecoveryPastTheDeadlineServesNoPinGatedRead) {
 
   EXPECT_EQ(FailureType_Failure_UnexpectedMessage, requestPublicKey())
       << "an xpub was served beside a dry run past the deadline";
-  EXPECT_STREQ("Device is in the middle of setup. Send Initialize or Cancel "
-               "first.",
-               fsm_test_lastFailureMessage());
+  EXPECT_STREQ(
+      "Device is in the middle of setup. Send Initialize or Cancel "
+      "first.",
+      fsm_test_lastFailureMessage());
 
   Ping auth = {};
   auth.has_message = true;
@@ -2231,11 +2323,11 @@ TEST(Fsm, TypedDataFinalScreenFlagsAnEmptyDomain) {
     const char* final_screen;
   };
   const Case cases[] = {
-      {"Mail", &named, 2, "Sign Mail\nfrom 0x"},
-      {"Mail", &empty, 1, "Sign Mail (EMPTY domain)\nfrom 0x"},
-      {"EIP712Domain", &named, 1, "Sign EIP712Domain (domain only)\nfrom 0x"},
+      {"Mail", &named, 2, "Sign Mail\nfrom"},
+      {"Mail", &empty, 1, "Sign Mail (EMPTY domain)\nfrom"},
+      {"EIP712Domain", &named, 1, "Sign EIP712Domain (domain only)\nfrom"},
       {"EIP712Domain", &empty, 0,
-       "Sign EMPTY EIP712Domain (domain only)\nfrom 0x"},
+       "Sign EMPTY EIP712Domain (domain only)\nfrom"},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.final_screen);
@@ -2269,7 +2361,8 @@ TEST(Fsm, TypedDataFinalScreenFlagsAnEmptyDomain) {
     }
     const std::vector<std::string> bodies = kkconfirm_capture_finish();
     kkconfirm_drain();
-    // The leaves, then the final screen: two pages with or without the flag.
+    // The leaves, then the final screen: two pages with or without the flag
+    // (the address moves whole to the second page).
     ASSERT_EQ(bodies.size(), c.leaves + 2);
     EXPECT_EQ(0u, bodies[c.leaves].rfind(c.final_screen, 0))
         << bodies[c.leaves];
@@ -2341,52 +2434,6 @@ TEST(Fsm, Erc7730ChunkRefusedWithoutAdvancedModeEndsTheWorkflow) {
   }
 }
 
-TEST_F(AutoLockProgress, EosDataProgressRenewsButEmptyChunksDoNot) {
-  signing_abort();
-  storage_reset();
-  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
-  struct RestorePolicy {
-    ~RestorePolicy() { storage_setPolicy("AdvancedMode", false); }
-  } restore;
-  HDNode node = {};
-  node.curve = &secp256k1_info;
-  uint8_t chain_id[32] = {};
-  EosTxHeader header = {};
-  uint32_t path[8] = {};
-  eos_signingInit(chain_id, 1, &header, &node, path, 0);
-  ASSERT_TRUE(eos_signingIsInited());
-  storage_setAutoLockDelayMs(STORAGE_MIN_SCREENSAVER_TIMEOUT);
-  leave_home();
-  EosTxActionAck ack = {};
-  ack.has_common = ack.has_unknown = true;
-  ack.common.has_account = ack.common.has_name = true;
-  ack.common.account = 0x1111;
-  ack.common.name = 0x2222;
-  ack.common.authorization_count = 1;
-  ack.common.authorization[0].has_actor = true;
-  ack.common.authorization[0].actor = 0x3333;
-  ack.common.authorization[0].has_permission = true;
-  ack.common.authorization[0].permission = 0x4444;
-  ack.unknown.has_data_size = ack.unknown.has_data_chunk = true;
-  ack.unknown.data_size = 256;
-  ack.unknown.data_chunk.size = 1;
-  for (int i = 0; i < 2; ++i) {
-    increment_idle_time(STORAGE_MIN_SCREENSAVER_TIMEOUT - 1);
-    receiveMessage(MessageType_MessageType_EosTxActionAck,
-                   EosTxActionAck_fields, &ack);
-    toggle_screensaver();
-    ASSERT_TRUE(eos_signingIsInited());
-  }
-  ack.unknown.data_chunk.size = 0;
-  increment_idle_time(STORAGE_MIN_SCREENSAVER_TIMEOUT - 1);
-  receiveMessage(MessageType_MessageType_EosTxActionAck, EosTxActionAck_fields,
-                 &ack);
-  ASSERT_TRUE(eos_signingIsInited());
-  increment_idle_time(1);
-  toggle_screensaver();
-  EXPECT_FALSE(eos_signingIsInited());
-  EXPECT_EQ(SCREENSAVER, home_get_state());
-}
 #endif
 
 // Drive the real protobuf dispatch at the old deadline. Each initial request
@@ -2711,26 +2758,21 @@ TEST_F(AutoLockProgress, OsmosisContinuationDefersAndMalformedAckTerminates) {
   EXPECT_EQ(SCREENSAVER, home_get_state());
 }
 
-TEST_F(AutoLockProgress, EosStartDefersButPollingDoesNot) {
-  EosSignTx start = {};
-  start.has_chain_id = start.has_header = start.has_num_actions = true;
-  start.chain_id.size = 32;
-  start.num_actions = 2;
-  expectStartDefersButPollingDoesNot(MessageType_MessageType_EosSignTx,
-                                     EosSignTx_fields, &start,
-                                     eos_signingIsInited);
-}
-
 #endif
 
 // This integration-style case remaps emulator flash and drives the address
 // failure UI. Keep it last in the fixture group so its process-global layout
 // state cannot contaminate the setup of another AutoLockProgress case.
 TEST_F(AutoLockProgress, MalformedMultisigAddressCannotRenewTheDeadline) {
-  // Deriving the address caches the root seed and commits storage.
   ScopedFlash flash;
 
-  loadAllWallet();
+  signing_abort();
+  LoadDevice load = {};
+  load.has_mnemonic = true;
+  std::strcpy(load.mnemonic, "all all all all all all all all all all all all");
+  storage_loadDevice(&load);
+  storage_commit();
+  storage_setAutoLockDelayMs(STORAGE_MIN_SCREENSAVER_TIMEOUT);
 
   SignTx start = {};
   start.inputs_count = start.outputs_count = 1;
@@ -2796,7 +2838,7 @@ TEST(Fsm, InvalidSecondBitcoinStartTerminatesOldSigning) {
   first.inputs_count = 1;
   first.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
 
   signing_init(&first, coin, &root);
@@ -2853,7 +2895,7 @@ TEST(Fsm, CrossWorkflowAcknowledgementsTerminateTheActiveSigner) {
   EXPECT_FALSE(tendermint_signingIsInited(TENDERMINT_SIGNING_COSMOS));
 }
 
-// The Cosmos abort only clears state, so the gate itself has to take the
+// The Tendermint abort only clears state, so the gate itself has to take the
 // aborted transaction's approval screen down. An armed ceremony keeps its own.
 TEST(Fsm, StaleAckTakesTheAbortedSignersScreenDown) {
   kk_test_board_init();
@@ -3181,7 +3223,8 @@ TEST(Fsm, FiniteApprovalHasNoUnlimitedWarning) {
 // A THORChain deposit of an unlisted token shows the raw amount. The largest
 // one, 2^256 - 1 (78 digits), renders in full and the transaction signs.
 TEST(Fsm, ThorchainDepositOfAnUnknownTokenSignsTheLargestAmount) {
-  static const char kMemo[] = "=:ETH.ETH:0x41e5560054824ea6b0732e656e3ad64e20e94e45:0";
+  static const char kMemo[] =
+      "=:ETH.ETH:0x41e5560054824ea6b0732e656e3ad64e20e94e45:0";
   const size_t memo_len = sizeof(kMemo) - 1;
   EthereumSignTx msg = {};
   msg.has_chain_id = true;
@@ -3513,9 +3556,9 @@ TEST_F(ContactBookSigning, NeverLabelsAnApprovalOrAnUnknownToken) {
   auto screens = contactReview(approve, 0);
   ASSERT_EQ(1u, screens.size());
   EXPECT_EQ(std::string::npos, screens[0].find("Alice")) << screens[0];
-  /* The body pages; the spender's address starts on this one. */
-  EXPECT_NE(std::string::npos, screens[0].find("by 0xd8dA6BF26964aF9D7eEd"))
-      << screens[0];
+  /* The body pages; the spender's address moves whole to the next one. */
+  EXPECT_NE(std::string::npos, screens[0].find("by")) << screens[0];
+  EXPECT_EQ(std::string::npos, screens[0].find("0xd8dA")) << screens[0];
 
   const uint8_t unknown_token[20] = {0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,
                                      0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,
@@ -3686,14 +3729,14 @@ TEST_F(ContactBookSigning, MaximumContactBookReachesEveryReviewOverUsb) {
   };
 
   for (const auto& network : {std::string("eip155:1313161554"),
-                             std::string("eip155:") + std::string(56, '1')}) {
+                              std::string("eip155:") + std::string(56, '1')}) {
     SCOPED_TRACE(network);
-    std::vector<uint8_t> request = {'K', 'K', 'A', 'B', 'R', 'E', 'Q', '1',
-                                    1, 0, 0, 0, 1, 16};
+    std::vector<uint8_t> request = {'K', 'K', 'A', 'B', 'R', 'E', 'Q',
+                                    '1', 1,   0,   0,   0,   1,   16};
     std::vector<std::string> labels;
     for (uint8_t i = 0; i < 16; i++) {
-      const std::string label = std::string(22, 'L') +
-                                char('0' + i / 10) + char('0' + i % 10);
+      const std::string label =
+          std::string(22, 'L') + char('0' + i / 10) + char('0' + i % 10);
       labels.push_back(label);
       request.push_back(network.size());
       request.insert(request.end(), network.begin(), network.end());
@@ -3718,15 +3761,38 @@ TEST_F(ContactBookSigning, MaximumContactBookReachesEveryReviewOverUsb) {
       EXPECT_EQ(labels[i] + "\n" + network, screens[1 + 2 * i]);
 
     if (request.size() == 1790) {
-      request.push_back(0);  // One byte beyond the supported envelope.
+      request.push_back(0);  // Trailing data inside the expanded wire envelope.
       fsm_test_clearLastFailure();
       kkconfirm_capture_start();
       send_request(request);
       EXPECT_TRUE(kkconfirm_capture_finish().empty());
-      EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
-                fsm_test_lastFailureCode());
+      EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
     }
   }
+  std::vector<uint8_t> book = {'K', 'K', 'A', 'B', 'R', 'E', 'Q', '1', 1, 0, 0, 0, 1, 16};
+  std::string expected = "Approve 16 contacts?\nRevision 1";
+  int approvals = 16;  // Summary and labels, less the last address page.
+  for (uint8_t i = 0; i < 16; ++i) {
+    const std::string label = "Contact" + std::to_string(i);
+    const std::string address(255, 'A' + i);
+    book.insert(book.end(), {6, 'n', 'a', 'n', 'o', ':', '1', CONTACT_BOOK_DEST_ADDRESS_TEXT, 255});
+    book.insert(book.end(), address.begin(), address.end());
+    book.push_back(label.size());
+    book.insert(book.end(), label.begin(), label.end());
+    expected += label + "\nnano:1" + address;
+    char buf[BODY_CHAR_MAX];
+    for (auto p = address.c_str(); *p; ++approvals)
+      p += confirm_page_take(p, BODY_WIDTH, buf, sizeof(buf));
+  }
+  ASSERT_TRUE(kkconfirm_preload(approvals, 1));
+  fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
+  send_request(book);
+  std::string shown;
+  for (const auto& page : kkconfirm_capture_finish()) shown += page;
+  EXPECT_EQ(expected, shown);
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
 }
 
 /* Verified against this session's attestor key: a lock or a passphrase change
@@ -3741,28 +3807,160 @@ TEST(Fsm, SessionClearDropsTheContactProof) {
 }
 #endif
 
-#if !BITCOIN_ONLY
-TEST(Fsm, MissingEosCommonTerminatesSigning) {
+TEST(Fsm, RetiredEosIsAbsentFromCoinTableAndWireMap) {
   fsm_init();
-
-  HDNode root = {};
-  uint8_t chain_id[32] = {};
-  EosTxHeader header = {};
-  uint32_t path[8] = {};
-  eos_signingInit(chain_id, 1, &header, &root, path, 0);
-  ASSERT_TRUE(eos_signingIsInited());
-
-  EosTxActionAck missing = {};
-  fsm_msgEosTxActionAck(&missing);
-  EXPECT_FALSE(eos_signingIsInited());
-
-  EosTxActionAck stale = {};
-  stale.has_common = true;
-  stale.has_transfer = true;
-  fsm_msgEosTxActionAck(&stale);
-  EXPECT_FALSE(eos_signingIsInited());
+  EXPECT_EQ(nullptr, coinByName("EOS"));
+  EXPECT_FALSE(isAccountBased("EOS"));
+  for (auto type : {MessageType_MessageType_EosGetPublicKey,
+                    MessageType_MessageType_EosSignTx,
+                    MessageType_MessageType_EosTxActionAck,
+                    MessageType_MessageType_EosPublicKey,
+                    MessageType_MessageType_EosTxActionRequest,
+                    MessageType_MessageType_EosSignedTx}) {
+    EXPECT_EQ(nullptr, message_fields(NORMAL_MSG, type, IN_MSG));
+    EXPECT_EQ(nullptr, message_fields(NORMAL_MSG, type, OUT_MSG));
+  }
 }
-#endif
+
+TEST(Fsm, InputQuorumCheckedOnTxAck) {
+  fsm_init();
+  TxAck ack = {};
+  auto& in = ack.tx.inputs[0];
+  HDNode root = {};
+  ASSERT_TRUE(hdnode_from_seed(in.prev_hash.bytes, 32, "secp256k1", &root));
+  hdnode_fill_public_key(&root);
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  in.script_type = InputScriptType_SPENDMULTISIG;
+  ack.has_tx = in.has_multisig = in.multisig.has_m = true;
+  ack.tx.inputs_count = in.multisig.pubkeys_count = 1;
+  auto& key = in.multisig.pubkeys[0].node;
+  key.has_public_key = true;
+  memcpy(key.public_key.bytes, root.public_key, key.public_key.size = 33);
+  key.chain_code.size = in.prev_hash.size = 32;
+  for (auto m : {2, 1}) {
+    in.multisig.m = m;
+    signing_init(&start, coinByName("Bitcoin"), &root);
+    fsm_msgTxAck(&ack);
+    EXPECT_EQ(m == 1, signing_is_active());
+    if (m == 2) EXPECT_STREQ("Invalid multisig quorum", fsm_test_lastFailureMessage());
+  }
+  signing_abort();
+}
+// Exercise the funding-transaction exchange up to the first output review.
+// Both input amounts must be authenticated before the output shape is known.
+TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
+  kk_test_board_init();
+  fsm_init();
+  HDNode root = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
+  for (const char* name : {"Bitcoin", "Litecoin", "BitcoinCash", "BitcoinGold",
+                           "BitcoinSV", "Zcash"}) {
+    const CoinInfo* coin = coinByName(name);
+    if (!coin) continue;  // Bitcoin-only build.
+    const int scenarios = strcmp(name, "Zcash") == 0 ? 4 : 3;
+    for (int scenario = 0; scenario < scenarios; ++scenario) {
+      SCOPED_TRACE(std::string(name) + " scenario " + std::to_string(scenario));
+      SignTx start = {};
+      start.inputs_count = 2;
+      start.outputs_count = 1;
+      if (strcmp(name, "Zcash") == 0) {
+        start.has_overwintered = start.overwintered = true;
+        start.version = 4;
+      }
+      signing_init(&start, coin, &root);
+      for (unsigned index = 0; index < 2; ++index) {
+        TransactionType current = {}, meta = {}, ancestor = {}, funding = {};
+        current.inputs_count = ancestor.inputs_count =
+            funding.bin_outputs_count = 1;
+        meta.inputs_cnt = meta.outputs_cnt = meta.version = 1;
+        auto& spend = current.inputs[0];
+        spend.script_type = !coin->force_bip143 && coin->segwit
+                                ? InputScriptType_SPENDWITNESS
+                                : InputScriptType_SPENDADDRESS;
+        spend.address_n_count = 1;
+        spend.address_n[0] = index;
+        spend.prev_hash.size = 32;
+        spend.has_amount = true;
+        spend.amount = 10000 + index;
+        auto& prev = ancestor.inputs[0];
+        prev.prev_hash.size = 32;
+        prev.prev_index = 0xffffffffU;
+        auto& output = funding.bin_outputs[0];
+        output.amount = spend.amount;
+        if (spend.script_type == InputScriptType_SPENDADDRESS) {
+          HDNode child = root;
+          ASSERT_TRUE(hdnode_private_ckd(&child, index));
+          hdnode_fill_public_key(&child);
+          uint8_t hash[20];
+          ecdsa_get_pubkeyhash(child.public_key, HASHER_SHA2_RIPEMD, hash);
+          output.script_pubkey.size = compile_script_sig(
+              coin->address_type, hash, output.script_pubkey.bytes);
+          ASSERT_EQ(25u, output.script_pubkey.size);
+        } else {
+          size_t len = 0;
+          ASSERT_TRUE(fill_input_script_pubkey(
+              coin, &root, &spend, output.script_pubkey.bytes, &len,
+              sizeof(output.script_pubkey.bytes)));
+          output.script_pubkey.size = len;
+        }
+        TxStruct parent = {};
+        const bool sapling_parent = start.overwintered && index == 1;
+        meta.version = sapling_parent ? 4 : 1;
+        meta.has_expiry = sapling_parent;
+        meta.expiry = sapling_parent ? 69121 : 0;
+        tx_init(&parent, 1, 1, meta.version, 0, meta.expiry, 0, HASHER_SHA2D,
+                sapling_parent, sapling_parent ? 0x892f2085U : 0);
+        ASSERT_NE(0u, tx_serialize_input_hash(&parent, &prev));
+        ASSERT_NE(0u, tx_serialize_output_hash(&parent, &output));
+        tx_hash_final(&parent, spend.prev_hash.bytes, true);
+        if (index == 1 && scenario == 1) ++spend.amount;
+        if (index == 1 && scenario == 2) ++meta.lock_time;
+        if (sapling_parent && scenario == 3) {
+          // The pinned legacy client's TXMETA omits expiry.
+          meta.has_expiry = false;
+          meta.expiry = 0;
+        }
+        signing_txack(&current);
+        signing_txack(&meta);
+        signing_txack(&ancestor);
+        signing_txack(&funding);
+        ASSERT_EQ(index == 0 || scenario == 0, signing_is_active());
+        if (index == 1 && scenario != 0) {
+          EXPECT_STREQ(scenario == 1 ? "Input amount does not match prevout"
+                                     : "Encountered invalid prevhash 2",
+                       fsm_test_lastFailureMessage());
+        }
+      }
+      signing_abort();
+    }
+  }
+}
+
+TEST(Fsm, LegacyOutpointsChangeDuplicateDigest) {
+  fsm_init();
+  HDNode root = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  TransactionType tx = {};
+  tx.inputs_count = 1;
+  tx.inputs[0].prev_hash.size = 32;
+  tx.inputs[0].script_type = InputScriptType_SPENDADDRESS;
+  char prev[DIGEST_STR_LEN], digest[2][DIGEST_STR_LEN];
+  for (unsigned i = 0; i < 2; ++i) {
+    tx.inputs[0].prev_index = i;
+    signing_init(&start, coinByName("Bitcoin"), &root);
+    signing_txack(&tx);
+    ASSERT_TRUE(signing_is_active());
+    txin_dgst_final();
+    txin_dgst_getstrs(prev, digest[i], sizeof(prev));
+    signing_abort();
+  }
+  EXPECT_STRNE(digest[0], digest[1]);
+}
 
 TEST(Fsm, LowLevelPinRevocationTerminatesSigning) {
   fsm_init();
@@ -3770,7 +3968,7 @@ TEST(Fsm, LowLevelPinRevocationTerminatesSigning) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -3789,7 +3987,7 @@ TEST(Fsm, LowLevelSoftClearPreservesSigning) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -3820,7 +4018,7 @@ TEST(Fsm, TransportFailureEndsSigningButKeepsRecoveryCeremony) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -3866,7 +4064,7 @@ TEST(Fsm, UnrelatedGetFeaturesDoesNotDeferAnActiveSigningAutoLock) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -4105,11 +4303,10 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_TENDERMINT_PROGRESS,
       Features_Capability_CAPABILITY_TRON_TRC20_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_LUT_ATTESTATION,
-      Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
-      /* 7.16 */
       Features_Capability_CAPABILITY_EVM_CERTIFIED_INTENT,
       Features_Capability_CAPABILITY_PERMIT2_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_CERTIFIED_REVIEW,
+      Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
 #endif
   };
   EXPECT_EQ(expected, std::vector<Features_Capability>(
@@ -4227,18 +4424,20 @@ TEST(Fsm, DebugLinkConfirmationTextTracksEveryPage) {
     });
     kkconfirm_capture_start();
     const bool ok = constant_power
-        ? confirm_constant_power_paged(ButtonRequestType_ButtonRequest_Other,
-                                       "Page", "1. abandon\n2. ability\n3. able\n4. about\n"
-                                       "5. above\n6. absent\n7. absorb\n8. abstract")
-        : confirm(ButtonRequestType_ButtonRequest_Other, "Page", "%s",
-                  body.c_str());
+                        ? confirm_constant_power_paged(
+                              ButtonRequestType_ButtonRequest_Other, "Page",
+                              "1. abandon\n2. ability\n3. able\n4. about\n"
+                              "5. above\n6. absent\n7. absorb\n8. abstract")
+                        : confirm(ButtonRequestType_ButtonRequest_Other, "Page",
+                                  "%s", body.c_str());
     kk_test_set_poll_hook({});
     const auto displayed = kkconfirm_capture_finish();
     ASSERT_TRUE(ok);
     ASSERT_GT(displayed.size(), 1u);
     EXPECT_EQ(displayed, reported_bodies);
     EXPECT_EQ(kkconfirm_capture_titles(), reported_titles);
-    if (!constant_power) EXPECT_NE(std::string::npos, reported_titles[0].find("1/"));
+    if (!constant_power)
+      EXPECT_NE(std::string::npos, reported_titles[0].find("1/"));
     kkconfirm_drain();
   }
 }

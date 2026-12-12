@@ -48,6 +48,15 @@ static int socket_setup(int port) {
     perror("Failed to create socket");
     exit(1);
   }
+  /* Native review tests preload USB frames while the emulated CPU is stopped.
+   * A maximum-size review exceeds Linux's default UDP receive queue. Losing a
+   * decision here hangs confirmation rather than reporting a test failure. */
+  const int receive_buffer = 4 * 1024 * 1024;
+  if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer,
+                 sizeof(receive_buffer)) != 0) {
+    perror("Failed to size emulator receive queue");
+    exit(1);
+  }
 
   struct sockaddr_in addr;
   addr.sin_family = AF_INET;
@@ -131,12 +140,14 @@ void emulatorSocketInit(void) {
     int p = atoi(env_port);
     if (p > 0 && p < 65535) port = p;
   }
-  fprintf(stderr, "Emulator listening on UDP ports %d (main) and %d (debug)\n",
-          port, port + 1);
   usb_main.fd = socket_setup(port);
   usb_main.fromlen = 0;
   usb_debug.fd = socket_setup(port + 1);
   usb_debug.fromlen = 0;
+  fprintf(stderr,
+          "Emulator listening on UDP ports %d (main) and %d (debug); "
+          "both sockets bound\n",
+          port, port + 1);
 }
 
 size_t emulatorSocketRead(int* iface, void* buffer, size_t size) {

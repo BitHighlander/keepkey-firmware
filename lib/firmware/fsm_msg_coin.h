@@ -8,7 +8,7 @@ void fsm_msgGetPublicKey(GetPublicKey* msg) {
   InputScriptType script_type =
       msg->has_script_type ? msg->script_type : InputScriptType_SPENDADDRESS;
 
-  const CoinType* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
+  const CoinInfo* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
   if (!coin) return;
 
   const char* curve = coin->curve_name;
@@ -36,18 +36,19 @@ void fsm_msgGetPublicKey(GetPublicKey* msg) {
   }
   resp->has_xpub = true;
 
-  if (coin->xpub_magic && (script_type == InputScriptType_SPENDADDRESS ||
-                           (script_type == InputScriptType_SPENDTAPROOT &&
-                            coin->has_taproot && coin->taproot))) {
-    hdnode_serialize_public(node, fingerprint, coin->xpub_magic, resp->xpub,
+  const CoinNetwork* net = coin->network;
+  if (net->xpub_magic && (script_type == InputScriptType_SPENDADDRESS ||
+                          (script_type == InputScriptType_SPENDTAPROOT &&
+                           coin->has_taproot && coin->taproot))) {
+    hdnode_serialize_public(node, fingerprint, net->xpub_magic, resp->xpub,
                             sizeof(resp->xpub));
-  } else if (coin->has_segwit && coin->xpub_magic_segwit_p2sh &&
+  } else if (coin->has_segwit && net->xpub_magic_segwit_p2sh &&
              script_type == InputScriptType_SPENDP2SHWITNESS) {
-    hdnode_serialize_public(node, fingerprint, coin->xpub_magic_segwit_p2sh,
+    hdnode_serialize_public(node, fingerprint, net->xpub_magic_segwit_p2sh,
                             resp->xpub, sizeof(resp->xpub));
-  } else if (coin->has_segwit && coin->xpub_magic_segwit_native &&
+  } else if (coin->has_segwit && net->xpub_magic_segwit_native &&
              script_type == InputScriptType_SPENDWITNESS) {
-    hdnode_serialize_public(node, fingerprint, coin->xpub_magic_segwit_native,
+    hdnode_serialize_public(node, fingerprint, net->xpub_magic_segwit_native,
                             resp->xpub, sizeof(resp->xpub));
   } else {
     memzero(node, sizeof(*node));
@@ -100,7 +101,7 @@ void fsm_msgSignTx(SignTx* msg) {
 
   CHECK_PIN
 
-  const CoinType* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
+  const CoinInfo* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
   if (!coin) {
     return;
   }
@@ -127,7 +128,7 @@ void fsm_msgTxAck(TxAck* msg) {
 
 // NOTE: there is a very similar copy of this function in coins.c
 //       PLEASE keep both copies in sync.
-static bool path_mismatched(const CoinType* coin, const GetAddress* msg) {
+static bool path_mismatched(const CoinInfo* coin, const GetAddress* msg) {
   bool mismatch = false;
 
   // m : no path
@@ -226,7 +227,7 @@ void fsm_msgGetAddress(GetAddress* msg) {
 
   CHECK_PIN
 
-  const CoinType* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
+  const CoinInfo* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
   if (!coin) return;
   HDNode* node = fsm_getDerivedNode(coin->curve_name, msg->address_n,
                                     msg->address_n_count, NULL);
@@ -275,8 +276,9 @@ void fsm_msgGetAddress(GetAddress* msg) {
       }
     }
 
-    size_t prefix_len =
-        coin->has_cashaddr_prefix ? strlen(coin->cashaddr_prefix) + 1 : 0;
+    size_t prefix_len = coin->has_cashaddr_prefix
+                            ? strlen(coin->network->cashaddr_prefix) + 1
+                            : 0;
 
     if (!confirm_address(node_str, address + prefix_len)) {
       memzero(node, sizeof(*node));
@@ -320,7 +322,7 @@ void fsm_msgSignMessage(SignMessage* msg) {
     return;
   }
 
-  const CoinType* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
+  const CoinInfo* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
   if (!coin) return;
 
   CHECK_PIN
@@ -367,7 +369,7 @@ void fsm_msgVerifyMessage(VerifyMessage* msg) {
   CHECK_PARAM(msg->has_address, _("No address provided"));
   CHECK_PARAM(msg->has_message, _("No message provided"));
 
-  const CoinType* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
+  const CoinInfo* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
   if (!coin) return;
   layout_simple_message("Verifying Message...");
 

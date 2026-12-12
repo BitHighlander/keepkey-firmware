@@ -1,3 +1,4 @@
+#include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/nano.h"
 
 #include "keepkey/board/confirm_sm.h"
@@ -27,7 +28,7 @@ static uint8_t balance_be[16];
 static bool is_send = true;
 static char representative_address[MAX_NANO_ADDR_SIZE];
 static char recipient_address[MAX_NANO_ADDR_SIZE];
-static const CoinType* coin = NULL;
+static const CoinInfo* coin = NULL;
 
 static uint8_t const NANO_BLOCK_HASH_PREAMBLE[32] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -35,7 +36,7 @@ static uint8_t const NANO_BLOCK_HASH_PREAMBLE[32] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06,
 };
 
-bool nano_path_mismatched(const CoinType* _coin, const uint32_t* address_n,
+bool nano_path_mismatched(const CoinInfo* _coin, const uint32_t* address_n,
                           const uint32_t address_n_count) {
   // m/44' : BIP44-like path
   // m / purpose' / bip44_account_path' / account'
@@ -48,7 +49,7 @@ bool nano_path_mismatched(const CoinType* _coin, const uint32_t* address_n,
   return mismatch;
 }
 
-bool nano_bip32_to_string(char* node_str, size_t len, const CoinType* _coin,
+bool nano_bip32_to_string(char* node_str, size_t len, const CoinInfo* _coin,
                           const uint32_t* address_n,
                           const size_t address_n_count) {
   if (address_n_count != 3) return false;
@@ -56,7 +57,7 @@ bool nano_bip32_to_string(char* node_str, size_t len, const CoinType* _coin,
   if (nano_path_mismatched(_coin, address_n, address_n_count)) return false;
 
   snprintf(node_str, len, "%s Account #%" PRIu32, _coin->coin_name,
-           address_n[2] & 0x7ffffff);
+           address_n[2] & 0x7fffffff);
   return true;
 }
 
@@ -129,17 +130,6 @@ const char* nano_getKnownRepName(const char* addr) {
   return NULL;
 }
 
-void nano_truncateAddress(const CoinType* _coin, char* str) {
-  const size_t prefix_len = strlen(_coin->nanoaddr_prefix);
-  const size_t str_len = strlen(str);
-
-  if (str_len < prefix_len + 12) return;
-
-  memset(&str[prefix_len + 5], '.', 2);
-  memmove(&str[prefix_len + 7], &str[str_len - 5], 5);
-  str[prefix_len + 12] = '\0';
-}
-
 void nano_signingAbort(void) {
   bn_zero(&parent_balance);
   bn_zero(&balance);
@@ -158,7 +148,7 @@ void nano_signingAbort(void) {
 }
 
 bool nano_signingInit(const NanoSignTx* msg, const HDNode* node,
-                      const CoinType* _coin) {
+                      const CoinInfo* _coin) {
   nano_signingAbort();
 
   memcpy(account_pk, &node->public_key[1], sizeof(account_pk));
@@ -196,10 +186,11 @@ bool nano_parentHash(const NanoSignTx* msg) {
   }
   memcpy(link, msg->parent_block.link.bytes, sizeof(link));
 
-  if (!nano_validate_address(
-          coin->nanoaddr_prefix, strlen(coin->nanoaddr_prefix),
-          msg->parent_block.representative,
-          strlen(msg->parent_block.representative), representative_pk))
+  if (!nano_validate_address(coin->network->nanoaddr_prefix,
+                             strlen(coin->network->nanoaddr_prefix),
+                             msg->parent_block.representative,
+                             strlen(msg->parent_block.representative),
+                             representative_pk))
     return false;
 
   memcpy(balance_be, msg->parent_block.balance.bytes, sizeof(balance_be));
@@ -225,15 +216,17 @@ bool nano_currentHash(const NanoSignTx* msg, const HDNode* recip) {
     memcpy(link, &recip->public_key[1], sizeof(link));
   } else if (msg->has_link_recipient) {
     memcpy(link, msg->link_recipient, sizeof(link));
-    if (!nano_validate_address(
-            coin->nanoaddr_prefix, strlen(coin->nanoaddr_prefix),
-            msg->link_recipient, strlen(msg->link_recipient), link))
+    if (!nano_validate_address(coin->network->nanoaddr_prefix,
+                               strlen(coin->network->nanoaddr_prefix),
+                               msg->link_recipient, strlen(msg->link_recipient),
+                               link))
       return false;
   }
 
-  if (!nano_validate_address(coin->nanoaddr_prefix,
-                             strlen(coin->nanoaddr_prefix), msg->representative,
-                             strlen(msg->representative), representative_pk))
+  if (!nano_validate_address(coin->network->nanoaddr_prefix,
+                             strlen(coin->network->nanoaddr_prefix),
+                             msg->representative, strlen(msg->representative),
+                             representative_pk))
     return false;
 
   memcpy(balance_be, msg->balance.bytes, sizeof(balance_be));
@@ -278,9 +271,9 @@ bool nano_sanityCheck(const NanoSignTx* msg) {
       strlcpy(recipient_address, msg->link_recipient,
               sizeof(recipient_address));
     } else {
-      nano_get_address(link, coin->nanoaddr_prefix,
-                       strlen(coin->nanoaddr_prefix), recipient_address,
-                       sizeof(recipient_address));
+      nano_get_address(link, coin->network->nanoaddr_prefix,
+                       strlen(coin->network->nanoaddr_prefix),
+                       recipient_address, sizeof(recipient_address));
     }
   } else {
     // For receives make sure that the link_hash was specified and that it's
@@ -311,7 +304,6 @@ bool nano_signTx(const NanoSignTx* msg, HDNode* node, NanoSignedTx* resp) {
   if (needs_confirm) {
     if (strlen(representative_address) > 0) {
       const char* rep_name = nano_getKnownRepName(representative_address);
-      if (rep_name) nano_truncateAddress(coin, representative_address);
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                    "Representative", "Set account representative to\n%s%s?",
                    rep_name ? rep_name : "", representative_address)) {
@@ -354,7 +346,8 @@ bool nano_signTx(const NanoSignTx* msg, HDNode* node, NanoSignedTx* resp) {
       }
     } else if (is_send) {
       // Regular transfer
-      if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "Send",
+      if (!contact_book_confirm_coin(coin->coin_name, recipient_address) ||
+          !confirm(ButtonRequestType_ButtonRequest_SignTx, "Send",
                    "Send %s %s to %s?", amount_string, coin->coin_shortcut,
                    recipient_address)) {
         fsm_sendFailure(FailureType_Failure_ActionCancelled,

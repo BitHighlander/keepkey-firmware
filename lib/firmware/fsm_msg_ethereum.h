@@ -27,7 +27,7 @@ static HDNode* attestor_getNode(void);
  * along with this library.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-static int process_ethereum_xfer(const CoinType* coin, EthereumSignTx* msg,
+static int process_ethereum_xfer(const CoinInfo* coin, EthereumSignTx* msg,
                                  bool* needs_confirm) {
   /* Account routing accepts only a complete canonical ERC20 transfer. Check
    * the declared total too, so streaming a suffix cannot change the signing
@@ -91,7 +91,7 @@ static int process_ethereum_xfer(const CoinType* coin, EthereumSignTx* msg,
 }
 
 static int process_ethereum_msg(EthereumSignTx* msg, bool* needs_confirm) {
-  const CoinType* coin = fsm_getCoin(true, ETHEREUM);
+  const CoinInfo* coin = fsm_getCoin(true, ETHEREUM);
   if (!coin) return TXOUT_COMPILE_ERROR;
 
   switch (msg->address_type) {
@@ -1933,7 +1933,7 @@ void fsm_msgEthereumGetAddress(EthereumGetAddress* msg) {
     return;
   }
 
-  const CoinType* coin = NULL;
+  const CoinInfo* coin = NULL;
   bool rskip60 = false;
   uint32_t chain_id = 0;
 

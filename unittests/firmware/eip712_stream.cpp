@@ -2006,9 +2006,12 @@ TEST(Eip712Stream, StringsDifferingByOneSpaceNeverShareAScreen) {
 
     EXPECT_TRUE(noteScreens(spaced) != noteScreens(joined));
   }
-  // The sweep reached both kinds of dropped space.
-  EXPECT_TRUE(wrap_covered);
-  EXPECT_TRUE(page_covered);
+  // Pages end at word boundaries and keep their space, so no space is dropped
+  // invisibly at a page edge: the screens themselves differ, with no collision
+  // left to disambiguate. (Before word-boundary paging both kinds were
+  // reached.)
+  EXPECT_FALSE(page_covered);
+  EXPECT_FALSE(wrap_covered);
 }
 
 // A control byte draws as an escape, and a backslash is escaped too, so the
@@ -3606,7 +3609,8 @@ TEST(Eip712Stream, NonCanonicalPermit2ShowsQueuedDomainScreensInOrder) {
     EXPECT_EQ(screens[2] + screens[3],
               "verifyingContract\naddress: "
               "0x000000000022D473030F116dDEE9F6B43aC78BA3");
-    EXPECT_EQ(screens[4].rfind("spender\naddress: 0x3333", 0), 0u) << name;
+    EXPECT_EQ(screens[4], "spender\naddress: ") << name;
+    EXPECT_EQ(screens[5].rfind("0x3333", 0), 0u) << name;
     eip712_stream_abort();
   }
 }
