@@ -728,10 +728,7 @@ void fsm_sendSuccess(const char* text) {
   msg_write(MessageType_MessageType_Success, resp);
 }
 
-void fsm_sendFailure(FailureType code, const char* text) {
-#if !BITCOIN_ONLY
-  if (contact_book_consuming()) contact_book_clear();
-#endif
+static void write_failure(FailureType code, const char* text) {
   if (msg_handler_rejected()) return;
   if (reset_msg_stack) {
     fsm_msgInitialize((Initialize*)0);
@@ -753,6 +750,13 @@ void fsm_sendFailure(FailureType code, const char* text) {
     strlcpy(resp->message, text, sizeof(resp->message));
   }
   msg_write(MessageType_MessageType_Failure, resp);
+}
+
+void fsm_sendFailure(FailureType code, const char* text) {
+#if !BITCOIN_ONLY
+  if (contact_book_consuming()) contact_book_clear();
+#endif
+  write_failure(code, text);
 }
 
 void fsm_abort_workflows(void) {

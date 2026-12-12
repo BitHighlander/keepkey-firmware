@@ -3477,6 +3477,31 @@ class ContactBookSigning : public ::testing::Test {
 };
 }  // namespace
 
+TEST_F(ContactBookSigning, BadCoinPageBetweenTxAcksKeepsProof) {
+  sendContactProof(PROOF3_0);
+  ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_SignTx));
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  HDNode root = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
+  signing_init(&start, coinByName("Bitcoin"), &root);
+  TransactionType input = {};
+  input.inputs_count = 1;
+  input.inputs[0].prev_hash.size = 32;
+  signing_txack(&input);
+  ASSERT_TRUE(signing_is_active()) << fsm_test_lastFailureMessage();
+  GetCoinTable bad = {};
+  bad.has_start = true;
+  receiveMessage(MessageType_MessageType_GetCoinTable, GetCoinTable_fields, &bad);
+  EXPECT_STREQ("Incorrect GetCoinTable parameters", fsm_test_lastFailureMessage());
+  EXPECT_STREQ("Alice", contact_book_label());
+  TxAck invalid = {};
+  receiveMessage(MessageType_MessageType_TxAck, TxAck_fields, &invalid);
+  EXPECT_FALSE(signing_is_active());
+  EXPECT_EQ(nullptr, contact_book_label());
+}
+
 TEST_F(ContactBookSigning, LabelsAPlainSendThenShowsTheAddress) {
   sendContactProof(PROOF3_0);
   ASSERT_STREQ("Alice", contact_book_label()) << "no AdvancedMode needed";
