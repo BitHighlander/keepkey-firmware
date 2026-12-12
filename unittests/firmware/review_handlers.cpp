@@ -141,16 +141,14 @@ TEST_F(ReviewHandlers, ResetCancellationClearsScratchBeforeAndAfterFormatting) {
 
 TEST_F(ReviewHandlers, ResetWithoutBackupCommitsAndClearsScratch) {
   const uint8_t entropy[32] = {};
-  // Both No Backup WARNING bodies end in a newline. Since eda8e7e3d (draw.c:
-  // a newline that requests an off-screen row is not consumed) a page holds
-  // two newlines, so each body no longer fits one screen and is paged: about
-  // two acknowledged screens per warning (four in all, not the two the
-  // assembly's renderer needed). The exact page count is renderer geometry,
-  // not this test's subject, so preload with headroom and require only that
-  // none of the preloaded screens was declined (drain >= 0 means no extra
-  // screen was shown beyond the preload).
+  // Leave room for pagination and check the text across page boundaries.
   ASSERT_TRUE(kkconfirm_preload(8, 0));
+  kkconfirm_capture_start();
   reset_init(128, false, false, "english", "reset", true, 0, 0, false, false);
+  std::string warning;
+  for (const auto& page : kkconfirm_capture_finish()) warning += page;
+  EXPECT_NE(std::string::npos, warning.find("recovery will be IMPOSSIBLE"));
+  EXPECT_NE(std::string::npos, warning.find("I understand, and accept the risks"));
   ASSERT_TRUE(setup_isArmedAs(SETUP_RESET));
   reset_entropy(entropy, sizeof(entropy));
   EXPECT_FALSE(setup_isArmed());
