@@ -3769,6 +3769,30 @@ TEST_F(ContactBookSigning, MaximumContactBookReachesEveryReviewOverUsb) {
       EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
     }
   }
+  std::vector<uint8_t> book = {'K', 'K', 'A', 'B', 'R', 'E', 'Q', '1', 1, 0, 0, 0, 1, 16};
+  std::string expected = "Approve 16 contacts?\nRevision 1";
+  int approvals = 16;  // Summary and labels, less the last address page.
+  for (uint8_t i = 0; i < 16; ++i) {
+    const std::string label = "Contact" + std::to_string(i);
+    const std::string address(255, 'A' + i);
+    book.insert(book.end(), {6, 'n', 'a', 'n', 'o', ':', '1', CONTACT_BOOK_DEST_ADDRESS_TEXT, 255});
+    book.insert(book.end(), address.begin(), address.end());
+    book.push_back(label.size());
+    book.insert(book.end(), label.begin(), label.end());
+    expected += label + "\nnano:1" + address;
+    char buf[BODY_CHAR_MAX];
+    for (auto p = address.c_str(); *p; ++approvals)
+      p += confirm_page_take(p, BODY_WIDTH, buf, sizeof(buf));
+  }
+  ASSERT_TRUE(kkconfirm_preload(approvals, 1));
+  fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
+  send_request(book);
+  std::string shown;
+  for (const auto& page : kkconfirm_capture_finish()) shown += page;
+  EXPECT_EQ(expected, shown);
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
 }
 
 /* Verified against this session's attestor key: a lock or a passphrase change
