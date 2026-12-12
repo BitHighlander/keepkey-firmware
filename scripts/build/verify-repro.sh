@@ -59,9 +59,18 @@ sha256() {
   fi
 }
 
-check_magic() {
+check_image() {
   if [ "$(head -c 4 "$1")" != "KPKY" ]; then
     echo "error: $1 does not start with KPKY magic — not a firmware image?" >&2
+    exit 1
+  fi
+  local size declared
+  size=$(wc -c < "$1")
+  (( size > 256 )) || { echo "error: truncated image $1" >&2; exit 1; }
+  set -- "$1" $(od -An -tu1 -j4 -N4 "$1")
+  declared=$(( $2 + ($3 << 8) + ($4 << 16) + ($5 << 24) ))
+  if (( declared == 0 || declared + 256 != size )); then
+    echo "error: $1 has an invalid KPKY payload length" >&2
     exit 1
   fi
 }
@@ -101,8 +110,8 @@ else
   fi
 fi
 
-check_magic "$BUILT_BIN"
-check_magic "$OFFICIAL_BIN"
+check_image "$BUILT_BIN"
+check_image "$OFFICIAL_BIN"
 
 payload_hash() {
   tail -c +257 "$1" >"$WORK/.payload.tmp"
