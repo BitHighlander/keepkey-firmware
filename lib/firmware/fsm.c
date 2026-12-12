@@ -107,19 +107,6 @@
 #include "keepkey/firmware/monero_tx.h"
 #endif
 
-#ifdef KK_MONERO_EMULATOR_RESEARCH
-#ifndef EMULATOR
-#error "Monero wallet research is supported only by the native emulator"
-#endif
-#include "research-schema.h"
-#ifdef KK_MONERO_CORE_SIGNING
-#include "signing-plan.h"
-#endif
-#ifdef KK_MONERO_KEY_IMAGE_PROTOCOL
-#include "key-image.h"
-#endif
-#endif
-
 #include <stdio.h>
 /* strnlen: the THORChain memo paths measure fixed arrays rather than
    trusting their capacity. Included explicitly instead of relying on the
@@ -501,12 +488,6 @@ static void sendFailureWrapper(FailureType code, const char* text) {
 
 /* True while a setup ceremony is armed or any signer waits for the host. */
 bool fsm_workflowInProgress(void) {
-#ifdef KK_MONERO_CORE_SIGNING
-  if (monero_signing_active()) return true;
-#endif
-#ifdef KK_MONERO_KEY_IMAGE_PROTOCOL
-  if (monero_key_image_active()) return true;
-#endif
 #if MONERO_SIGNING
   if (monero_key_image_active() || monero_tx_active()) return true;
 #endif
@@ -537,12 +518,6 @@ static uint32_t entropy_audit_approved_remaining;
 void fsm_revoke_entropy_audit(void) { entropy_audit_approved_remaining = 0; }
 
 void fsm_init(void) {
-#ifdef KK_MONERO_CORE_SIGNING
-  monero_signing_abort();
-#endif
-#ifdef KK_MONERO_KEY_IMAGE_PROTOCOL
-  monero_key_image_abort();
-#endif
 #if MONERO_SIGNING
   monero_session_abort();
 #endif
@@ -579,18 +554,6 @@ static bool reject_stale_continuation(const char* text) {
 }
 
 static bool fsm_dispatchGate(MessageType msg_id) {
-#ifdef KK_MONERO_KEY_IMAGE_PROTOCOL
-  if (msg_id == MessageType_MessageType_MoneroKeyImageSyncStepRequest ||
-      msg_id == MessageType_MessageType_MoneroKeyImageSyncFinalRequest) {
-    if (!monero_key_image_active())
-      return reject_stale_continuation("Monero key-image sync not in progress");
-    return true;
-  }
-  if (msg_id != MessageType_MessageType_GetFeatures &&
-      msg_id != MessageType_MessageType_GetCoinTable) {
-    monero_key_image_abort();
-  }
-#endif
 #if MONERO_SIGNING
   /* Key-image sync survives only its own steps and the read-only status
    * requests. Anything else, Ping included, ends it and wipes it. */
@@ -920,12 +883,6 @@ void fsm_abort_workflows(void) {
 /* End every signing engine. A preloaded ERC-7730 definition that no review
  * has started on is kept, for the signing request that consumes it. */
 static void abort_signing_engines(void) {
-#ifdef KK_MONERO_CORE_SIGNING
-  monero_signing_abort();
-#endif
-#ifdef KK_MONERO_KEY_IMAGE_PROTOCOL
-  monero_key_image_abort();
-#endif
 #if MONERO_SIGNING
   monero_session_abort();
 #endif
@@ -1005,16 +962,6 @@ void fsm_msgClearSession(ClearSession* msg) {
 /* After fsm_msg_solana.h: reuses its base58 helper and the KKSOLSC1 parser. */
 #include "fsm_msg_clearsign_attestor.h"
 #include "fsm_msg_hive.h"
-#ifdef KK_MONERO_EMULATOR_RESEARCH
-#include "fsm_msg_monero_research.h"
-#include "fsm_msg_monero_watch.h"
-#ifdef KK_MONERO_CORE_SIGNING
-#include "fsm_msg_monero_sign.h"
-#endif
-#ifdef KK_MONERO_KEY_IMAGE_PROTOCOL
-#include "fsm_msg_monero_key_image.h"
-#endif
-#endif
 #else
 // The coin engines above are compiled out, and every call to these hooks is
 // compiled out with them. The no-ops keep the symbols defined in this
