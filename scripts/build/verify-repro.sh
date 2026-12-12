@@ -91,7 +91,8 @@ if [ -n "$LOCAL_BIN" ]; then
   OFFICIAL_BIN="$LOCAL_BIN"
 else
   OFFICIAL_BIN="$WORK/official.firmware.keepkey.bin"
-  ASSET_URL="$REPO_URL/releases/download/$TAG/firmware.keepkey.bin"
+  VERSION="${TAG#v}"
+  ASSET_URL="$REPO_URL/releases/download/$TAG/firmware.keepkey.v${VERSION%-rc*}.bin"
   echo "==> downloading official release binary: $ASSET_URL"
   if ! curl -fsSL -o "$OFFICIAL_BIN" "$ASSET_URL"; then
     echo "error: could not download the release asset (not published yet?)" >&2
