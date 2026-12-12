@@ -18,6 +18,10 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/pallas-ct-unit", cmake)
         self.assertIn("unittests/pallas-ct.xml", cmake)
 
+    def test_cbor_fuzzer_compiles(self):
+        subprocess.run(["c++", "-std=c++11", "-fsyntax-only", "-Iinclude",
+                        "fuzzer/firmware/ctap2_cbor.cpp"], cwd=ROOT, check=True)
+
     def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
         script = (ROOT / "scripts/build/verify-repro.sh").read_text()
         with tempfile.TemporaryDirectory() as tmp:
