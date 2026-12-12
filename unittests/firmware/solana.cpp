@@ -6129,21 +6129,25 @@ TEST_F(SolanaNativeReview, CertifiedSummaryKeepsWidePageTitleOnOneRow) {
   clearsign_root_set_test_root(nullptr);
   display_set_dump_callback(nullptr);
 
+  bool wide_needed = false;
   for (unsigned page : {1, 2, 3}) {
     const auto title = name + " " + std::to_string(page) + "/3";
-    layout_standard_notification(name.c_str(),
-                                 (page == 3 ? addr : continued).c_str(),
-                                 NOTIFICATION_REQUEST);
+    const char* body = (page == 3 ? addr : continued).c_str();
     Canvas* canvas = layout_get_canvas();
-    const Font* font = get_title_font();
-    const DrawableParams origin = {TITLE_COLOR, LEFT_MARGIN, TOP_MARGIN};
-    draw_string(canvas, font, title.c_str(), &origin, 0, font_height(font));
-    const std::vector<uint8_t> expected(
-        canvas->buffer, canvas->buffer + canvas->width * canvas->height);
+    const size_t pixels = canvas->width * canvas->height;
+    /* The standard title column cannot hold this title on one row. */
+    layout_standard_notification(title.c_str(), body, NOTIFICATION_REQUEST);
+    const std::vector<uint8_t> narrow(canvas->buffer, canvas->buffer + pixels);
+    layout_standard_notification_wide_title(title.c_str(), body,
+                                            NOTIFICATION_REQUEST);
+    const std::vector<uint8_t> expected(canvas->buffer,
+                                        canvas->buffer + pixels);
+    wide_needed |= narrow != expected;
     EXPECT_TRUE(std::find(solana_frames.begin(), solana_frames.end(),
                           expected) != solana_frames.end())
         << "page " << page << " must show the full title above the body";
   }
+  EXPECT_TRUE(wide_needed);
 }
 
 TEST_F(SolanaNativeReview, InlineNewAuthorityDoesNotAcquireLookupMark) {
