@@ -2888,7 +2888,8 @@ static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
   for (uint8_t a = 0; a < s->num_args; a++) {
     const SolanaSchemaArg* arg = &s->args[a];
     if (arg->role != METADATA_ROLE_NONE) continue; /* on the limits screen */
-    if (in_sentence[a] && !(address_markers && arg->type == SOL_SCHEMA_ARG_PUBKEY))
+    if (in_sentence[a] &&
+        !(address_markers && arg->type == SOL_SCHEMA_ARG_PUBKEY))
       continue;
     const uint8_t* data = review_arg_data(s, ix, a);
     if (arg->type == SOL_SCHEMA_ARG_OPAQUE32 ||
