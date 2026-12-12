@@ -318,6 +318,7 @@ if(${KK_EMULATOR} AND NOT WIN32)
   endif()
 
   if(${KK_ZCASH_PRIVACY})
+    add_dependencies(xunit pallas-ct-unit)
     add_custom_command(TARGET xunit POST_BUILD
       COMMAND ${CMAKE_BINARY_DIR}/bin/pallas-ct-unit
               --gtest_output=xml:${CMAKE_BINARY_DIR}/unittests/pallas-ct.xml)

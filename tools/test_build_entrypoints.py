@@ -12,6 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_pallas_xunit(self):
+        cmake = (ROOT / "CMakeLists.txt").read_text()
+        self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)
+        self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/pallas-ct-unit", cmake)
+        self.assertIn("unittests/pallas-ct.xml", cmake)
+
     def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
         script = (ROOT / "scripts/build/verify-repro.sh").read_text()
         with tempfile.TemporaryDirectory() as tmp:
