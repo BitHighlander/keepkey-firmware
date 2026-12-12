@@ -17,6 +17,7 @@
  * along with this library.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "keepkey/board/confirm_sm.h"
 #include "keepkey/board/keepkey_board.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/messages.h"
@@ -223,7 +224,7 @@ static void pin_fail_wait_handler(void) {
                  (total_wait - remaining_wait) * 1000 / total_wait);
 }
 
-bool pin_protect(const char* prompt) {
+static bool verify_pin(const char* prompt, char* accepted_pin) {
   if (!storage_hasPin()) {
     return true;
   }
@@ -253,6 +254,16 @@ bool pin_protect(const char* prompt) {
   pin_info.type = PinMatrixRequestType_PinMatrixRequestType_Current;
 
   // Get PIN
+  if (storage_pinAttemptsRemaining() == 1) {
+    /* A PIN attempt is only a host message. The one that can erase the wallet
+     * needs the button, so a host alone can never spend it. */
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Last PIN try",
+                 "A wrong PIN now erases this wallet. Continue?")) {
+      fsm_sendFailure(FailureType_Failure_PinCancelled, "PIN Cancelled");
+      goto done;
+    }
+    prompt = "Last PIN try\nWrong = wipe";
+  }
   if (!pin_request(prompt, &pin_info)) {
     // PIN entry has been canceled by the user
     goto done;
@@ -264,20 +275,31 @@ bool pin_protect(const char* prompt) {
 
   // Check if PIN entered is wipe code
   if (storage_isWipeCodeCorrect(pin_info.pin)) {
-    fsm_abort_workflows();
-    session_clear(false);
-    storage_clearKeys();
+    storage_duressWipe();
     fsm_sendFailure(FailureType_Failure_PinInvalid, "Invalid PIN");
     goto done;
   }
 
   // Authenticate user PIN
-  if (!storage_isPinCorrect(pin_info.pin) || pre_increment_cnt_flg) {
+  if (!storage_isPinCorrect(pin_info.pin)) {
+    storage_recordWrongPin();
+    const unsigned remaining = storage_pinAttemptsRemaining();
+    if (remaining) {
+      snprintf(warn_msg_fmt, sizeof(warn_msg_fmt), "%u wrong PIN%s until wipe",
+               remaining, remaining == 1 ? "" : "s");
+      layout_warning_static(warn_msg_fmt);
+      delay_ms(3000);
+    }
+    fsm_sendFailure(FailureType_Failure_PinInvalid, "Invalid PIN");
+    goto done;
+  }
+  if (pre_increment_cnt_flg) {
     fsm_sendFailure(FailureType_Failure_PinInvalid, "Invalid PIN");
     goto done;
   }
 
   storage_resetPinFails();
+  if (accepted_pin) strlcpy(accepted_pin, pin_info.pin, PIN_BUF);
   note_pin_accepted();
   ret = true;
 
@@ -285,6 +307,8 @@ done:
   memzero(&pin_info, sizeof(pin_info));
   return ret;
 }
+
+bool pin_protect(const char* prompt) { return verify_pin(prompt, NULL); }
 
 bool pin_protect_cached(void) {
   if (session_isPinCached()) {
@@ -296,12 +320,18 @@ bool pin_protect_cached(void) {
 
 bool pin_protect_uncached(void) { return pin_protect("Enter\nYour PIN"); }
 
-bool change_pin_staged(char* out, size_t out_len) {
+typedef enum {
+  PIN_CHANGE_FAILED_REPORTED,
+  PIN_CHANGE_MISMATCH,
+  PIN_CHANGE_OK,
+} PinChangeResult;
+
+static PinChangeResult request_new_pin(char* out, size_t out_len) {
   /* Not CONFIDENTIAL: that macro expands to a section attribute, which the
      ARM toolchain rejects on locals. Both structs are memzero'd on every
      exit path below, including the failure ones. */
   PINInfo pin_info_first, pin_info_second;
-  bool ret = false;
+  PinChangeResult ret = PIN_CHANGE_FAILED_REPORTED;
 
   /* Set request types */
   pin_info_first.type = PinMatrixRequestType_PinMatrixRequestType_NewFirst;
@@ -311,10 +341,13 @@ bool change_pin_staged(char* out, size_t out_len) {
 
   if (!pin_request("Re-Enter\nNew PIN", &pin_info_second)) goto done;
 
-  if (strcmp(pin_info_first.pin, pin_info_second.pin) != 0) goto done;
+  if (strcmp(pin_info_first.pin, pin_info_second.pin) != 0) {
+    ret = PIN_CHANGE_MISMATCH;
+    goto done;
+  }
 
   strlcpy(out, pin_info_first.pin, out_len);
-  ret = true;
+  ret = PIN_CHANGE_OK;
 
 done:
   memzero(&pin_info_first, sizeof(pin_info_first));
@@ -322,19 +355,45 @@ done:
   return ret;
 }
 
-bool change_pin(void) {
-  char pin[PIN_BUF]; /* memzero'd below; see change_pin_staged() */
-  bool ret = change_pin_staged(pin, sizeof(pin));
-
-  if (ret) storage_setPin(pin);
-
-  memzero(pin, sizeof(pin));
-  return ret;
+bool change_pin_staged(char* out, size_t out_len) {
+  const PinChangeResult result = request_new_pin(out, out_len);
+  /* A cancel or bad entry was already answered by pin_request(). */
+  if (result == PIN_CHANGE_MISMATCH)
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, "PINs do not match");
+  return result == PIN_CHANGE_OK;
 }
 
-bool change_wipe_code(void) {
+bool change_pin(void) {
+  char pin[PIN_BUF]; /* memzero'd below; see change_pin_staged() */
+  const PinChangeResult result = request_new_pin(pin, sizeof(pin));
+
+  if (result == PIN_CHANGE_OK && storage_matchesWipeCode(pin)) {
+    memzero(pin, sizeof(pin));
+    fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                    "Choose a different PIN");
+    return false;
+  }
+  if (result == PIN_CHANGE_OK) storage_setPin(pin);
+  if (result == PIN_CHANGE_MISMATCH)
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, "PINs do not match");
+
+  memzero(pin, sizeof(pin));
+  return result == PIN_CHANGE_OK;
+}
+
+bool change_wipe_code(bool removal) {
+  char current[PIN_BUF] = {0};
+  /* Both structs are memzero'd on every exit path below, including the
+     failure ones -- same discipline as change_pin_staged() above. */
   PINInfo wipe_code_info_first, wipe_code_info_second;
   bool ret = false;
+
+  if (!storage_hasPin() || !verify_pin("Enter\nYour PIN", current)) goto done;
+  if (removal) {
+    storage_setWipeCode("");
+    ret = true;
+    goto done;
+  }
 
   /* Set request types */
   wipe_code_info_first.type =
@@ -351,6 +410,12 @@ bool change_wipe_code(void) {
   }
 
   if (strcmp(wipe_code_info_first.pin, wipe_code_info_second.pin) != 0) {
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, "PINs do not match");
+    goto done;
+  }
+  if (strcmp(current, wipe_code_info_first.pin) == 0) {
+    fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                    "Choose a different PIN");
     goto done;
   }
 
@@ -358,6 +423,7 @@ bool change_wipe_code(void) {
   ret = true;
 
 done:
+  memzero(current, sizeof(current));
   memzero(&wipe_code_info_first, sizeof(wipe_code_info_first));
   memzero(&wipe_code_info_second, sizeof(wipe_code_info_second));
   return ret;

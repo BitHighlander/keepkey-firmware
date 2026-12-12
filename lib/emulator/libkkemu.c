@@ -41,11 +41,24 @@
 /* Defined in firmware — we just need the declaration */
 extern void fsm_init(void);
 
-/* ── Poll thread (optional, kkemu_start) ───────────────────────────────
- * Runs the firmware loop so a blocking confirm can wait without freezing the
- * host. Only this thread drives firmware; the host uses the SPSC rings, and
- * g_fw_lock keeps storage_commit from tearing a saveFlash read. Not started:
- * single-threaded via kkemu_poll(), and the lock helpers no-op. */
+/* ── Poll thread (Approach B: reactive confirm) ──────────────────────────
+ *
+ * Optional: the host calls kkemu_start() to run the firmware event loop on a
+ * dedicated thread inside the dylib. This lets confirm_helper's blocking C
+ * busy-loop wait for a button decision IN C without freezing the host's event
+ * loop — so the vault can render the real OLED confirm frame, HOLD it, and
+ * deliver the DebugLinkDecision only when the user clicks (screen-first gating,
+ * like a physical device).
+ *
+ * Only the poll thread ever drives firmware execution (kkemu_poll_body). The
+ * host interacts solely through the lock-free SPSC rings (kkemu_write/read,
+ * kkemu_pop_frame). g_fw_lock serializes the poll body against host-side flash
+ * snapshots (kkemu_lock/unlock) so storage_commit can't tear a saveFlash read.
+ *
+ * When the thread is NOT started (g_poll_running == 0) the dylib stays purely
+ * single-threaded and host-driven via kkemu_poll() — exactly as the FFI test
+ * suite and python-keepkey tests use it. The lock helpers no-op in that mode.
+ */
 #ifdef _WIN32
 static CRITICAL_SECTION g_fw_lock;
 static int g_fw_lock_ready = 0; /* initialized once, never deleted */
@@ -61,7 +74,10 @@ static pthread_t g_poll_thread;
 #define FW_TRYLOCK() (pthread_mutex_trylock(&g_fw_lock) == 0)
 #endif
 
-/* acquire/release also publishes the surrounding firmware/ring state. */
+/* Cross-thread poll-running flag. _Atomic (not volatile — volatile is not a
+ * synchronization primitive in C): the poll thread reads it each loop while
+ * start/stop write it from the host thread. acquire/release publishes the
+ * surrounding firmware/ring state alongside the flag. */
 #include <stdatomic.h>
 static _Atomic int g_poll_running = 0;
 /* A stop request is not proof that the thread has exited. Keep ownership of
@@ -78,7 +94,21 @@ static int g_stop_cancel_injected = 0;
 /* This host thread owns g_fw_lock; unlock keys on this, not on
  * g_poll_running. Per thread, so a thread that got the no-poll-thread success
  * from kkemu_trylock() cannot release a lock another thread still holds. */
+#ifdef _WIN32
+/* Not _Thread_local on Windows: MinGW emulates thread-locals through the
+ * shared libgcc, so the DLL would import libgcc_s_seh-1.dll, which Windows
+ * does not ship. The owner's thread id says the same thing. It is written
+ * only while g_fw_lock is held, and a thread id is never 0. */
+static _Atomic DWORD g_host_lock_owner = 0;
+#define HOST_HOLDS_LOCK() \
+  (atomic_load(&g_host_lock_owner) == GetCurrentThreadId())
+#define HOST_HOLDS_SET(v) \
+  atomic_store(&g_host_lock_owner, (v) ? GetCurrentThreadId() : 0)
+#else
 static _Thread_local int g_host_holds_lock = 0;
+#define HOST_HOLDS_LOCK() g_host_holds_lock
+#define HOST_HOLDS_SET(v) (g_host_holds_lock = (v))
+#endif
 
 /* ── Ring buffers (replace UDP sockets) ─────────────────────────────── */
 
@@ -96,24 +126,28 @@ static int libkkemu_initialized = 0;
  * The host drains via kkemu_pop_frame(). Adjacent identical frames are
  * skipped so an idle firmware doesn't spam the ring.
  *
- * Lock-free SPSC (poll thread produces). When full the producer drops the
- * NEW frame: it must not touch a slot or index the consumer owns.
+ * Sized for ~4 seconds at 16ms refresh. Cross-thread in thread-driven mode:
+ * the poll thread is the sole producer, the host (kkemu_pop_frame) the sole
+ * consumer — a lock-free SPSC ring with the same atomic discipline as the HID
+ * rings (ringbuf.c). When the ring is full the producer drops the NEW frame
+ * (it must NOT overwrite a slot the consumer may be mid-copy on, and it must
+ * NOT write the consumer-owned read index).
  */
 #define FRAME_PACKED_SIZE 2048
 #define FRAME_RING_SIZE 64
 
-/* ms-timer ticks per poll (host polls ~16ms). */
+/* Host poll cadence (the vault's setInterval is ~16ms). kkemu_poll() ticks the
+ * firmware ms-timer this many times per call so animations advance at ~real
+ * speed without relying on the (host-runtime-unreliable) SIGALRM timer. */
 #define KKEMU_POLL_INTERVAL_MS 16
 
 static uint8_t frame_ring[FRAME_RING_SIZE][FRAME_PACKED_SIZE];
-static uint8_t last_packed[FRAME_PACKED_SIZE];
-/* Pack target for libkkemu_capture_frame(), so a frame that turns out to be a
-   duplicate never touches the ring. See the comment there. */
-static uint8_t capture_scratch[FRAME_PACKED_SIZE];
-static int last_packed_valid = 0;
-static _Atomic uint32_t frame_write_idx =
-    0; /* monotonic, mod FRAME_RING_SIZE for slot */
-static _Atomic uint32_t frame_read_idx = 0; /* monotonic */
+static uint8_t last_packed[FRAME_PACKED_SIZE]; /* producer-only (poll thread) */
+static int last_packed_valid = 0;              /* producer-only */
+static uint8_t
+    capture_scratch[FRAME_PACKED_SIZE];      /* producer-only pack buffer */
+static _Atomic uint32_t frame_write_idx = 0; /* written by producer ONLY */
+static _Atomic uint32_t frame_read_idx = 0;  /* written by consumer ONLY */
 
 /*
  * Scratch returned by kkemu_get_display(). File-scope (not function-static)
@@ -164,15 +198,9 @@ size_t libkkemu_socketWrite(int iface, const void* buffer, size_t size) {
 static void libkkemu_capture_frame(const uint8_t* canvas_buf) {
   if (!canvas_buf) return;
 
-  /* Pack into scratch, NOT straight into the ring slot.
-   *
-   * Packing in place and only then testing for a duplicate destroyed data:
-   * once the ring is full, frame_ring[frame_write_idx % FRAME_RING_SIZE] is
-   * the OLDEST UNREAD frame, and the early return on a duplicate left it
-   * overwritten while frame_read_idx still pointed at it. The host's next
-   * kkemu_pop_frame() then returned a frame it had never been shown, and the
-   * one it was owed was gone. Deduplicate first; touch the ring only for a
-   * frame that is actually going to be published. */
+  /* Pack into a producer-private scratch — NOT a ring slot. When the ring is
+   * full the next write slot still holds an unread frame the consumer may be
+   * copying, so we must decide to publish/drop before touching it. */
   memset(capture_scratch, 0, FRAME_PACKED_SIZE);
   for (int x = 0; x < 256; x++) {
     for (int y = 0; y < 64; y++) {
@@ -182,20 +210,25 @@ static void libkkemu_capture_frame(const uint8_t* canvas_buf) {
     }
   }
 
-  /* Dedup: skip if identical to last captured */
+  /* Dedup against the last captured frame (producer-only state). */
   if (last_packed_valid &&
       memcmp(capture_scratch, last_packed, FRAME_PACKED_SIZE) == 0) {
     return;
   }
+  /* SPSC publish, drop-on-full (same discipline as ringbuf.c). The producer
+   * writes only frame_write_idx; the consumer writes only frame_read_idx. When
+   * not full, write%SIZE != read%SIZE (their distance is in [1, SIZE-1]), so
+   * producer and consumer never touch the same slot. last_packed is updated
+   * ONLY on a real publish, so a frame dropped while full can still be captured
+   * on a later tick. */
   uint32_t w = atomic_load_explicit(&frame_write_idx, memory_order_relaxed);
   uint32_t r = atomic_load_explicit(&frame_read_idx, memory_order_acquire);
-  if (w - r >= FRAME_RING_SIZE) return;
+  if (w - r >= FRAME_RING_SIZE) return; /* full → drop the new frame */
 
   memcpy(frame_ring[w % FRAME_RING_SIZE], capture_scratch, FRAME_PACKED_SIZE);
-  atomic_store_explicit(&frame_write_idx, w + 1, memory_order_release);
-  /* A dropped frame must remain eligible for capture after the host drains. */
   memcpy(last_packed, capture_scratch, FRAME_PACKED_SIZE);
   last_packed_valid = 1;
+  atomic_store_explicit(&frame_write_idx, w + 1, memory_order_release);
 }
 
 /* ── Public API ─────────────────────────────────────────────────────── */
@@ -366,8 +399,23 @@ int kkemu_read(uint8_t* buf, size_t len, int iface) {
   return ringbuf_pop(rb, buf, KKEMU_PACKET_SIZE) ? KKEMU_PACKET_SIZE : 0;
 }
 
-/* One exec() iteration. The ms-timer is ticked here because the host
- * runtime does not deliver SIGALRM (animations would freeze). */
+/*
+ * One iteration of the firmware event loop. Same as exec() in main.cpp:
+ *   usbPoll()        — reads input, dispatches through FSM
+ *   animate()        — updates screen animations
+ *   display_refresh() — renders framebuffer
+ *
+ * usbPoll() internally calls emulatorSocketRead() which we've replaced with
+ * libkkemu_socketRead() via the ring buffers.
+ *
+ * Drive the firmware millisecond timer from the poll on EVERY platform. The
+ * dylib is caller-driven; relying on the SIGALRM/ualarm timer (which the
+ * standalone kkemu binary uses) is unreliable inside the host runtime — Bun
+ * does not deliver the firmware's SIGALRM, so animate_flag never flips and
+ * every animation (boot logo, screensaver) stays frozen → a blank OLED at
+ * rest. Tick ~one poll-interval of milliseconds so the periodic animation
+ * runnable fires and animations + delay_ms() advance at roughly real speed.
+ */
 static void kkemu_poll_body(void) {
   timer_poll_ticks(KKEMU_POLL_INTERVAL_MS);
 
@@ -403,8 +451,14 @@ static uint64_t kkemu_monotonic_ms(void) {
 #endif
 }
 
-/* g_fw_lock is held for a whole pending confirm. The host must never take it
- * blocking then (deadlock); use kkemu_trylock(). */
+/* The poll thread holds g_fw_lock across each body call, releasing it during
+ * the inter-poll sleep. While confirm_helper busy-waits for a decision the body
+ * does not return, so the lock stays held for the whole confirm — but that must
+ * NOT block the host: the decision is delivered through the lock-free rings,
+ * and the host acquires the lock for flash snapshots via kkemu_trylock() (which
+ * never blocks the host event loop). The host must never take g_fw_lock with a
+ * blocking call while a confirm may be pending, or it would deadlock against
+ * the very loop that needs the host alive to deliver the decision. */
 static void kkemu_poll_loop(void) {
   while (POLL_RUNNING()) {
     FW_LOCK();
@@ -540,35 +594,53 @@ void kkemu_stop(void) {
   }
 }
 
-/* Guards saveFlash reads. WARNING: BLOCKS; never call while a confirm may be
- * pending (deadlock). Use kkemu_trylock() there. */
+/* Host-side guard for reading the shared flash buffer (saveFlash) without
+ * tearing a concurrent storage_commit on the poll thread. No-op when the
+ * thread isn't running (single-threaded test path needs no lock).
+ *
+ * WARNING: kkemu_lock() BLOCKS, and the poll thread can hold g_fw_lock for the
+ * whole duration of a pending confirm. The host must therefore NOT call
+ * kkemu_lock() from a thread/loop that also has to stay alive to deliver the
+ * confirm decision (it would deadlock). Use kkemu_trylock() + an event-loop
+ * yield there instead. kkemu_lock() is retained for paths with no pending
+ * confirm. */
 void kkemu_lock(void) {
   if (!atomic_load(&g_poll_joinable)) return;
   FW_LOCK();
-  g_host_holds_lock = 1;
+  HOST_HOLDS_SET(1);
 }
 
 void kkemu_unlock(void) {
-  if (!g_host_holds_lock) return;
-  g_host_holds_lock = 0;
+  if (!HOST_HOLDS_LOCK()) return;
+  HOST_HOLDS_SET(0);
   FW_UNLOCK();
 }
 
-/* 1 = held (balance with kkemu_unlock), 0 = busy: yield and retry. */
+/* Non-blocking acquire. Returns 1 if the firmware lock is now held by the
+ * caller (balance with kkemu_unlock()), 0 if it is currently held by the poll
+ * thread (e.g. mid-confirm) — the caller should yield its event loop and retry,
+ * which keeps the loop alive to deliver the decision that releases the lock.
+ * No-op success (returns 1, nothing to unlock) when the thread isn't running.
+ */
 int kkemu_trylock(void) {
-  if (g_host_holds_lock) return 0;
+  if (HOST_HOLDS_LOCK()) return 0;
   if (!atomic_load(&g_poll_joinable)) return 1;
-#ifdef _WIN32
-  if (!TryEnterCriticalSection(&g_fw_lock)) return 0;
-#else
-  if (pthread_mutex_trylock(&g_fw_lock) != 0) return 0;
-#endif
-  g_host_holds_lock = 1;
+  if (!FW_TRYLOCK()) return 0;
+  HOST_HOLDS_SET(1);
   return 1;
 }
 
-/* Packed SSD1306 snapshot (byte = x + (y/8)*256, bit = y%8). WARNING: NOT
- * thread-safe; host-driven mode only. Threaded hosts use kkemu_pop_frame(). */
+/*
+ * Snapshot the current OLED canvas into packed SSD1306 format (byte index =
+ * x + (y/8)*256, bit = y%8). Host-driven convenience used by the python
+ * screenshot harness, which drives the firmware single-threaded via kkemu_poll.
+ *
+ * WARNING: NOT thread-safe. It reads the live firmware canvas directly with no
+ * synchronization against the poll thread, so it is only safe in HOST-DRIVEN
+ * mode (no kkemu_start). In thread-driven mode the canonical, race-free way to
+ * observe the display is the SPSC capture ring via kkemu_pop_frame(); do not
+ * wire kkemu_get_display into a threaded host.
+ */
 const uint8_t* kkemu_get_display(int* width, int* height) {
   if (!libkkemu_initialized) {
     if (width) *width = 0;
@@ -586,6 +658,13 @@ const uint8_t* kkemu_get_display(int* width, int* height) {
   memset(display_packed_scratch, 0, sizeof(display_packed_scratch));
   for (int x = 0; x < 256; x++) {
     for (int y = 0; y < 64; y++) {
+      /* Same "lit" definition as the capture ring above and as the DebugLink
+       * screenshot path (fsm_msg_debug.h) — all three 1-bit serialisers must
+       * agree or the same canvas packs to two different 2048-byte images
+       * depending on which entry point the host called. The naive `> 0` this
+       * replaced erased foreground glyphs drawn over a dim animation
+       * background (PIN matrix, recovery cipher grid); see the rationale on
+       * display_mono_pixel_is_lit() in keepkey_display.h. */
       if (display_mono_pixel_is_lit(c->buffer[y * 256 + x], x, y)) {
         display_packed_scratch[x + (y / 8) * 256] |= (uint8_t)(1u << (y % 8));
       }
@@ -599,6 +678,8 @@ const uint8_t* kkemu_get_display(int* width, int* height) {
 
 int kkemu_pop_frame(uint8_t* out_packed) {
   if (!libkkemu_initialized || !out_packed) return 0;
+  /* SPSC consume: read frame_read_idx (we own it) and frame_write_idx (acquire,
+   * to see the producer's slot write). Empty when the indices are equal. */
   uint32_t r = atomic_load_explicit(&frame_read_idx, memory_order_relaxed);
   uint32_t w = atomic_load_explicit(&frame_write_idx, memory_order_acquire);
   if (r == w) return 0;

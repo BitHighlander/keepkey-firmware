@@ -275,6 +275,10 @@ if(${KK_EMULATOR} AND NOT WIN32)
   add_test(test-firmware ${CMAKE_BINARY_DIR}/bin/firmware-unit)
   add_test(test-board ${CMAKE_BINARY_DIR}/bin/board-unit)
   add_test(test-crypto ${CMAKE_BINARY_DIR}/bin/crypto-unit)
+  if(${KK_ZCASH_PRIVACY})
+    add_test(test-pallas-ct ${CMAKE_BINARY_DIR}/bin/pallas-ct-unit)
+    add_test(test-zcash-crypto ${CMAKE_BINARY_DIR}/bin/zcash-crypto-unit)
+  endif()
 
   add_custom_target(
     xunit
@@ -311,6 +315,12 @@ if(${KK_EMULATOR} AND NOT WIN32)
     add_custom_command(TARGET xunit POST_BUILD
       COMMAND ${CMAKE_BINARY_DIR}/bin/emulator-unit
               --gtest_output=xml:${CMAKE_BINARY_DIR}/unittests/emulator.xml)
+  endif()
+
+  if(${KK_ZCASH_PRIVACY})
+    add_custom_command(TARGET xunit POST_BUILD
+      COMMAND ${CMAKE_BINARY_DIR}/bin/pallas-ct-unit
+              --gtest_output=xml:${CMAKE_BINARY_DIR}/unittests/pallas-ct.xml)
   endif()
 
 endif()

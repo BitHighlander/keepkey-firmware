@@ -42,8 +42,10 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
   resp->has_supports_taproot = true;
   resp->supports_taproot = true;
 
-  /* Verifiable dice modes. Old firmware silently skips dice_only, so a host
-     must fail closed on this bit. */
+  /* Verifiable dice modes: the on-device consent screen, ResetDevice.dice_only
+     and the tagged MIXED derivation. Reported as a capability because older
+     firmware skips the unknown dice_only field and would derive a different
+     wallet without complaint; a host must fail closed on this bit. */
   resp->has_supports_dice_modes = true;
   resp->supports_dice_modes = true;
 
@@ -76,9 +78,18 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
   /* Security settings */
   resp->has_pin_protection = true;
   resp->pin_protection = storage_hasPin();
+#ifdef Features_pin_failures_tag
+  /* Failed PIN attempts, readable without the PIN, so a host can warn about
+     the 2^N second wait before it asks for one. */
+  if (resp->pin_protection) {
+    resp->has_pin_failures = true;
+    resp->pin_failures = storage_getPinFails();
+  }
+#endif
   resp->has_passphrase_protection = true;
   resp->passphrase_protection = storage_getPassphraseProtected();
-  resp->has_wipe_code_protection = storage_hasWipeCode();
+  /* Enrollment is private, including protobuf field presence. */
+  resp->has_wipe_code_protection = false;
 
 #ifdef SCM_REVISION
   // cppcheck-suppress sizeofwithnumericparameter
@@ -282,19 +293,26 @@ void fsm_msgPing(Ping* msg) {
     flash_setModel(&message);
   }
 
+  /* Indexed directly by the AUTH_ERR_TYPE value the authenticator returns, so
+     it is designated per enumerator rather than positional: a positional table
+     shifts every message after an enumerator that was added without a matching
+     string, and leaves the last slot NULL, so a real refusal would send a
+     Failure with no reason at all. Keep one line here for every AUTH_ERR_TYPE
+     value. */
   const char* errMsgStr[NUM_AUTHERRS] = {
-      "noerr",
-      "Authenticator secret storage full",
-      "Authenticator secret can't be decoded",
-      "Account name missing or too long, or seed/message string missing",
-      "Account not found",
-      "Slot request out of range",
-      "Authenticator secret seed too large",
-      "passphrase incorrect for authdata",
-      "Auth secret unknown error",
-      "Authenticator account already exists",
-      "Action cancelled",
-      "OTP time slice timed out, regenerate OTP",
+      [NOERR] = "noerr",
+      [STORFULL] = "Authenticator secret storage full",
+      [BADSECRET] = "Authenticator secret can't be decoded",
+      [TOKERR] =
+          "Account name missing or too long, or seed/message string missing",
+      [NOACC] = "Account not found",
+      [NOSLOT] = "Slot request out of range",
+      [LARGESEED] = "Authenticator secret seed too large",
+      [BADPASS] = "passphrase incorrect for authdata",
+      [UNKERR] = "Auth secret unknown error",
+      [DUPLICATE] = "Authenticator account already exists",
+      [AUTH_CANCELLED] = "Action cancelled",
+      [OTPTIMEOUT] = "OTP time slice timed out, regenerate OTP",
   };
 
   typedef enum _AUTH_MSG_TYPE {
@@ -495,6 +513,8 @@ void fsm_msgChangePin(ChangePin* msg) {
   CHECK_PIN_UNCACHED
 
   if (removal) {
+    storage_setPinFailureLimit(0);
+    storage_setWipeCode("");
     storage_setPin("");
     storage_commit();
     fsm_sendSuccess("PIN removed");
@@ -503,7 +523,7 @@ void fsm_msgChangePin(ChangePin* msg) {
   }
 
   if (!change_pin()) {
-    fsm_sendFailure(FailureType_Failure_ActionCancelled, "PINs do not match");
+    /* change_pin owns its terminal failure, including cancellation. */
     layoutHome();
     return;
   }
@@ -516,78 +536,59 @@ void fsm_msgChangePin(ChangePin* msg) {
 // cppcheck-suppress constParameterPointer -- protobuf dispatcher ABI is mutable
 void fsm_msgChangeWipeCode(ChangeWipeCode* msg) {
   CHECK_STORAGE_WRITABLE
+  /* A duress PIN guards a wallet. Setup starts without one (setup_commit). */
+  CHECK_INITIALIZED
 
-  bool removal = msg->has_remove && msg->remove;
-  bool confirmed = false;
-
-#ifdef ENABLE_WIPECODE  // disable until oled-vuln and automated test is in
-                        // place
-  if (removal) {
-    if (storage_hasWipeCode()) {
-      confirmed = confirm(ButtonRequestType_ButtonRequest_RemoveWipeCode,
-                          "Remove Wipe Code",
-                          "Do you want to remove wipe code protection?");
-    } else {
-      fsm_sendSuccess("Wipe code removed");
-      return;
-    }
-  } else {
-    if (!storage_hasPin()) {
-      fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                      "PIN must be set before setting wipe code");
-      layoutHome();
-      return;
-    }
-
-    if (storage_hasWipeCode())
-      confirmed =
-          confirm(ButtonRequestType_ButtonRequest_ChangeWipeCode,
-                  "Change Wipe Code", "Do you want to change your wipe code?");
-    else
-      confirmed = confirm(ButtonRequestType_ButtonRequest_CreateWipeCode,
-                          "Create Wipe Code",
-                          "Do you want to add wipe code protection?");
-  }
-
-  if (!confirmed) {
-    fsm_sendFailure(
-        FailureType_Failure_ActionCancelled,
-        removal ? "Wipe code removal cancelled" : "Wipe code change cancelled");
-    layoutHome();
-    return;
-  }
-
-  CHECK_PIN_UNCACHED
-
-  if (removal) {
-    storage_setWipeCode("");
+  const bool removal = msg->has_remove && msg->remove;
+  if (!storage_hasPin()) {
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, "Set a PIN first");
+  } else if (!confirm(ButtonRequestType_ButtonRequest_ChangeWipeCode,
+                      removal ? "Clear duress PIN" : "Set duress PIN",
+                      removal ? "Clear duress PIN protection?"
+                              : "Entering this PIN will erase your wallet.")) {
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, "Cancelled");
+  } else if (change_wipe_code(removal)) {
     storage_commit();
-    fsm_sendSuccess("Wipe code removed");
-    layoutHome();
-    return;
+    fsm_sendSuccess(removal ? "Duress PIN cleared" : "Duress PIN set");
   }
-
-  if (!change_wipe_code()) {
-    fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                    "Wipe codes do not match");
-    layoutHome();
-    return;
-  }
-
-  storage_commit();
-  fsm_sendSuccess("Wipe code changed");
   layoutHome();
-
-#else  // ENABLE_WIPECODE
-  (void)removal;
-  (void)confirmed;
-
-  fsm_sendSuccess("Wipe code function not available for this device");
-  layoutHome();
-#endif
 }
 
-/* Byte budget; only a confirmed wipe replenishes it. */
+// cppcheck-suppress constParameterPointer -- protobuf dispatcher ABI is mutable
+void fsm_msgSetPinFailureLimit(SetPinFailureLimit* msg) {
+  CHECK_STORAGE_WRITABLE
+  CHECK_INITIALIZED
+  const uint32_t attempts = msg->attempts;
+  if (!storage_hasPin()) {
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, "Set a PIN first");
+    return;
+  }
+  if (attempts > PIN_FAILURE_LIMIT_MAX) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    "Invalid PIN attempt limit");
+    return;
+  }
+  char prompt[80];
+  if (attempts) {
+    snprintf(prompt, sizeof(prompt),
+             "Erase wallet after %" PRIu32 " consecutive wrong PIN entries?",
+             attempts);
+  } else {
+    strlcpy(prompt, "Turn off wiping after wrong PIN entries?", sizeof(prompt));
+  }
+  if (!confirm(ButtonRequestType_ButtonRequest_ChangePin, "PIN attempt limit",
+               "%s", prompt)) {
+    fsm_sendFailure(FailureType_Failure_ActionCancelled, "Cancelled");
+  } else if (pin_protect_uncached()) {
+    storage_setPinFailureLimit((uint8_t)attempts);
+    storage_commit();
+    fsm_sendSuccess("PIN attempt policy updated");
+  }
+  layoutHome();
+}
+
+/* Budget returned bytes, not requests. A confirmed factory wipe starts a new
+ * uninitialized audit; Initialize and session changes must not replenish it. */
 #define ENTROPY_AUDIT_BUDGET (64u * 1024u)
 static uint32_t entropy_audit_remaining = ENTROPY_AUDIT_BUDGET;
 
@@ -620,6 +621,11 @@ void fsm_msgWipeDevice(WipeDevice* msg) {
   storage_reset();
   storage_resetUuid();
   storage_commit();
+  /* Factory reset drops runtime trust anchors too: loaded clearsign
+   * signers (and any metadata they verified) must not survive a wipe. */
+#if !BITCOIN_ONLY
+  signed_metadata_clear_signers();
+#endif
 
   entropy_audit_remaining = ENTROPY_AUDIT_BUDGET;
 
@@ -641,7 +647,7 @@ void fsm_msgFirmwareUpload(FirmwareUpload* msg) {
 
 // cppcheck-suppress constParameterPointer -- protobuf dispatcher ABI is mutable
 void fsm_msgGetEntropy(GetEntropy* msg) {
-  /* Reset/recovery may hold a secret in RAM: preserve that ceremony. */
+  /* Never interrupt a reset/recovery holding private entropy in RAM. */
   if (setup_isArmed()) {
     entropy_audit_approved_remaining = 0;
     fsm_sendFailure(FailureType_Failure_UnexpectedMessage,
@@ -953,6 +959,26 @@ void fsm_msgApplyPolicies(ApplyPolicies* msg) {
       layoutHome();
       return;
     }
+
+    /* Disabling AdvancedMode REVOKES the runtime clear-sign signers it
+     * authorized, rather than suspending them.
+     *
+     * Every consumer in signed_metadata.c already refuses a runtime slot while
+     * the policy is off, so the difference is only visible on the way back:
+     * without this, re-enabling AdvancedMode silently re-arms a provider the
+     * user never re-loaded, on a confirmation screen that names the policy and
+     * not the signer. A user who turned the policy off to drop a provider had
+     * not dropped it.
+     *
+     * Re-loading costs one LoadClearsignSigner consent screen, which names the
+     * alias and fingerprint -- the screen that should be shown whenever trust
+     * begins. */
+#if !BITCOIN_ONLY
+    if (!msg->policy[i].enabled &&
+        strcmp(msg->policy[i].policy_name, "AdvancedMode") == 0) {
+      signed_metadata_clear_signers();
+    }
+#endif
   }
 
   storage_commit();

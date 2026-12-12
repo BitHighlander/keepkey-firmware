@@ -48,6 +48,13 @@ BASE_REQUIRED_CASES = {
     "SetupCeremony.AbortScrubsEveryByteOfSharedMnemonicDisplayScratch",
     "test_msg_recoverydevice_cipher.TestDeviceRecovery."
     "test_unknown_word_count_failure_aborts_recovery",
+    "test_p03_recovery.TestP03Recovery.test_non_word_failure_names_the_word",
+    "test_p03_recovery.TestP03Recovery."
+    "test_non_word_last_word_is_named_not_blamed_on_cipher",
+    "test_p03_recovery.TestP03Recovery.test_recovery_checksum_failure_is_named",
+    "test_p03_recovery.TestP03Recovery.test_dry_run_checksum_failure_is_named",
+    "test_p03_recovery.TestP03Recovery."
+    "test_dry_run_valid_other_wallet_is_not_a_checksum_failure",
 }
 
 # Bitcoin-only must pass the base controls too. Its set is BASE_REQUIRED_CASES
@@ -402,16 +409,19 @@ def firmware_version_tuple():
 # Every Features.Capability the firmware can report (device-protocol), as the
 # names capability-gated python-keepkey tests skip with.
 KNOWN_CAPABILITIES = frozenset((
+    "certified-contacts-all-chains",
     "certified-contacts", "eip712-chunked-values", "entropy-audit-budget", "erc20-unlimited-approve-review",
     "erc20-unlimited-permit-review", "erc7730-runtime-review",
+    "erc7730-typed-iteration", "erc7730-typed-settlement",
     "evm-certified-intent", "evm-max-amount-review", "evm-tx-metadata",
-    "evm-unknown-token-review", "hive-release-review",
-    "legacy-evm-router-signing", "maya-single-message", "osmosis-wire-guards",
+    "evm-signed-token-identity", "evm-unknown-token-review", "hive-release-review",
+    "legacy-evm-router-signing", "maya-single-message", "monero-signing",
+    "osmosis-wire-guards",
     "permit2-review", "prompt-workflow-unwind", "protected-ping-presence",
     "ripple-memo-policy", "session-trust-lifetime", "solana-certified-review",
     "solana-lut-attestation", "solana-runtime-review", "storage-v19-kdf",
     "tendermint-progress", "safe-reset-ceremony", "thor-deposit-review",
-    "tron-trc20-review",
+    "safe-typed-calls", "tron-trc20-review", "unverified-tx-confirm",
 ))
 
 
