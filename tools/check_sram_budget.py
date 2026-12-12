@@ -88,15 +88,8 @@ def largest_frames(su_tar_path, top_n=15, lto_map=None):
                 if len(parts) != 3:
                     continue
                 loc, size, qual = parts
-                qualifiers = {part.strip().lower()
-                              for part in qual.split(",")}
-                # GCC reports a reliable maximum for dynamic,bounded, but
-                # only the fixed portion for an unbounded dynamic frame.
-                if "dynamic" in qualifiers and "bounded" not in qualifiers:
-                    sys.exit(f"ERROR: unbounded dynamic stack frame in "
-                             f"{member.name}: {loc} ({qual})")
                 try:
-                    target.append((int(size), loc.split("/")[-1], qual))
+                    target.append((int(size), loc.split("/")[-1], qual, member.name))
                 except ValueError:
                     continue
             if len(target) > count_before:
@@ -106,8 +99,14 @@ def largest_frames(su_tar_path, top_n=15, lto_map=None):
                  + ", ".join(str(path) for path in sorted(missing)))
     # Compile-time reports duplicate functions that LTO re-emitted. Keep only
     # functions the linked partitions do not cover (non-LTO code).
-    covered = {frame_key(loc) for _, loc, _ in frames}
+    covered = {frame_key(loc) for _, loc, _, _ in frames}
     frames += [f for f in others if frame_key(f[1]) not in covered]
+    for _, loc, qual, report in frames:
+        qualifiers = {part.strip().lower() for part in qual.split(",")}
+        if "dynamic" in qualifiers and "bounded" not in qualifiers:
+            sys.exit(f"ERROR: unbounded dynamic stack frame in "
+                     f"{report}: {loc} ({qual})")
+    frames = [frame[:3] for frame in frames]
     frames.sort(reverse=True)
     return frames[:top_n]
 

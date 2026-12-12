@@ -97,7 +97,7 @@ class StackUsageRecords(unittest.TestCase):
                 b"u2f.c:1:1:u2fhid_read\t4000\tstatic\n"
                 b"u2f.c:2:1:u2f_register\t4000\tstatic\n"
             ),
-            "lib/firmware/ctap2.c.su": b"ctap2.c:3:1:make_credential\t9000\tstatic\n",
+            "lib/firmware/ctap2.c.su": b"ctap2.c:3:1:make_credential\t9000\tdynamic\n",
             # Code that LTO did not re-emit is still charged.
             "lib/board/startup.c.su": b"startup.c:1:1:reset_handler\t96\tstatic\n",
         }
