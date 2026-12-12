@@ -18,6 +18,12 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/pallas-ct-unit", cmake)
         self.assertIn("unittests/pallas-ct.xml", cmake)
 
+    def test_zcash_crypto_xunit(self):
+        cmake = (ROOT / "CMakeLists.txt").read_text()
+        self.assertIn("add_dependencies(xunit zcash-crypto-unit)", cmake)
+        self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/zcash-crypto-unit", cmake)
+        self.assertIn("unittests/zcash-crypto.xml", cmake)
+
     def test_cbor_fuzzer_compiles(self):
         subprocess.run(["c++", "-std=c++11", "-fsyntax-only", "-Iinclude",
                         "fuzzer/firmware/ctap2_cbor.cpp"], cwd=ROOT, check=True)

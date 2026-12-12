@@ -319,6 +319,10 @@ if(${KK_EMULATOR} AND NOT WIN32)
     add_custom_command(TARGET xunit POST_BUILD
       COMMAND ${CMAKE_BINARY_DIR}/bin/pallas-ct-unit
               --gtest_output=xml:${CMAKE_BINARY_DIR}/unittests/pallas-ct.xml)
+    add_dependencies(xunit zcash-crypto-unit)
+    add_custom_command(TARGET xunit POST_BUILD
+      COMMAND ${CMAKE_BINARY_DIR}/bin/zcash-crypto-unit
+              --gtest_output=xml:${CMAKE_BINARY_DIR}/unittests/zcash-crypto.xml)
   endif()
 
 endif()
