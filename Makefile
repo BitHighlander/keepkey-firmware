@@ -33,7 +33,7 @@ lint:
 format:
 	@echo "Formatting $(LINT_DIRS)..."
 	@for f in $(LINT_SOURCES); do \
-	  $(CLANG_FORMAT) --style=file -i "$$f"; \
+	  $(CLANG_FORMAT) --style=file -i "$$f" || exit 1; \
 	done
 	@echo "Done. Review changes with: git diff"
 
