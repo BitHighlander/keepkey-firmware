@@ -54,8 +54,7 @@ static int socket_setup(int port) {
   const int receive_buffer = 4 * 1024 * 1024;
   if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer,
                  sizeof(receive_buffer)) != 0) {
-    perror("Failed to size emulator receive queue");
-    exit(1);
+    perror("Using default emulator receive queue");
   }
 
   struct sockaddr_in addr;
