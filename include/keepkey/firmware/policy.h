@@ -40,7 +40,7 @@ static const PolicyType policies[] = {
     {true, "AdvancedMode", true, false},
 };
 
-int run_policy_compile_output(const CoinType* coin, const HDNode* root,
+int run_policy_compile_output(const CoinInfo* coin, const HDNode* root,
                               void* vin, void* vout, bool needs_confirm);
 
 #endif

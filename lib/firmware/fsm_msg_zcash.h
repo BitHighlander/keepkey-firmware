@@ -124,7 +124,7 @@ static bool zcash_transparent_script_to_address(const uint8_t* script,
                                                 size_t out_size) {
   if (!script || !out || out_size == 0) return false;
 
-  const CoinType* coin = fsm_getCoin(true, "Zcash");
+  const CoinInfo* coin = fsm_getCoin(true, "Zcash");
   if (!coin) return false;
 
   uint32_t address_type;
@@ -172,7 +172,7 @@ static bool zcash_script_pays_path(const uint32_t* address_n, uint32_t count,
                                    const uint8_t* script, size_t script_size,
                                    bool* reported) {
   *reported = false;
-  const CoinType* coin = fsm_getCoin(true, "Zcash");
+  const CoinInfo* coin = fsm_getCoin(true, "Zcash");
   HDNode* node =
       coin ? fsm_getDerivedNode(coin->curve_name, address_n, count, NULL)
            : NULL;
@@ -640,7 +640,7 @@ static bool zcash_sign_transparent_inputs(bool* cancelled, bool* reported) {
   ZcashTransparentOutputDigestInfo outputs[ZCASH_MAX_TRANSPARENT_OUTPUTS] = {0};
   if (!zcash_build_transparent_digest_info(inputs, outputs)) goto cleanup;
 
-  const CoinType* coin = fsm_getCoin(true, "Zcash");
+  const CoinInfo* coin = fsm_getCoin(true, "Zcash");
   if (!coin) {
     if (reported) *reported = true;
     goto cleanup;

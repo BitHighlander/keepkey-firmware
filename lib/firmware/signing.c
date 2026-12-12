@@ -56,7 +56,7 @@
 
 static uint32_t inputs_count;
 static uint32_t outputs_count;
-static const CoinType* coin;
+static const CoinInfo* coin;
 static const curve_info* curve;
 /* The signer's OWN copy of the signing root, not the caller's node.
  *
@@ -681,7 +681,7 @@ bool compile_input_script_sig(TxInputType* tinput) {
   return tinput->script_sig.size > 0;
 }
 
-void signing_init(const SignTx* msg, const CoinType* _coin,
+void signing_init(const SignTx* msg, const CoinInfo* _coin,
                   const HDNode* _root) {
   inputs_count = msg->inputs_count;
   outputs_count = msg->outputs_count;
@@ -1258,13 +1258,13 @@ static bool signing_check_fee(void) {
   char total_amount_str[32];
   char fee_str[32];
   coin_amnt_to_str(coin, fee, fee_str, sizeof(fee_str));
-  if (fee > ((uint64_t)tx_weight * coin->maxfee_kb) / 4000) {
+  if (fee > ((uint64_t)tx_weight * coin->network->maxfee_kb) / 4000) {
     if (!confirm(ButtonRequestType_ButtonRequest_FeeOverThreshold,
                  "Confirm Fee",
                  "Really spend %s on fees? Except in times of high "
                  "network congestion, fees should be less than %" PRIu64
                  " sat/byte.",
-                 fee_str, coin->maxfee_kb / 1000)) {
+                 fee_str, coin->network->maxfee_kb / 1000)) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Fee over threshold. Signing cancelled.");
       signing_abort();
@@ -1290,7 +1290,7 @@ static uint32_t signing_hash_type(void) {
   uint32_t hash_type = SIGHASH_ALL;
 
   if (coin->has_forkid) {
-    hash_type |= (coin->forkid << 8) | SIGHASH_FORKID;
+    hash_type |= (coin->network->forkid << 8) | SIGHASH_FORKID;
   }
 
   return hash_type;
@@ -2376,7 +2376,7 @@ void signing_abort(void) {
 }
 
 #if DEBUG_LINK
-static CoinType signing_test_coin;
+static CoinInfo signing_test_coin;
 static curve_info signing_test_curve;
 static bool signing_test_bytes_are_zero(const void* ptr, size_t len) {
   const uint8_t* bytes = (const uint8_t*)ptr;

@@ -25,7 +25,7 @@ void fsm_msgCosmosGetAddress(const CosmosGetAddress* msg) {
 
   CHECK_PIN
 
-  const CoinType* coin = fsm_getCoin(true, "Cosmos");
+  const CoinInfo* coin = fsm_getCoin(true, "Cosmos");
   if (!coin) {
     return;
   }
@@ -148,7 +148,7 @@ void fsm_msgCosmosMsgAck(const CosmosMsgAck* msg) {
     return;
   }
 
-  const CoinType* coin = fsm_getCoin(true, "Cosmos");
+  const CoinInfo* coin = fsm_getCoin(true, "Cosmos");
   if (!coin) {
     return;
   }

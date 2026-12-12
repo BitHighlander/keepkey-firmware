@@ -142,7 +142,7 @@ TEST(Signing, LongAddressIsShownAsTextThenQr) {
 TEST(Signing, MixedModeChangeMustPreserveLeadingPathComponents) {
   ASSERT_TRUE(kkconfirm_preload(0, 0));
   ASSERT_EQ(0, kkconfirm_drain());
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   for (uint32_t count = 5; count <= 8; ++count) {
     SignTx request = {};

@@ -484,7 +484,7 @@ TEST(Recovery, UnrelatedTransportFailureKeepsCurrentCipherVisible) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());

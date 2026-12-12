@@ -23,6 +23,7 @@
 #include "trezor/crypto/sha2.h"
 #include "trezor/crypto/bip32.h"
 #include "keepkey/transport/interface.h"
+#include "keepkey/firmware/coins.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -62,35 +63,35 @@ typedef struct {
   Hasher hasher;
 } TxStruct;
 
-bool compute_address(const CoinType* coin, InputScriptType script_type,
+bool compute_address(const CoinInfo* coin, InputScriptType script_type,
                      const HDNode* node, bool has_multisig,
                      const MultisigRedeemScriptType* multisig,
                      char address[MAX_ADDR_SIZE]);
 uint32_t compile_script_sig(uint32_t address_type, const uint8_t* pubkeyhash,
                             uint8_t* out);
-uint32_t compile_script_multisig(const CoinType* coin,
+uint32_t compile_script_multisig(const CoinInfo* coin,
                                  const MultisigRedeemScriptType* multisig,
                                  uint8_t* out);
 /// Shared wire-boundary invariant for every Bitcoin multisig script.
 bool multisig_quorum_is_valid(const MultisigRedeemScriptType* multisig);
-uint32_t compile_script_multisig_hash(const CoinType* coin,
+uint32_t compile_script_multisig_hash(const CoinInfo* coin,
                                       const MultisigRedeemScriptType* multisig,
                                       uint8_t* hash);
 uint32_t serialize_script_sig(const uint8_t* signature, uint32_t signature_len,
                               const uint8_t* pubkey, uint32_t pubkey_len,
                               uint8_t sighash, uint8_t* out);
-uint32_t serialize_script_multisig(const CoinType* coin,
+uint32_t serialize_script_multisig(const CoinInfo* coin,
                                    const MultisigRedeemScriptType* multisig,
                                    uint8_t sighash, uint8_t* out,
                                    size_t out_len);
-int compile_output(const CoinType* coin, const HDNode* root, TxOutputType* in,
+int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
                    TxOutputBinType* out, bool needs_confirm);
 
-bool address_to_script_pubkey(const CoinType* coin, const char* address,
+bool address_to_script_pubkey(const CoinInfo* coin, const char* address,
                               uint8_t* script_pubkey, size_t* script_pubkey_len,
                               size_t script_pubkey_size);
 
-bool fill_input_script_pubkey(const CoinType* coin, const HDNode* root,
+bool fill_input_script_pubkey(const CoinInfo* coin, const HDNode* root,
                               const TxInputType* in, uint8_t* script_pubkey,
                               size_t* script_pubkey_len,
                               size_t script_pubkey_size);
@@ -123,8 +124,8 @@ uint32_t tx_serialize_decred_witness_hash(TxStruct* tx,
                                           const TxInputType* input);
 void tx_hash_final(TxStruct* t, uint8_t* hash, bool reverse);
 
-uint32_t tx_input_weight(const CoinType* coin, const TxInputType* txinput);
-uint32_t tx_output_weight(const CoinType* coin, const curve_info* curve,
+uint32_t tx_input_weight(const CoinInfo* coin, const TxInputType* txinput);
+uint32_t tx_output_weight(const CoinInfo* coin, const curve_info* curve,
                           const TxOutputType* txoutput);
 uint32_t tx_decred_witness_weight(const TxInputType* txinput);
 

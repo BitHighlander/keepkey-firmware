@@ -2,6 +2,7 @@ extern "C" {
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "trezor/crypto/bip32.h"
+#include "pb_encode.h"
 }
 
 #include "gtest/gtest.h"
@@ -70,6 +71,71 @@ TEST(Coins, Bip32PathToString) {
   }
 }
 
+// Rebuild the original protobuf-shaped table exclusively in the test binary.
+// Compare every encoded field, including presence flags, and independently
+// compare the default-valued fields consumed directly by signing code.
+static CoinType_contract_address_t referenceAddress(const char (&bytes)[21]) {
+  CoinType_contract_address_t address = {};
+  address.size = 20;
+  memcpy(address.bytes, bytes, 20);
+  return address;
+}
+
+TEST(Coins, CompactTablePreservesWireAndLookupIdentity) {
+  static const CoinType reference[] = {
+#define SECP256K1_STRING "secp256k1"
+#define ED25519_BLAKE2B_NANO_STRING "ed25519-blake2b-nano"
+#define X(...) {__VA_ARGS__},
+#include "keepkey/firmware/coins.def"
+#define X(INDEX, NAME, SYMBOL, DECIMALS, ADDRESS)       \
+  {true,  #NAME,      true,  #SYMBOL,                   \
+   false, NA,         true,  100000,                    \
+   false, NA,         false, "",                        \
+   true,  0x8000003C, true,  1,                         \
+   true,  DECIMALS,   true,  referenceAddress(ADDRESS), \
+   false, 0,          false, false,                     \
+   false, false,      true,  SECP256K1_STRING,          \
+   false, "",         false, "",                        \
+   false, false,      false, 0,                         \
+   false, 0,          false, "",                        \
+   false, false},
+#include "keepkey/firmware/tokens.def"
+#undef SECP256K1_STRING
+#undef ED25519_BLAKE2B_NANO_STRING
+  };
+  ASSERT_EQ(sizeof(reference) / sizeof(reference[0]), COINS_COUNT);
+  const CoinInfo* held = coinByName("Bitcoin");
+  ASSERT_EQ(&coins[0], held);
+  for (int i = 0; i < COINS_COUNT; ++i) {
+    const auto& expected = reference[i];
+    SCOPED_TRACE(expected.coin_name);
+    const CoinInfo* info = coinByName(expected.coin_name);
+    ASSERT_EQ(&coins[i], info);
+    if (expected.has_contract_address) {
+      ASSERT_EQ(info, coinByChainAddress(1, expected.contract_address.bytes));
+      ASSERT_EQ(nullptr,
+                coinByChainAddress(257, expected.contract_address.bytes));
+    }
+    CoinType actual;
+    memset(&actual, 0xA5, sizeof(actual));
+    coinToProto(&actual, info);
+    uint8_t a[CoinType_size], b[CoinType_size];
+    pb_ostream_t first = pb_ostream_from_buffer(a, sizeof(a));
+    pb_ostream_t second = pb_ostream_from_buffer(b, sizeof(b));
+    ASSERT_TRUE(pb_encode(&first, CoinType_fields, &expected));
+    ASSERT_TRUE(pb_encode(&second, CoinType_fields, &actual));
+    ASSERT_EQ(first.bytes_written, second.bytes_written);
+    EXPECT_EQ(0, memcmp(a, b, first.bytes_written));
+    EXPECT_EQ(expected.address_type, actual.address_type);
+    EXPECT_EQ(expected.address_type_p2sh, actual.address_type_p2sh);
+    EXPECT_EQ(expected.maxfee_kb, actual.maxfee_kb);
+    EXPECT_STREQ(expected.bech32_prefix, actual.bech32_prefix);
+    EXPECT_STREQ("Bitcoin", held->coin_name);
+  }
+  EXPECT_EQ(nullptr, coinByShortcut("BTC-extra"));
+  EXPECT_EQ(nullptr, coinByName("Bitcoin-extra"));
+}
+
 TEST(Coins, TableSanity) {
   for (int i = 0; i < COINS_COUNT; ++i) {
     const auto &coin = coins[i];
@@ -95,8 +161,7 @@ TEST(Coins, TableSanity) {
       continue;
     }
 
-    EXPECT_TRUE(memcmp(coin.contract_address.bytes, token->address,
-                       coin.contract_address.size) == 0)
+    EXPECT_TRUE(memcmp(coin.contract_address, token->address, 20) == 0)
         << "Contract address mismatch for " << coin.coin_shortcut;
   }
 }
@@ -116,7 +181,7 @@ TEST(Coins, RetiredEthereumContractEntriesStayRemoved) {
 }
 
 TEST(Coins, DigiByteTaprootIsEnabledForFirmware717) {
-  const CoinType *coin = coinByName("DigiByte");
+  const CoinInfo* coin = coinByName("DigiByte");
   ASSERT_NE(coin, nullptr);
   EXPECT_TRUE(coin->has_taproot);
   EXPECT_TRUE(coin->taproot);
@@ -239,8 +304,8 @@ TEST(Coins, BIP32AccountName) {
 }
 
 TEST(Coins, CoinByNameOrTicker) {
-  const CoinType *ticker = coinByNameOrTicker("ZRX");
-  const CoinType *name = coinByNameOrTicker("0x");
+  const CoinInfo* ticker = coinByNameOrTicker("ZRX");
+  const CoinInfo* name = coinByNameOrTicker("0x");
   ASSERT_NE(ticker, nullptr);
   ASSERT_NE(name, nullptr);
   ASSERT_EQ(name, ticker);
@@ -251,7 +316,7 @@ TEST(Coins, CoinByChainAddress) {
   static const uint8_t zrx_address[] =
       "\xE4\x1d\x24\x89\x57\x1d\x32\x21\x89\x24\x6D\xaF\xA5\xeb\xDe\x1F"
       "\x46\x99\xF4\x98";
-  const CoinType *zrx = coinByChainAddress(1, zrx_address);
+  const CoinInfo* zrx = coinByChainAddress(1, zrx_address);
   ASSERT_NE(zrx, nullptr);
   EXPECT_EQ(zrx->coin_name, std::string("0x"));
   EXPECT_EQ(zrx->coin_shortcut, std::string("ZRX"));

@@ -114,7 +114,7 @@ TEST(Cosmos, ChainNameIsNotTheBech32Prefix) {
      recipients would be rejected and a "Cosmos1..." sender derived. The
      handlers use coin->bech32_prefix for both instead. */
   for (const char* spelling : {"Cosmos", "cosmos", "COSMOS"}) {
-    const CoinType* coin = coinByName(spelling);
+    const CoinInfo* coin = coinByName(spelling);
     ASSERT_NE(nullptr, coin) << spelling;
     /* NOTE: has_bech32_prefix is FALSE for the tendermint family even though
        the string is populated (coins.def has Cosmos as `false, "cosmos"`).

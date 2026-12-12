@@ -22,6 +22,7 @@
 
 #include "trezor/crypto/bip32.h"
 #include "keepkey/transport/interface.h"
+#include "keepkey/firmware/coins.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -47,7 +48,7 @@ void signing_test_seed_state(void);
 bool signing_test_state_is_cleared(void);
 #endif
 
-void signing_init(const SignTx* msg, const CoinType* _coin,
+void signing_init(const SignTx* msg, const CoinInfo* _coin,
                   const HDNode* _root);
 void signing_abort(void);
 bool signing_is_active(void);

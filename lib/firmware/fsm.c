@@ -416,8 +416,8 @@ uint8_t* fsm_test_responseArena(size_t* size) {
 #endif
 extern bool reset_msg_stack;
 
-static const CoinType* fsm_getCoin(bool has_name, const char* name) {
-  const CoinType* coin;
+static const CoinInfo* fsm_getCoin(bool has_name, const char* name) {
+  const CoinInfo* coin;
   if (has_name) {
     coin = coinByName(name);
   } else {
