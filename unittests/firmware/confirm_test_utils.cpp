@@ -5,15 +5,23 @@ extern "C" {
 #include "keepkey/firmware/pin_sm.h"
 #include "messages.pb.h"
 #include "pb_decode.h"
+
+int kkconfirm_receive_socket(void);
 }
 
+#include "gtest/gtest.h"
 #include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <stdlib.h>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <string>
 #include <thread>
 #include <vector>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -77,10 +85,55 @@ std::vector<std::string> kkconfirm_capture_finish(void) {
 
 static int kkconfirm_fd = -1;
 
-bool kkconfirm_sendTiny(uint16_t msgId, const uint8_t* payload, uint8_t len) {
-  if (kkconfirm_fd < 0) kkconfirm_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+// The emulator's main "usb" port: KEEPKEY_UDP_PORT when set, as
+// emulatorSocketInit() reads it, else 11044. A hard-coded 11044 sent every
+// answer to whatever else held that port while the emulator under test
+// listened elsewhere, and the confirm under test then waited forever.
+uint16_t kkconfirm_main_port(void) {
+  const char* env_port = getenv("KEEPKEY_UDP_PORT");
+  if (env_port) {
+    int p = atoi(env_port);
+    if (p > 0 && p < 65535) return (uint16_t)p;
+  }
+  return 11044;
+}
+
+static bool kkconfirm_send(const void* data, size_t len) {
+  if (kkconfirm_fd < 0) {
+    kkconfirm_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    const int receive_buffer = 4 * 1024 * 1024;
+    if (kkconfirm_fd >= 0 &&
+        setsockopt(kkconfirm_fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer,
+                   sizeof(receive_buffer)) != 0) {
+      close(kkconfirm_fd);
+      kkconfirm_fd = -1;
+      return false;
+    }
+    int actual = 0;
+    socklen_t actual_size = sizeof(actual);
+    if (kkconfirm_fd >= 0 && (getsockopt(kkconfirm_fd, SOL_SOCKET, SO_RCVBUF,
+                                         &actual, &actual_size) != 0 ||
+                              actual < receive_buffer)) {
+      fprintf(stderr,
+              "Native confirmation tests need a 4 MiB UDP receive "
+              "queue; increase net.core.rmem_max on Linux.\n");
+      close(kkconfirm_fd);
+      kkconfirm_fd = -1;
+      return false;
+    }
+  }
   if (kkconfirm_fd < 0) return false;
 
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(kkconfirm_main_port());
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  return sendto(kkconfirm_fd, data, len, 0, (struct sockaddr*)&addr,
+                sizeof(addr)) == (ssize_t)len;
+}
+
+bool kkconfirm_sendTiny(uint16_t msgId, const uint8_t* payload, uint8_t len) {
   uint8_t frame[64] = {0};
   frame[0] = '?';
   frame[1] = '#';
@@ -90,17 +143,39 @@ bool kkconfirm_sendTiny(uint16_t msgId, const uint8_t* payload, uint8_t len) {
   frame[8] = len;  // bytes 5..7 are the high bits of the big-endian size
   if (len) memcpy(&frame[9], payload, len);
 
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(11044);  // emulator main "usb" port
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  return sendto(kkconfirm_fd, frame, sizeof(frame), 0, (struct sockaddr*)&addr,
-                sizeof(addr)) == (ssize_t)sizeof(frame);
+  return kkconfirm_send(frame, sizeof(frame));
 }
 
 /* One ButtonAck + one DebugLinkDecision, i.e. what a single screen eats. */
 #define KKCONFIRM_MSGS_PER_SCREEN 2
+
+static bool kkconfirm_sendDecision(bool accept) {
+  const uint8_t decision[] = {0x08, static_cast<uint8_t>(accept)};
+  return kkconfirm_sendTiny(MessageType_MessageType_ButtonAck, nullptr, 0) &&
+         kkconfirm_sendTiny(MessageType_MessageType_DebugLinkDecision, decision,
+                            sizeof(decision));
+}
+
+static void kkconfirm_discardResponses() {
+  uint8_t frame[64];
+  while (kkconfirm_fd >= 0 &&
+         recv(kkconfirm_fd, frame, sizeof(frame), MSG_DONTWAIT) > 0) {
+  }
+}
+
+bool kkconfirm_answerButtonRequest(bool accept) {
+  // The write hook runs before the current request reaches the client. Drain
+  // prior output so a long exchange does not fill the client's queue either.
+  kkconfirm_discardResponses();
+  return kkconfirm_sendDecision(accept);
+}
+
+static bool kkconfirm_pollTiny() {
+  uint8_t buf[MSG_TINY_BFR_SZ];
+  // The C reader's empty value (0xffff) is outside the C++ enum range.
+  volatile uint16_t id = (uint16_t)check_for_tiny_msg(buf);
+  return id != MSG_TINY_TYPE_ERROR;
+}
 
 static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
   static bool initialized = false;
@@ -113,27 +188,14 @@ static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
 
   // Start from a known-empty queue so a failed preceding test cannot lend its
   // decisions to the next one.
-  {
-    uint8_t stale[MSG_TINY_BFR_SZ];
-    volatile uint16_t id;
-    while ((id = (uint16_t)check_for_tiny_msg(stale)) != MSG_TINY_TYPE_ERROR) {
-    }
-    // The same client socket receives ButtonRequests and terminal responses.
-    // Discard earlier output so response assertions cannot pass on stale data.
-    while (kkconfirm_fd >= 0 &&
-           recv(kkconfirm_fd, stale, sizeof(stale), MSG_DONTWAIT) > 0) {
-    }
+  while (kkconfirm_pollTiny()) {
   }
+  // The same client socket receives ButtonRequests and terminal responses.
+  // Discard earlier output so response assertions cannot pass on stale data.
+  kkconfirm_discardResponses();
 
-  static const uint8_t yes[] = {0x08, 0x01};  // DebugLinkDecision.yes_no
-  static const uint8_t no[] = {0x08, 0x00};
   for (int i = 0; i < nYes + nNo + (sentinel ? 1 : 0); i++) {
-    if (!kkconfirm_sendTiny(MessageType_MessageType_ButtonAck, NULL, 0))
-      return false;
-    const uint8_t* decision = (i < nYes) ? yes : no;
-    if (!kkconfirm_sendTiny(MessageType_MessageType_DebugLinkDecision, decision,
-                            2))
-      return false;
+    if (!kkconfirm_sendDecision(i < nYes)) return false;
   }
   return true;
 }
@@ -151,24 +213,49 @@ bool kkconfirm_preload_no_sentinel(int nYes, int nNo) {
   return kkconfirm_preload_impl(nYes, nNo, false);
 }
 
-// Wait after the last packet because loopback delivery is asynchronous. The
-// final pair is the rejection sentinel and is discounted from the result.
+// Loopback delivery is asynchronous. Queue a marker after the decisions on
+// the same socket, then let the real tiny-message reader consume each earlier
+// frame. Only this driver reads the emulator socket while draining. Removing
+// the marker here keeps it out of the decoder and leaves host replies intact.
 #define KKCONFIRM_DRAIN_GRACE_US 200000
 int kkconfirm_drain(void) {
-  uint8_t buf[MSG_TINY_BFR_SZ];
+  // Some tests drain before the first preload has initialized USB.
+  if (kkconfirm_fd < 0) return -KKCONFIRM_MSGS_PER_SCREEN;
+  static const char marker[] = "kkconfirm-end";
+  if (!kkconfirm_send(marker, sizeof(marker))) {
+    ADD_FAILURE() << "Could not send confirmation queue marker";
+    return -1;
+  }
+  const int fd = kkconfirm_receive_socket();
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::microseconds(KKCONFIRM_DRAIN_GRACE_US);
   int n = 0;
-  int idle_us = 0;
-  while (idle_us < KKCONFIRM_DRAIN_GRACE_US) {
-    volatile uint16_t id = (uint16_t)check_for_tiny_msg(buf);
-    if (id != MSG_TINY_TYPE_ERROR) {
-      n++;
-      idle_us = 0;
+  while (std::chrono::steady_clock::now() < deadline) {
+    char head[sizeof(marker) + 1];
+    const ssize_t size = recv(fd, head, sizeof(head), MSG_PEEK | MSG_DONTWAIT);
+    if (size < 0) {
+      if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        ADD_FAILURE() << "Could not inspect confirmation queue";
+        return -1;
+      }
+      pollfd ready = {fd, POLLIN, 0};
+      poll(&ready, 1, 10);
       continue;
     }
-    usleep(1000);
-    idle_us += 1000;
+    if (size == sizeof(marker) && memcmp(head, marker, sizeof(marker)) == 0) {
+      if (recv(fd, head, sizeof(head), MSG_DONTWAIT) != size) {
+        ADD_FAILURE() << "Could not consume confirmation queue marker";
+        return -1;
+      }
+      // As before, finish with an empty poll to clear the last tiny ID and
+      // service the debug endpoint. Discount the trailing rejection pair.
+      while (kkconfirm_pollTiny()) ++n;
+      return n - KKCONFIRM_MSGS_PER_SCREEN;
+    }
+    if (kkconfirm_pollTiny()) ++n;
   }
-  return n - KKCONFIRM_MSGS_PER_SCREEN;
+  ADD_FAILURE() << "Timed out waiting for confirmation queue marker";
+  return -1;
 }
 
 // Queue a host Cancel behind the confirmations already preloaded, so a later
@@ -250,7 +337,6 @@ std::vector<uint16_t> kkconfirm_readResponseIds(void) {
   return ids;
 }
 
-#include "gtest/gtest.h"
 extern "C" {
 #include "keepkey/board/confirm_sm.h"
 }
@@ -283,27 +369,45 @@ TEST(Confirmation, BackupSubpagesConsumeTheirOwnAcknowledgements) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
+TEST(Confirmation, DrainCountsUnusedFramesAndClearsTheLastTinyMessage) {
+  ASSERT_TRUE(kkconfirm_preload(2, 1));
+  EXPECT_EQ(6, kkconfirm_drain());
+  ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+  ASSERT_TRUE(kkconfirm_sendCancel());
+  EXPECT_EQ(-1, kkconfirm_drain());
+  EXPECT_FALSE(msg_session_end_pending());
+  EXPECT_EQ(-2, kkconfirm_drain());
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
 // A client of the emulator's debug "usb" port. The emulator answers PING with
 // PONG and from then on sends debug-channel output to this socket.
 static int kkconfirm_debug_fd = -1;
 bool kkconfirm_openDebugPeer(void) {
-  if (!kkconfirm_preload(0, 0)) return false;  // one-time usbInit()
+  if (!kkconfirm_preload(0, 0) || kkconfirm_drain() != 0) return false;
   if (kkconfirm_debug_fd < 0)
     kkconfirm_debug_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (kkconfirm_debug_fd < 0) return false;
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
-  addr.sin_port = htons(11045);  // emulator debug "usb" port
+  addr.sin_port = htons(kkconfirm_main_port() + 1);  // debug "usb" port
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   static const char ping[] = {'P', 'I', 'N', 'G', 'P', 'I', 'N', 'G'};
   if (sendto(kkconfirm_debug_fd, ping, sizeof(ping), 0, (struct sockaddr*)&addr,
              sizeof(addr)) != (ssize_t)sizeof(ping))
     return false;
-  if (kkconfirm_drain() != 0) return false;  // polls the ports
-  uint8_t pong[64] = {};
-  return recv(kkconfirm_debug_fd, pong, sizeof(pong), MSG_DONTWAIT) == 8 &&
-         memcmp(pong, "PONGPONG", 8) == 0;
+  // The debug socket delivers independently of the main confirmation queue.
+  for (int idle_us = 0; idle_us < KKCONFIRM_DRAIN_GRACE_US; idle_us += 1000) {
+    if (kkconfirm_pollTiny()) return false;
+    uint8_t pong[64] = {};
+    const ssize_t size =
+        recv(kkconfirm_debug_fd, pong, sizeof(pong), MSG_DONTWAIT);
+    if (size >= 0) return size == 8 && memcmp(pong, "PONGPONG", 8) == 0;
+    usleep(1000);
+  }
+  return false;
 }
 
 bool kkconfirm_readDebugFrame(uint8_t frame[64]) {

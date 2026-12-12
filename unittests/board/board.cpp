@@ -3,6 +3,7 @@
 #include <csignal>
 #include <unistd.h>
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@ extern "C" {
 #include "keepkey/board/keepkey_flash.h"
 #include "keepkey/board/font.h"
 #include "keepkey/board/keepkey_board.h"
+#include "keepkey/board/memory.h"
 #include "keepkey/board/util.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/timer.h"
@@ -52,6 +54,61 @@ TEST(Board, AnimationQueueSurvivesReinitialization) {
   layout_init(display_canvas_init());
   layout_clear_animations();
 }
+
+// Exactly BODY_ROWS rows of body text fit on the display: the body starts at
+// TOP_MARGIN + font_height + BODY_TOP_MARGIN and advances by font_height +
+// BODY_FONT_LINE_PADDING, so row 4 begins at y=66 on a 64px-tall screen and
+// draw_char_with_shift() refuses to draw it. Nothing announces that -
+// draw_string() simply stops - so a body of BODY_ROWS+1 rows loses its tail
+// silently. confirm_helper() pages such bodies instead; these are the
+// properties that split has to hold.
+namespace {
+
+constexpr uint32_t kRows = BODY_ROWS;
+constexpr uint16_t kWidth = BODY_WIDTH;
+
+// Real bodies from ethereum.c's layoutEthereumConfirmTx(). All four sit within
+// a few characters of the limit, which is why the overflow is value-dependent
+// and went unnoticed: swap wstETH for ETH, or 1000000 for 1, and it fits.
+const char* const kOverflowing[] = {
+    // "Unlock full %s balance for withdrawal by %s?"
+    "Unlock full wstETH balance for withdrawal by "
+    "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984?",
+    // "Approve withdrawal of up to %s by %s?"
+    "Approve withdrawal of up to 1000000 USDC by "
+    "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984?",
+    "Approve withdrawal of up to 0.000000000000000001 ETH by "
+    "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984?",
+};
+
+// NOTE (alpha<-develop merge): three tests were removed here, and the
+// property they asserted is currently UNCOVERED.
+//
+// They walked alpha's pagination entry point (confirm_body_split) and
+// asserted that joining every page reproduces the body exactly and that a
+// fitting body is never split. Those are the right properties. develop's
+// pager (page_body_confirm) is static inside confirm_sm.c and has no such
+// entry point, so the tests could not be retargeted mechanically.
+//
+// Re-express them against the shipped pager rather than leaving this gap:
+// the cheapest route is to expose page_take() for test builds and assert the
+// same two properties over it.
+
+}  // namespace
+
+// The bug: these bodies do not fit, so today they are drawn in part.
+TEST(Board, ConfirmBodiesThatOverflowAreDetected) {
+  for (const char* body : kOverflowing) {
+    EXPECT_GT(calc_str_line(get_body_font(), body, kWidth), kRows)
+        << "|" << body << "| no longer overflows; pick a new vector rather "
+        << "than deleting this case";
+  }
+}
+
+// The fix: paging discloses every character. Dropping the ERC-20 spender's
+// last three hex digits is what lets a look-alike address pass review.
+
+namespace {}  // namespace
 
 TEST(Board, MonochromeEvidencePreservesGrayscaleForeground) {
   for (uint16_t y = 0; y < 4; y++) {
@@ -237,6 +294,43 @@ TEST_F(BodyFits, HiveStmKeyDoesNotFitTheEthereumAddressLayout) {
       << "the standard confirm layout shows the whole key";
 }
 
+// Constant-power screens draw from x = 128 + LEFT_MARGIN, because the display
+// driver mirrors the right half of the canvas onto the panel. Only
+// KEEPKEY_DISPLAY_WIDTH - (128 + LEFT_MARGIN) px exists past that origin, not
+// BODY_WIDTH. A body measured from the LEFT margin can therefore be declared
+// to fit and still be clipped when it is drawn on the right half.
+//
+// This is not hypothetical: the seed-backup pages are drawn by exactly that
+// layout. Replaying the real font tables and the real placement rules over
+// 200,000 random 24-word mnemonics, 1.712% produce a page the renderer clips
+// and 0.646% never show one of the words at all, because draw_string_walk()
+// stops at the first rejected glyph and drops every character after it,
+// including whole later lines. No ellipsis, no warning, no page indicator.
+//
+// The page below is from one of those mnemonics: 39 of its 41 characters are
+// placed, so a user copying their backup writes down "24.observ".
+TEST_F(BodyFits, ConstantPowerBodyFitsMeasuresFromItsOwnOrigin) {
+  static const char kClippedBackupPage[] =
+      "   22.second\n   23.together   24.observe\n";
+
+  // From the left margin it fits -- which is why the completeness check, hard
+  // gated to layout_standard_notification, saw nothing wrong with it.
+  EXPECT_TRUE(confirm_body_fits(kClippedBackupPage, BODY_WIDTH))
+      << "if this ever fails, the test no longer demonstrates the blind spot "
+         "it exists to pin";
+
+  // Measured where it is actually drawn, it does not.
+  EXPECT_FALSE(confirm_body_fits_constant_power(kClippedBackupPage, BODY_WIDTH))
+      << "a constant-power page the renderer clips must report as not fitting, "
+         "so the confirm layer pages it instead of silently dropping the tail "
+         "of the user's seed";
+
+  // Control: a short body fits under both probes, so the constant-power probe
+  // is not simply refusing everything.
+  EXPECT_TRUE(confirm_body_fits("   1.abandon", BODY_WIDTH));
+  EXPECT_TRUE(confirm_body_fits_constant_power("   1.abandon", BODY_WIDTH));
+}
+
 // Regression: calc_str_line() accumulated into a uint8_t while returning
 // uint32_t, so a body carrying 255 newlines wrapped the count back to 0 and
 // confirm_body_fits() reported that it fitted. The 352-byte confirm buffer has
@@ -346,6 +440,143 @@ TEST_F(BodyFits, PagerCanExceedItsOwnPageCap) {
       (worst_case_body + chars_per_page - 1) / chars_per_page;
   EXPECT_GT(pages_needed, 99u)
       << "the 99-page cap is unreachable, so the refusal is dead code";
+}
+
+// Page `body` exactly as page_body_confirm() does: confirm_page_take() until
+// the body is consumed. Every page boundary must sit on a word boundary (a
+// space or a newline) unless the token is longer than a page, which
+// `allow_split` permits.
+static std::vector<std::string> PageLikeTheDevice(const std::string& body,
+                                                  bool allow_split = false) {
+  std::vector<std::string> pages;
+  char buf[BODY_CHAR_MAX];
+  const char* p = body.c_str();
+  const char* const end = p + body.size();
+  while (*p) {
+    const size_t take = confirm_page_take(p, BODY_WIDTH, buf, sizeof(buf));
+    EXPECT_GT(take, 0u);
+    if (take == 0) break;
+    pages.emplace_back(p, take);
+    EXPECT_TRUE(confirm_body_fits(pages.back().c_str(), BODY_WIDTH))
+        << "page does not fit: |" << pages.back() << "|";
+    p += take;
+    if (!allow_split && p != end) {
+      EXPECT_TRUE(*p == ' ' || *p == '\n' || p[-1] == ' ' || p[-1] == '\n')
+          << "page boundary inside a word or number at offset "
+          << (p - body.c_str()) << " of |" << body << "|";
+    }
+    while (*p == ' ') p++;
+    EXPECT_LT(pages.size(), 100u);
+    if (pages.size() >= 100) break;
+  }
+  return pages;
+}
+
+// Pages read back as the body: a break at a space keeps the space on the page
+// it ends, so plain concatenation reproduces the body.
+static std::string JoinPages(const std::vector<std::string>& pages) {
+  std::string out;
+  for (const auto& page : pages) out += page;
+  return out;
+}
+
+static size_t PagesHolding(const std::vector<std::string>& pages,
+                           const std::string& needle) {
+  size_t n = 0;
+  for (const auto& page : pages)
+    if (page.find(needle) != std::string::npos) n++;
+  return n;
+}
+
+static void ExpectWholeOnOnePage(const std::string& body,
+                                 const std::string& number) {
+  const auto pages = PageLikeTheDevice(body);
+  EXPECT_EQ(JoinPages(pages), body);
+  EXPECT_EQ(PagesHolding(pages, number), 1u)
+      << "number split or repeated in |" << body << "|";
+}
+
+TEST_F(BodyFits, LargeAmountsStayWholeOnOnePage) {
+  const std::string numbers[] = {
+      // 2^256-1, 2^255-1, 10^77: 78 digits each
+      std::string(
+          "115792089237316195423570985008687907853269984665640564039457584"
+          "007913129639935"),
+      std::string("578960446186580977117854925043439539266349923328202820197287"
+                  "92003956564819967"),
+      std::string("1") + std::string(77, '0'),
+  };
+  const std::string token = "0x4242424242424242424242424242424242424242";
+  const std::string other = "0x2424242424242424242424242424242424242424";
+  const std::string third = "0x1111111111111111111111111111111111111111";
+  for (const std::string& n : numbers) {
+    ASSERT_GE(n.size(), 77u);
+    // A 78-digit number plus "?" fits a fresh page: the capacity proof.
+    EXPECT_TRUE(confirm_body_fits((n + "?").c_str(), BODY_WIDTH));
+    ExpectWholeOnOnePage("Unknown token contract " + token + "\nAllow " +
+                             other + " amount or token ID: " + n + "?",
+                         n);
+    ExpectWholeOnOnePage("Unknown token contract " + token + "\nSend " + n +
+                             " base units to " + other + "?",
+                         n);
+    ExpectWholeOnOnePage("Contract " + token + "\nFrom " + other + "\nTo " +
+                             third + "\nBase units or token ID: " + n,
+                         n);
+  }
+}
+
+TEST_F(BodyFits, NumberStaysWholeAtEveryColumnAndRowOffset) {
+  const std::string number(78, '7');
+  for (size_t filler = 0; filler <= 60; filler++) {
+    std::string body;
+    for (size_t i = 0; i < filler; i++) body += "ab ";
+    body += "amount or token ID: " + number + "?";
+    if (body.size() >= BODY_CHAR_MAX) break;
+    ExpectWholeOnOnePage(body, number);
+  }
+}
+
+TEST_F(BodyFits, ExistingOverflowingBodiesStillPageAndReassemble) {
+  for (const char* body : kOverflowing) {
+    const auto pages = PageLikeTheDevice(body);
+    EXPECT_GT(pages.size(), 1u);
+    EXPECT_EQ(JoinPages(pages), body);
+  }
+}
+
+TEST_F(BodyFits, ALineOpeningTokenKeepsItsLabelLineOnItsPage) {
+  // A host-resolved key sits under a mark line; the pager must not move the
+  // key to a page the mark is not on. The key may run onto the next page, as
+  // before, but never start on one without the mark.
+  const std::string mark = "[from lookup table, not verified by KeepKey]\n";
+  const std::string mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  for (size_t filler = 0; filler < 12; filler++) {
+    std::string body = "Token mint\n";
+    for (size_t i = 0; i < filler; i++) body += "ab ";
+    body += "\n" + mark + mint;
+    const auto pages = PageLikeTheDevice(body, /*allow_split=*/true);
+    for (const auto& page : pages) {
+      const size_t at = page.find(mint.substr(0, 8));
+      // A page that opens on the key is the old exact-fit break at the mark's
+      // newline, which this change neither causes nor alters.
+      if (at != std::string::npos && at != 0) {
+        ASSERT_GE(at, mark.size()) << page;
+        EXPECT_EQ(page.compare(at - mark.size(), mark.size(), mark), 0) << page;
+      }
+    }
+  }
+}
+
+TEST_F(BodyFits, ATokenLongerThanAPageStillPagesAndTerminates) {
+  // No space or newline to back up to: the pager keeps its old behaviour and
+  // cannot stall.
+  std::string body;
+  for (size_t i = 0; i < 300; i++) body += "0123456789"[i % 10];
+  const auto pages = PageLikeTheDevice(body, /*allow_split=*/true);
+  EXPECT_GT(pages.size(), 1u);
+  std::string joined;
+  for (const auto& page : pages) joined += page;
+  EXPECT_EQ(joined, body);
 }
 
 static std::string FormatEveryPage(const std::string& input, size_t* pages) {

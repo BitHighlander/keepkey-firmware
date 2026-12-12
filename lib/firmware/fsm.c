@@ -30,7 +30,6 @@
 #include "keepkey/board/messages.h"
 #include "keepkey/board/resources.h"
 #include "keepkey/board/timer.h"
-#include "keepkey/board/usb.h"
 #include "keepkey/board/util.h"
 #include "keepkey/board/variant.h"
 #include "keepkey/firmware/app_confirm.h"
@@ -40,8 +39,6 @@
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/cosmos.h"
 #include "keepkey/firmware/crypto.h"
-#include "keepkey/firmware/eos.h"
-#include "keepkey/firmware/eos-contracts.h"
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_workflow.h"
@@ -65,6 +62,8 @@
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/solana.h"
+#include "keepkey/firmware/zcash.h"
+#include "keepkey/firmware/hive.h"
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/tendermint.h"
 #include "keepkey/firmware/thorchain.h"
@@ -92,7 +91,6 @@
 #include "messages-ethereum.pb.h"
 #include "messages-cosmos.pb.h"
 #include "messages-osmosis.pb.h"
-#include "messages-eos.pb.h"
 #include "messages-nano.pb.h"
 #include "messages-ripple.pb.h"
 #include "messages-thorchain.pb.h"
@@ -101,6 +99,7 @@
 #include "messages-ton.pb.h"
 #include "messages-solana.pb.h"
 #include "messages-zcash.pb.h"
+#include "messages-hive.pb.h"
 
 #include <stdio.h>
 /* strnlen: the THORChain memo paths measure fixed arrays rather than
@@ -298,7 +297,7 @@ static const MessagesMap_t MessagesMap[] = {
 #undef DEBUG_OUT
 #define DEBUG_OUT(ID, STRUCT_NAME, PROCESS_FUNC) case ID:
 
-static void __attribute__((unused)) fsm_messageIdsAreUnique(MessageType id) {
+static void __attribute__((unused)) fsm_messageIdsAreUnique(uint32_t id) {
   switch (id) {
 #include "messagemap.def"
     default:
@@ -348,8 +347,8 @@ uint8_t* fsm_test_responseArena(size_t* size) {
 #endif
 extern bool reset_msg_stack;
 
-static const CoinType* fsm_getCoin(bool has_name, const char* name) {
-  const CoinType* coin;
+static const CoinInfo* fsm_getCoin(bool has_name, const char* name) {
+  const CoinInfo* coin;
   if (has_name) {
     coin = coinByName(name);
   } else {
@@ -440,8 +439,8 @@ bool fsm_workflowInProgress(void) {
       erc7730_workflow_active(erc7730_workflow_state()) ||
       tendermint_signingIsInited(TENDERMINT_SIGNING_COSMOS) ||
       tendermint_signingIsInited(TENDERMINT_SIGNING_GENERIC) ||
-      osmosis_signingIsInited() || eos_signingIsInited() ||
-      thorchain_signingIsInited() || mayachain_signingIsInited()) {
+      osmosis_signingIsInited() || thorchain_signingIsInited() ||
+      mayachain_signingIsInited()) {
     return true;
   }
 #endif
@@ -557,10 +556,6 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       if (!osmosis_signingIsInited())
         return reject_stale_continuation("Osmosis signing not in progress");
       return true;
-    case MessageType_MessageType_EosTxActionAck:
-      if (!eos_signingIsInited())
-        return reject_stale_continuation("EOS signing not in progress");
-      return true;
     case MessageType_MessageType_ThorchainMsgAck:
       if (!thorchain_signingIsInited())
         return reject_stale_continuation("Signing not in progress");
@@ -603,7 +598,6 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_NanoSignTx:
         case MessageType_MessageType_CosmosSignTx:
         case MessageType_MessageType_OsmosisSignTx:
-        case MessageType_MessageType_EosSignTx:
         case MessageType_MessageType_RippleSignTx:
         case MessageType_MessageType_ThorchainSignTx:
         case MessageType_MessageType_MayachainSignTx:
@@ -657,6 +651,25 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_EthereumSignTx:
           /* The preload's own chunks and its consumers keep it. */
           abort_signing_engines();
+          contact_book_begin();
+          break;
+        case MessageType_MessageType_SignTx:
+        case MessageType_MessageType_CosmosSignTx:
+        case MessageType_MessageType_OsmosisSignTx:
+        case MessageType_MessageType_ThorchainSignTx:
+        case MessageType_MessageType_MayachainSignTx:
+        case MessageType_MessageType_RippleSignTx:
+        case MessageType_MessageType_NanoSignTx:
+        case MessageType_MessageType_SolanaSignTx:
+        case MessageType_MessageType_TronSignTx:
+        case MessageType_MessageType_TonSignTx:
+        case MessageType_MessageType_HiveSignTx:
+        case MessageType_MessageType_HiveSignOperations:
+#if ZCASH_PRIVACY
+        case MessageType_MessageType_ZcashSignPCZT:
+#endif
+          abort_signing_engines();
+          contact_book_begin();
           break;
 #endif
         default:
@@ -686,6 +699,10 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
 }
 
 void keepkey_after_message_dispatch(void) {
+#if !BITCOIN_ONLY
+  if (contact_book_consuming() && !fsm_workflowInProgress())
+    contact_book_clear();
+#endif
   fsm_clearDerivedNode();
   /* Administrative handlers can change the layout without ending setup.
    * Restore active recovery input after they unwind, without new progress. */
@@ -711,6 +728,9 @@ void fsm_sendSuccess(const char* text) {
 }
 
 void fsm_sendFailure(FailureType code, const char* text) {
+#if !BITCOIN_ONLY
+  if (contact_book_consuming()) contact_book_clear();
+#endif
   if (msg_handler_rejected()) return;
   if (reset_msg_stack) {
     fsm_msgInitialize((Initialize*)0);
@@ -752,7 +772,6 @@ static void abort_signing_engines(void) {
   osmosis_signAbort();
   thorchain_signAbort();
   mayachain_signAbort();
-  eos_signingAbort();
 #if ZCASH_PRIVACY
   zcash_signing_abort();
 #endif
@@ -786,7 +805,7 @@ void fsm_msgClearSession(ClearSession* msg) {
   fsm_abort_workflows();
   session_clear(/*clear_pin=*/true);
   /* Several abort routines -- Tendermint, Osmosis, THORChain, MAYAChain,
-     EOS, Nano -- only clear state and touch no layout, so without
+     Nano -- only clear state and touch no layout, so without
      this the approval screen of the transaction just cancelled stays on the
      OLED, describing an operation that no longer exists.
 
@@ -807,7 +826,6 @@ void fsm_msgClearSession(ClearSession* msg) {
 #if !BITCOIN_ONLY
 #include "fsm_msg_ethereum.h"
 #include "fsm_msg_nano.h"
-#include "fsm_msg_eos.h"
 #include "fsm_msg_cosmos.h"
 #include "fsm_msg_osmosis.h"
 #include "fsm_msg_ripple.h"
@@ -826,10 +844,15 @@ void fsm_msgClearSession(ClearSession* msg) {
 // variant, so a caller shared by both variants links in either.
 void ethereum_signing_abort(void) {}
 void tendermint_signAbort(void) {}
-void eos_signingAbort(void) {}
 void signed_metadata_clear_signers(void) {}
 #endif  // !BITCOIN_ONLY
 #if ZCASH_PRIVACY
 #include "fsm_msg_zcash.h"
+#else
+// Zcash shielded/Orchard engine compiled out. Callers outside fsm.c
+// (storage.c) still call zcash_signing_abort(); with no privacy state to
+// reset, a no-op is correct. (Bitcoin-only forces privacy off, so this stub
+// also covers the bitcoin-only image.)
+void zcash_signing_abort(void) {}
 #endif
 #include "fsm_msg_bip85.h"
