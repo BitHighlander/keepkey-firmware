@@ -1,6 +1,6 @@
 # Dice entropy: release-specific behavior
 
-The 7.15 dice derivation retained in alpha differs from 7.14.3. In particular,
+The 7.15 implementation in this branch differs from 7.14.3. In particular,
 **the full dice digest is secret in 7.15: in dice-only mode it is the wallet's
 BIP-39 entropy before truncation to the selected strength.** Do not publish the
 roll sheet, digest, device entropy words, or final mnemonic.
@@ -11,9 +11,6 @@ With PIN protection requested, both new-PIN entries must match before the dice
 ceremony begins. The PIN stays staged until setup completes. A mismatch aborts
 before dice; cancelling the ceremony clears staged settings, PIN, entropy,
 digest and secret display state. Retrying starts a new ceremony.
-
-Hosts must check `Features.supports_dice_modes` before offering these modes;
-older firmware may silently ignore unknown fields.
 
 The host selects `ResetDevice.dice_entropy`; `dice_only` additionally selects
 rolls alone and requires `dice_entropy`. The device explicitly identifies the
@@ -70,10 +67,7 @@ An independent offline computation can therefore compare the resulting
 mnemonic with the final device backup. A digest match alone does not check the
 mixed derivation.
 
-Alpha includes [tools/verify_dice_seed.py](../tools/verify_dice_seed.py) for
-offline recomputation. Its inputs are secret; use a disposable ceremony on an
-offline machine you trust with a seed. The staged B1 branch does not yet
-include this tool.
+This firmware repository does not include a standalone end-user verifier.
 Native derivation vectors are in [dice.cpp](../unittests/firmware/dice.cpp).
 Keep real ceremony inputs offline; a host or website given all inputs can
 reconstruct the wallet. Neither a digest match nor a health-test pass proves
@@ -115,11 +109,3 @@ this initial allowance.
 A host must handle short chunks, cancellation and incomplete audits. Sampling
 can detect some broken RNG output; it does not measure secret entropy or prove
 unpredictability. Dice entry is a separate physical operation after sampling.
-
-## Debug diagnostics
-
-During dice setup, debug state and memory reads must not reveal the device
-draw, roll digest or mnemonic pages. Commit or abort clears private ceremony
-state and its canvas. Debug builds resume privileged stored-wallet diagnostics
-afterward; this is not a security boundary for a committed wallet on a debug
-build.

@@ -26,3 +26,4 @@
 *.bin -text
 *.out -text
 *.pdf binary
+

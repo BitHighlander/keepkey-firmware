@@ -221,6 +221,7 @@ bool rng_health_analyze(const uint8_t* buf, size_t len) {
 }
 
 #ifdef EMULATOR
+/* Observe completed draws without replacing the generator or health logic. */
 __attribute__((weak)) void rng_health_test_draw_completed(size_t len) {
   (void)len;
 }
@@ -322,8 +323,7 @@ bool random_buffer_checked(uint8_t* buf, size_t len) {
    * only proves the source was sound when the draw started; a seed or clock
    * fault that latches while these very bytes are being produced would
    * otherwise be noticed on the NEXT call, having already handed this one out.
-   * rng_health_gate() re-reads SEIS/CEIS on every sampling iteration for the
-   * same reason -- this is that rule applied to the consumer path. */
+   * rng_health_gate() checks the same mirror after each sample chunk. */
   if (rng_seed_error_latched()) {
     memzero(buf, len);
     return false;
