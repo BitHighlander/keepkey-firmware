@@ -22,11 +22,6 @@ libraries contain the alpha root (§8). The two decisions in §7 are still open.
 They are presented as decisions, not as recommendations wearing a fact's
 clothes.
 
-Read with `security/DESIGN-716-reductive.md` (why one branch is the whole
-feature), `release/SRS-7.16.md` (the requirements), and
-`security/7.15.0-rc21-clearsign-release-control.md` (the provisioning rules this
-runbook inherits and extends).
-
 ---
 
 ## 1. What the root key is
@@ -162,9 +157,7 @@ bytes against.
 
 **Never provision while a hidden wallet is active.** Keys derive from the active
 seed/passphrase session, so a hidden wallet silently yields a different
-identity. This rule is inherited verbatim from
-`7.15.0-rc21-clearsign-release-control.md` and it has not become less important
-now that the key in question can suppress a screen.
+identity.
 
 ---
 

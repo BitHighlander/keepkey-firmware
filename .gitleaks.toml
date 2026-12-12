@@ -28,20 +28,6 @@ paths = [
 regexes = ['''ed25519.*secret_key.*signature''']
 
 [[allowlists]]
-description = "RC21 release provenance names an exact public python-keepkey git commit"
-targetRules = ["generic-api-key"]
-condition = "AND"
-regexTarget = "line"
-paths = ['''^docs/security/7\.15\.0-rc21-clearsign-release-control\.md$''']
-regexes = ['''^[[:space:]]*-[[:space:]]*python-keepkey:[[:space:]]*`c406a1ba9120da410c356dbff7f4d4bd1e1758fa`\.[[:space:]]*$''']
-
-# Converted from the deprecated singular [allowlist] to a fourth [[allowlists]]
-# entry. gitleaks refuses to load a config containing both forms ("[allowlist] is
-# deprecated, it cannot be used alongside [[allowlists]]"), which is what the
-# alpha<-develop merge produced: alpha carried three [[allowlists]] and develop
-# carried this one [allowlist]. The merge kept both and the scan died at config
-# load, taking the whole build graph with it. Content is unchanged.
-[[allowlists]]
 description = """
 Two U2F attestation artifacts are public by design and must not fail the scan.
 
@@ -87,8 +73,7 @@ Two U2F attestation artifacts are public by design and must not fail the scan.
 
    The security documentation records exact submodule pins, and gitleaks scores a
    40-character git commit SHA at entropy ~3.8 and reports it as a generic API key
-   (for example the python-keepkey pin in
-   docs/security/7.15.0-rc21-clearsign-release-control.md).
+  .
 
    This is scoped by PATH rather than by a regex on the secret. An earlier version
    of this file allowlisted the pattern \\b[0-9a-f]{40}\\b globally, which was
@@ -169,9 +154,9 @@ regexes = ['''^[[:space:]]*TOKEN = "0x8292bb45bf1ee4d140127049757c2e0ff06317ed"[
            '''^[[:space:]]*\{"token_transfer", "8292bb45bf1ee4d140127049757c2e0ff06317ed",$''']
 
 # Monero exceptions require an exact public value AND an exact path AND the
-# generic entropy rule. Never ignore the research directory or whole JSON
+# generic entropy rule. Never ignore the fixture directory or whole JSON
 # lines: a compact vector line may also contain an unrelated real credential.
-# reference.py uses only two published disposable mnemonics, empty passphrase,
+# The corpus uses only two published disposable mnemonics, empty passphrase,
 # accounts 0/1 and deterministic public sender keys. The fixed 96 cases do not
 # use a user wallet or generated mainnet profile. Regression tests verify the
 # roots and retain detection of unknown credentials on the SAME JSON line.
@@ -181,7 +166,7 @@ description = "Exact public Monero reference scalars and key images from the fix
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "secret"
-paths = ['''(^|/)tools/monero-feasibility/evidence/2026-11-04-interoperability/host\.json$''']
+paths = ['''(^|/)unittests/firmware/monero_reference\.json$''']
 regexes = [
   '''^003587f4fa062ba34a7ab946c698840466124fc80f63d23b81fd551a8597c70e$''',
   '''^02badaa8b6cc3297542385d9b131365aa29a92f5bba416a77fdc1a8398badb05$''',
@@ -391,48 +376,4 @@ regexes = [
   '''^fc579c27c4034676c2aaeffaf0088bf90f2d6a5f08552cafa500b703d832d9a0$''',
   '''^fea29e903e5a00644bc2d9959854a30f3200f7b6b090a1a94abda16fad3fa834$''',
   '''^ffe600e2655bed5a892c995bb00007b9b6b4c60e807e6c2797d1bf00a3667c09$''',
-]
-
-[[allowlists]]
-description = "Exact published test view key in the three encrypted Monero adapter fixtures"
-targetRules = ["generic-api-key"]
-condition = "AND"
-regexTarget = "secret"
-paths = ['''(^|/)tools/monero-feasibility/evidence/2026-11-04-host/fixtures/(base|subaddress|four-inputs-reversed-selection)-request\.json$''']
-regexes = [
-  '''^84b0087a63854856686f80596a5a1a6090795b4d1311139173262170d7e7180f$''',
-]
-
-# Exact public implementation checksums and dependency commit pins in the
-# alpha provenance record. Unknown values in the same file remain scanned.
-
-[[allowlists]]
-description = "Exact public source checksums and submodule commits in the Monero alpha summary"
-targetRules = ["generic-api-key"]
-condition = "AND"
-regexTarget = "secret"
-paths = ['''(^|/)tools/monero-feasibility/evidence/2026-11-04-alpha/summary\.json$''']
-regexes = [
-  '''^4c0bb14f3fcfd29c84a6b783a2ad1490fe1f5197$''',
-  '''^7426a2f95564f9a4f5e9fbdaffa4be527e61d855fd5dc93c1d6b0d96984208e9$''',
-  '''^79c7acee9f947121c01356d83d27c4f143df61309341b0ae671559ac99d32bd5$''',
-  '''^985e1afcf451f0170c8d123f03d5518bcb2c8f5e4e8d255976b224ebedbcb1bf$''',
-  '''^a088b3c63ce9f2012b562d555fd7c0ac90a970f4096dd9f3b64d438244e20968$''',
-  '''^a6470bd8598e5e9a7bfc38bf139a5e5a616f05ec$''',
-  '''^b0d5e759140b5d3a45774b07676ae4d9420137a9ed8c27569eaeb689bf41075f$''',
-  '''^eecc8b084b4a96448a6da71e18671420d9398840af4179b334c0c19d52d1c6dc$''',
-  '''^f60a285d3a2d9b2ad4554a6b06f6e870ea6791513d93fabc985027321cf2c3c5$''',
-]
-
-# SHA256 of the checked-in public binaryFate release-verification key file,
-# whose signing fingerprint and signed release manifest are pinned separately.
-
-[[allowlists]]
-description = "Exact public binaryFate release-key file checksum in Monero tool preparation"
-targetRules = ["generic-api-key"]
-condition = "AND"
-regexTarget = "secret"
-paths = ['''(^|/)tools/monero-feasibility/prepare_host\.py$''']
-regexes = [
-  '''^7dcb19c87d41a4399b4877054111f7dbfd30531545678bc2be218bd56903904c$''',
 ]

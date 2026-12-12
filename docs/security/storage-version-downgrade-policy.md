@@ -22,8 +22,7 @@ weakest firmware KeepKey has ever signed. Wiping means a downgrade yields an
 empty device, and the attack buys nothing.
 
 The correct way to spare an honest user is to stop the downgrade from
-happening, not to make it non-destructive. That is what the security epoch in
-`anti-rollback-security-epoch-rfc.md` is for.
+happening, not to make it non-destructive.
 
 ### The one exception, and why it is not a contradiction
 
@@ -56,9 +55,7 @@ Booting RC27 once on an existing wallet silently migrated it 17 → 19 and
 re-committed. No prompt, no user action. From that moment the device could not
 be downgraded without being wiped, and nothing in the release enforced a
 minimum epoch, so the wipe would fire on ordinary users — including anyone who
-drops an older signed `.bin` on Vault's firmware drop zone. Shipping a one-way
-migration ahead of the mechanism designed to make it safe is the ordering
-`pin-kdf-v19-migration.md` explicitly warns against.
+drops an older signed `.bin` on Vault's firmware drop zone.
 
 ---
 
@@ -93,9 +90,7 @@ boot. There is no safe path back down; migrated devices wipe and restore.
 All of the following, in order. Flipping `STORAGE_PIN_KDF_V19` to 1 is the
 *last* step, not the first.
 
-1. Implement the anti-rollback security epoch in the bootloader
-   (`anti-rollback-security-epoch-rfc.md` is a design note; nothing implements
-   it today).
+1. Implement the anti-rollback security epoch in the bootloader.
 2. Prove bootloader update and interruption behaviour on real devices.
 3. Benchmark the 100,000-iteration PIN path on every supported board revision —
    minimum, median, maximum unlock latency, across temperature and power.

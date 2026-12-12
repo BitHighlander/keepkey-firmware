@@ -1,8 +1,6 @@
 # Clear-sign providers: Phase 0 as a shippable tier
 
-Status: **goals**, for agreement before build. Companion to
-`clearsign-key-delegation-roadmap.md` (which defines Phases 0–3) and
-`7.15.0-rc21-clearsign-release-control.md` (what ships today).
+Status: **goals**, for agreement before build.
 
 The roadmap treats Phase 0 as a developer affordance — "that path is for
 developers and self-service, and it should never become the production path".
@@ -32,8 +30,7 @@ it. These can be checked against code in under a minute.
 
 **Anything that suppresses a screen or renders a KeepKey endorsement is a
 different release.** Root custody, delegate certificates, quorum and freshness all
-sit on that side of the line — see `clearsign-key-delegation-roadmap.md` §0a,
-where every one of those decisions is already locked.
+sit on that side of the line.
 
 Phase numbers in this repo label history, not scope. If a phase number and this
 section ever disagree, this section wins.

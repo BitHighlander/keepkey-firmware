@@ -33,7 +33,7 @@ else()
 endif()
 
 # The full device and emulator expose the streamed Monero signer; never in
-# Bitcoin-only builds. The emulator research overlay (tools/monero-feasibility)
+# Bitcoin-only builds. The emulator research overlay
 # reuses the Monero message names with its own schema, so a research build
 # leaves the signer schema out.
 if(KK_BITCOIN_ONLY OR KK_MONERO_EMULATOR_RESEARCH)
