@@ -3835,7 +3835,8 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
                            "BitcoinSV", "Zcash"}) {
     const CoinInfo* coin = coinByName(name);
     if (!coin) continue;  // Bitcoin-only build.
-    for (int scenario = 0; scenario < 3; ++scenario) {
+    const int scenarios = strcmp(name, "Zcash") == 0 ? 4 : 3;
+    for (int scenario = 0; scenario < scenarios; ++scenario) {
       SCOPED_TRACE(std::string(name) + " scenario " + std::to_string(scenario));
       SignTx start = {};
       start.inputs_count = 2;
@@ -3883,13 +3884,20 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
         TxStruct parent = {};
         const bool sapling_parent = start.overwintered && index == 1;
         meta.version = sapling_parent ? 4 : 1;
-        tx_init(&parent, 1, 1, meta.version, 0, 0, 0, HASHER_SHA2D,
+        meta.has_expiry = sapling_parent;
+        meta.expiry = sapling_parent ? 69121 : 0;
+        tx_init(&parent, 1, 1, meta.version, 0, meta.expiry, 0, HASHER_SHA2D,
                 sapling_parent, sapling_parent ? 0x892f2085U : 0);
         ASSERT_NE(0u, tx_serialize_input_hash(&parent, &prev));
         ASSERT_NE(0u, tx_serialize_output_hash(&parent, &output));
         tx_hash_final(&parent, spend.prev_hash.bytes, true);
         if (index == 1 && scenario == 1) ++spend.amount;
         if (index == 1 && scenario == 2) ++meta.lock_time;
+        if (sapling_parent && scenario == 3) {
+          // The pinned legacy client's TXMETA omits expiry.
+          meta.has_expiry = false;
+          meta.expiry = 0;
+        }
         signing_txack(&current);
         signing_txack(&meta);
         signing_txack(&ancestor);
