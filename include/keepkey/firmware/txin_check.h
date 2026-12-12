@@ -31,7 +31,7 @@ void txin_dgst_reset_current(void);
 bool txin_dgst_compare(const uint8_t* key);
 void txin_dgst_final(void);
 void txin_dgst_getstrs(char* prev, char* cur, size_t len);
-// Signing start/abort own the current-hash reset; outputs only save history.
+void txin_dgst_commit(void);
 void txin_dgst_save(const uint8_t* key);
 
 #endif

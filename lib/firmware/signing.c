@@ -282,6 +282,10 @@ scriptSig Compute hash_witness
 
 /* A validated signing stage renews the idle deadline before its response. */
 static void send_signing_request(void) {
+  // Legacy signing can release the last signature before TXFINISHED.
+  if ((!to.is_segwit && signatures == inputs_count) ||
+      resp.request_type == RequestType_TXFINISHED)
+    txin_dgst_commit();
   note_workflow_progress();
   msg_write(MessageType_MessageType_TxRequest, &resp);
 }

@@ -73,6 +73,24 @@ TEST(Transaction, MultisigCompilersRejectUnsatisfiableQuorums) {
   }
 }
 
+TEST(Transaction, AbortedReviewDoesNotReplacePaymentHistory) {
+  const uint8_t key[32] = {1};
+  txin_dgst_initialize();
+  txin_dgst_final();
+  txin_dgst_save(key);
+  txin_dgst_reset_current();
+  txin_dgst_addto(key, 1);
+  txin_dgst_final();
+  txin_dgst_commit();
+  EXPECT_FALSE(txin_dgst_compare(key));
+  txin_dgst_save(key);
+  txin_dgst_commit();
+  txin_dgst_reset_current();
+  txin_dgst_final();
+  EXPECT_TRUE(txin_dgst_compare(key));
+  txin_dgst_initialize();
+}
+
 TEST(Transaction, ChangedInputsTriggerDuplicateOutputRefusal) {
   // Initialize the FSM before seeding its transaction-history state.
   ASSERT_TRUE(kkconfirm_preload(0, 0));
@@ -101,6 +119,7 @@ TEST(Transaction, ChangedInputsTriggerDuplicateOutputRefusal) {
   ASSERT_GT(compile_output(coin, &root, &output, &compiled, true), 0);
   ASSERT_EQ(0, kkconfirm_drain());
 
+  txin_dgst_commit();
   // Signing initialization starts the next transaction's input hash.
   // Identical inputs and outputs remain a permitted repeat.
   txin_dgst_reset_current();

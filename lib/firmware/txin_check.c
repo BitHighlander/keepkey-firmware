@@ -33,11 +33,15 @@ static uint8_t
 // attempt to create false txs
 static uint8_t txin_last_digest[SHA256_DIGEST_LENGTH]; /* last tx digest */
 static uint8_t last_payment[SHA256_DIGEST_LENGTH];
+static uint8_t pending_payment[SHA256_DIGEST_LENGTH];
+static bool pending;
 static SHA256_CTX txin_hash_ctx;
 
 // Reset only the in-progress digest, preserving the prior transaction used by
 // the duplicate-output warning.
 void txin_dgst_reset_current(void) {
+  pending = false;
+  memzero(pending_payment, sizeof(pending_payment));
   memzero(txin_current_digest, SHA256_DIGEST_LENGTH);
   sha256_Init(&txin_hash_ctx);
 }
@@ -85,6 +89,13 @@ void txin_dgst_getstrs(char* prev, char* cur, size_t len) {
 
 // Save the comparison key without changing this transaction's input hash.
 void txin_dgst_save(const uint8_t* key) {
+  memcpy(pending_payment, key, sizeof(pending_payment));
+  pending = true;
+}
+
+void txin_dgst_commit(void) {
+  if (!pending) return;
+  pending = false;
   memcpy(txin_last_digest, txin_current_digest, SHA256_DIGEST_LENGTH);
-  memcpy(last_payment, key, sizeof(last_payment));
+  memcpy(last_payment, pending_payment, sizeof(last_payment));
 }
