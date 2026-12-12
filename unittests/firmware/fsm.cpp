@@ -30,6 +30,7 @@ extern "C" {
 #include "keepkey/firmware/osmosis.h"
 #include "keepkey/firmware/pin_sm.h"
 #include "keepkey/firmware/reset.h"
+#include "keepkey/firmware/txin_check.h"
 #include "keepkey/firmware/signing.h"
 #include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
@@ -3903,6 +3904,30 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
       signing_abort();
     }
   }
+}
+
+TEST(Fsm, LegacyOutpointsChangeDuplicateDigest) {
+  fsm_init();
+  HDNode root = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  TransactionType tx = {};
+  tx.inputs_count = 1;
+  tx.inputs[0].prev_hash.size = 32;
+  tx.inputs[0].script_type = InputScriptType_SPENDADDRESS;
+  char prev[DIGEST_STR_LEN], digest[2][DIGEST_STR_LEN];
+  for (unsigned i = 0; i < 2; ++i) {
+    tx.inputs[0].prev_index = i;
+    signing_init(&start, coinByName("Bitcoin"), &root);
+    signing_txack(&tx);
+    ASSERT_TRUE(signing_is_active());
+    txin_dgst_final();
+    txin_dgst_getstrs(prev, digest[i], sizeof(prev));
+    signing_abort();
+  }
+  EXPECT_STRNE(digest[0], digest[1]);
 }
 
 TEST(Fsm, LowLevelPinRevocationTerminatesSigning) {
