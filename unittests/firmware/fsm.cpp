@@ -2986,7 +2986,8 @@ TEST(Fsm, Erc7730PreloadEndsAtEverySessionBoundary) {
         MessageType_MessageType_ClearSession,
         MessageType_MessageType_EthereumGetAddress,
         MessageType_MessageType_GetPublicKey,
-        MessageType_MessageType_EthereumSignMessage}) {
+        MessageType_MessageType_EthereumSignMessage,
+        MessageType_MessageType_SignTx}) {
     ASSERT_EQ(preload_head(), ERC7730_CATALOG_MORE);
     EXPECT_TRUE(keepkey_before_message_dispatch(boundary));
     EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE) << boundary;

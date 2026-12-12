@@ -669,6 +669,7 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_ZcashSignPCZT:
 #endif
           abort_signing_engines();
+          erc7730_catalog_clear_preload();
           contact_book_begin();
           break;
 #endif
