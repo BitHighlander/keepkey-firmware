@@ -6,8 +6,8 @@
 > independent recomputation from private inputs. Mixed mode displays the device
 > draw before the rolls. See [DiceEntropy.md](DiceEntropy.md) for exact formulas,
 > PIN order and secrecy requirements. The proposed dice-only derivation, full
-> digest and bias rejection below are implemented in 7.15; alpha includes the offline
-> verifier [verify_dice_seed.py](../tools/verify_dice_seed.py). The historical vendor comparison
+> digest and bias rejection below are implemented in 7.15; this repository does
+> not ship a standalone end-user verifier. The historical vendor comparison
 > below has not been refreshed as part of this firmware audit.
 
 
