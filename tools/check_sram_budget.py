@@ -77,8 +77,10 @@ def largest_frames(su_tar_path, top_n=15, lto_map=None):
         for member in tar:
             if not member.name.endswith(".su") or not member.isfile():
                 continue
-            data = tar.extractfile(member).read().decode("utf-8", "replace")
             path = PurePosixPath(member.name)
+            if linked and path.match("lto-su/*.su") and path not in linked:
+                continue
+            data = tar.extractfile(member).read().decode("utf-8", "replace")
             target = frames if not linked or path in linked else others
             count_before = len(target)
             for line in data.splitlines():
