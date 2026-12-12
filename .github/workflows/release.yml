@@ -387,9 +387,6 @@ jobs:
         if: steps.cache-base.outputs.cache-hit == 'true'
         run: docker load -i /tmp/base-image.tar
 
-      - name: Size native-test UDP receive queues
-        run: sudo sysctl -w net.core.rmem_max=4194304
-
       - name: Build and test emulator (${{ matrix.variant }})
         run: |
           docker build -t kkemu-release-${{ matrix.variant }} \
