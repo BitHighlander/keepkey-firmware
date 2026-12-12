@@ -27,13 +27,7 @@ set(ARCH_FLAGS
     -fdata-sections \
     -fno-common \
     -fstack-usage \
-    -fstack-protector-strong" CACHE STRING "")
-# gcc-ar/gcc-ranlib index the LTO IR in the static libraries (LTO: see the
-# top-level CMakeLists.txt).
-set(CMAKE_AR arm-none-eabi-gcc-ar CACHE FILEPATH "")
-set(CMAKE_RANLIB arm-none-eabi-gcc-ranlib CACHE FILEPATH "")
-# Firmware overrides the toolchain default with -fstack-protector-all in
-# CMakeLists.txt. Keep bootloader tools on their existing flags.
+    -fstack-protector-all" CACHE STRING "")
 
 set(WARN_FLAGS
     "-Wall \
