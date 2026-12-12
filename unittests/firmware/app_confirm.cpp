@@ -119,7 +119,10 @@ Shown showAddress(const char* desc, const char* address, int screens,
                   bool (*confirmAddress)(const char*, const char*) =
                       confirm_ethereum_address) {
   Shown shown;
-  EXPECT_TRUE(kkconfirm_preload(screens, 0));
+  if (!kkconfirm_preload(screens, 0)) {
+    ADD_FAILURE() << "Could not preload address confirmations";
+    return shown;
+  }
   kkconfirm_capture_start();
   EXPECT_TRUE(confirmAddress(desc, address));
   shown.bodies = kkconfirm_capture_finish();

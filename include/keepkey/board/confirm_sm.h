@@ -238,7 +238,8 @@ bool review_with_icon(ButtonRequestType type, IconType iconNum,
                       const char* request_title, const char* request_body, ...)
     __attribute__((format(printf, 4, 5)));
 
-/// Like confirm, but always \returns true and immediately.
+/// A short press skips the hold. Check the result before advancing.
+/// \returns false on cancellation or formatting failure.
 /// \param request_title   Title of confirm message.
 /// \param request_body    Body of confirm message.
 bool review_immediate(ButtonRequestType type, const char* request_title,

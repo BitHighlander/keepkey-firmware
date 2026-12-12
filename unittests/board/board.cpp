@@ -442,6 +442,14 @@ TEST_F(BodyFits, PagerCanExceedItsOwnPageCap) {
       << "the 99-page cap is unreachable, so the refusal is dead code";
 }
 
+TEST(Board, PageRequiresRoomForCharacterAndTerminator) {
+  char buf[2] = {};
+  EXPECT_EQ(0u, confirm_page_take("x", BODY_WIDTH, buf, 1));
+  EXPECT_EQ(0u, confirm_page_take("x", BODY_WIDTH, buf, 0));
+  EXPECT_EQ(0u, confirm_page_take("x", BODY_WIDTH, nullptr, 2));
+  EXPECT_EQ(1u, confirm_page_take("x", BODY_WIDTH, buf, 2));
+}
+
 // Page `body` exactly as page_body_confirm() does: confirm_page_take() until
 // the body is consumed. Every page boundary must sit on a word boundary (a
 // space or a newline) unless the token is longer than a page, which
