@@ -23,7 +23,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Data pertaining to the image of a character */
+/* Bitmap storage is private to draw_char_impl. Use draw_char_with_shift()
+ * to obtain the pixels. The firmware may pack the mask at one bit/pixel. */
 typedef struct {
   const uint8_t* data;
   uint16_t width;
