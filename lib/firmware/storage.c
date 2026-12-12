@@ -266,6 +266,10 @@ enum StorageVersion {
 _Static_assert(STORAGE_VERSION < STORAGE_VERSION_BTC_ONLY_BASE,
                "storage version must stay below the bitcoin-only band");
 
+_Static_assert(STORAGE_VERSION_BTC_ONLY >=
+                   STORAGE_VERSION_BTC_ONLY_LAST_SHIPPED,
+               "the bitcoin-only stamp went below one that already shipped");
+
 /* HARD CHECK 1 -- a signed upgrade must never wipe.
  * Lowering STORAGE_VERSION makes every device upgrading FROM a shipped release
  * unreadable (StorageVersion_NONE -> SUS_Invalid -> storage_reset). */
