@@ -4,10 +4,9 @@
 
 MEMORY
 {
-    /* Firmware ROM. The bootloader refuses an upload whose FirmwareUpload
-     * frame (38-byte protobuf prefix + image) is >= the 0xA0000 region
-     * (usb_flash.c raw_handler_upload), so the largest image that installs
-     * is 0xA0000 - 38 - 1 bytes. Link against that, not the whole region. */
+    /* Firmware ROM. The bootloader refuses an upload frame of 0xA0000 bytes or
+       more, and the frame adds a 38-byte prefix, so the image must stay at or
+       below 655,321 bytes: an oversized image fails here, not on the device. */
     rom (rx)   : ORIGIN = 0x08060000, LENGTH = 0x00100000 - 0x00060000 - 39
 
     /* ram shared by bootloader and firmware, contains psp */

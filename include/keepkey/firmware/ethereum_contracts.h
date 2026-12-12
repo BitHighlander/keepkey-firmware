@@ -49,7 +49,13 @@ typedef struct _EthereumSignTx EthereumSignTx;
 /// incomplete list costs display quality rather than safety.
 bool zx_isExchangeProxyChain(uint32_t chain_id);
 
-/// Require token metadata to name an asset on the transaction's chain.
+/// May `token`'s ticker be shown as the asset for a transaction on this chain?
+///
+/// Ordinary lookup is chain-scoped, including the Ethereum-mainnet
+/// 0xeeee..eeee pseudo-address.  This remains a defense-in-depth check for
+/// specialized decoders: directly supplied or stale token metadata may be
+/// displayed only when its chain ID matches the signing domain.
+///
 /// \returns false for NULL, UnknownToken, or metadata from another chain.
 bool zx_tokenLabelsThisChain(uint32_t chain_id, const TokenType* token);
 
