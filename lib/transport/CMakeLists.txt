@@ -6,7 +6,6 @@ set(sources
 set(protoc_pb_sources
     ${DEVICE_PROTOCOL}/types.proto
     ${DEVICE_PROTOCOL}/messages-ethereum.proto
-    ${DEVICE_PROTOCOL}/messages-eos.proto
     ${DEVICE_PROTOCOL}/messages-nano.proto
     ${DEVICE_PROTOCOL}/messages-cosmos.proto
     ${DEVICE_PROTOCOL}/messages-osmosis.proto
@@ -24,7 +23,6 @@ set(protoc_pb_sources
 set(protoc_pb_options
     ${CMAKE_SOURCE_DIR}/include/keepkey/transport/types.options
     ${CMAKE_SOURCE_DIR}/include/keepkey/transport/messages-ethereum.options
-    ${CMAKE_SOURCE_DIR}/include/keepkey/transport/messages-eos.options
     ${CMAKE_SOURCE_DIR}/include/keepkey/transport/messages-nano.options
     ${CMAKE_SOURCE_DIR}/include/keepkey/transport/messages-cosmos.options
     ${CMAKE_SOURCE_DIR}/include/keepkey/transport/messages-osmosis.options
@@ -42,7 +40,6 @@ set(protoc_pb_options
 set(protoc_c_sources
     ${CMAKE_BINARY_DIR}/lib/transport/types.pb.c
     ${CMAKE_BINARY_DIR}/lib/transport/messages-ethereum.pb.c
-    ${CMAKE_BINARY_DIR}/lib/transport/messages-eos.pb.c
     ${CMAKE_BINARY_DIR}/lib/transport/messages-nano.pb.c
     ${CMAKE_BINARY_DIR}/lib/transport/messages-cosmos.pb.c
     ${CMAKE_BINARY_DIR}/lib/transport/messages-osmosis.pb.c
@@ -60,7 +57,6 @@ set(protoc_c_sources
 set(protoc_c_headers
     ${CMAKE_BINARY_DIR}/include/types.pb.h
     ${CMAKE_BINARY_DIR}/include/messages-ethereum.pb.h
-    ${CMAKE_BINARY_DIR}/include/messages-eos.pb.h
     ${CMAKE_BINARY_DIR}/include/messages-nano.pb.h
     ${CMAKE_BINARY_DIR}/include/messages-cosmos.pb.h
     ${CMAKE_BINARY_DIR}/include/messages-osmosis.pb.h
@@ -78,7 +74,6 @@ set(protoc_c_headers
 set(protoc_pb_sources_moved
     ${CMAKE_BINARY_DIR}/lib/transport/types.proto
     ${CMAKE_BINARY_DIR}/lib/transport/messages-ethereum.proto
-    ${CMAKE_BINARY_DIR}/lib/transport/messages-eos.proto
     ${CMAKE_BINARY_DIR}/lib/transport/messages-nano.proto
     ${CMAKE_BINARY_DIR}/lib/transport/messages-cosmos.proto
     ${CMAKE_BINARY_DIR}/lib/transport/messages-osmosis.proto
@@ -92,6 +87,31 @@ set(protoc_pb_sources_moved
     ${CMAKE_BINARY_DIR}/lib/transport/messages-zcash.proto
     ${CMAKE_BINARY_DIR}/lib/transport/messages-hive.proto
     ${CMAKE_BINARY_DIR}/lib/transport/messages.proto)
+
+if(KK_MONERO)
+  list(APPEND protoc_pb_sources ${DEVICE_PROTOCOL}/messages-monero.proto)
+  list(APPEND protoc_pb_options
+    ${CMAKE_SOURCE_DIR}/include/keepkey/transport/messages-monero.options)
+  list(APPEND protoc_c_sources ${CMAKE_BINARY_DIR}/lib/transport/messages-monero.pb.c)
+  list(APPEND protoc_c_headers ${CMAKE_BINARY_DIR}/include/messages-monero.pb.h)
+  list(APPEND protoc_pb_sources_moved
+    ${CMAKE_BINARY_DIR}/lib/transport/messages-monero.proto)
+endif()
+
+# The plugin next to the configured nanopb, else the one on PATH: some builds
+# pass a placeholder NANOPB_DIR and put the generator on PATH.
+find_program(PROTOC_GEN_NANOPB_EXECUTABLE protoc-gen-nanopb
+    HINTS "${NANOPB_DIR}/generator"
+    DOC "nanopb protoc plugin executable")
+
+set(monero_protoc_command)
+if(KK_MONERO)
+  set(monero_protoc_command
+    COMMAND
+      ${PROTOC_BINARY} -I. -I/usr/include
+        --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+        "--nanopb_out=-fmessages-monero.options:." messages-monero.proto)
+endif()
 
 add_custom_command(
   OUTPUT
@@ -114,68 +134,65 @@ add_custom_command(
       ${CMAKE_BINARY_DIR}/lib/transport/google/protobuf/descriptor.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f types.options:." types.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-ftypes.options:." types.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-ethereum.options:." messages-ethereum.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-ethereum.options:." messages-ethereum.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-eos.options:." messages-eos.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-nano.options:." messages-nano.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-nano.options:." messages-nano.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-cosmos.options:." messages-cosmos.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-cosmos.options:." messages-cosmos.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-osmosis.options:." messages-osmosis.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-osmosis.options:." messages-osmosis.proto    
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-ripple.options:." messages-ripple.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-ripple.options:." messages-ripple.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-tendermint.options:." messages-tendermint.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-tendermint.options:." messages-tendermint.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-thorchain.options:." messages-thorchain.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-thorchain.options:." messages-thorchain.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-mayachain.options:." messages-mayachain.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-mayachain.options:." messages-mayachain.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-solana.options:." messages-solana.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-solana.options:." messages-solana.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-tron.options:." messages-tron.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-tron.options:." messages-tron.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-ton.options:." messages-ton.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-ton.options:." messages-ton.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-zcash.options:." messages-zcash.proto
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-zcash.options:." messages-zcash.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages-hive.options:." messages-hive.proto
+  ${monero_protoc_command}
   COMMAND
     ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages-hive.options:." messages-hive.proto
-  COMMAND
-    ${PROTOC_BINARY} -I. -I/usr/include
-      --plugin=nanopb=${NANOPB_DIR}/generator/protoc-gen-nanopb
-      "--nanopb_out=-f messages.options:." messages.proto
+      --plugin=protoc-gen-nanopb=${PROTOC_GEN_NANOPB_EXECUTABLE}
+      "--nanopb_out=-fmessages.options:." messages.proto
   COMMAND
     ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/lib/transport/*.pb.h
        ${CMAKE_BINARY_DIR}/include

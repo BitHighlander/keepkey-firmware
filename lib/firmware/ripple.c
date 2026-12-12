@@ -151,6 +151,13 @@ void ripple_serializeInt32(bool* ok, uint8_t** buf, const uint8_t* end,
 
 void ripple_serializeAmount(bool* ok, uint8_t** buf, const uint8_t* end,
                             const RippleFieldMapping* m, int64_t amount) {
+  /* Enforce the same drops-denominated protocol ceiling as the FSM. An assert
+   * alone disappears under -DNDEBUG and lets bits 62-63 overwrite a value the
+   * user approved. Reject before emitting even the field tag. */
+  if (amount < 0 || (uint64_t)amount > RIPPLE_MAX_AMOUNT_DROPS) {
+    *ok = false;
+    return;
+  }
   ripple_serializeType(ok, buf, end, m);
 
   assert(amount >= 0 && "amounts cannot be negative");
@@ -264,7 +271,10 @@ bool ripple_serialize(uint8_t** buf, const uint8_t* end, const RippleSignTx* tx,
   if (tx->payment.has_destination)
     ripple_serializeAddress(&ok, buf, end, &RFM_destination,
                             tx->payment.destination);
-  // Memos (STArray 9) sorts last in XRPL canonical field order.
+  // Memos array (ARRAY type=15 key=9) comes last per XRPL canonical ordering.
+  // Layout: 0xF9 [Memos start] 0xEA [Memo object start]
+  //         0x7D [MemoData VL] <varint len> <bytes>
+  //         0xE1 [object end] 0xF1 [array end]
   if (tx->has_memo && tx->memo[0] != '\0') {
     size_t memo_len = strlen(tx->memo);
     append_u8(&ok, buf, end, 0xF9);  // STArray[9] = Memos

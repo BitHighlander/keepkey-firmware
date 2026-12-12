@@ -8,7 +8,7 @@ void fsm_msgNanoGetAddress(NanoGetAddress* msg) {
   CHECK_PIN
 
   const char* coin_name = msg->has_coin_name ? msg->coin_name : "Nano";
-  const CoinType* coin = fsm_getCoin(true, coin_name);
+  const CoinInfo* coin = fsm_getCoin(true, coin_name);
   if (!coin) return;
   HDNode* node = fsm_getDerivedNode(coin->curve_name, msg->address_n,
                                     msg->address_n_count, NULL);
@@ -16,8 +16,8 @@ void fsm_msgNanoGetAddress(NanoGetAddress* msg) {
   hdnode_fill_public_key(node);
 
   char address[MAX_NANO_ADDR_SIZE];
-  if (!nano_get_address(&node->public_key[1], coin->nanoaddr_prefix,
-                        strlen(coin->nanoaddr_prefix), address,
+  if (!nano_get_address(&node->public_key[1], coin->network->nanoaddr_prefix,
+                        strlen(coin->network->nanoaddr_prefix), address,
                         sizeof(address))) {
     memzero(node, sizeof(*node));
     fsm_sendFailure(FailureType_Failure_Other, _("Can't encode address"));
@@ -70,7 +70,7 @@ void fsm_msgNanoSignTx(NanoSignTx* msg) {
   CHECK_PIN
 
   const char* coin_name = msg->has_coin_name ? msg->coin_name : "Nano";
-  const CoinType* coin = fsm_getCoin(true, coin_name);
+  const CoinInfo* coin = fsm_getCoin(true, coin_name);
   if (!coin) return;
 
   HDNode* node = fsm_getDerivedNode(coin->curve_name, msg->address_n,
