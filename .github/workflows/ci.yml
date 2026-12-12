@@ -290,6 +290,7 @@ jobs:
         run: |
           python3 -B -m unittest tools/test_build_entrypoints.py
           python3 -B -m unittest scripts/emulator/test_ci_shard.py
+          python3 -B tools/erc7730-validate/check_revocations.py
           python3 -B -m unittest scripts/test_preflight_cppcheck.py scripts/test_preflight_checks.py
           python3 -B -m unittest discover -s unittests/firmware -p test_eip712_corpus_gen.py -v
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.
