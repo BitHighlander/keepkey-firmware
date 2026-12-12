@@ -10,7 +10,6 @@
  */
 
 #include "keepkey/firmware/hive.h"
-#include "keepkey/firmware/eos.h"
 
 #include "trezor/crypto/base58.h"
 #include "trezor/crypto/memzero.h"
@@ -169,8 +168,40 @@ static void append_tx_footer(uint8_t** buf, const uint8_t* end) {
   append_varint(buf, end, 0);  // 0 extensions
 }
 
-/* 65-byte recoverable sig over SHA256(chain_id || serialized_tx); hived
- * rejects non-canonical sigs as EOS does, so retry until canonical. */
+/*
+ * Graphene canonical-signature rule (identical to EOS/Steem): high bit of
+ * both r and s must be clear. hived rejects non-canonical compact sigs, so
+ * signing must retry until canonical — the Graphene canonical encoding.
+ */
+static int hive_is_canonic(uint8_t v, uint8_t signature[64]) {
+  (void)v;
+  return !(signature[0] & 0x80) &&
+         !(signature[0] == 0 && !(signature[1] & 0x80)) &&
+         !(signature[32] & 0x80) &&
+         !(signature[32] == 0 && !(signature[33] & 0x80));
+}
+
+/*
+ * Core sign helper over an already-computed 32-byte digest → 65-byte
+ * compact recoverable sig: header (27 + recovery_id + 4 compressed-key
+ * flag), then r(32) ‖ s(32).
+ */
+static bool hive_sign_raw_digest(const HDNode* node, const uint8_t digest[32],
+                                 uint8_t sig[65]) {
+  uint8_t pby;
+  if (ecdsa_sign_digest(&secp256k1, node->private_key, digest, sig + 1, &pby,
+                        hive_is_canonic) != 0) {
+    return false;
+  }
+  // Compact signature header: 27 + recovery_id + 4 (compressed key flag)
+  sig[0] = 27 + pby + 4;
+  return true;
+}
+
+/*
+ * Transaction sign helper: SHA256(chain_id || serialized_tx) → compact sig.
+ * Writes 65 bytes into sig[]. Returns true on success.
+ */
 static bool hive_sign_digest(const HDNode* node, const uint8_t* chain_id,
                              const uint8_t* tx_buf, size_t tx_len,
                              uint8_t sig[65]) {
@@ -181,16 +212,9 @@ static bool hive_sign_digest(const HDNode* node, const uint8_t* chain_id,
   uint8_t digest[32];
   sha256_Final(&sha, digest);
 
-  uint8_t pby;
-  if (ecdsa_sign_digest(&secp256k1, node->private_key, digest, sig + 1, &pby,
-                        eos_is_canonic) != 0) {
-    memzero(digest, sizeof(digest));
-    return false;
-  }
-  // Compact signature header: 27 + recovery_id + 4 (compressed key flag)
-  sig[0] = 27 + pby + 4;
+  bool ok = hive_sign_raw_digest(node, digest, sig);
   memzero(digest, sizeof(digest));
-  return true;
+  return ok;
 }
 
 /* Shared tail of every Hive signer: sign chain_id (mainnet when absent) ||

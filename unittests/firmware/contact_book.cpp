@@ -110,6 +110,12 @@ bool parses(const std::vector<uint8_t>& request) {
                                     entries, nullptr);
 }
 
+TEST(ContactBook, NetworkUnderscoresOnlyInReference) {
+  EXPECT_TRUE(parses(requestFor({{"cosmos:evmos_9001-2", 1, "Alice"}})));
+  EXPECT_FALSE(parses(requestFor({{"cos_mos:evmos", 1, "Alice"}})));
+  EXPECT_FALSE(parses(requestFor({{"cosmos:a:b", 1, "Alice"}})));
+}
+
 TEST(ContactBook, OneNamePerAddressAndOneAddressPerNameOnANetwork) {
   EXPECT_TRUE(parses(requestFor({{"eip155:1", 0x11, "Alice"},
                                  {"eip155:1", 0x22, "Bob"}})));

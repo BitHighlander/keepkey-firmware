@@ -25,6 +25,7 @@
 #include "trezor/crypto/sha2.h"
 #include "pb.h"
 #include "keepkey/transport/interface.h"
+#include "keepkey/firmware/coins.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -45,11 +46,11 @@ int gpgMessageSign(HDNode* node, const uint8_t* message, size_t message_len,
 int cryptoGetECDHSessionKey(const HDNode* node, const uint8_t* peer_public_key,
                             uint8_t* session_key);
 
-int cryptoMessageSign(const CoinType* coin, HDNode* node,
+int cryptoMessageSign(const CoinInfo* coin, HDNode* node,
                       InputScriptType script_type, const uint8_t* message,
                       size_t message_len, uint8_t* signature);
 
-int cryptoMessageVerify(const CoinType* coin, const uint8_t* message,
+int cryptoMessageVerify(const CoinInfo* coin, const uint8_t* message,
                         size_t message_len, const char* address,
                         const uint8_t* signature);
 
@@ -64,9 +65,9 @@ hmac_len, const uint8_t *privkey, uint8_t *msg, size_t *msg_len, bool
 *display_only, bool *signing, uint8_t *address_raw);
 */
 
-uint8_t* cryptoHDNodePathToPubkey(const CoinType* coin,
+uint8_t* cryptoHDNodePathToPubkey(const CoinInfo* coin,
                                   const HDNodePathType* hdnodepath);
-int cryptoMultisigPubkeyIndex(const CoinType* coin,
+int cryptoMultisigPubkeyIndex(const CoinInfo* coin,
                               const MultisigRedeemScriptType* multisig,
                               const uint8_t* pubkey);
 int cryptoMultisigFingerprint(const MultisigRedeemScriptType* multisig,
