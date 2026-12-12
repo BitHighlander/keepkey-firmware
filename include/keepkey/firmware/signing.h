@@ -44,6 +44,8 @@ void signing_checksum_script_type_bytes(InputScriptType script_type,
                                         uint8_t out[4]);
 
 #if DEBUG_LINK
+void signing_test_reply(bool segwit, bool signed_input, bool empty_witness,
+                        bool finished);
 void signing_test_seed_state(void);
 bool signing_test_state_is_cleared(void);
 #endif
