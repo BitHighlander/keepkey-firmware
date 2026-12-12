@@ -775,9 +775,6 @@ jobs:
       - name: Load emulator image
         run: docker load -i /tmp/emu-image.tar
 
-      - name: Size native-test UDP receive queues
-        run: sudo sysctl -w net.core.rmem_max=4194304
-
       - name: Run unit tests (${{ matrix.variant }})
         run: |
           docker run --rm \
@@ -950,7 +947,6 @@ jobs:
           if [ "$KK_FIRMWARE_VARIANT" = full ]; then
             test -x "$bins/erc7730-validate"
           fi
-          sudo sysctl -w net.core.rmem_max=4194304
           docker network create --internal kk-tests
           docker run -d --name kkemu --network kk-tests \
             -v "$bins:/kkemu/bin:ro" -e KK_CLEARSIGN_TEST_ROOT \

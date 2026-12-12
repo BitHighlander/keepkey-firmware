@@ -102,6 +102,23 @@ TEST(Signing, RejectsInvalidMultisigQuorumOnExternalAndChangeOutputs) {
   }
 }
 
+extern "C" void fail_final_signature_write(void);
+TEST(Signing, FailedFinalWriteLeavesHistoryUnchanged) {
+  fsm_init();
+  signing_abort();
+  txin_dgst_initialize();
+  txin_dgst_final();
+  uint8_t key[32] = {1};
+  txin_dgst_save(key, false);
+  signing_test_reply(false, true, false, false);  // First of two signatures.
+  fail_final_signature_write();  // Send the signature-bearing response again.
+  char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
+  txin_dgst_getstrs(prev, cur, sizeof(prev));
+  EXPECT_STRNE(prev, cur);
+  signing_abort();
+  txin_dgst_initialize();
+}
+
 TEST(Signing, HistoryCommitsOnLastSignature) {
   // Two inputs LL, WW, WL, LW. S signs, - serializes, E is an empty witness.
   for (const char* replies : {"SS-", "---SS", "-S-SE", "S--ES"}) {
