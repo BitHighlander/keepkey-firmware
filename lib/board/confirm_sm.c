@@ -458,6 +458,7 @@ static size_t page_word_break(const char* body, size_t cut, uint16_t body_width,
 /// unrenderable glyphs still advances rather than looping forever.
 size_t confirm_page_take(const char* body, uint16_t body_width, char* buf,
                          size_t buf_size) {
+  if (!buf || buf_size < 2) return 0;
   const size_t len = strlen(body);
   if (len == 0) return 0;
 
