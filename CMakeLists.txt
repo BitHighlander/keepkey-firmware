@@ -1,12 +1,5 @@
 cmake_minimum_required(VERSION 3.7.2)
 
-# CMP0079: allow target_link_libraries() to reference targets defined in
-# a different directory. Required so tools/emulator can add firmware libs
-# to kkemulator_dylib (defined in lib/emulator).
-if(POLICY CMP0079)
-  cmake_policy(SET CMP0079 NEW)
-endif()
-
 project(
   KeepKeyFirmware
   VERSION 7.17.0
@@ -38,8 +31,7 @@ endif()
 # itself be compiled with -fPIC. macOS happens to be lenient and will produce
 # a working .dylib without it; Linux's link step against a non-PIC archive
 # fails with "recompile with -fPIC". Set this BEFORE add_subdirectory(lib)
-# below so all targets pick it up at definition time. CMP0079 (already set
-# above) lets us reach across directories to link them.
+# below so all targets pick it up at definition time.
 if(KK_BUILD_DYLIB)
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
@@ -258,6 +250,11 @@ if(NOT ${KK_EMULATOR})
                                                      ${CMAKE_BINARY_DIR}/lib)
 endif()
 
+if(KK_EMULATOR)
+  set(FIRMWARE_LIBS kkfirmware kkfirmware.keepkey kkboard kkboard.keepkey
+      kkvariant.keepkey kkvariant.salt kktransport trezorcrypto qrcodegenerator
+      SecAESSTM32 kkrand)
+endif()
 add_subdirectory(lib)
 add_subdirectory(tools)
 add_subdirectory(deps/crypto)
