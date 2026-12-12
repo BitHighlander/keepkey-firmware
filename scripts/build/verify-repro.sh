@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# verify-repro.sh — one-command reproducible-build verification.
+# verify-repro.sh — reproducible-build verification for full firmware only.
 #
 # Builds the given release tag from source in a clean temporary clone using the
 # official Docker build, then compares the device-verifiable payload hash
@@ -25,7 +25,7 @@ set -euo pipefail
 
 TAG="${1:-}"
 if [ -z "$TAG" ]; then
-  echo "usage: $0 <tag> [--local <signed firmware.keepkey.bin>]" >&2
+  echo "usage: $0 <tag> [--local <signed full firmware image>]" >&2
   exit 2
 fi
 shift
@@ -34,7 +34,7 @@ LOCAL_BIN=""
 if [ $# -gt 0 ]; then
   if [ "$1" != "--local" ]; then
     echo "error: unrecognized argument '$1'" >&2
-    echo "usage: $0 <tag> [--local <signed firmware.keepkey.bin>]" >&2
+    echo "usage: $0 <tag> [--local <signed full firmware image>]" >&2
     exit 2
   fi
   if [ -z "${2:-}" ] || [ ! -f "$2" ]; then
