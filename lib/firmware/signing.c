@@ -85,7 +85,7 @@ enum {
   STAGE_REQUEST_DECRED_WITNESS
 } signing_stage;
 static uint32_t idx1, idx2;
-static uint32_t signatures;
+static uint32_t signatures, released_signatures;
 static TxRequest resp;
 static TxInputType input;
 static TxOutputBinType bin_output;
@@ -280,14 +280,31 @@ scriptSig Compute hash_witness
     Return witness
 */
 
+static void update_payment_history(void) {
+  // Progress includes empty witnesses. Only count replies carrying a signature.
+  if (resp.has_serialized && resp.serialized.has_signature &&
+      ++released_signatures == inputs_count)
+    txin_dgst_commit();
+}
+
+#if DEBUG_LINK
+void signing_test_reply(bool segwit, bool signed_input, bool empty_witness,
+                        bool finished) {
+  inputs_count = 2;
+  to.is_segwit = segwit;
+  resp.has_serialized = true;
+  resp.serialized.has_signature = signed_input;
+  resp.request_type = finished ? RequestType_TXFINISHED : RequestType_TXINPUT;
+  if (signed_input || empty_witness) signatures++;
+  update_payment_history();
+}
+#endif
+
 /* A validated signing stage renews the idle deadline before its response. */
 static void send_signing_request(void) {
-  // Legacy signing can release the last signature before TXFINISHED.
-  if ((!to.is_segwit && signatures == inputs_count) ||
-      resp.request_type == RequestType_TXFINISHED)
-    txin_dgst_commit();
   note_workflow_progress();
-  msg_write(MessageType_MessageType_TxRequest, &resp);
+  if (msg_write(MessageType_MessageType_TxRequest, &resp))
+    update_payment_history();
 }
 
 void send_req_1_input(void) {
@@ -720,7 +737,7 @@ void signing_init(const SignTx* msg, const CoinInfo* _coin,
 
   tx_weight = 4 * size;
 
-  signatures = 0;
+  signatures = released_signatures = 0;
   idx1 = 0;
   to_spend = 0;
   spending = 0;
@@ -2324,6 +2341,7 @@ void signing_abort(void) {
   memzero(&idx1, sizeof(idx1));
   memzero(&idx2, sizeof(idx2));
   memzero(&signatures, sizeof(signatures));
+  memzero(&released_signatures, sizeof(released_signatures));
   memzero(&resp, sizeof(resp));
   memzero(&input, sizeof(input));
   memzero(&bin_output, sizeof(bin_output));
@@ -2426,6 +2444,7 @@ void signing_test_seed_state(void) {
   memset(hash_check, 0xA5, sizeof(hash_check));
   memset(multisig_fp, 0xA5, sizeof(multisig_fp));
   memset(in_address_n, 0xA5, sizeof(in_address_n));
+  released_signatures = 1;
   inputs_count = outputs_count = idx1 = idx2 = signatures = 1;
   to_spend = authorized_bip143_in = spending = change_spend = 1;
   version = lock_time = expiry = version_group_id = branch_id = 1;
@@ -2464,7 +2483,8 @@ bool signing_test_state_is_cleared(void) {
          tx_weight == 0 && in_address_n_count == 0 && !has_taproot_input &&
          !missing_bip341_input_amount && !taproot_transaction_confirmed &&
          !overwintered && !multisig_fp_set && !multisig_fp_mismatch &&
-         signing_update_ctr == 0 && fsm_test_derivedNodeIsZero();
+         released_signatures == 0 && signing_update_ctr == 0 &&
+         fsm_test_derivedNodeIsZero();
 #undef IS_ZERO
 }
 #endif

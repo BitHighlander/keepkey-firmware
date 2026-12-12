@@ -14,7 +14,7 @@ class TestP02Transport(common.KeepKeyTest):
         self.assertIsInstance(response, proto.Failure)
         self.assertEqual(response.code, types.Failure_UnexpectedMessage)
         # An unwinding handler must not enqueue another Failure or Success.
-        response = self.client.call_raw(proto.Initialize())
+        response = self.client.call_raw(proto.GetFeatures())
         self.assertIsInstance(response, proto.Features)
 
     def test_pin_wait_rejects_button_ack(self):
@@ -44,7 +44,7 @@ class TestP02Transport(common.KeepKeyTest):
         response = self.client.transport.read_blocking()
         self.assertIsInstance(response, proto.Failure)
         self.assertEqual(response.code, types.Failure_UnexpectedMessage)
-        response = self.client.call_raw(proto.Initialize())
+        response = self.client.call_raw(proto.GetFeatures())
         self.assertIsInstance(response, proto.Features)
 
     def assert_dice_entropy_hidden(self, dice_only):

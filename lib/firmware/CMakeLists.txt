@@ -118,17 +118,18 @@ set(UNISWAP_TOKENS ${CMAKE_BINARY_DIR}/include/keepkey/firmware/uniswap_tokens)
 set(TRON_TOKENS ${CMAKE_BINARY_DIR}/include/keepkey/firmware/tron_tokens)
 
 add_custom_target(ethereum_tokens.def
-  BYPRODUCTS ${ETHEREUM_TOKENS}.def ${UNISWAP_TOKENS}.def ${TRON_TOKENS}.def
+  BYPRODUCTS ${UNISWAP_TOKENS}.tmp ${ETHEREUM_TOKENS}.def ${UNISWAP_TOKENS}.def ${TRON_TOKENS}.def
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/include/keepkey/firmware
   # 7.16 (D-014): stablecoins plus what coins[] and the fixtures need; the long
   # tail is named by signed ClearSign metadata instead of flash.
   COMMAND python3 ${CMAKE_SOURCE_DIR}/deps/python-keepkey/keepkeylib/eth/ethereum_tokens.py ${ETHEREUM_TOKENS}.def --profile priority-only
   # The Uniswap list keeps its full 7.16.0 selection (WETH, WBTC, LINK, UNI,
   # ...): 7.17 must name every token 7.16.0 named.
-  COMMAND python3 ${CMAKE_SOURCE_DIR}/deps/python-keepkey/keepkeylib/eth/uniswap_tokens.py ${UNISWAP_TOKENS}.def
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/deps/python-keepkey/keepkeylib/eth/uniswap_tokens.py ${UNISWAP_TOKENS}.tmp
   # Both tables land in one tokens[] array: store each (chain, address) once.
   COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/dedupe-token-def.py
-          ${ETHEREUM_TOKENS}.def ${UNISWAP_TOKENS}.def
+          ${ETHEREUM_TOKENS}.def ${UNISWAP_TOKENS}.tmp
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${UNISWAP_TOKENS}.tmp ${UNISWAP_TOKENS}.def
   COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/tron_tokens.py
           ${CMAKE_SOURCE_DIR}/scripts/tron_tokens.json ${TRON_TOKENS}.def
   COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/verify-token-def.py
