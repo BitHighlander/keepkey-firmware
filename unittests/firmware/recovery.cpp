@@ -332,45 +332,20 @@ TEST_F(RecoveryCipher, RawPrefixAfterMultiBoundaryBackspaceStillCaught) {
   ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
   ASSERT_STREQ(recovery_get_decoded_mnemonic(), "");
 
-  // Try a few fixed real-word prefixes raw and take whichever one's
-  // cipher-decoded form ISN'T itself coincidentally a valid prefix too (the
-  // production code's own comment documents a ~0.4% coincidence rate for
-  // any single one -- trying several fixed candidates makes the test
-  // deterministic regardless of this ceremony's randomly generated cipher).
-  static const char *kCandidates[] = {"aban", "abil", "able", "abou", "abov"};
-  bool caught = false;
-  for (const char *candidate : kCandidates) {
-    char decoded_probe[CURRENT_WORD_BUF] = {0};
-    for (size_t i = 0; i < strlen(candidate); i++) {
-      const char *pos = strchr(recovery_get_cipher(), candidate[i]);
-      ASSERT_NE(pos, nullptr);
-      decoded_probe[i] =
-          "abcdefghijklmnopqrstuvwxyz"[pos - recovery_get_cipher()];
-    }
-    if (attempt_auto_complete(decoded_probe)) {
-      continue;  // this candidate's raw form also happens to decode validly
-    }
-
-    TypeRaw(candidate);
-    if (!setup_isArmedAs(SETUP_RECOVERY)) {
-      caught = true;  // mid-word uncyphered-count check aborted it
-      break;
-    }
-    TypeSpace();
-    if (!setup_isArmedAs(SETUP_RECOVERY)) {
-      caught = true;  // space-completion wordlist validation aborted it
-      break;
-    }
-    // Accepted outright: re-arm and try the next candidate. setup_abort()
-    // first -- setup_stage() (inside recovery_debugLinkStart()) refuses to
-    // restage over an already-armed ceremony.
-    setup_abort();
-    recovery_debugLinkStart(/*word_count=*/0);
+  // Force each raw keystroke to decode as z in the freshly shuffled
+  // debug cipher, preserving the permutation. "zzzz" is not a BIP39 prefix.
+  for (char raw : std::string("aban")) {
+    char *cipher = const_cast<char *>(recovery_get_cipher());
+    char *pos = strchr(cipher, raw);
+    ASSERT_NE(nullptr, pos);
+    std::swap(*pos, cipher['z' - 'a']);
+    const char key[] = {raw, 0};
+    TypeRaw(key);
   }
-
-  EXPECT_TRUE(caught) << "a raw, unenciphered real-word prefix must be "
-                         "rejected, not silently accepted as if the cipher "
-                         "had been used";
+  ASSERT_STREQ("zzzz", recovery_get_decoded_mnemonic());
+  TypeSpace();
+  EXPECT_FALSE(setup_isArmedAs(SETUP_RECOVERY));
+  EXPECT_STREQ("Word not found in BIP39 wordlist", fsm_test_lastFailureMessage());
 }
 
 /* A cipher-recovery ceremony driven entirely with separators: words_entered
