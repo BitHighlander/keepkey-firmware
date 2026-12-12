@@ -330,7 +330,8 @@ bool compute_address(const CoinInfo* coin, InputScriptType script_type,
   return 1;
 }
 
-static int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out) {
+static int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out,
+                            bool internal) {
   SHA256_CTX ctx;
   uint8_t key[SHA256_DIGEST_LENGTH];
   sha256_Init(&ctx);
@@ -346,7 +347,7 @@ static int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out) {
            "To try again, unplug/replug KeepKey.");
     return TXOUT_CANCEL;
   }
-  txin_dgst_save(key);
+  txin_dgst_save(key, internal);
   return out->script_pubkey.size;
 }
 
@@ -575,7 +576,7 @@ int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
                 ButtonRequestType_ButtonRequest_ConfirmTransferToAccount,
                 amount_str, node_str))
           return TXOUT_CANCEL;
-        return reviewed_payment(coin, out);
+        return reviewed_payment(coin, out, true);
       }
     }
   }
@@ -598,7 +599,7 @@ int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
       return -1;  // user aborted
     }
 
-    return reviewed_payment(coin, out);
+    return reviewed_payment(coin, out, false);
   }
 
   return out->script_pubkey.size;

@@ -88,7 +88,9 @@ void txin_dgst_getstrs(char* prev, char* cur, size_t len) {
 }
 
 // Save the comparison key without changing this transaction's input hash.
-void txin_dgst_save(const uint8_t* key) {
+void txin_dgst_save(const uint8_t* key, bool internal) {
+  // Keep the first internal transfer only until an external payment arrives.
+  if (internal && pending) return;
   memcpy(pending_payment, key, sizeof(pending_payment));
   pending = true;
 }

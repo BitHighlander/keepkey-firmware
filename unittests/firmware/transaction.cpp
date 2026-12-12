@@ -77,17 +77,35 @@ TEST(Transaction, AbortedReviewDoesNotReplacePaymentHistory) {
   const uint8_t key[32] = {1};
   txin_dgst_initialize();
   txin_dgst_final();
-  txin_dgst_save(key);
+  txin_dgst_save(key, false);
   txin_dgst_reset_current();
   txin_dgst_addto(key, 1);
   txin_dgst_final();
   txin_dgst_commit();
   EXPECT_FALSE(txin_dgst_compare(key));
-  txin_dgst_save(key);
+  txin_dgst_save(key, false);
   txin_dgst_commit();
   txin_dgst_reset_current();
   txin_dgst_final();
   EXPECT_TRUE(txin_dgst_compare(key));
+  txin_dgst_initialize();
+}
+
+TEST(Transaction, InternalTransferKeepsPendingExternalPayment) {
+  const uint8_t external[32] = {1}, internal[32] = {2};
+  for (int position : {0, 1, 2}) {
+    txin_dgst_initialize();
+    txin_dgst_final();
+    if (position == 0) txin_dgst_save(external, false);
+    txin_dgst_save(internal, true);
+    if (position == 1) txin_dgst_save(external, false);
+    txin_dgst_commit();
+    txin_dgst_reset_current();
+    txin_dgst_addto(internal, 1);
+    txin_dgst_final();
+    EXPECT_TRUE(txin_dgst_compare(position == 2 ? internal : external))
+        << position;
+  }
   txin_dgst_initialize();
 }
 
@@ -129,6 +147,7 @@ TEST(Transaction, ChangedInputsTriggerDuplicateOutputRefusal) {
   ASSERT_GT(compile_output(coin, &root, &output, &compiled, true), 0);
   ASSERT_EQ(0, kkconfirm_drain());
 
+  TxOutputType internal = output;
   // Pay the derived destination explicitly on the next attempt.
   output.address_n_count = 0;
   output.has_address = true;
@@ -158,6 +177,27 @@ TEST(Transaction, ChangedInputsTriggerDuplicateOutputRefusal) {
   ASSERT_TRUE(kkconfirm_preload(1, 0));
   EXPECT_GT(compile_output(coin, &root, &output, &compiled, true), 0);
   EXPECT_EQ(0, kkconfirm_drain());
+
+  // A mixed transfer must remember the external payment in either order.
+  std::strcpy(output.address, "1MJ2tj2ThBE62zXbBYA5ZaN3fdve5CPAz1");
+  for (bool external_first : {true, false}) {
+    txin_dgst_initialize();
+    txin_dgst_addto(first_input, sizeof(first_input));
+    ASSERT_TRUE(kkconfirm_preload(2, 0));
+    for (bool external : {external_first, !external_first}) {
+      txin_dgst_final();
+      auto* payment = external ? &output : &internal;
+      ASSERT_GT(compile_output(coin, &root, payment, &compiled, true), 0);
+    }
+    ASSERT_EQ(0, kkconfirm_drain());
+    txin_dgst_commit();
+    txin_dgst_reset_current();
+    txin_dgst_addto(changed_input, sizeof(changed_input));
+    txin_dgst_final();
+    ASSERT_TRUE(kkconfirm_preload(2, 0));
+    EXPECT_EQ(-1, compile_output(coin, &root, &output, &compiled, true));
+    EXPECT_EQ(0, kkconfirm_drain());
+  }
 }
 TEST(Transaction, IdenticalOutputsWithinOneTransactionKeepInputHistory) {
   ASSERT_TRUE(kkconfirm_preload(0, 0));
