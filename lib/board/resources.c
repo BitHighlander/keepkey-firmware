@@ -59,7 +59,8 @@ const AnimationFrame confirm_icon_frame = {233, 4, 20, 100,
  * canvas, always using the requested frame's palette. A later edit overwrites
  * any earlier edit at the same pixel. No frame buffer or previous draw state
  * is required, even when the caller skips frames. */
-bool draw_confirming(Canvas* canvas, const AnimationFrame* frame, uint8_t color) {
+bool draw_confirming(Canvas* canvas, const AnimationFrame* frame,
+                     uint8_t color) {
   const Image* img = frame->image;
   if (img->w != 22 || img->h != 22 || img->length < 17 ||
       img->length > sizeof(confirming_stream))

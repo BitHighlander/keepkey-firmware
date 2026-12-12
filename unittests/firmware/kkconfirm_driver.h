@@ -24,9 +24,9 @@ bool kkconfirm_preload_no_sentinel(int nYes, int nNo);
 // Send the acknowledgement and decision for one pending ButtonRequest.
 bool kkconfirm_answerButtonRequest(bool accept);
 
-// Consume and count any queued messages the code under test did not use.
-// Zero proves exactly the preloaded number of screens was shown: fewer screens
-// leave packets queued, more would hang the test.
+// Count unused frames, discounting the trailing rejection pair. Zero proves
+// exactly the preloaded number of screens was shown. A consumed sentinel or
+// an empty queue after preload_no_sentinel returns -2.
 int kkconfirm_drain(void);
 
 #endif

@@ -28,6 +28,7 @@ set(sources
     storage_passphrase.cpp
     test_board.cpp
     transaction.cpp
+    udp_probe.c
     usb_rx.cpp
     messages_probe.c
     usb_callbacks.cpp
@@ -205,7 +206,7 @@ target_link_libraries(firmware-unit
 if(NOT KK_BITCOIN_ONLY)
   add_executable(zcash-display-unit
       zcash_display.cpp zcash_display_confirm_probe.c zcash_display_layout_probe.c
-      confirm_test_utils.cpp test_board.cpp)
+      confirm_test_utils.cpp test_board.cpp udp_probe.c)
   get_target_property(FIRMWARE_TEST_LIBS firmware-unit LINK_LIBRARIES)
   target_link_libraries(zcash-display-unit ${FIRMWARE_TEST_LIBS})
 endif()
