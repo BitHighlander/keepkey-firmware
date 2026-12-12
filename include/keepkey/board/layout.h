@@ -131,6 +131,8 @@ void call_leaving_handler(void);
 void layout_firmware_update_confirmation(void);
 void layout_standard_notification(const char* str1, const char* str2,
                                   NotificationType type);
+void layout_standard_notification_wide_title(const char* str1, const char* str2,
+                                             NotificationType type);
 void layout_constant_power_notification(const char* str1, const char* str2,
                                         NotificationType type);
 void layout_notification_icon(NotificationType type, DrawableParams* sp);

@@ -78,6 +78,14 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
   /* Security settings */
   resp->has_pin_protection = true;
   resp->pin_protection = storage_hasPin();
+#ifdef Features_pin_failures_tag
+  /* Failed PIN attempts, readable without the PIN, so a host can warn about
+     the 2^N second wait before it asks for one. */
+  if (resp->pin_protection) {
+    resp->has_pin_failures = true;
+    resp->pin_failures = storage_getPinFails();
+  }
+#endif
   resp->has_passphrase_protection = true;
   resp->passphrase_protection = storage_getPassphraseProtected();
   /* Enrollment is private, including protobuf field presence. */
@@ -536,6 +544,8 @@ void fsm_msgChangePin(ChangePin* msg) {
 // cppcheck-suppress constParameterPointer -- protobuf dispatcher ABI is mutable
 void fsm_msgChangeWipeCode(ChangeWipeCode* msg) {
   CHECK_STORAGE_WRITABLE
+  /* A duress PIN guards a wallet. Setup starts without one (setup_commit). */
+  CHECK_INITIALIZED
 
   const bool removal = msg->has_remove && msg->remove;
   if (!storage_hasPin()) {

@@ -206,6 +206,9 @@ bool setup_commit(SetupKind kind, const char* mnemonic, bool imported) {
    * key that storage_commit() encrypts the secrets with, so it has to run
    * before storage_setMnemonic(). Do not reorder. */
   storage_setPin(setup.pin);
+  /* A new wallet starts without a duress PIN, as after a wipe. One left from
+   * before setup guarded nothing and could equal the PIN just chosen. */
+  storage_setWipeCode("");
   storage_setPassphraseProtected(setup.passphrase_protection);
   if (setup.has_language) storage_setLanguage(setup.language);
   if (setup.has_label) storage_setLabel(setup.label);

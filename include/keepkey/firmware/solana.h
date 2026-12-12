@@ -37,10 +37,11 @@
 /* KKSOLSW1: max attested lookup-table accounts per tx; more than this is not
    meaningfully reviewable. */
 #define SOL_MAX_LUT_ACCOUNTS 8
-/* 16: a DEX trade that wraps and unwraps SOL runs to 9 (PumpSwap buy, Jupiter
- * swaps sampled 2026-10-29). Each slot costs sizeof(SolanaParsedInstruction)
- * of stack in the sign handlers. */
-#define SOL_MAX_INSTRUCTIONS 16
+/* 24: a DEX trade that wraps and unwraps SOL runs to 9 (PumpSwap buy, Jupiter
+ * swaps sampled 2026-10-29); the rest is room for batches (a token send to a
+ * new recipient is two instructions). Each slot costs
+ * sizeof(SolanaParsedInstruction) of stack in the sign handlers. */
+#define SOL_MAX_INSTRUCTIONS 24
 #define SOL_LAMPORTS_DIVISOR 1000000000ULL
 #define SOL_MAX_TOKEN_DECIMALS 18
 #define SOL_MAX_DISPLAY_DECIMALS 9
@@ -48,6 +49,7 @@
 /* Versioned transaction marker */
 #define SOL_VERSION_FLAG 0x80
 #define SOL_VERSION_MASK 0x7F
+#define SOL_VERSION_1 0x81
 
 /* Compact-u16 encoding constants */
 #define SOL_COMPACT_U16_CONTINUATION 0x80
@@ -58,6 +60,7 @@
 #define SOL_SYS_CREATE_ACCOUNT 0
 #define SOL_SYS_ASSIGN 1
 #define SOL_SYS_TRANSFER 2
+#define SOL_SYS_CREATE_ACCOUNT_WITH_SEED 3
 #define SOL_SYS_ADVANCE_NONCE 4
 #define SOL_SYS_WITHDRAW_NONCE 5
 #define SOL_SYS_INITIALIZE_NONCE 6
@@ -83,12 +86,14 @@
 #define SOL_TOKEN_TRANSFER_CHECKED_WITH_FEE 1
 
 /* Stake program instruction indices */
+#define SOL_STAKE_INITIALIZE_IX 0
 #define SOL_STAKE_AUTHORIZE_IX 1
 #define SOL_STAKE_DELEGATE_IX 2
 #define SOL_STAKE_SPLIT_IX 3
 #define SOL_STAKE_WITHDRAW_IX 4
 #define SOL_STAKE_DEACTIVATE_IX 5
 #define SOL_STAKE_MERGE_IX 7
+#define SOL_STAKE_INITIALIZE_CHECKED_IX 9
 
 /* Vote program instruction indices */
 #define SOL_VOTE_AUTHORIZE_IX 1
@@ -149,6 +154,9 @@ typedef enum {
   SOL_INSTR_COMPUTE_BUDGET_UNIT_PRICE,
   SOL_INSTR_COMPUTE_BUDGET_LOADED_ACCOUNTS_SIZE,
   SOL_INSTR_MEMO,
+  SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED,
+  SOL_INSTR_STAKE_INITIALIZE,
+  SOL_INSTR_STAKE_INITIALIZE_CHECKED,
   SOL_INSTR_UNKNOWN,
 } SolanaInstrType;
 
@@ -204,6 +212,10 @@ typedef struct {
    * keys with no proof (solana_inspectTxWithHostLut): the review stays opaque
    * and every such key is marked as not verified. */
   bool lut_unverified;
+  bool is_v1;
+  bool has_priority_fee;
+  const uint8_t* v1_message;      /* validated message, same lifetime as data */
+  uint64_t priority_fee_lamports; /* v1 total, independent of the CU limit */
 } SolanaParsedTx;
 
 /* Firmware review result for a Solana message */
@@ -218,6 +230,7 @@ typedef struct {
   uint8_t mint[SOL_PUBKEY_SIZE];
   const char* symbol;
   uint8_t decimals;
+  bool token_2022;
 } SolanaKnownToken;
 
 /* ── KKSOLSC1: reusable instruction schemas, attested once per (program,
@@ -473,9 +486,11 @@ SolanaTxReview solana_inspectTxWithHostLut(const uint8_t* raw, size_t raw_len,
                                            const uint8_t* keys, size_t stride,
                                            size_t num_keys, SolanaParsedTx* tx);
 
-/* `key` is one of tx's host-resolved (unverified) lookup-table keys. Keys are
- * unique across the message, so a match means the screen shows a key KeepKey
- * did not read from the signed bytes. */
+/* `key` is one of tx's host-resolved (unverified) lookup-table keys. Account
+ * keys are unique across the message, so a matching account is one KeepKey
+ * did not read from the signed bytes. A key carried in instruction data (a
+ * new owner or authority) that equals one is marked too: the match is by
+ * value, and errs toward the warning. */
 bool solana_isHostLutKey(const SolanaParsedTx* tx,
                          const uint8_t key[SOL_PUBKEY_SIZE]);
 
@@ -497,6 +512,9 @@ bool solana_signerInTx(const uint8_t* pubkey, const SolanaParsedTx* tx);
 bool solana_messageCarriesKey(const uint8_t* msg, size_t len,
                               const uint8_t pubkey[SOL_PUBKEY_SIZE]);
 
+/* Read a u64 from an already length-checked instruction field. */
+uint64_t solana_instructionU64(const uint8_t* field);
+
 /* Format SOL amount */
 void solana_formatAmount(char* buf, size_t len, uint64_t lamports);
 
@@ -504,8 +522,10 @@ void solana_formatAmount(char* buf, size_t len, uint64_t lamports);
 void solana_formatTokenAmount(char* buf, size_t len, uint64_t amount,
                               const char* symbol, uint8_t decimals);
 
-/* Look up a firmware-owned token identity by its signed mint account. */
+/* Look up a firmware-owned token identity by its program and signed mint
+ * account. */
 const SolanaKnownToken* solana_findKnownToken(
+    const uint8_t program[SOL_PUBKEY_SIZE],
     const uint8_t mint[SOL_PUBKEY_SIZE]);
 
 /* Canonical SPL ATA for (owner, token_program, mint). */
@@ -514,8 +534,9 @@ bool solana_deriveAssociatedTokenAddress(
     const uint8_t token_program[SOL_PUBKEY_SIZE],
     const uint8_t mint[SOL_PUBKEY_SIZE], uint8_t out[SOL_PUBKEY_SIZE]);
 
-/* Accept a host-proposed owner only if its ATA equals the signed
- * destination; `out` is untouched on false. */
+/* Match a host-proposed wallet by deriving its ATA and comparing it with the
+ * signed destination. This checks derivation only. `out` is untouched on
+ * false. */
 bool solana_findTokenRecipientOwner(
     const SolanaSignTx* msg, const uint8_t token_program[SOL_PUBKEY_SIZE],
     const uint8_t mint[SOL_PUBKEY_SIZE],
@@ -566,6 +587,17 @@ bool solana_lut_accounts_certified(const uint8_t* raw_tx, size_t raw_len,
                                    const uint8_t* certificate,
                                    size_t certificate_len, const uint8_t* sig,
                                    size_t sig_len);
+
+/* Total priority fee and whether the native review needs a fee screen.
+ * default_limit is used only for legacy/v0 without a CU limit instruction. */
+bool solana_reviewPriorityFee(const SolanaParsedTx* tx, uint64_t default_limit,
+                              uint64_t* lamports, bool* show);
+
+/* Read a present v1 u32 setting (config bit index 2, 3, or 4). */
+bool solana_v1Setting(const SolanaParsedTx* tx, uint8_t bit, uint32_t* out);
+
+/* Append the signed v1 settings to a NUL-terminated review body. */
+bool solana_appendV1Settings(const SolanaParsedTx* tx, char* body, size_t len);
 
 /* ceil(price * min(limit, SOL_MAX_COMPUTE_UNITS) / 1e6) lamports; false on
  * > UINT64_MAX (refuse). */

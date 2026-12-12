@@ -25,7 +25,6 @@ void nano_hash_block_data(const uint8_t _account_pk[32],
                           const uint8_t _balance[16], uint8_t _out_hash[32]);
 
 const char* nano_getKnownRepName(const char* addr);
-void nano_truncateAddress(const CoinInfo* _coin, char* str);
 
 void nano_signingAbort(void);
 bool nano_signingInit(const NanoSignTx* msg, const HDNode* node,

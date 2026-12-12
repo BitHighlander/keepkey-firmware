@@ -526,8 +526,9 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   }
   if (ok && settle->nft_placeholder)
     ok = append(body, body_size, &used,
-                "An NFT item names the native coin's placeholder address: "
-                "it is not an NFT contract.");
+                "An NFT item names "
+                "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE, the native "
+                "coin's placeholder: it is not an NFT contract.");
   if (ok && settle->gives_by_criteria)
     ok = append(body, body_size, &used,
                 "This wallet gives an item by criteria: the buyer picks its "
