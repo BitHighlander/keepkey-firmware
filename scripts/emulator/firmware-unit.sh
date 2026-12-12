@@ -1,8 +1,7 @@
 #!/bin/sh
 #
-# The container's exit status IS the gate: CI runs this through
-#   docker compose up --exit-code-from firmware-unit
-# and uses that code directly (see .github/workflows/ci.yml, FW_RC).
+# Both CI's native job and local Compose use the container exit status.
+# The same results also feed integration report validation.
 #
 # This script used to end with `cp`, so the exit status was the COPY's, not the
 # test run's. A failing `make xunit` wrote its real code into the status file
@@ -30,8 +29,8 @@ fi
 make xunit
 RC=$?
 
-echo "$RC" > /kkemu/test-reports/firmware-unit/status
-STATUS_RC=$?
+STATUS_RC=0
+printf '%s\n' "$RC" > /kkemu/test-reports/firmware-unit/status || STATUS_RC=$?
 cp -r unittests/*.xml /kkemu/test-reports/firmware-unit
 COPY_RC=$?
 if [ "$RC" -ne 0 ]; then exit "$RC"; fi

@@ -4,6 +4,8 @@ extern "C" {
 #include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_program.h"
 #include "keepkey/board/memory.h"
+#include "keepkey/board/messages.h"
+void keepkey_after_message_dispatch(void);
 #include "keepkey/firmware/erc7730_workflow.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/storage.h"
@@ -1209,6 +1211,221 @@ TEST(Erc7730Catalog, PreloadSlotFailsClosedAndCanRestartAtOffsetZero) {
             ERC7730_CATALOG_UNTRUSTED);
   EXPECT_FALSE(erc7730_catalog_preloaded(&identity));
 }
+
+namespace {
+
+std::vector<uint8_t> unhex(const char* hex);
+
+class Erc7730ReplayCache : public ::testing::Test {
+ protected:
+  CertifiedFixture signer{};
+  uint8_t id[32]{};
+  uint32_t total = 0;
+
+  void SetUp() override {
+    erc7730_catalog_clear_preload();
+    makeCertifiedFixture(&signer);
+    clearsign_root_set_test_root(signer.root_pubkey);
+  }
+
+  void TearDown() override {
+    erc7730_catalog_clear_preload();
+    clearsign_root_set_test_root(nullptr);
+    signed_metadata_clear_signers();
+    EXPECT_TRUE(storage_setPolicy("AdvancedMode", false));
+  }
+
+  std::vector<uint8_t> certify(const std::vector<uint8_t>& p) {
+    return certifiedEnvelope(signer, p,
+                             rootCert(signer.root_key, signer.delegate.pubkey));
+  }
+
+  // Pad with sorted, unused strings, leaving the signed intent unchanged.
+  std::vector<uint8_t> boundaryProgram(size_t target) {
+    std::vector<std::vector<uint8_t>> strings{{'T', 'e', 's', 't'}};
+    const size_t base = envelope(minimalProgram()).size();
+    if (target <= base + 2) return {};
+    size_t extra = target - base;
+    while (extra > ERC7730_PROGRAM_MAX_STRING_LENGTH + 2) {
+      strings.emplace_back(100, 'a' + strings.size());
+      extra -= 102;  // Each string has a two-byte length prefix.
+    }
+    strings.emplace_back(extra - 2, 'a' + strings.size());
+    return programWithStrings(strings);
+  }
+
+  void expectNoChunk(uint32_t offset, uint32_t length) {
+    size_t n = 99;
+    EXPECT_EQ(nullptr, erc7730_catalog_cached_chunk(offset, length, &n));
+    EXPECT_EQ(0u, n);
+  }
+
+  void preload(const std::vector<uint8_t>& e) {
+    const auto hash = digest(e);
+    uint32_t next = 0;
+    bool complete = false;
+    while (next < e.size()) {
+      const size_t n = std::min<size_t>(137, e.size() - next);
+      const uint32_t end = next + n;
+      ASSERT_EQ(
+          end == e.size() ? ERC7730_CATALOG_COMPLETE : ERC7730_CATALOG_MORE,
+          erc7730_catalog_preload_chunk(hash.data(), next, e.size(),
+                                        e.data() + next, n, &next, &complete));
+      ASSERT_EQ(end, next);
+      ASSERT_EQ(end == e.size(), complete);
+      expectNoChunk(0, e.size());
+      if (!complete)
+        EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+    }
+  }
+
+  void replay(const std::vector<uint8_t>& e, bool cached) {
+    ASSERT_TRUE(erc7730_catalog_preloaded_replay_begin(id, &total));
+    ASSERT_EQ(e.size(), total);
+    ASSERT_EQ(0, memcmp(id, digest(e).data(), sizeof(id)));
+    uint32_t next = 0;
+    bool complete = false;
+    while (next < total) {
+      expectNoChunk(next + 1, total);
+      expectNoChunk(next, total - 1);
+      if (next) expectNoChunk(0, total);
+      const size_t n =
+          std::min<size_t>(ERC7730_TRANSPORT_CHUNK_MAX, total - next);
+      const uint8_t* data = e.data() + next;
+      if (cached) {
+        size_t length = 0;
+        const auto* chunk = erc7730_catalog_cached_chunk(next, total, &length);
+        ASSERT_NE(nullptr, chunk);
+        ASSERT_EQ(n, length);
+        EXPECT_EQ(0, memcmp(chunk, data, n));
+        data = chunk;
+      } else {
+        expectNoChunk(next, total);
+      }
+      const uint32_t end = next + n;
+      uint32_t offset;
+      const uint8_t* program;
+      size_t length;
+      ASSERT_EQ(end == total ? ERC7730_CATALOG_COMPLETE : ERC7730_CATALOG_MORE,
+                erc7730_catalog_preloaded_replay_feed(id, next, total, data, n,
+                                                      &next, &complete, &offset,
+                                                      &program, &length));
+      ASSERT_EQ(end, next);
+      ASSERT_EQ(end == total, complete);
+    }
+    expectNoChunk(0, total);
+    Erc7730CatalogIdentity accepted{};
+    ASSERT_TRUE(erc7730_catalog_preloaded(&accepted));
+    EXPECT_EQ(0, memcmp(accepted.definition_id, id, sizeof(id)));
+  }
+};
+
+TEST_F(Erc7730ReplayCache, CertifiedBoundaryReplaysExactOrderedChunks) {
+  const auto e = certify(boundaryProgram(ERC7730_REPLAY_CACHE_BYTES));
+  ASSERT_EQ(ERC7730_REPLAY_CACHE_BYTES, e.size());
+  auto input = e;
+  ASSERT_NO_FATAL_FAILURE(preload(input));
+  std::fill(input.begin(), input.end(), 0);
+  ASSERT_NO_FATAL_FAILURE(replay(e, true));
+  ASSERT_NO_FATAL_FAILURE(replay(e, true));
+  erc7730_catalog_clear_preload();
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+}
+
+TEST_F(Erc7730ReplayCache, FailedReplacementCannotRestorePriorCache) {
+  auto e = certify(minimalProgram());
+  ASSERT_NO_FATAL_FAILURE(preload(e));
+  ASSERT_TRUE(erc7730_catalog_preloaded_replay_begin(id, &total));
+  size_t n = 0;
+  ASSERT_NE(nullptr, erc7730_catalog_cached_chunk(0, total, &n));
+
+  e[e.size() - 2] ^= 1;  // Corrupt the signature and recompute the envelope ID.
+  const auto hash = digest(e);
+  uint32_t next = 0;
+  bool complete = false;
+  ASSERT_EQ(ERC7730_CATALOG_MORE,
+            erc7730_catalog_preload_chunk(hash.data(), 0, total, e.data(),
+                                          total - 1, &next, &complete));
+  expectNoChunk(0, total);
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+  ASSERT_EQ(ERC7730_CATALOG_UNTRUSTED,
+            erc7730_catalog_preload_chunk(hash.data(), total - 1, total,
+                                          &e.back(), 1, &next, &complete));
+  EXPECT_FALSE(complete);
+  expectNoChunk(0, total);
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+}
+
+TEST_F(Erc7730ReplayCache, CorruptReplayClearsTheAuthenticatedSlot) {
+  const auto e = certify(minimalProgram());
+  ASSERT_NO_FATAL_FAILURE(preload(e));
+  ASSERT_TRUE(erc7730_catalog_preloaded_replay_begin(id, &total));
+  size_t n;
+  const auto* chunk = erc7730_catalog_cached_chunk(0, total, &n);
+  ASSERT_NE(nullptr, chunk);
+  ASSERT_EQ(e.size(), n);
+  std::vector<uint8_t> corrupted(chunk, chunk + n);
+  corrupted[n - 2] ^= 1;  // Delegate signature
+  uint32_t next, offset;
+  bool complete;
+  const uint8_t* program;
+  size_t length;
+  EXPECT_EQ(ERC7730_CATALOG_UNTRUSTED,
+            erc7730_catalog_preloaded_replay_feed(
+                id, 0, total, corrupted.data(), n, &next, &complete, &offset,
+                &program, &length));
+  EXPECT_FALSE(complete);
+  EXPECT_EQ(nullptr, program);
+  EXPECT_EQ(0u, length);
+  expectNoChunk(0, total);
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_waiting(id, &next, &total));
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+}
+
+TEST_F(Erc7730ReplayCache, OversizeAndRuntimeDefinitionsRequireHostReplay) {
+  const auto large = certify(boundaryProgram(ERC7730_REPLAY_CACHE_BYTES + 1));
+  ASSERT_EQ(ERC7730_REPLAY_CACHE_BYTES + 1, large.size());
+  ASSERT_NO_FATAL_FAILURE(preload(large));
+  ASSERT_NO_FATAL_FAILURE(replay(large, false));
+
+  ASSERT_NO_FATAL_FAILURE(preload(certify(minimalProgram())));
+  SignedFixture runtime;
+  loadRuntimeSigner(&runtime, "Runtime signer");
+  const auto small = signedEnvelope(runtime, minimalProgram());
+  ASSERT_LT(small.size(), ERC7730_REPLAY_CACHE_BYTES);
+  ASSERT_NO_FATAL_FAILURE(preload(small));
+  ASSERT_NO_FATAL_FAILURE(replay(small, false));
+}
+
+TEST_F(Erc7730ReplayCache, RevokedBodyRefusedUnderNewProofAndSigners) {
+  // Original withheld 1inch cancellation program on Ethereum mainnet.
+  auto p = unhex(
+      "433737330102000100000000000000000001111111125421ca6dc452d289314280a0f8"
+      "842a65c3cf804300000000000000000000000000000000000000000000000000000000"
+      "6626696469ffad9c74da99b76f5d5fb3b7bae72f9ca3d7e6f369a735c34b6630ad99f0"
+      "1f8f87d432c0e2f4ffe92e6c5611aa7ec3e5811e4721a8045a20cf0c98e3b0c44298fc"
+      "1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855000000010000000000"
+      "0000000701000000290002001743616e63656c20616c6c206c696d6974206f72646572"
+      "73000c4f7264657273206d616b65720200000014000208000000010001000001006000"
+      "000000000003000000060001020000010600000009000101000101010000070000001a"
+      "000301000000ffffffff040000010000ffff0a00ffffffffffff080000002100010100"
+      "1c0000000000000001111111125421ca6dc452d289314280a0f8842a65090000001600"
+      "020002000100000000000100030001020000000017");
+  EXPECT_EQ(ERC7730_CATALOG_BAD_PROGRAM, feedAll(certify(p), 1));
+  SignedFixture runtime;
+  loadRuntimeSigner(&runtime, "Runtime signer");
+  const std::vector<std::vector<uint8_t>> proof{std::vector<uint8_t>(32, 42)};
+  EXPECT_EQ(ERC7730_CATALOG_BAD_PROGRAM,
+            feedAll(signedEnvelope(runtime, p, proof), 37));
+
+  // A re-signed, distinct leaf for the same selector remains admissible.
+  p[70] ^= 1;  // Source hash
+  EXPECT_EQ(ERC7730_CATALOG_COMPLETE, feedAll(certify(p), 1));
+  EXPECT_EQ(ERC7730_CATALOG_COMPLETE,
+            feedAll(signedEnvelope(runtime, p, proof), 37));
+}
+
+}  // namespace
 
 TEST(Erc7730Catalog, CalldataIdentityMatchesExactLookupTuple) {
   Erc7730CatalogIdentity identity{};
@@ -2694,6 +2911,9 @@ struct SignRun {
   std::string message;
   int screens = 0;
   bool signature = false;
+  int wire_chunks = 0;
+  bool first_request = false;
+  std::vector<uint8_t> signed_hash;
   std::vector<std::string> bodies;
 };
 
@@ -2703,12 +2923,30 @@ std::vector<uint8_t> word(uint8_t low) {
   return w;
 }
 
+// The cache runs at dispatch cleanup, after the original handler unwinds.
+// Exercise that path with the normal decode buffer ownership and session gate.
+template <typename T, typename Handler>
+void signingMessage(bool dispatch, MessageType type, Handler handler,
+                    T* message) {
+  if (!dispatch) return handler(message);
+  auto* buffer = msg_acquire_decode_buffer();
+  ASSERT_NE(nullptr, buffer);
+  static_assert(sizeof(T) <= MAX_DECODE_SIZE, "oversized test message");
+  memcpy(buffer, message, sizeof(T));
+  const bool allowed = keepkey_before_message_dispatch(type);
+  if (allowed) handler(reinterpret_cast<T*>(buffer));
+  keepkey_after_message_dispatch();
+  msg_release_decode_buffer();
+  EXPECT_TRUE(allowed);
+}
+
 // Preloads `e`, then signs a call of minimalProgram()'s selector with
 // `args` on `chain`. `tamper_signing_pass` changes one byte the host sends on
 // the final, signing pass.
 SignRun signWithDefinition(const std::vector<uint8_t>& e,
                            const std::vector<uint8_t>& args, uint64_t chain = 1,
-                           bool tamper_signing_pass = false) {
+                           bool tamper_signing_pass = false,
+                           bool dispatch = false) {
   SignRun run;
   fsm_test_clearLastFailure();
   EXPECT_TRUE(kkconfirm_preload(kScreenBudget, 0));
@@ -2724,7 +2962,9 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
     chunk.data.size = (pb_size_t)std::min<size_t>(ERC7730_TRANSPORT_CHUNK_MAX,
                                                   e.size() - offset);
     memcpy(chunk.data.bytes, e.data() + offset, chunk.data.size);
-    fsm_msgEthereumClearSignDefinition(&chunk);
+    signingMessage(dispatch,
+                   MessageType_MessageType_EthereumClearSignDefinition,
+                   fsm_msgEthereumClearSignDefinition, &chunk);
     if (fsm_test_lastFailureCode() != 0) break;
     offset += chunk.data.size;
   }
@@ -2748,7 +2988,8 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
     tx.data_length = 4 + (uint32_t)args.size();
     tx.data_initial_chunk.size = 4;
     memcpy(tx.data_initial_chunk.bytes, "\xaa\xbb\xcc\xdd", 4);
-    fsm_msgEthereumSignTx(&tx);
+    signingMessage(dispatch, MessageType_MessageType_EthereumSignTx,
+                   fsm_msgEthereumSignTx, &tx);
   }
 
   Erc7730Workflow* workflow = erc7730_workflow_state();
@@ -2757,6 +2998,10 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
     uint32_t offset = 0, total = 0;
     size_t remaining = 0;
     if (erc7730_workflow_waiting(workflow, id_wanted, &offset, &total)) {
+      if (guard == 0 && offset == 0 && total == e.size() &&
+          memcmp(id_wanted, id.data(), 32) == 0)
+        run.first_request = true;
+      run.wire_chunks++;
       EthereumClearSignDefinitionChunk chunk{};
       chunk.definition_id.size = 32;
       memcpy(chunk.definition_id.bytes, id_wanted, 32);
@@ -2765,7 +3010,9 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
       chunk.data.size = (pb_size_t)std::min<size_t>(ERC7730_TRANSPORT_CHUNK_MAX,
                                                     total - offset);
       memcpy(chunk.data.bytes, e.data() + offset, chunk.data.size);
-      fsm_msgEthereumClearSignDefinitionChunk(&chunk);
+      signingMessage(dispatch,
+                     MessageType_MessageType_EthereumClearSignDefinitionChunk,
+                     fsm_msgEthereumClearSignDefinitionChunk, &chunk);
     } else if (erc7730_workflow_calldata_waiting(workflow, &remaining)) {
       const size_t at = workflow->outer_received;
       EthereumTxAck ack{};
@@ -2774,7 +3021,8 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
       memcpy(ack.data_chunk.bytes, args.data() + at, ack.data_chunk.size);
       if (tamper_signing_pass && workflow->signing_pass)
         ack.data_chunk.bytes[ack.data_chunk.size - 1] ^= 1;
-      fsm_msgEthereumTxAck(&ack);
+      signingMessage(dispatch, MessageType_MessageType_EthereumTxAck,
+                     fsm_msgEthereumTxAck, &ack);
     } else {
       break;
     }
@@ -2791,6 +3039,9 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
                                   EthereumTxRequest_fields, &response))
         break;
       run.signature = response.has_signature_r && response.has_signature_s;
+      if (run.signature && response.has_hash)
+        run.signed_hash.assign(response.hash.bytes,
+                               response.hash.bytes + response.hash.size);
     }
   }
   fsm_abort_workflows();
@@ -2835,6 +3086,33 @@ TEST(Erc7730Certified, SignsWithoutAdvancedModeAndShowsItsScreens) {
   EXPECT_TRUE(advanced.signature);
   EXPECT_EQ(advanced.bodies, run.bodies);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+}
+
+TEST(Erc7730Certified, CachedDispatchKeepsHostProofAndReview) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  TestRoot root(fixture.root_pubkey);
+  ScopedWallet wallet;
+  const auto e =
+      certifiedEnvelope(fixture, minimalProgram(),
+                        rootCert(fixture.root_key, fixture.delegate.pubkey));
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  ASSERT_LE(e.size(), ERC7730_TRANSPORT_CHUNK_MAX);
+  const SignRun wire = signWithDefinition(e, word(42));
+  ASSERT_TRUE(wire.signature) << wire.message;
+  const SignRun local = signWithDefinition(e, word(42), 1, false, true);
+  ASSERT_TRUE(local.signature) << local.message;
+  EXPECT_TRUE(local.first_request);
+  EXPECT_GE(local.wire_chunks, 1);
+  EXPECT_LT(local.wire_chunks, wire.wire_chunks);
+  EXPECT_EQ(wire.bodies, local.bodies);
+  EXPECT_EQ(wire.screens, local.screens);
+  ASSERT_EQ(32u, wire.signed_hash.size());
+  EXPECT_EQ(wire.signed_hash, local.signed_hash);
+
+  const SignRun changed = signWithDefinition(e, word(42), 1, true, true);
+  EXPECT_EQ("ERC-7730 calldata does not match definition", changed.message);
+  EXPECT_FALSE(changed.signature);
 }
 
 TEST(Erc7730Certified, RuntimeSignerStaysOnTheAdvancedModePath) {

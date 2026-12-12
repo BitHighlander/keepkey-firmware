@@ -21,8 +21,8 @@ extern "C" {
 #include "keepkey/board/keepkey_board.h"
 #include "keepkey/board/keepkey_display.h"
 #include "keepkey/board/layout.h"
+#include "keepkey/firmware/bip39_words.h"
 #include "keepkey/firmware/reset.h"
-#include "trezor/crypto/bip39_english.h"
 }
 
 // The seed backup and BIP-85 display are drawn by
@@ -97,9 +97,9 @@ TEST(SeedDisplay, EveryNumberedWordFitsOnOneLine) {
   char widest_text[64] = {0};
 
   for (int idx = 1; idx <= MAX_WORDS; idx++) {
-    for (int w = 0; wordlist[w]; w++) {
+    for (int w = 0; w < BIP39_WORDS; w++) {
       char buf[64];
-      snprintf(buf, sizeof(buf), "%d.%s", idx, wordlist[w]);
+      snprintf(buf, sizeof(buf), "%d.%s", idx, kk_bip39_words[w]);
       const int px = TextWidth(body, buf);
       if (px > widest) {
         widest = px;
@@ -123,9 +123,9 @@ TEST(SeedDisplay, TwoNumberedWordsDoNotAlwaysFitOneLine) {
   memset(widest_at, 0, sizeof(widest_at));
 
   for (int idx = 1; idx <= MAX_WORDS; idx++)
-    for (int w = 0; wordlist[w]; w++) {
+    for (int w = 0; w < BIP39_WORDS; w++) {
       char buf[64];
-      snprintf(buf, sizeof(buf), "%d.%s", idx, wordlist[w]);
+      snprintf(buf, sizeof(buf), "%d.%s", idx, kk_bip39_words[w]);
       const int px = TextWidth(body, buf);
       if (px > widest_at[idx]) {
         widest_at[idx] = px;
@@ -168,11 +168,11 @@ TEST(SeedDisplay, WorstCaseMnemonicGroupsWithinMaxPages) {
 
   const char *widest_word = "";
   int widest = 0;
-  for (int w = 0; wordlist[w]; w++) {
-    const int px = TextWidth(body, wordlist[w]);
+  for (int w = 0; w < BIP39_WORDS; w++) {
+    const int px = TextWidth(body, kk_bip39_words[w]);
     if (px > widest) {
       widest = px;
-      widest_word = wordlist[w];
+      widest_word = kk_bip39_words[w];
     }
   }
 

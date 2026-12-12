@@ -1043,13 +1043,12 @@ bool eip712_stream_cover_safe_data(void) {
   return true;
 }
 
-static bool hash_is(const uint8_t hash[32], const char* text);
+#define EIP712_FIXED(name, text, digest) static const uint8_t name[32] = digest;
+#include "keepkey/firmware/eip712_fixed.def"
+#undef EIP712_FIXED
 
 bool eip712_stream_safe_tx_type(const uint8_t hash[32]) {
-  return hash_is(hash,
-                 "SafeTx(address to,uint256 value,bytes data,uint8 operation,"
-                 "uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,"
-                 "address gasToken,address refundReceiver,uint256 nonce)");
+  return memcmp(hash, k712_safe_tx_type, 32) == 0;
 }
 
 /* The open SafeTx's `to`, once read; NULL before then. */
@@ -1832,12 +1831,6 @@ static bool permit2_queue_leaf(const Eip712FieldType* field,
   return true;
 }
 
-static bool hash_is(const uint8_t hash[32], const char* text) {
-  uint8_t h[32];
-  keccak_256((const uint8_t*)text, strlen(text), h);
-  return memcmp(h, hash, 32) == 0;
-}
-
 /* The domain Permit2 itself verifies against: name "Permit2", the chain, the
  * Permit2 contract, and nothing else. */
 static bool permit2_domain_ok(const uint8_t domain_type_hash[32]) {
@@ -1845,18 +1838,14 @@ static bool permit2_domain_ok(const uint8_t domain_type_hash[32]) {
   return f->has_chain_id && f->has_verifying_contract &&
          memcmp(f->verifying_contract, EIP712_PERMIT2_ADDRESS, 20) == 0 &&
          f->domain_present == (0x01 | 0x08 | 0x10) &&
-         hash_is(f->domain_hashes[0], "Permit2") &&
-         hash_is(domain_type_hash,
-                 "EIP712Domain(string name,uint256 chainId,"
-                 "address verifyingContract)");
+         memcmp(f->domain_hashes[0], k712_permit2_name, 32) == 0 &&
+         memcmp(domain_type_hash, k712_permit2_domain, 32) == 0;
 }
 
 static bool permit2_type_ok(void) {
   return e712.domain_facts.has_primary_type_hash &&
-         hash_is(e712.domain_facts.primary_type_hash,
-                 "PermitSingle(PermitDetails details,address spender,"
-                 "uint256 sigDeadline)PermitDetails(address token,"
-                 "uint160 amount,uint48 expiration,uint48 nonce)");
+         memcmp(e712.domain_facts.primary_type_hash, k712_permit2_single, 32) ==
+             0;
 }
 
 /* The canonical type hash fixes every member and width, so each leaf lands
@@ -2274,8 +2263,7 @@ static void complete_frame(void) {
     memcpy(e712.domain_separator, digest, 32);
     e712.have_domain_separator = true;
     e712.safe_schema =
-        hash_is(e712.stack[0].u.s.type_hash,
-                "EIP712Domain(uint256 chainId,address verifyingContract)");
+        memcmp(e712.stack[0].u.s.type_hash, k712_safe_domain, 32) == 0;
   }
   if (e712.root == 0 && e712.permit2 == 1 &&
       !permit2_domain_ok(e712.stack[0].u.s.type_hash) && !permit2_flush()) {
@@ -2627,13 +2615,9 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
             e712.safe_schema && eip712_stream_safe_tx_type(tf->u.s.type_hash);
         memcpy(e712.domain_facts.primary_type_hash, tf->u.s.type_hash, 32);
         e712.domain_facts.has_primary_type_hash = true;
-        if (hash_is(tf->u.s.type_hash,
-                    "Permit(address owner,address spender,uint256 value,"
-                    "uint256 nonce,uint256 deadline)")) {
+        if (memcmp(tf->u.s.type_hash, k712_permit_eip2612, 32) == 0) {
           e712.erc20_permit = ERC20_PERMIT_EIP2612;
-        } else if (hash_is(tf->u.s.type_hash,
-                           "Permit(address holder,address spender,"
-                           "uint256 nonce,uint256 expiry,bool allowed)")) {
+        } else if (memcmp(tf->u.s.type_hash, k712_permit_dai, 32) == 0) {
           e712.erc20_permit = ERC20_PERMIT_DAI;
         }
         if (e712.permit2 == 1) {

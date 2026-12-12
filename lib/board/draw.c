@@ -22,6 +22,9 @@
 #include "keepkey/board/font.h"
 #include "keepkey/board/resources.h"
 #include "keepkey/firmware/fsm.h"
+#ifdef KK_PACKED_CONFIRMING
+#include "confirming.h"
+#endif
 
 #include <assert.h>
 #include <stddef.h>
@@ -71,7 +74,11 @@ static bool draw_char_impl(Canvas* canvas, DrawableParams* p, uint16_t* x_shift,
     /* Check that it's within bounds. */
     if (((img->width + p->x) <= canvas->width) &&
         ((img->height + p->y) <= canvas->height)) {
+#ifdef KK_PACKED_FONT
+      uint32_t pixel = 0;
+#else
       const uint8_t* img_pixel = &img->data[0];
+#endif
 
       int y;
 
@@ -82,11 +89,20 @@ static bool draw_char_impl(Canvas* canvas, DrawableParams* p, uint16_t* x_shift,
           if (canvas_pixel >= canvas_end) {
             return false;  // defensive bounds check
           }
+#ifdef KK_PACKED_FONT
+          if (!measure) {
+            const bool ink = (img->data[pixel >> 3] >> (pixel & 7u)) & 1u;
+            *canvas_pixel = ink ? p->color : *canvas_pixel;
+          }
+          canvas_pixel++;
+          pixel++;
+#else
           if (!measure) {
             *canvas_pixel = (*img_pixel == 0x00) ? p->color : *canvas_pixel;
           }
           canvas_pixel++;
           img_pixel++;
+#endif
         }
 
         canvas_pixel += (canvas->width - img->width);
@@ -421,6 +437,12 @@ bool draw_bitmap_mono_rle(Canvas* canvas, const AnimationFrame* frame,
       ((img->h + frame->y) > canvas->height)) {
     return false;
   }
+
+#ifdef KK_PACKED_CONFIRMING
+  if (img->data == confirming_stream) {
+    return draw_confirming(canvas, frame, color);
+  }
+#endif
 
   /* Validate the whole stream up front. The loop below fills the canvas and
    * stops, so on its own it cannot reject a final run that straddles the image

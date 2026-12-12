@@ -29,7 +29,7 @@ void fsm_msgRippleGetAddress(const RippleGetAddress* msg) {
   if (!node) return;
   hdnode_fill_public_key(node);
 
-  const CoinType* coin = fsm_getCoin(true, "Ripple");
+  const CoinInfo* coin = fsm_getCoin(true, "Ripple");
 
   /* ripple_getAddress() hands ripple_encode_check() a MAX_ADDR_SIZE (130 byte)
      destination, but RippleAddress.address is capped at 36 by the proto

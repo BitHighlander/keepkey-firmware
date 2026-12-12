@@ -250,7 +250,7 @@ void fsm_msgGetCoinTable(GetCoinTable* msg) {
 
     for (size_t i = 0; i < end - start; i++) {
       if (start + i < COINS_COUNT) {
-        resp->table[i] = coins[start + i];
+        coinToProto(&resp->table[i], &coins[start + i]);
 #if !BITCOIN_ONLY
       } else if (start + i < COINS_COUNT + TOKENS_COUNT) {
         coinFromToken(&resp->table[i], &tokens[start + i - COINS_COUNT]);

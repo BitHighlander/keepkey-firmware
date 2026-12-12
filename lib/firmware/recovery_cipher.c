@@ -25,6 +25,7 @@
 #include "keepkey/board/messages.h"
 #include "keepkey/board/util.h"
 #include "keepkey/firmware/app_layout.h"
+#include "keepkey/firmware/bip39_words.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/pin_sm.h"
@@ -32,8 +33,6 @@
 #include "keepkey/firmware/storage.h"
 #include "keepkey/rand/rng.h"
 #include "keepkey/rand/rng_health.h"
-#include "trezor/crypto/bip39.h"
-#include "trezor/crypto/bip39_english.h"
 #include "trezor/crypto/memzero.h"
 
 #include <string.h>
@@ -198,13 +197,10 @@ bool exact_str_match(const char* str1, const char* str2, uint32_t len) {
   return match == len;
 }
 
-#define BIP39_MAX_WORD_LEN 8
-
 bool attempt_auto_complete(char* partial_word) {
   // Do lookup through volatile pointers to prevent the compiler from
   // optimizing this loop into something that can leak timing information.
-  const char* const volatile* volatile words =
-      (const char* const volatile*)wordlist;
+  const char (*volatile words)[BIP39_MAX_WORD_LEN + 1] = kk_bip39_words;
 
   uint32_t partial_word_len = strlen(partial_word), match = 0, found = 0;
   bool precise_match = false;
@@ -227,7 +223,7 @@ bool attempt_auto_complete(char* partial_word) {
   for (int i = 0; i < 2049; i++) {
     permute[i] = i;
   }
-  random_permute_u16(permute, 2048);
+  random_permute_u16(permute, BIP39_WORDS);
 
   // We don't want the compiler to see through the fact that we're randomly
   // permuting the order of iteration of the next few loops, in case it's
@@ -237,7 +233,7 @@ bool attempt_auto_complete(char* partial_word) {
   asm volatile("" ::: "memory");
 
   // Look for precise matches first (including null termination)
-  for (uint32_t volatile i = 0; words[permute[i]] != 0; i++) {
+  for (uint32_t volatile i = 0; i < BIP39_WORDS; i++) {
     if (exact_str_match(partial_word, words[permute[i]],
                         partial_word_len + 1)) {
       strlcpy(partial_word, words[permute[i]], CURRENT_WORD_BUF);
@@ -245,11 +241,11 @@ bool attempt_auto_complete(char* partial_word) {
     }
   }
 
-  random_permute_u16(permute, 2048);
+  random_permute_u16(permute, BIP39_WORDS);
   asm volatile("" ::: "memory");
 
   // Followed by partial matches (ignoring null termination)
-  for (uint32_t volatile i = 0; words[permute[i]] != 0; i++) {
+  for (uint32_t volatile i = 0; i < BIP39_WORDS; i++) {
     if (exact_str_match(partial_word, words[permute[i]], partial_word_len)) {
       match++;
       found = i;

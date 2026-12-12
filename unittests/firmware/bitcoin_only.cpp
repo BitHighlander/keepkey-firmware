@@ -20,6 +20,19 @@ TEST(BitcoinOnly, ProductAndCoinTableAreExact) {
   EXPECT_STREQ(coins[1].coin_name, "Testnet");
   EXPECT_STREQ(variant_getName(), "EmulatorBTC");
 
+  CoinType row = {};
+  coinToProto(&row, &coins[0]);
+  EXPECT_STREQ("Bitcoin", row.coin_name);
+  EXPECT_STREQ("bc", row.bech32_prefix);
+  EXPECT_EQ(76067358u, row.xpub_magic);
+  EXPECT_TRUE(row.has_taproot && row.taproot);
+  coinToProto(&row, &coins[1]);
+  EXPECT_STREQ("Testnet", row.coin_name);
+  EXPECT_STREQ("tb", row.bech32_prefix);
+  EXPECT_EQ(70617039u, row.xpub_magic);
+  EXPECT_TRUE(row.has_taproot && row.taproot);
+  EXPECT_FALSE(row.has_contract_address);
+
   EXPECT_NE(coinByName("Bitcoin"), nullptr);
   EXPECT_NE(coinByName("Testnet"), nullptr);
   for (const char* name : {"BitcoinCash", "Litecoin", "Dogecoin", "Zcash",

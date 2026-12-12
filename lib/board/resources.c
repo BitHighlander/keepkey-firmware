@@ -50,6 +50,49 @@ const AnimationFrame confirm_icon_frame = {233, 4, 20, 100,
                                            &confirm_icon_image};
 
 /* --- Confirming Animation ------------------------------------------------ */
+#ifdef KK_PACKED_CONFIRMING
+#include "confirming.h"
+#include "confirming_packed.inc"
+
+/* Each frame is a prefix ending in 0xff and a 16-entry intensity palette.
+ * Start from black and replay the changed palette indices directly into the
+ * canvas, always using the requested frame's palette. A later edit overwrites
+ * any earlier edit at the same pixel. No frame buffer or previous draw state
+ * is required, even when the caller skips frames. */
+bool draw_confirming(Canvas* canvas, const AnimationFrame* frame,
+                     uint8_t color) {
+  const Image* img = frame->image;
+  if (img->w != 22 || img->h != 22 || img->length < 17 ||
+      img->length > sizeof(confirming_stream))
+    return false;
+
+  const uint32_t end = img->length - 17;
+  if (confirming_stream[end] != 0xff) return false;
+  const uint8_t* palette = &confirming_stream[end + 1];
+  uint8_t* origin = canvas->buffer + frame->y * canvas->width + frame->x;
+  for (unsigned y = 0; y < 22; y++) {
+    memset(origin + y * canvas->width, 0, 22);
+  }
+  uint32_t pixel = 0;
+  for (uint32_t i = 0; color && i < end; i++) {
+    uint8_t op = confirming_stream[i];
+    if (op == 0xff) {
+      i += 16;  // skip the earlier frame's palette
+      pixel = 0;
+    } else if (op >= 0xf0) {
+      pixel += 15 * (op - 0xef);
+    } else {
+      pixel += op >> 4;
+      if (pixel >= 22 * 22) return false;
+      origin[(pixel / 22) * canvas->width + pixel % 22] =
+          (uint8_t)(palette[op & 15] * color / 100);
+      pixel++;
+    }
+  }
+  canvas->dirty = true;
+  return true;
+}
+#else
 static const uint8_t confirming_1_data[240] = {
     0x32, 0x00, 0xfc, 0x0a, 0x56, 0x97, 0xd5, 0x02, 0xf1, 0xfc, 0xd5, 0x97,
     0x56, 0x0a, 0x0b, 0x00, 0xfe, 0x49, 0xa3, 0x08, 0xff, 0xfe, 0xa3, 0x49,
@@ -1652,6 +1695,7 @@ static const uint8_t confirming_64_data[277] = {
     0x00};
 static const Image confirming_64_image = {22, 22, sizeof(confirming_64_data),
                                           confirming_64_data};
+#endif
 
 const VariantAnimation confirming = {
     64,

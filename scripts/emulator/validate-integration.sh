@@ -1,0 +1,58 @@
+#!/bin/sh
+# Validate one product after all workers have finished, in local Compose or CI.
+set -eu
+: "${FW_VERSION:?missing firmware version}"
+: "${KK_FIRMWARE_VARIANT:?missing firmware variant}"
+REPORT_ROOT=$(cd "$1" && pwd)
+export REPORT_ROOT
+
+# Require the independent contract reports after transfer, even for suites
+# that don't have their own entry in the general report catalog.
+for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts; do
+    case "$KK_FIRMWARE_VARIANT:$suite" in
+        bitcoin-only:safe-incident|bitcoin-only:native-contacts) continue ;;
+    esac
+    if [ ! -s "$REPORT_ROOT/python-keepkey/junit-$suite.xml" ]; then
+        echo "Missing integration evidence for $suite" >&2
+        exit 1
+    fi
+done
+cd "$(dirname "$0")/../../deps/python-keepkey/tests"
+
+# Stack contract suites have separate gates. Merging them here would duplicate
+# broad cases intentionally repeated with different policy settings.
+MERGED="$REPORT_ROOT/junit-merged.xml"
+python3 - <<'PY'
+import glob, os, xml.etree.ElementTree as ET
+os.chdir(os.environ["REPORT_ROOT"])
+files = [f for f in sorted(glob.glob("python-keepkey/junit*.xml"))
+         if not os.path.basename(f).startswith("junit-stack")]
+native = sorted(glob.glob("firmware-unit/*.xml"))
+if not native or not files:
+    raise SystemExit("Missing native or Python XML")
+root = ET.Element("testsuites")
+for f in files + native:
+    suites = list(ET.parse(f).iter("testsuite"))
+    if not suites:
+        raise SystemExit("No testsuite in " + f)
+    root.extend(suites)
+ET.ElementTree(root).write("junit-merged.xml", xml_declaration=True, encoding="unicode")
+print("Merged %d Python + %d native JUnit files" % (len(files), len(native)))
+PY
+
+echo "=== Phase 2: Validate report catalog ==="
+CATALOG_RC=0
+python3 ../scripts/generate-test-report.py \
+  --junit="$MERGED" \
+  --fw-version="$FW_VERSION" \
+  --validate-junit || CATALOG_RC=$?
+
+echo "=== Phase 2: Generate test report ==="
+REPORT_RC=0
+python3 ../scripts/generate-test-report.py \
+  --junit="$MERGED" \
+  --fw-version="$FW_VERSION" \
+  --screenshots="$REPORT_ROOT/screenshots" \
+  --output="$REPORT_ROOT/test-report.pdf" || REPORT_RC=$?
+
+[ "$CATALOG_RC" -eq 0 ] && [ "$REPORT_RC" -eq 0 ]

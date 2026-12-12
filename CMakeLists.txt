@@ -246,6 +246,10 @@ if(NOT ${KK_EMULATOR})
   # normal code and only the firmware link uses the IR. Never in a
   # bootloader-tools build, so the bootloader and updater images do not change.
   if(NOT KK_BUILD_BOOTLOADER_TOOLS)
+    # Match release canary coverage, including functions without local arrays.
+    # The toolchain cache still serves bootloader tools with their own flags.
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:-fstack-protector-all>
+                        $<$<COMPILE_LANGUAGE:CXX>:-fstack-protector-all>)
     option(KK_FIRMWARE_LTO "Optimize the device firmware at link time" ON)
     if(KK_FIRMWARE_LTO)
       # Shared archives also supply device tools that use ordinary machine code.

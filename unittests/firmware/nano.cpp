@@ -12,7 +12,7 @@ TEST(Nano, UnrenderableAmountCannotBeSigned) {
   // kkconfirm_preload() performs the guarded board/FSM bootstrap.
   // With approval queued, the old sentinel path would proceed to signing.
   ASSERT_TRUE(kkconfirm_preload(1, 0));
-  static CoinType coin = *coinByName("Nano");
+  static CoinInfo coin = *coinByName("Nano");
   coin.decimals = 255;
   HDNode node = {};
   NanoSignTx msg = {};
@@ -42,8 +42,8 @@ TEST(Nano, UnrenderableAmountCannotBeSigned) {
   nano_signingAbort();
 }
 
-static void test_truncateAddress(const CoinType *coin, const std::string &addr,
-                                 const std::string &expected) {
+static void test_truncateAddress(const CoinInfo* coin, const std::string& addr,
+                                 const std::string& expected) {
   char value[100];
   strncpy(value, addr.c_str(), sizeof(value));
   value[sizeof(value) - 1] = '\0';
@@ -62,17 +62,19 @@ TEST(Nano, GetKnownRepName) {
 }
 
 TEST(Nano, TruncateAddress) {
-  CoinType coin;
+  CoinInfo coin;
   memcpy(&coin, coinByName("Nano"), sizeof(coin));
 
-  strcpy(coin.nanoaddr_prefix, "xrb_");
+  CoinNetwork network = *coin.network;
+  coin.network = &network;
+  network.nanoaddr_prefix = "xrb_";
   test_truncateAddress(
       &coin, "xrb_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3",
       "xrb_3t6k3..uohr3");
   test_truncateAddress(&coin, "xrb_3t6k35gi95", "xrb_3t6k35gi95");
   test_truncateAddress(&coin, "", "");
 
-  strcpy(coin.nanoaddr_prefix, "nano_");
+  network.nanoaddr_prefix = "nano_";
   test_truncateAddress(
       &coin,
       "nano_1nanode8ngaakzbck8smq6ru9bethqwyehomf79sae1k7xd47dkidjqzffeg",
@@ -149,7 +151,7 @@ TEST(Nano, BlockHashing) {
 }
 
 TEST(Nano, Bip32ToString) {
-  const CoinType *coin = coinByName("Nano");
+  const CoinInfo* coin = coinByName("Nano");
 
   struct {
     uint32_t address_n[5];

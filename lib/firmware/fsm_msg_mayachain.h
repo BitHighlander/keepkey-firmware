@@ -6,7 +6,7 @@ void fsm_msgMayachainGetAddress(const MayachainGetAddress* msg) {
 
   CHECK_PIN
 
-  const CoinType* coin = fsm_getCoin(true, "MAYAChain");
+  const CoinInfo* coin = fsm_getCoin(true, "MAYAChain");
   if (!coin) {
     return;
   }
@@ -144,7 +144,7 @@ void fsm_msgMayachainMsgAck(const MayachainMsgAck* msg) {
     return;
   }
 
-  const CoinType* coin = fsm_getCoin(true, "MAYAChain");
+  const CoinInfo* coin = fsm_getCoin(true, "MAYAChain");
   if (!coin) {
     return;
   }

@@ -101,22 +101,9 @@ bool kkconfirm_preload(int nYes, int nNo);
 // meant before — every preloaded screen was shown and no more. A NEGATIVE
 // count means the sentinel was consumed: more screens than the test expected.
 //
-// An empty read is NOT proof the queue is empty. The emulator reads its UDP
-// socket with MSG_DONTWAIT, and loopback delivery is asynchronous (the
-// datagram is handed to the network input thread by sendto(), not deposited
-// in the receiving socket's buffer by it). A test whose code under test shows
-// ZERO screens never blocks anywhere, so it can poll microseconds after
-// preload() and see nothing yet: the old "break on the first empty read"
-// counted 0 packets and reported -2 — "you showed one screen too many" — for
-// a refusal that in fact showed no screen at all. That misreads a harness
-// race as a disclosure bug, and pointed at the one direction this file must
-// never be edited in. So wait out a grace period after the last packet before
-// declaring the queue drained.
-//
-// This can only ever count MORE packets, never fewer, so it cannot hide an
-// extra screen: a screen that really ran consumed its two packets, and no
-// amount of waiting brings those back.
-#define KKCONFIRM_DRAIN_GRACE_US 200000 /* 200ms after the last packet seen */
+// A refusal showing zero screens can return before loopback delivery.
+// confirm_test_utils.cpp waits for a marker behind the queued decisions
+// so a transient empty read cannot be mistaken for a consumed sentinel.
 int kkconfirm_drain(void);
 
 // Vectors computed with the trezor-crypto library directly (see

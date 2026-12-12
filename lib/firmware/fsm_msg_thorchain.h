@@ -6,7 +6,7 @@ void fsm_msgThorchainGetAddress(const ThorchainGetAddress* msg) {
 
   CHECK_PIN
 
-  const CoinType* coin = fsm_getCoin(true, "THORChain");
+  const CoinInfo* coin = fsm_getCoin(true, "THORChain");
   if (!coin) {
     return;
   }
@@ -144,7 +144,7 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
     return;
   }
 
-  const CoinType* coin = fsm_getCoin(true, "THORChain");
+  const CoinInfo* coin = fsm_getCoin(true, "THORChain");
   if (!coin) {
     return;
   }

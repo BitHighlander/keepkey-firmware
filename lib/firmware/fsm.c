@@ -416,8 +416,8 @@ uint8_t* fsm_test_responseArena(size_t* size) {
 #endif
 extern bool reset_msg_stack;
 
-static const CoinType* fsm_getCoin(bool has_name, const char* name) {
-  const CoinType* coin;
+static const CoinInfo* fsm_getCoin(bool has_name, const char* name) {
+  const CoinInfo* coin;
   if (has_name) {
     coin = coinByName(name);
   } else {
@@ -820,6 +820,15 @@ static bool fsm_dispatchGate(MessageType msg_id) {
   }
 }
 
+#if !BITCOIN_ONLY
+/* Only within one normal dispatch. The handler unwinds before the next
+ * chunk, so a definition with many display steps cannot grow the stack.
+ * Leave a host round trip after at most two complete local replays. */
+static uint8_t local_replays;
+static bool replay_pending;
+static void drain_local_replays(void);
+#endif
+
 /* An expired idle deadline must never serve a PIN-gated request. The main
  * loop checks it only once per pass, and a workflow defers it only while it
  * runs; the gate above ends that workflow for any unrelated request, which
@@ -838,11 +847,16 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
   auto_lock_if_due();
   if (!fsm_dispatchGate(msg_id)) return false;
   auto_lock_if_due();
+#if !BITCOIN_ONLY
+  local_replays = 2;
+#endif
   return true;
 }
 
 void keepkey_after_message_dispatch(void) {
 #if !BITCOIN_ONLY
+  drain_local_replays();
+  local_replays = 0;
   if (contact_book_consuming() && !fsm_workflowInProgress())
     contact_book_clear();
 #endif

@@ -15,7 +15,7 @@ bool kkconfirm_preload(int nYes, int nNo);
 int kkconfirm_drain(void);
 
 TEST(Transaction, TaprootInputWeightIncludesWitness) {
-  CoinType coin = CoinType_init_zero;
+  CoinInfo coin = {};
   TxInputType input = TxInputType_init_zero;
   input.script_type = InputScriptType_SPENDTAPROOT;
 
@@ -26,7 +26,7 @@ TEST(Transaction, TaprootInputWeightIncludesWitness) {
 
 TEST(Transaction, MultisigQuorumRejectsUnsatisfiableScripts) {
   MultisigRedeemScriptType multisig = MultisigRedeemScriptType_init_zero;
-  CoinType coin = CoinType_init_zero;
+  CoinInfo coin = {};
   uint8_t output[512] = {0};
   uint8_t hash[32] = {0};
 
@@ -81,7 +81,7 @@ TEST(Transaction, ChangedInputsTriggerDuplicateOutputRefusal) {
     ~ClearHistory() { txin_dgst_initialize(); }
   } clear_history;
   txin_dgst_initialize();
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   HDNode root = {};
   TxOutputType output = {};
@@ -141,7 +141,7 @@ TEST(Transaction, IdenticalOutputsWithinOneTransactionKeepInputHistory) {
     ~ClearHistory() { txin_dgst_initialize(); }
   } clear_history;
   txin_dgst_initialize();
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   HDNode root = {};
   TxOutputType output = {};

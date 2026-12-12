@@ -310,7 +310,7 @@ TEST(Fsm, MissingBitcoinAckPayloadTerminatesSigning) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
 
   signing_init(&start, coin, &root);
@@ -340,7 +340,7 @@ TEST(Fsm, AutoLockTerminatesSigningWhileWaitingAwayFromHome) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -371,7 +371,7 @@ TEST(Fsm, AutoLockKeepsTheScreensaverAfterAbortingSigning) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -1618,7 +1618,7 @@ void checkButtonInterruptDuringIdleSample(bool wrap_clock) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -3281,7 +3281,7 @@ TEST(Fsm, InvalidSecondBitcoinStartTerminatesOldSigning) {
   first.inputs_count = 1;
   first.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
 
   signing_init(&first, coin, &root);
@@ -4501,7 +4501,7 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
   ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
   for (const char* name : {"Bitcoin", "Litecoin", "BitcoinCash", "BitcoinGold",
                            "BitcoinSV", "Zcash"}) {
-    const CoinType* coin = coinByName(name);
+    const CoinInfo* coin = coinByName(name);
     if (!coin) continue;  // Bitcoin-only build.
     for (int scenario = 0; scenario < 3; ++scenario) {
       SCOPED_TRACE(std::string(name) + " scenario " + std::to_string(scenario));
@@ -4580,7 +4580,7 @@ TEST(Fsm, LowLevelPinRevocationTerminatesSigning) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -4599,7 +4599,7 @@ TEST(Fsm, LowLevelSoftClearPreservesSigning) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -4630,7 +4630,7 @@ TEST(Fsm, TransportFailureEndsSigningButKeepsRecoveryCeremony) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());
@@ -4676,7 +4676,7 @@ TEST(Fsm, UnrelatedGetFeaturesDoesNotDeferAnActiveSigningAutoLock) {
   start.inputs_count = 1;
   start.outputs_count = 1;
   HDNode root = {};
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   signing_init(&start, coin, &root);
   ASSERT_TRUE(signing_is_active());

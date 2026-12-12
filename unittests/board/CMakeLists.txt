@@ -1,4 +1,5 @@
 set(sources
+    confirming.cpp
     font.cpp
     hw_entropy.cpp
     hw_entropy_probe.c

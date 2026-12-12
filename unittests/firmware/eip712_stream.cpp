@@ -5368,3 +5368,16 @@ TEST(Eip712Stream, SafeToL2SetupIsPinnedPerChain) {
   EXPECT_FALSE(eip712_safe_setup_to_l2(1, nullptr, call(l2141).data()));
   EXPECT_FALSE(eip712_safe_setup_to_l2(1, setup141.data(), nullptr));
 }
+
+TEST(Eip712Constants, MatchCanonicalPreimages) {
+#define EIP712_FIXED(name, text, digest)                                  \
+  do {                                                                    \
+    static_assert(sizeof(digest) == 33, "expected a complete Keccak-256"); \
+    uint8_t actual[32];                                                   \
+    keccak_256(reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1,  \
+               actual);                                                   \
+    EXPECT_EQ(0, memcmp(actual, digest, sizeof(actual))) << #name;         \
+  } while (false);
+#include "keepkey/firmware/eip712_fixed.def"
+#undef EIP712_FIXED
+}

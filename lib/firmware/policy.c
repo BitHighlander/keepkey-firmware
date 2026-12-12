@@ -34,7 +34,7 @@
  * OUTPUT
  *     integer determining whether operation was succesful
  */
-int run_policy_compile_output(const CoinType* coin, const HDNode* root,
+int run_policy_compile_output(const CoinInfo* coin, const HDNode* root,
                               void* vin, void* vout, bool needs_confirm) {
   if (isAccountBased(coin->coin_name)) return TXOUT_OK;
 

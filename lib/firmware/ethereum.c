@@ -234,10 +234,10 @@ bool ethereum_getStandardERC20Recipient(const EthereumSignTx* msg,
 }
 
 bool ethereum_getStandardERC20Coin(const EthereumSignTx* msg, CoinType* coin) {
-  const CoinType* found =
+  const CoinInfo* found =
       coinByChainAddress(msg->has_chain_id ? msg->chain_id : 1, msg->to.bytes);
   if (found) {
-    memcpy(coin, found, sizeof(*coin));
+    coinToProto(coin, found);
     return true;
   }
 
