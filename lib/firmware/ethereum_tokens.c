@@ -75,7 +75,7 @@ bool tokenByTicker(uint32_t chain_id, const char* ticker,
         continue;
       }
       if (strcmp(ticker, coins[i].coin_shortcut) == 0) {
-        *token = tokenByChainAddress(1, coins[i].contract_address.bytes);
+        *token = tokenByChainAddress(1, coins[i].contract_address);
         if (*token == UnknownToken) return false;
         return true;
       }

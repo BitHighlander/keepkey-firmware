@@ -22,17 +22,21 @@
 
 #include "trezor/crypto/bip32.h"
 #include "keepkey/transport/interface.h"
+#include "keepkey/firmware/coins.h"
 
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
+#include <stdbool.h>
 /// Exposed for unit tests: pure predicate, no signing state involved.
 bool isCrossAccountSegwitChangeForbidden(const uint32_t* lhs_address_n,
                                          size_t lhs_address_n_count,
                                          const uint32_t* rhs_address_n,
                                          size_t rhs_address_n_count,
                                          OutputScriptType rhs_script_type);
+
+/// Encode the protobuf enum in the fixed four-byte little-endian form used by
+/// the Bitcoin transaction-consistency checksum on every target ABI.
+void signing_encode_script_type(InputScriptType script_type, uint8_t out[4]);
 
 /// Pure helpers exposed so native tests bind ABI-sensitive/security checks.
 bool signing_output_multisig_quorum_is_valid(const TxOutputType* txoutput);
@@ -44,7 +48,7 @@ void signing_test_seed_state(void);
 bool signing_test_state_is_cleared(void);
 #endif
 
-void signing_init(const SignTx* msg, const CoinType* _coin,
+void signing_init(const SignTx* msg, const CoinInfo* _coin,
                   const HDNode* _root);
 void signing_abort(void);
 bool signing_is_active(void);

@@ -41,8 +41,10 @@ void msg_reject_unexpected_tiny(void);
  * inside a tiny wait, fails that wait. */
 void msg_reject_short_tiny_packet(void);
 
-/* Dense entries, linear lookup. Field order must match MessagesMap_t;
- * fsm.c guards duplicate IDs at compile time. */
+/* Dense table entries, looked up by linear scan (message_map_entry). The
+ * previous [ID]-designated form sized the table by the highest message ID:
+ * 1,713 x 16 B slots for 162 messages, 24.8 KB of zero flash. Field order
+ * must match MessagesMap_t. fsm.c keeps a compile-time duplicate-ID guard. */
 #define MSG_IN(ID, STRUCT_NAME, PROCESS_FUNC) \
   {(STRUCT_NAME##_fields),                    \
    (void (*)(void*))(PROCESS_FUNC),           \
@@ -130,12 +132,25 @@ typedef void (*raw_msg_handler_t)(RawMessage* msg, uint32_t frame_length);
 const pb_field_t* message_fields(MessageMapType type, MessageType msg_id,
                                  MessageMapDirection dir);
 
-/* Acquiring the frame arena drops any partial inbound frame (see
- * messages.c). Single-threaded transport only. */
+/* Shared frame arena (defined in messages.c). Acquiring the arena for TX or
+ * scratch drops any partially reassembled inbound frame — see the FrameArena
+ * contract in messages.c. Single-threaded transport only. */
 TrezorFrameBuffer* frame_arena_tx(void);
 uint16_t* frame_arena_scratch2049(void);
+/* The whole arena as 8-byte aligned scratch for a handler's long
+ * computation, or NULL if `size` does not fit. See the contract at the
+ * definition: stop using it once a tiny-message poll reports anything. */
+void* frame_arena_scratch(size_t size);
+void frame_arena_scratch_wipe(void);
 
-/* Request storage reused as response scratch: copy needed fields first. */
+/* Single-owner MAX_DECODE_SIZE buffer, initially zero and wiped on release.
+ * Acquisition fails if a suspended operation still owns it. */
+uint8_t* msg_acquire_decode_buffer(void);
+void msg_release_decode_buffer(void);
+
+/* A handler may reuse its decoded request storage for a large response after
+ * copying every request field it still needs. The transport does not dispatch
+ * another normal message until the handler returns. */
 void* msg_decoded_request_response_scratch(void);
 
 bool msg_write(MessageType msg_id, const void* msg);
@@ -173,6 +188,8 @@ bool msg_take_tiny_rejection(void);
 /* For the same wait: the tiny message received since the last call, without
  * its payload, or MSG_TINY_TYPE_ERROR. Nothing else reads it there. */
 MessageType msg_take_tiny_id(void);
+/* Leave Initialize/Cancel queued until the active CTAP request unwinds. */
+bool msg_session_end_pending(void);
 /* The firmware's authorization boundary, run before a message is dispatched;
  * false means it was refused and answered. Board-only targets default to
  * true. */

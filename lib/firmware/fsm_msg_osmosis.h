@@ -64,7 +64,7 @@ void fsm_msgOsmosisGetAddress(const OsmosisGetAddress* msg) {
 
   CHECK_PIN
 
-  const CoinType* coin = fsm_getCoin(true, "Osmosis");
+  const CoinInfo* coin = fsm_getCoin(true, "Osmosis");
   if (!coin) {
     return;
   }
@@ -193,7 +193,7 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
   /** Confirm transaction basics */
   CHECK_PARAM(osmosis_signingIsInited(), "Signing not in progress");
 
-  const CoinType* coin = fsm_getCoin(true, "Osmosis");
+  const CoinInfo* coin = fsm_getCoin(true, "Osmosis");
   if (!coin) {
     return;
   }

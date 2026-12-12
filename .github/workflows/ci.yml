@@ -192,13 +192,18 @@ jobs:
 
   static-analysis:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: false
+
+      - name: Initialize analyzer input headers
+        # Without crypto's array typedefs, output parameters are misread as
+        # uninitialized scalar inputs. Use the same pinned headers as builds.
+        run: git submodule update --init -- deps/crypto/trezor-firmware deps/device-protocol
 
       - name: Install cppcheck
         run: sudo apt-get update && sudo apt-get install -y "cppcheck=$(cat scripts/cppcheck-version)"
@@ -532,6 +537,14 @@ jobs:
               find . -name '*.su' -print0 | tar czf /root/keepkey-firmware/bin/stack-usage.tgz --null -T -; \
               chmod -R a+rw /root/keepkey-firmware/bin"
 
+      - name: Check Pallas disassembly (${{ matrix.variant }})
+        continue-on-error: true  # Validate pinned LTO output before enforcing.
+        run: |
+          docker run --rm -v "$PWD/bin:/images:ro" "$RESOLVED_BASE" \
+            arm-none-eabi-objdump -d /images/firmware.keepkey.elf > "$RUNNER_TEMP/firmware.dis"
+          python3 tools/check_pallas_ct_disassembly.py \
+            --disassembly "$RUNNER_TEMP/firmware.dis" --variant "${{ matrix.variant }}"
+
       - name: Enforce firmware-only 7.15 artifacts (${{ matrix.variant }})
         run: |
           python3 - <<'PY'
@@ -558,6 +571,7 @@ jobs:
           pip install --quiet --require-hashes -r tools/requirements-sram.txt
           python3 tools/check_sram_budget.py \
             --elf bin/firmware.keepkey.elf \
+            --lto-map bin/firmware.keepkey.map \
             --su-tar bin/stack-usage.tgz \
             --budgets tools/sram-budgets.json \
             --variant "${{ matrix.variant }}"
@@ -661,6 +675,9 @@ jobs:
 
       - name: Load emulator image
         run: docker load -i /tmp/emu-image.tar
+
+      - name: Size native-test UDP receive queues
+        run: sudo sysctl -w net.core.rmem_max=4194304
 
       - name: Run unit tests (${{ matrix.variant }})
         run: |

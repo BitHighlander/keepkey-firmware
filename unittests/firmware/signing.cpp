@@ -1,5 +1,8 @@
 extern "C" {
+#include "keepkey/firmware/coins.h"
+#include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/signing.h"
+#include "keepkey/firmware/transaction.h"
 }
 
 #include "gtest/gtest.h"
@@ -47,6 +50,17 @@ TEST(Signing, LegacyChangeMayNotClaimTaprootScriptType) {
   EXPECT_TRUE(Forbidden(44, 44, OutputScriptType_PAYTOTAPROOT));
   EXPECT_TRUE(Forbidden(49, 49, OutputScriptType_PAYTOTAPROOT));
   EXPECT_TRUE(Forbidden(84, 84, OutputScriptType_PAYTOTAPROOT));
+}
+
+TEST(Signing, ScriptTypeChecksumEncodingIsAbiIndependent) {
+  uint8_t encoded[4] = {0xff, 0xff, 0xff, 0xff};
+  signing_encode_script_type(InputScriptType_SPENDTAPROOT, encoded);
+  const uint32_t value = (uint32_t)InputScriptType_SPENDTAPROOT;
+  EXPECT_EQ(encoded[0], (uint8_t)value);
+  EXPECT_EQ(encoded[1], (uint8_t)(value >> 8));
+  EXPECT_EQ(encoded[2], (uint8_t)(value >> 16));
+  EXPECT_EQ(encoded[3], (uint8_t)(value >> 24));
+  EXPECT_EQ(sizeof(encoded), 4U);
 }
 
 TEST(Signing, ScriptTypeChecksumEncodingIsCanonicalFourByteLittleEndian) {
@@ -102,6 +116,7 @@ extern "C" {
 #include "keepkey/firmware/coins.h"
 void extract_input_bip32_path(const TxInputType* input);
 bool check_change_bip32_path(const TxOutputType* output);
+bool signing_input_multisig_quorum_is_valid(const TxInputType* input);
 }
 bool kkconfirm_preload(int nYes, int nNo);
 int kkconfirm_drain(void);
@@ -127,7 +142,7 @@ TEST(Signing, LongAddressIsShownAsTextThenQr) {
 TEST(Signing, MixedModeChangeMustPreserveLeadingPathComponents) {
   ASSERT_TRUE(kkconfirm_preload(0, 0));
   ASSERT_EQ(0, kkconfirm_drain());
-  const CoinType* coin = coinByName("Bitcoin");
+  const CoinInfo* coin = coinByName("Bitcoin");
   ASSERT_NE(nullptr, coin);
   for (uint32_t count = 5; count <= 8; ++count) {
     SignTx request = {};
@@ -163,6 +178,86 @@ TEST(Signing, MixedModeChangeMustPreserveLeadingPathComponents) {
     }
   }
 }
+
+// The input side had no quorum guard at all: m and pubkeys_count arrived
+// straight from the wire and reached tx_input_script_size(), whose
+// m * (1 + TXSIZE_DER_SIGNATURE) term inflates tx_weight and so raises the
+// excessive-fee threshold past any fee a user could be charged. Outputs were
+// already guarded; this keeps the two sides symmetric.
+/* NOTE ON COVERAGE, stated rather than implied: the test below pins the
+   predicate, not the call site. Driving signing_validate_input() through
+   fsm_msgTxAck() needs a multisig input complete enough to survive the
+   fingerprint validation that follows it -- three real pubkeys and paths --
+   and an input that falls short is refused for that reason instead, which
+   makes such a test pass with the quorum guard removed (measured: it does).
+   The call site is covered by review against the 7.14.3 twin, which carries
+   the same hunk in the same position. */
+TEST(Signing, RejectsInvalidMultisigQuorumOnInputs) {
+  TxInputType input = {};
+  input.script_type = InputScriptType_SPENDMULTISIG;
+
+  // No multisig field at all is the single-sig case, not a bad quorum.
+  EXPECT_TRUE(signing_input_multisig_quorum_is_valid(&input));
+
+  input.has_multisig = true;
+  input.multisig.has_m = true;
+  input.multisig.m = 2;
+  input.multisig.pubkeys_count = 3;
+  EXPECT_TRUE(signing_input_multisig_quorum_is_valid(&input));
+
+  input.multisig.has_m = false;
+  EXPECT_FALSE(signing_input_multisig_quorum_is_valid(&input));
+  input.multisig.has_m = true;
+
+  input.multisig.m = 0;
+  EXPECT_FALSE(signing_input_multisig_quorum_is_valid(&input));
+  input.multisig.m = 4;
+  EXPECT_FALSE(signing_input_multisig_quorum_is_valid(&input));
+  // The fee-suppression case: a uint32 m with nothing on the wire bounding it.
+  input.multisig.m = 10000000;
+  EXPECT_FALSE(signing_input_multisig_quorum_is_valid(&input));
+
+  input.multisig.m = 1;
+  input.multisig.pubkeys_count = 0;
+  EXPECT_FALSE(signing_input_multisig_quorum_is_valid(&input));
+  input.multisig.pubkeys_count = 16;
+  EXPECT_FALSE(signing_input_multisig_quorum_is_valid(&input));
+}
+
+TEST(Signing, MultisigQuorumMustBeBoundedBeforeFeeAccounting) {
+  MultisigRedeemScriptType multisig = MultisigRedeemScriptType_init_zero;
+  multisig.has_m = true;
+  multisig.m = 2;
+  multisig.pubkeys_count = 3;
+  EXPECT_TRUE(transaction_multisig_quorum_is_valid(&multisig));
+
+  multisig.has_m = false;
+  EXPECT_FALSE(transaction_multisig_quorum_is_valid(&multisig));
+  multisig.has_m = true;
+
+  multisig.m = 0;
+  EXPECT_FALSE(transaction_multisig_quorum_is_valid(&multisig));
+  multisig.m = UINT32_MAX;
+  EXPECT_FALSE(transaction_multisig_quorum_is_valid(&multisig));
+  multisig.m = 4;
+  EXPECT_FALSE(transaction_multisig_quorum_is_valid(&multisig));
+
+  multisig.m = 1;
+  multisig.pubkeys_count = 0;
+  EXPECT_FALSE(transaction_multisig_quorum_is_valid(&multisig));
+  multisig.pubkeys_count = 16;
+  EXPECT_FALSE(transaction_multisig_quorum_is_valid(&multisig));
+
+  EXPECT_FALSE(transaction_multisig_quorum_is_valid(nullptr));
+}
+
+extern "C" {
+#include "keepkey/firmware/coins.h"
+void extract_input_bip32_path(const TxInputType* input);
+bool check_change_bip32_path(const TxOutputType* output);
+}
+bool kkconfirm_preload(int nYes, int nNo);
+int kkconfirm_drain(void);
 
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
