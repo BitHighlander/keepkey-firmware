@@ -102,25 +102,9 @@ static bool kkconfirm_send(const void* data, size_t len) {
   if (kkconfirm_fd < 0) {
     kkconfirm_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     const int receive_buffer = 4 * 1024 * 1024;
-    if (kkconfirm_fd >= 0 &&
-        setsockopt(kkconfirm_fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer,
-                   sizeof(receive_buffer)) != 0) {
-      close(kkconfirm_fd);
-      kkconfirm_fd = -1;
-      return false;
-    }
-    int actual = 0;
-    socklen_t actual_size = sizeof(actual);
-    if (kkconfirm_fd >= 0 && (getsockopt(kkconfirm_fd, SOL_SOCKET, SO_RCVBUF,
-                                         &actual, &actual_size) != 0 ||
-                              actual < receive_buffer)) {
-      fprintf(stderr,
-              "Native confirmation tests need a 4 MiB UDP receive "
-              "queue; increase net.core.rmem_max on Linux.\n");
-      close(kkconfirm_fd);
-      kkconfirm_fd = -1;
-      return false;
-    }
+    if (kkconfirm_fd >= 0)
+      (void)setsockopt(kkconfirm_fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer,
+                       sizeof(receive_buffer));
   }
   if (kkconfirm_fd < 0) return false;
 
@@ -194,7 +178,19 @@ static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
   // Discard earlier output so response assertions cannot pass on stale data.
   kkconfirm_discardResponses();
 
-  for (int i = 0; i < nYes + nNo + (sentinel ? 1 : 0); i++) {
+  const int screens = nYes + nNo + (sentinel ? 1 : 0);
+  // More than 32 screens queues over 64 datagrams before the first read.
+  if (screens > 32) {
+    int actual = 0;
+    socklen_t size = sizeof(actual);
+    if (getsockopt(kkconfirm_receive_socket(), SOL_SOCKET, SO_RCVBUF,
+                   &actual, &size) != 0 || actual < 4 * 1024 * 1024) {
+      fprintf(stderr, "Bulk confirmation tests need a 4 MiB emulator UDP "
+                      "queue; increase net.core.rmem_max on Linux.\n");
+      return false;
+    }
+  }
+  for (int i = 0; i < screens; i++) {
     if (!kkconfirm_sendDecision(i < nYes)) return false;
   }
   return true;
