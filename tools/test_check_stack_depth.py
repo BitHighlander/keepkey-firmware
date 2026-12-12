@@ -7,7 +7,8 @@ import re
 import unittest
 from contextlib import redirect_stdout
 
-from check_stack_depth import (Failure, analyse, parse_disassembly, report)
+from check_stack_depth import (Failure, analyse, instruction_test,
+                               parse_disassembly, report)
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((ROOT / "tools" / "stack-depth.json").read_text())
@@ -209,6 +210,15 @@ class CallGraph(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
             run(CHAIN, config(indirect={"handle_usb_rx": {
                 "targets": ["fsm_msgSignTx"]}}, flags=GUARD), HANDLERS)
+
+    def test_an_instruction_is_not_a_stored_pointer(self):
+        is_code = instruction_test(
+            [(0x1000, "$t"), (0x1010, "$d"), (0x1020, "$t.3")],
+            [(0x1000, 0x1018)])
+        self.assertTrue(is_code(0x1004))
+        self.assertFalse(is_code(0x1010))  # literal pool
+        self.assertFalse(is_code(0x1024))  # outside every function
+        self.assertFalse(is_code(0x0ffc))  # before the first mark
 
     def test_bounded_recursion(self):
         text = """

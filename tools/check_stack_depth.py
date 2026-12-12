@@ -38,6 +38,7 @@ Usage:
 
 import argparse
 import bisect
+import bisect
 from fnmatch import fnmatchcase
 import json
 import re
@@ -265,6 +266,26 @@ class FunctionScan:
         self.dead = True
 
 
+def instruction_test(marks, extents):
+    """Return a test for 'the word at this address is a Thumb instruction'.
+
+    marks are the mapping symbols as (address, name) and extents the function
+    (start, end) pairs. An instruction lies inside a function after a $t
+    mark. Literal pools sit under $d and tables outside every function, so
+    no stored pointer is skipped, while an instruction whose encoding equals
+    a function address is no longer taken for one."""
+    marks, extents = sorted(marks), sorted(extents)
+    mark_at = [addr for addr, _ in marks]
+    start_at = [start for start, _ in extents]
+
+    def test(addr):
+        m = bisect.bisect_right(mark_at, addr) - 1
+        f = bisect.bisect_right(start_at, addr) - 1
+        return (m >= 0 and marks[m][1].split(".")[0] == "$t" and
+                f >= 0 and addr < extents[f][1])
+    return test
+
+
 def read_elf(path):
     """Function symbols, RAM symbols, and every word that could be a code
     address (odd, so a Thumb function pointer) stored in a loaded section."""
@@ -278,25 +299,31 @@ def read_elf(path):
         funcs = {}       # address -> [names]
         objects = set()  # addresses that start data, not code
         ram = {}
+        marks, extents = [], []
         for sym in symtab.iter_symbols():
             kind = sym["st_info"]["type"]
             if kind == "STT_FUNC" and sym["st_value"]:
-                funcs.setdefault(sym["st_value"] & ~1, []).append(sym.name)
+                start = sym["st_value"] & ~1
+                funcs.setdefault(start, []).append(sym.name)
+                extents.append((start, start + sym["st_size"]))
             elif kind == "STT_OBJECT":
                 objects.add(sym["st_value"])
+            elif sym.name[:2] in ("$t", "$d", "$a"):
+                marks.append((sym["st_value"], sym.name))
             if sym.name in ("_ebss", "_stack"):
                 ram[sym.name] = sym["st_value"]
         missing = {"_ebss", "_stack"} - set(ram)
         if missing:
             raise Failure(f"{path} missing symbols: {sorted(missing)}")
         stored = set()
+        is_code = instruction_test(marks, extents)
         for section in elf.iter_sections():
             if section["sh_type"] != "SHT_PROGBITS" or not section["sh_addr"]:
                 continue
             data = section.data()
             for off in range(0, len(data) - 3, 4):
                 value = struct.unpack_from("<I", data, off)[0]
-                if value & 1:
+                if value & 1 and not is_code(section["sh_addr"] + off):
                     stored.add(value & ~1)
     return funcs, objects, ram, stored
 

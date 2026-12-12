@@ -3,6 +3,7 @@ extern "C" {
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/signing.h"
 #include "keepkey/firmware/transaction.h"
+#include "keepkey/firmware/txin_check.h"
 }
 
 #include "gtest/gtest.h"
@@ -99,6 +100,27 @@ TEST(Signing, RejectsInvalidMultisigQuorumOnExternalAndChangeOutputs) {
     output.multisig.pubkeys_count = 16;
     EXPECT_FALSE(signing_output_multisig_quorum_is_valid(&output));
   }
+}
+
+TEST(Signing, HistoryCommitsOnLastSignature) {
+  // Two inputs LL, WW, WL, LW. S signs, - serializes, E is an empty witness.
+  for (const char* replies : {"SS-", "---SS", "-S-SE", "S--ES"}) {
+    signing_abort();
+    txin_dgst_initialize();
+    txin_dgst_final();
+    uint8_t key[32] = {1};
+    txin_dgst_save(key, false);
+    int released = 0;
+    for (const char* p = replies; *p; ++p) {
+      signing_test_reply(strlen(replies) > 3, *p == 'S', *p == 'E', !p[1]);
+      released += *p == 'S';
+      char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
+      txin_dgst_getstrs(prev, cur, sizeof(prev));
+      EXPECT_EQ(released == 2, strcmp(prev, cur) == 0) << replies << " at " << p;
+    }
+  }
+  signing_abort();
+  txin_dgst_initialize();
 }
 
 TEST(Signing, AbortScrubsAllInstrumentedSignerState) {
