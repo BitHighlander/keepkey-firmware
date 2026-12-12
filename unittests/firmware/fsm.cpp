@@ -3797,6 +3797,31 @@ TEST(Fsm, RetiredEosIsAbsentFromCoinTableAndWireMap) {
   }
 }
 
+TEST(Fsm, InputQuorumCheckedOnTxAck) {
+  fsm_init();
+  TxAck ack = {};
+  auto& in = ack.tx.inputs[0];
+  HDNode root = {};
+  ASSERT_TRUE(hdnode_from_seed(in.prev_hash.bytes, 32, "secp256k1", &root));
+  hdnode_fill_public_key(&root);
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  in.script_type = InputScriptType_SPENDMULTISIG;
+  ack.has_tx = in.has_multisig = in.multisig.has_m = true;
+  ack.tx.inputs_count = in.multisig.pubkeys_count = 1;
+  auto& key = in.multisig.pubkeys[0].node;
+  key.has_public_key = true;
+  memcpy(key.public_key.bytes, root.public_key, key.public_key.size = 33);
+  key.chain_code.size = in.prev_hash.size = 32;
+  for (auto m : {2, 1}) {
+    in.multisig.m = m;
+    signing_init(&start, coinByName("Bitcoin"), &root);
+    fsm_msgTxAck(&ack);
+    EXPECT_EQ(m == 1, signing_is_active());
+    if (m == 2) EXPECT_STREQ("Invalid multisig quorum", fsm_test_lastFailureMessage());
+  }
+  signing_abort();
+}
 // Exercise the funding-transaction exchange up to the first output review.
 // Both input amounts must be authenticated before the output shape is known.
 TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
