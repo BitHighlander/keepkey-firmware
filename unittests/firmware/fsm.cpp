@@ -1137,6 +1137,69 @@ TEST(Fsm, DuressPinClearRequiresApprovalAndPinInBothStates) {
   }
 }
 
+// An empty device can hold a PIN, but a duress PIN there guards nothing.
+TEST(Fsm, DuressPinNeedsAWallet) {
+  kk_test_board_init();
+  fsm_init();
+  ScopedFlash flash;
+  storage_setPin("1234");
+  storage_commit();
+  ASSERT_FALSE(storage_isInitialized());
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  PinResponder host("1234", true);
+  host.subsequent_pins = {"4321", "4321"};
+  ChangeWipeCode change = {};
+  receiveMessage(MessageType_MessageType_ChangeWipeCode, ChangeWipeCode_fields,
+                 &change);
+  host.finish(0, 0);
+  EXPECT_EQ(FailureType_Failure_NotInitialized, fsm_test_lastFailureCode());
+  EXPECT_FALSE(storage_hasWipeCode());
+}
+
+// Earlier 7.17 builds let an empty device hold a duress PIN. Setup must not
+// carry it into the new wallet, where it could equal the PIN just chosen.
+TEST(Fsm, SetupDropsADuressPinFromBeforeSetup) {
+  kk_test_board_init();
+  fsm_init();
+  for (const char* pin : {"4321", ""}) {
+    SCOPED_TRACE(pin);
+    ScopedFlash flash;
+    storage_setPin("1234");
+    storage_setWipeCode("4321");
+    storage_commit();
+    ASSERT_FALSE(storage_isInitialized());
+    ASSERT_TRUE(storage_hasWipeCode());
+
+    setup_abort();
+    ASSERT_TRUE(setup_stage(false, "english", "new", 0, 0, false));
+    {
+      PinResponder host(pin);
+      host.subsequent_pins = {pin};
+      ASSERT_TRUE(setup_stagePin(*pin != '\0'));
+      host.finish(*pin ? 2 : 0);
+    }
+    setup_arm(SETUP_RECOVERY);
+    ASSERT_TRUE(setup_commit(SETUP_RECOVERY,
+                             "all all all all all all all all all all all all",
+                             /*imported=*/false));
+    storage_init();
+    EXPECT_TRUE(storage_isInitialized());
+    EXPECT_EQ(*pin != '\0', storage_hasPin());
+    EXPECT_FALSE(storage_hasWipeCode());
+    if (!*pin) continue;
+
+    // The new PIN unlocks the new wallet; it does not erase it.
+    session_clear(true);
+    PinResponder host(pin);
+    Ping ping = {};
+    ping.has_pin_protection = ping.pin_protection = true;
+    receiveMessage(MessageType_MessageType_Ping, Ping_fields, &ping);
+    host.finish(1);
+    EXPECT_TRUE(storage_isInitialized());
+  }
+}
+
 TEST(Fsm, DuressPinInterruptedEraseRecoversBeforeWalletSelection) {
   kk_test_board_init();
   fsm_init();
@@ -1213,25 +1276,35 @@ class PinFailureLimit : public ::testing::Test {
 TEST_F(PinFailureLimit, LockedFeaturesIdenticalAcrossLimitsAndWrongEntries) {
   ScopedFlash flash;
   seed();
-  auto features = [] {
+  // The stored count must be independent of the limit. When the protocol
+  // exposes it, compare every other field across limits and wrong entries.
+  auto features = [](uint32_t failures) {
     fsm_msgGetFeatures(nullptr);
     size_t size = 0;
-    const void* response = fsm_test_responseArena(&size);
+    Features response;
+    memcpy(&response, fsm_test_responseArena(&size), sizeof(response));
+    EXPECT_EQ(failures, storage_getPinFails());
+#ifdef Features_pin_failures_tag
+    EXPECT_TRUE(response.has_pin_failures);
+    EXPECT_EQ(failures, response.pin_failures);
+    response.has_pin_failures = false;
+    response.pin_failures = 0;
+#endif
     std::vector<uint8_t> bytes(Features_size);
     pb_ostream_t stream = pb_ostream_from_buffer(bytes.data(), bytes.size());
-    EXPECT_TRUE(pb_encode(&stream, Features_fields, response));
+    EXPECT_TRUE(pb_encode(&stream, Features_fields, &response));
     bytes.resize(stream.bytes_written);
     return bytes;
   };
   storage_init();
-  const auto baseline = features();
+  const auto baseline = features(0);
   for (unsigned limit : {0u, 2u, PIN_FAILURE_LIMIT_MAX}) {
     configure(limit);
     storage_init();
-    EXPECT_EQ(baseline, features());
+    EXPECT_EQ(baseline, features(0));
     enter("5555");
     EXPECT_EQ(FailureType_Failure_PinInvalid, fsm_test_lastFailureCode());
-    EXPECT_EQ(baseline, features());
+    EXPECT_EQ(baseline, features(1));
   }
 }
 

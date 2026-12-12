@@ -3,8 +3,11 @@
 Firmware review candidate for 7.17. An owner with an ordinary PIN can send
 ChangeWipeCode, confirm the destructive purpose on the device, enter their
 current PIN and enter a different duress PIN twice. Removing the ordinary PIN
-clears both. Clearing the duress PIN alone requires the same approval and
-authentication whether enrolled or already clear.
+clears both. A device without a wallet refuses ChangeWipeCode ("Device not
+initialized"), and creating or recovering a wallet starts it with no duress
+PIN, so the new wallet's PIN can never be its duress PIN. Clearing the duress
+PIN alone requires the same approval and authentication whether enrolled or
+already clear.
 
 On production firmware a locked device omits wipe_code_protection from
 Features in both states. A host receives the usual randomized PIN matrix.
