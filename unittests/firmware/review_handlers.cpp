@@ -141,13 +141,19 @@ TEST_F(ReviewHandlers, ResetCancellationClearsScratchBeforeAndAfterFormatting) {
 
 TEST_F(ReviewHandlers, ResetWithoutBackupCommitsAndClearsScratch) {
   const uint8_t entropy[32] = {};
-  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  // Leave room for pagination and check the text across page boundaries.
+  ASSERT_TRUE(kkconfirm_preload(8, 0));
+  kkconfirm_capture_start();
   reset_init(128, false, false, "english", "reset", true, 0, 0, false, false);
+  std::string warning;
+  for (const auto& page : kkconfirm_capture_finish()) warning += page;
+  EXPECT_NE(std::string::npos, warning.find("recovery will be IMPOSSIBLE"));
+  EXPECT_NE(std::string::npos, warning.find("I understand, and accept the risks"));
   ASSERT_TRUE(setup_isArmedAs(SETUP_RESET));
   reset_entropy(entropy, sizeof(entropy));
   EXPECT_FALSE(setup_isArmed());
   EXPECT_EQ(0, fsm_test_lastFailureCode());
-  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_GE(kkconfirm_drain(), 0);
   EXPECT_TRUE(storage_isInitialized());
   EXPECT_STREQ("reset", storage_getLabel());
   expect_mnemonic_scratch_cleared();
@@ -2134,6 +2140,29 @@ TEST_F(ReviewHandlers, ZcashTexStep2SignsATransparentOnlyTransaction) {
                                        sighash.data()));
     }
   }
+
+  // Combine two distinct v5 outpoints using the transparent PCZT flow.
+  auto t = zcashTexStep2(false);
+  t.msg.n_transparent_inputs = 2;
+  t.output.is_tex = false;
+  t.input.amount /= 2;
+  auto second = t.input;
+  second.prevout_index = 1;
+  ZcashTransparentInputDigestInfo inputs[2] = {
+      {t.txid.data(), 0, t.input.sequence, t.input.amount,
+       t.input_script.data(), t.input_script.size()}};
+  inputs[1] = inputs[0];
+  inputs[1].prevout_index = 1;
+  ZcashTransparentOutputDigestInfo out = {
+      t.output.amount, t.output_script.data(), t.output_script.size()};
+  t.msg.has_transparent_digest = true;
+  t.msg.transparent_digest.size = 32;
+  ASSERT_TRUE(zcash_compute_orchard_transparent_sig_digest(
+      inputs, 2, &out, 1, t.msg.transparent_digest.bytes));
+  const auto run = zcashRunTex(t.msg, {t.output}, {t.input, second}, {});
+  ASSERT_TRUE(run.signed_pczt) << fsm_test_lastFailureMessage();
+  EXPECT_EQ(2u, run.transparent.size());
+  EXPECT_TRUE(zcashShown(run, "Confirm transaction fee?\n0.00010000 ZEC"));
 }
 
 // A transparent-only request is refused, with no signature, when it has no

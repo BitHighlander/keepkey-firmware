@@ -369,7 +369,7 @@ int kkemu_read(uint8_t* buf, size_t len, int iface) {
 /* One exec() iteration. The ms-timer is ticked here because the host
  * runtime does not deliver SIGALRM (animations would freeze). */
 static void kkemu_poll_body(void) {
-  for (int t = 0; t < KKEMU_POLL_INTERVAL_MS; t++) timerisr_usr();
+  timer_poll_ticks(KKEMU_POLL_INTERVAL_MS);
 
   usbPoll();
   animate();
