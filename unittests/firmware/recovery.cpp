@@ -340,7 +340,7 @@ TEST_F(RecoveryCipher, RawPrefixAfterMultiBoundaryBackspaceStillCaught) {
   static const char *kCandidates[] = {"aban", "abil", "able", "abou", "abov"};
   bool caught = false;
   for (const char *candidate : kCandidates) {
-    char decoded_probe[8] = {0};
+    char decoded_probe[CURRENT_WORD_BUF] = {0};
     for (size_t i = 0; i < strlen(candidate); i++) {
       const char *pos = strchr(recovery_get_cipher(), candidate[i]);
       ASSERT_NE(pos, nullptr);
