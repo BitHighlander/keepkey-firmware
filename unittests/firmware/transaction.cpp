@@ -85,8 +85,11 @@ TEST(Transaction, ChangedInputsTriggerDuplicateOutputRefusal) {
   ASSERT_NE(nullptr, coin);
   HDNode root = {};
   TxOutputType output = {};
-  output.has_address = true;
-  std::strcpy(output.address, "1MJ2tj2ThBE62zXbBYA5ZaN3fdve5CPAz1");
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
+  output.address_n_count = 5;
+  output.address_n[0] = 0x8000002c;
+  output.address_n[1] = output.address_n[2] = 0x80000000;
   output.amount = 380000;
   output.script_type = OutputScriptType_PAYTOADDRESS;
   TxOutputBinType compiled = {};
@@ -107,6 +110,9 @@ TEST(Transaction, ChangedInputsTriggerDuplicateOutputRefusal) {
   ASSERT_GT(compile_output(coin, &root, &output, &compiled, true), 0);
   ASSERT_EQ(0, kkconfirm_drain());
 
+  // Pay the derived destination explicitly on the next attempt.
+  output.address_n_count = 0;
+  output.has_address = true;
   // A different input digest with the same output reaches the real warning
   // and refuses compilation even when the user acknowledges both screens.
   const uint8_t changed_input[] = {4, 5, 6};
