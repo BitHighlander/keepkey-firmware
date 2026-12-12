@@ -81,7 +81,7 @@ echo "work dir: $WORK"
 echo "==> cloning $REPO_URL @ $TAG"
 git clone --quiet "$REPO_URL" "$WORK/keepkey-firmware"
 cd "$WORK/keepkey-firmware"
-git checkout --quiet "$TAG"
+git checkout --quiet --detach "refs/tags/$TAG"
 git submodule update --init --recursive --quiet
 
 echo "==> building via scripts/build/docker/device/release.sh (log: $WORK/build.log)"
