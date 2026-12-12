@@ -1092,14 +1092,20 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
     if (!bn_format(&number, NULL, NULL, 0, 0, false, amount, sizeof(amount)))
       return EIP712_LEAF_INVALID;
     const bool unlimited = eip712_amount_unlimited(value + 80, 20);
-    char expires[40] = "the current block";
+    /* Expiration 0 is stored as block.timestamp when this call runs, which
+     * for a queued SafeTx may be long after it is signed. */
+    char expires[40];
+    const char* until = "the end of the block that executes it";
     uint64_t timestamp = be_u64(value + 126, 6);
-    if (timestamp) eip712_format_utc(timestamp, expires, sizeof(expires));
+    if (timestamp) {
+      eip712_format_utc(timestamp, expires, sizeof(expires));
+      until = expires;
+    }
     return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                    unlimited ? "UNLIMITED approval" : "Permit2 approval",
                    "Token %s\nSpender %s\n%s%s until %s", token, spender,
                    unlimited ? "UNLIMITED" : amount,
-                   unlimited ? "" : " base units", expires)
+                   unlimited ? "" : " base units", until)
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   }
@@ -1107,12 +1113,13 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
     if (memcmp(value + 36, zero, 31) || value[67] > 1)
       return EIP712_LEAF_INVALID;
     if (!warning_shown()) return EIP712_LEAF_OK;
-    char operator_address[43] = "0x";
+    char operator_address[43] = "0x", collection[43] = "0x";
     ethereum_address_checksum(value + 16, operator_address + 2, false, cid);
+    if (to) ethereum_address_checksum(to, collection + 2, false, cid);
     return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Operator approval",
-                   "%s %s for ALL items in this collection",
-                   value[67] ? "Authorize" : "Remove", operator_address)
+                   "Operator approval", "%s %s for ALL items in %s%s",
+                   value[67] ? "Authorize" : "Remove", operator_address,
+                   to ? "collection " : "this collection", to ? collection : "")
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   }
@@ -1268,6 +1275,9 @@ static const uint8_t safe_contracts[][20] = {
     /* 1.4.1 CompatibilityFallbackHandler zksync */
     {0x93, 0x01, 0xe9, 0x8d, 0xd3, 0x67, 0x13, 0x5f, 0x21, 0xbd,
      0xf6, 0x6f, 0x34, 0x2a, 0x24, 0x9c, 0x9d, 0x5f, 0x90, 0x69},
+    /* 1.5.0 CompatibilityFallbackHandler canonical */
+    {0x3e, 0xfc, 0xbb, 0x83, 0xa4, 0xa7, 0xaf, 0xcb, 0x4f, 0x68,
+     0xd5, 0x01, 0xe2, 0xc2, 0x20, 0x3a, 0x38, 0xbe, 0x77, 0xf4},
 };
 
 static const uint16_t safe_contract_info[] = {
@@ -1303,6 +1313,7 @@ static const uint16_t safe_contract_info[] = {
     SAFE_INFO(SAFE_ARG_HANDLER, 0x040),
     SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
     SAFE_INFO(SAFE_ARG_HANDLER, 0x040),
+    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
 };
 _Static_assert(sizeof(safe_contracts) / sizeof(safe_contracts[0]) ==
                    sizeof(safe_contract_info) / sizeof(safe_contract_info[0]),
