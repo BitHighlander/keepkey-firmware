@@ -625,6 +625,14 @@ jobs:
               arm-none-eabi-objdump -d --no-show-raw-insn bin/firmware.keepkey.elf > /root/keepkey-firmware/bin/firmware.keepkey.dis; \
               chmod -R a+rw /root/keepkey-firmware/bin"
 
+      - name: Check Pallas disassembly (${{ matrix.variant }})
+        continue-on-error: true  # Validate pinned LTO output before enforcing.
+        run: |
+          docker run --rm -v "$PWD/bin:/images:ro" "$RESOLVED_BASE" \
+            arm-none-eabi-objdump -d /images/firmware.keepkey.elf > "$RUNNER_TEMP/firmware.dis"
+          python3 tools/check_pallas_ct_disassembly.py \
+            --disassembly "$RUNNER_TEMP/firmware.dis" --variant "${{ matrix.variant }}"
+
       - name: Enforce firmware-only 7.15 artifacts (${{ matrix.variant }})
         run: |
           python3 - <<'PY'

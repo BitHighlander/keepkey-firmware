@@ -330,6 +330,26 @@ bool compute_address(const CoinInfo* coin, InputScriptType script_type,
   return 1;
 }
 
+static int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out) {
+  SHA256_CTX ctx;
+  uint8_t key[SHA256_DIGEST_LENGTH];
+  sha256_Init(&ctx);
+  sha256_Update(&ctx, (const uint8_t*)coin->coin_name,
+                strlen(coin->coin_name) + 1);
+  sha256_Update(&ctx, (const uint8_t*)&out->amount, sizeof(out->amount));
+  sha256_Update(&ctx, out->script_pubkey.bytes, out->script_pubkey.size);
+  sha256_Final(&ctx, key);
+  if (txin_dgst_compare(key)) {
+    review(ButtonRequestType_ButtonRequest_Other,
+           "WARNING: Duplicate Transaction!",
+           "Already signed a tx with the same outputs\n"
+           "To try again, unplug/replug KeepKey.");
+    return TXOUT_CANCEL;
+  }
+  txin_dgst_save(key);
+  return out->script_pubkey.size;
+}
+
 int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
                    TxOutputBinType* out, bool needs_confirm) {
   memset(out, 0, sizeof(TxOutputBinType));
@@ -543,13 +563,7 @@ int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
       case OutputScriptType_PAYTOP2SHWITNESS:
       case OutputScriptType_PAYTOTAPROOT: {
         char amount_str[32];
-        // ADDR_STR_LEN, not NODE_STRING_LENGTH: this buffer is passed to
-        // txin_dgst_compare()/txin_dgst_save(), which unconditionally
-        // memcpy/strncmp ADDR_STR_LEN (130) bytes -- their real contract, per
-        // the other call site below which passes a 130-byte protobuf address
-        // field. A 50-byte NODE_STRING_LENGTH buffer here was an 80-byte OOB
-        // stack read.
-        char node_str[ADDR_STR_LEN];
+        char node_str[NODE_STRING_LENGTH];
         coin_amnt_to_str(coin, in->amount, amount_str, sizeof(amount_str));
         memset(node_str, 0, sizeof(node_str));
         if (!bip32_node_to_string(node_str, sizeof(node_str), coin,
@@ -561,29 +575,13 @@ int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
                 ButtonRequestType_ButtonRequest_ConfirmTransferToAccount,
                 amount_str, node_str))
           return TXOUT_CANCEL;
-        /* A transfer to the device's own account has a real amount and
-           destination, so it runs the same duplicate-output comparison as the
-           generic needs_confirm path below. txin_dgst_final() hashes a
-           snapshot, so no reset is needed here, and a refused output must not
-           replace the comparison key for the next retry. */
-        if (txin_dgst_compare(amount_str, node_str)) {
-          char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
-          txin_dgst_getstrs(prev, cur, DIGEST_STR_LEN);
-          review(ButtonRequestType_ButtonRequest_Other,
-                 "WARNING: Duplicate Transaction!",
-                 "Already signed a tx with the same outputs\n"
-                 "To try again, unplug/replug KeepKey.");
-          return TXOUT_CANCEL;
-        }
-        txin_dgst_save(amount_str, node_str);
-        return out->script_pubkey.size;
+        return reviewed_payment(coin, out);
       }
     }
   }
 
   if (needs_confirm) {
     char amount_str[32];
-    int retval = 0;
     coin_amnt_to_str(coin, in->amount, amount_str, sizeof(amount_str));
     if (coin->has_cashaddr_prefix) {
       prefix_len = strlen(coin->network->cashaddr_prefix) + 1;
@@ -600,28 +598,7 @@ int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
       return -1;  // user aborted
     }
 
-    /*
-    This vuln fix prevents two identical transactions to be signed sequentially.
-    Thus it also prevents potential valid multisig transactions that submit the
-    same tx twice in a row with different signing keys. If a multisig client is
-    built then this fix will need to be modified.
-    */
-    // Check for tx with the same output as previous but different inputs. Could
-    // be host malware
-    if (txin_dgst_compare(amount_str, prefix_len + in->address)) {
-      char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
-      txin_dgst_getstrs(prev, cur, DIGEST_STR_LEN);
-      review(ButtonRequestType_ButtonRequest_Other,
-             "WARNING: Duplicate Transaction!",
-             "Already signed a tx with the same outputs\n"
-             "To try again, unplug/replug KeepKey.");
-      retval = -1;  // abort
-    }
-    if (retval == -1) {
-      return retval;
-    }
-    // A refused output must not replace the comparison key for the next retry.
-    txin_dgst_save(amount_str, prefix_len + in->address);
+    return reviewed_payment(coin, out);
   }
 
   return out->script_pubkey.size;

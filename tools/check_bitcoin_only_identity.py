@@ -8,6 +8,9 @@ full firmware both before and after flash, leaving unsupported chains visible.
 """
 
 import argparse
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 
@@ -38,6 +41,21 @@ FORBIDDEN_HANDLER_PREFIXES = (
 )
 
 
+def functions(path):
+    reader = shutil.which("arm-none-eabi-readelf") or "readelf"
+    rows = subprocess.check_output([reader, "-WSs", path]).splitlines()
+    executable = set()
+    names = set()
+    for row in rows:
+        section = re.match(rb"\s*\[\s*(\d+)\]\s+(?:\S+\s+){6}(\S+)", row)
+        if section and b"X" in section[2]:
+            executable.add(section[1])
+        fields = row.split()
+        if len(fields) == 8 and fields[3] == b"FUNC" and fields[6] in executable:
+            names.add(re.sub(rb"(?:\.(?:isra|constprop|part|clone|lto_priv)\.\d+|\.cold)+$", b"", fields[7]))
+    return names
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifact", required=True, type=Path)
@@ -60,14 +78,14 @@ def main() -> None:
         )
 
     if args.variant == "bitcoin-only":
-        elf = args.elf.read_bytes()
-        missing = [symbol.decode() for symbol in REQUIRED_BITCOIN_SYMBOLS if symbol not in elf]
+        handlers = functions(args.elf)
+        missing = [symbol.decode() for symbol in REQUIRED_BITCOIN_SYMBOLS if symbol not in handlers]
         if missing:
             raise SystemExit(
                 "bitcoin-only ELF is missing core Bitcoin handlers: "
                 + ", ".join(missing)
             )
-        present = [prefix.decode() for prefix in FORBIDDEN_HANDLER_PREFIXES if prefix in elf]
+        present = [prefix.decode() for prefix in FORBIDDEN_HANDLER_PREFIXES if any(name.startswith(prefix) for name in handlers)]
         if present:
             raise SystemExit(
                 "bitcoin-only ELF contains non-Bitcoin message handlers: "

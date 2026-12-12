@@ -30,6 +30,7 @@ extern "C" {
 #include "keepkey/firmware/osmosis.h"
 #include "keepkey/firmware/pin_sm.h"
 #include "keepkey/firmware/reset.h"
+#include "keepkey/firmware/txin_check.h"
 #include "keepkey/firmware/signing.h"
 #include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
@@ -4535,6 +4536,30 @@ TEST_F(ContactBookSigning, MaximumContactBookReachesEveryReviewOverUsb) {
       EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
     }
   }
+  std::vector<uint8_t> book = {'K', 'K', 'A', 'B', 'R', 'E', 'Q', '1', 1, 0, 0, 0, 1, 16};
+  std::string expected = "Approve 16 contacts?\nRevision 1";
+  int approvals = 16;  // Summary and labels, less the last address page.
+  for (uint8_t i = 0; i < 16; ++i) {
+    const std::string label = "Contact" + std::to_string(i);
+    const std::string address(255, 'A' + i);
+    book.insert(book.end(), {6, 'n', 'a', 'n', 'o', ':', '1', CONTACT_BOOK_DEST_ADDRESS_TEXT, 255});
+    book.insert(book.end(), address.begin(), address.end());
+    book.push_back(label.size());
+    book.insert(book.end(), label.begin(), label.end());
+    expected += label + "\nnano:1" + address;
+    char buf[BODY_CHAR_MAX];
+    for (auto p = address.c_str(); *p; ++approvals)
+      p += confirm_page_take(p, BODY_WIDTH, buf, sizeof(buf));
+  }
+  ASSERT_TRUE(kkconfirm_preload(approvals, 1));
+  fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
+  send_request(book);
+  std::string shown;
+  for (const auto& page : kkconfirm_capture_finish()) shown += page;
+  EXPECT_EQ(expected, shown);
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
 }
 
 /* Verified against this session's attestor key: a lock or a passphrase change
@@ -4564,6 +4589,31 @@ TEST(Fsm, RetiredEosIsAbsentFromCoinTableAndWireMap) {
   }
 }
 
+TEST(Fsm, InputQuorumCheckedOnTxAck) {
+  fsm_init();
+  TxAck ack = {};
+  auto& in = ack.tx.inputs[0];
+  HDNode root = {};
+  ASSERT_TRUE(hdnode_from_seed(in.prev_hash.bytes, 32, "secp256k1", &root));
+  hdnode_fill_public_key(&root);
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  in.script_type = InputScriptType_SPENDMULTISIG;
+  ack.has_tx = in.has_multisig = in.multisig.has_m = true;
+  ack.tx.inputs_count = in.multisig.pubkeys_count = 1;
+  auto& key = in.multisig.pubkeys[0].node;
+  key.has_public_key = true;
+  memcpy(key.public_key.bytes, root.public_key, key.public_key.size = 33);
+  key.chain_code.size = in.prev_hash.size = 32;
+  for (auto m : {2, 1}) {
+    in.multisig.m = m;
+    signing_init(&start, coinByName("Bitcoin"), &root);
+    fsm_msgTxAck(&ack);
+    EXPECT_EQ(m == 1, signing_is_active());
+    if (m == 2) EXPECT_STREQ("Invalid multisig quorum", fsm_test_lastFailureMessage());
+  }
+  signing_abort();
+}
 // Exercise the funding-transaction exchange up to the first output review.
 // Both input amounts must be authenticated before the output shape is known.
 TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
@@ -4576,7 +4626,8 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
                            "BitcoinSV", "Zcash"}) {
     const CoinInfo* coin = coinByName(name);
     if (!coin) continue;  // Bitcoin-only build.
-    for (int scenario = 0; scenario < 3; ++scenario) {
+    const int scenarios = strcmp(name, "Zcash") == 0 ? 4 : 3;
+    for (int scenario = 0; scenario < scenarios; ++scenario) {
       SCOPED_TRACE(std::string(name) + " scenario " + std::to_string(scenario));
       SignTx start = {};
       start.inputs_count = 2;
@@ -4624,13 +4675,20 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
         TxStruct parent = {};
         const bool sapling_parent = start.overwintered && index == 1;
         meta.version = sapling_parent ? 4 : 1;
-        tx_init(&parent, 1, 1, meta.version, 0, 0, 0, HASHER_SHA2D,
+        meta.has_expiry = sapling_parent;
+        meta.expiry = sapling_parent ? 69121 : 0;
+        tx_init(&parent, 1, 1, meta.version, 0, meta.expiry, 0, HASHER_SHA2D,
                 sapling_parent, sapling_parent ? 0x892f2085U : 0);
         ASSERT_NE(0u, tx_serialize_input_hash(&parent, &prev));
         ASSERT_NE(0u, tx_serialize_output_hash(&parent, &output));
         tx_hash_final(&parent, spend.prev_hash.bytes, true);
         if (index == 1 && scenario == 1) ++spend.amount;
         if (index == 1 && scenario == 2) ++meta.lock_time;
+        if (sapling_parent && scenario == 3) {
+          // The pinned legacy client's TXMETA omits expiry.
+          meta.has_expiry = false;
+          meta.expiry = 0;
+        }
         signing_txack(&current);
         signing_txack(&meta);
         signing_txack(&ancestor);
@@ -4645,6 +4703,30 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
       signing_abort();
     }
   }
+}
+
+TEST(Fsm, LegacyOutpointsChangeDuplicateDigest) {
+  fsm_init();
+  HDNode root = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  TransactionType tx = {};
+  tx.inputs_count = 1;
+  tx.inputs[0].prev_hash.size = 32;
+  tx.inputs[0].script_type = InputScriptType_SPENDADDRESS;
+  char prev[DIGEST_STR_LEN], digest[2][DIGEST_STR_LEN];
+  for (unsigned i = 0; i < 2; ++i) {
+    tx.inputs[0].prev_index = i;
+    signing_init(&start, coinByName("Bitcoin"), &root);
+    signing_txack(&tx);
+    ASSERT_TRUE(signing_is_active());
+    txin_dgst_final();
+    txin_dgst_getstrs(prev, digest[i], sizeof(prev));
+    signing_abort();
+  }
+  EXPECT_STRNE(digest[0], digest[1]);
 }
 
 TEST(Fsm, LowLevelPinRevocationTerminatesSigning) {
