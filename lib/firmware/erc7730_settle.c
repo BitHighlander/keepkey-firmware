@@ -426,7 +426,7 @@ bool erc7730_settle_format_nft_amount(Erc7730Settle* settle,
     return false;
   if (!format_nft(kind, amount, settle->item.id, token, out, size))
     return false;
-  /* No NFT is a coin: such an item moves its identifier as that coin. The
+  /* No NFT is a coin. ERC-721 calls move the ID as a token amount. The
    * table's 0xEeee...EEeE "ETH" is no contract at all. */
   if (native_placeholder(token)) {
     settle->nft_placeholder = true;
@@ -534,7 +534,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   if (settle->coin_as_nft) {
     /* The table's tickers start with a space. */
     ok = snprintf(line, sizeof(line),
-                  "An NFT item names the token%s: Seaport moves its ID as an "
+                  "An NFT item names the token%s: only ERC-721 uses ID as an "
                   "amount of%s.",
                   settle->coin_as_nft,
                   settle->coin_as_nft) < (int)sizeof(line) &&
@@ -548,7 +548,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   if (ok && settle->gives_by_criteria)
     ok = append(body, body_size, &used,
                 "This wallet gives an item by criteria: the buyer picks its "
-                "ID (on a token, the ID is an amount).");
+                "ID (on a token, ERC-721 IDs are amounts).");
   if (ok && settle->large_nft_id)
     ok = append(body, body_size, &used,
                 "An NFT ID is 2^64 or more: if its contract is a token, "
