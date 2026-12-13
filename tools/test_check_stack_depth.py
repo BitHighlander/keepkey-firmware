@@ -370,6 +370,25 @@ class CallGraph(unittest.TestCase):
         self.assertEqual(run(CHAIN, cfg)["thread"],
                          run(CHAIN, cfg, HANDLERS)["thread"])
 
+    def test_packed_callbacks(self):
+        from unittest.mock import MagicMock, patch
+        from check_stack_depth import read_elf
+        with patch("elftools.elf.elffile.ELFFile") as load:
+            elf, section = load.return_value, MagicMock()
+            elf.__getitem__.return_value = "ET_EXEC"
+            symbols = [MagicMock() for _ in range(2)]
+            for sym, name in zip(symbols, ("_stack", "_ebss")):
+                sym.name = name
+            elf.get_section_by_name().iter_symbols.return_value = symbols
+            elf.iter_sections.return_value = [section]
+            section.data.return_value = bytes.fromhex("ff 01 16 00 00")
+            for kind in ("SHT_PROGBITS", "SHT_INIT_ARRAY"):
+                section.__getitem__.side_effect = dict(sh_type=kind, sh_addr=4, sh_flags=2).__getitem__
+                with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
+                    run(CHAIN, config(indirect={"handle_usb_rx": {"targets": []},
+                                                "absent": {"targets": ["fsm_msgPing"]}}),
+                        read_elf(__file__)[3])
+
     def test_stored_function_pointer_must_be_wired(self):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
             run(CHAIN, config(indirect={"handle_usb_rx": {
