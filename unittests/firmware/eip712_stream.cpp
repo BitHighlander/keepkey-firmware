@@ -3962,8 +3962,8 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
       const std::string until =
           squeezed(std::string("3 base units until ") +
                    (zero ? "the end of the block that executes it" : date));
-      ASSERT_GE(said[0].size(), until.size());
-      EXPECT_EQ(said[0].substr(said[0].size() - until.size()), until);
+      EXPECT_EQ(said[0], "Token0x0000000000000000000000000000000000000001"
+                         "Spender0x0000000000000000000000000000000000000002" + until);
     }
   }
 }
