@@ -448,7 +448,9 @@ bool msg_write(MessageType msg_id, const void* msg) {
                                 64) == 0) {
     };
 #else
-    emulatorSocketWrite(0, tmp_buffer, sizeof(tmp_buffer));
+    if (emulatorSocketWrite(0, tmp_buffer, sizeof(tmp_buffer)) !=
+        sizeof(tmp_buffer))
+      return false;
 #endif
   }
 

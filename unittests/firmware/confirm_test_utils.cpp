@@ -53,7 +53,14 @@ void kk_test_set_message_hook(
     std::function<void(MessageType, const void*)> hook) {
   message_hook = hook;
 }
+static int pending_screens, pending_yes;
+static bool kkconfirm_sendDecision(bool accept);
 extern "C" void emulator_message_written(MessageType id, const void* msg) {
+  if (id == MessageType_MessageType_ButtonRequest && pending_screens) {
+    EXPECT_TRUE(kkconfirm_sendDecision(pending_yes > 0));
+    --pending_screens;
+    if (pending_yes > 0) --pending_yes;
+  }
   if (message_hook) message_hook(id, msg);
 }
 
@@ -179,18 +186,11 @@ static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
   kkconfirm_discardResponses();
 
   const int screens = nYes + nNo + (sentinel ? 1 : 0);
-  // More than 32 screens queues over 64 datagrams before the first read.
-  if (screens > 32) {
-    int actual = 0;
-    socklen_t size = sizeof(actual);
-    if (getsockopt(kkconfirm_receive_socket(), SOL_SOCKET, SO_RCVBUF,
-                   &actual, &size) != 0 || actual < 4 * 1024 * 1024) {
-      fprintf(stderr, "Bulk confirmation tests need a 4 MiB emulator UDP "
-                      "queue; increase net.core.rmem_max on Linux.\n");
-      return false;
-    }
-  }
-  for (int i = 0; i < screens; i++) {
+  // For long reviews queue one pair, then replenish on each ButtonRequest.
+  // Keep one ahead so even the rejection sentinel arrives before the wait.
+  pending_screens = screens > 32 ? screens - 1 : 0;
+  pending_yes = nYes - 1;
+  for (int i = 0; i < screens - pending_screens; i++) {
     if (!kkconfirm_sendDecision(i < nYes)) return false;
   }
   return true;
@@ -225,7 +225,8 @@ int kkconfirm_drain(void) {
   const int fd = kkconfirm_receive_socket();
   const auto deadline = std::chrono::steady_clock::now() +
                         std::chrono::microseconds(KKCONFIRM_DRAIN_GRACE_US);
-  int n = 0;
+  int n = pending_screens * KKCONFIRM_MSGS_PER_SCREEN;
+  pending_screens = 0;
   while (std::chrono::steady_clock::now() < deadline) {
     char head[sizeof(marker) + 1];
     const ssize_t size = recv(fd, head, sizeof(head), MSG_PEEK | MSG_DONTWAIT);

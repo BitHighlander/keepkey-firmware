@@ -233,8 +233,9 @@ void fsm_msgGetCoinTable(GetCoinTable* msg) {
   if (has_start != has_end ||
       (has_start && (coin_table_count <= start || coin_table_count < end ||
                      end < start || chunk_size < end - start))) {
-    fsm_sendFailure(FailureType_Failure_Other,
-                    "Incorrect GetCoinTable parameters");
+    /* A status error does not end the signer or consume its proof. */
+    write_failure(FailureType_Failure_Other,
+                  "Incorrect GetCoinTable parameters");
     /* The gate lets GetCoinTable through mid-workflow (CHECK_PARAM would go
      * home), so a malformed one must not hide an armed recovery cipher, an
      * armed reset or a signer's screen. Same rule as fsm_msgPing(). */
