@@ -6,12 +6,22 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+from tools import check_bitcoin_only_identity as identity
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_monero_handler_rejected(self):
+        handlers = {*identity.REQUIRED_BITCOIN_SYMBOLS, b"fsm_msgMoneroTxInit"}
+        with patch.object(identity, "functions", return_value=handlers), \
+             patch.object(Path, "read_bytes", return_value=b"KeepKeyBTC\0"), \
+             patch("sys.argv", "check --artifact a --elf e --variant bitcoin-only".split()):
+            with self.assertRaisesRegex(SystemExit, "fsm_msgMonero"):
+                identity.main()
+
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)

@@ -29,6 +29,7 @@ FORBIDDEN_HANDLER_PREFIXES = (
     b"fsm_msgHive",
     b"fsm_msgLoadClearsignSigner",
     b"fsm_msgMayachain",
+    b"fsm_msgMonero",
     b"fsm_msgNano",
     b"fsm_msgOsmosis",
     b"fsm_msgRipple",
