@@ -1,4 +1,5 @@
 #!/bin/sh
+unset CDPATH
 # Validate one product after all workers have finished, in local Compose or CI.
 set -eu
 : "${FW_VERSION:?missing firmware version}"

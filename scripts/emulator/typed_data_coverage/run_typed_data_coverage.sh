@@ -1,4 +1,5 @@
 #!/bin/sh
+unset CDPATH
 # usage: run_typed_data_coverage.sh <kkemu-build-dir> <python-keepkey> <udp-port> <log> [pytest args]
 #
 # Starts a blank-flash standalone emulator on a non-default UDP port (never the

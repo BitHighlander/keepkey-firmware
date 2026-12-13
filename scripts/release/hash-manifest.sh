@@ -1,4 +1,5 @@
 #!/bin/sh
+unset CDPATH
 # Generate the published hash manifest for a directory of release artifacts.
 #
 # This exists as a script rather than as steps inside release.yml because the

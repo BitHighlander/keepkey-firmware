@@ -1,4 +1,5 @@
 #!/bin/bash -e
+unset CDPATH
 
 KEEPKEY_FIRMWARE=$(here=$(dirname "$0") && cd "$here/../../../.." && pwd -P) || exit 1
 cd "$KEEPKEY_FIRMWARE"
