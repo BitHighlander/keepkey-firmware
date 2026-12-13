@@ -261,6 +261,9 @@ class EvmRoutersPrograms(_Base):
         self.assertTrue(result.HasField("signature_r"))
         screens = list(self.screens)
         self.record(rows, label, chain, to, value, data, envelope, screens, note)
+        if inner:
+            self.check_fields(screens, [("Recipient", (2).to_bytes(20, "big")), ("Recipient", WALLET),
+                                        ("Path (token, fee, token, ...)", "via 500")])
         if aword(WALLET) in data:
             self.assertIn("0x" + WALLET.hex(), self.flat(screens).lower())
         return self._first_pages()
@@ -292,11 +295,13 @@ class EvmRoutersPrograms(_Base):
         data = sel("38ed1739") + enc([word(2500 * 10**6), word(10**18), path, aword(WALLET), word(DEADLINE)])
         s = self.run_program([139], "V2 swapExactTokensForTokens, 2500 USDC for at least 1 WETH (Ethereum)",
                              "v2-swapExactTokensForTokens-1", 1, V2_ROUTER_ETH, 0, data)
+        self.check_fields(s, [("Spend", "2500 USDC"), ("Receive at least", "1 WETH"), ("Recipient", WALLET)])
         self.has(s, "2500 USDC")
         data = sel("7ff36ab5") + enc([word(2000 * 10**6), array([aword(WETH_ETH), aword(USDC_ETH)]),
                                       aword(WALLET), word(DEADLINE)])
         s = self.run_program([139], "V2 swapExactETHForTokens, 1 ETH for at least 2000 USDC (Ethereum)",
                              "v2-swapExactETHForTokens-1", 1, V2_ROUTER_ETH, ETH, data)
+        self.check_fields(s, [("ETH you spend", "1 ETH"), ("Receive at least", "2000 USDC"), ("Recipient", WALLET)])
         self.has(s, "2000 USDC")
 
     # ---- rows 140, 141, 67: V3 SwapRouter / SwapRouter02 ------------------
@@ -306,6 +311,8 @@ class EvmRoutersPrograms(_Base):
         data = sel("414bf389") + single
         s = self.run_program([140], "SwapRouter exactInputSingle, 1 WETH for at least 2000 USDC (Ethereum)",
                              "v3-exactInputSingle-1", 1, V3_ROUTER, 0, data)
+        self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "2000 USDC"), ("Recipient", WALLET),
+                              ("Pool fee (hundredths of a bip)", 500)])
         self.has(s, "2000 USDC")
         path = WETH_ETH + (500).to_bytes(3, "big") + USDC_ETH
         params = enc([dyn(path), aword(WALLET), word(DEADLINE), word(10**18), word(2000 * 10**6)])
@@ -313,6 +320,8 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([140, 67], "SwapRouter exactInput along a packed path (Ethereum)",
                              "v3-exactInput-1", 1, V3_ROUTER, 0, data,
                              note="the firmware reads the packed path (uniswapV3Path): every token and fee")
+        self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "2000 USDC"), ("Recipient", WALLET),
+                              ("Path (token, fee, token, ...)", "via 500")])
         self.has(s, "Path")
         self.has(s, "via 500")
         self.has(s, "1 WETH")
@@ -324,6 +333,8 @@ class EvmRoutersPrograms(_Base):
         data = sel("04e45aaf") + single02
         s = self.run_program([140, 67], "SwapRouter02 exactInputSingle, 1 WETH for at least 2000 raw USDC (Base)",
                              "r02-exactInputSingle-8453", 8453, ROUTER02_BASE, 0, data)
+        self.check_fields(s, [("Spend", raw(ETH, WETH_BASE)), ("Receive at least", raw(2_000_000_000, USDC_BASE)),
+                              ("Pool fee (hundredths of a bip)", 500), ("Recipient", WALLET)])
         self.has(s, "unknown token")
         self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
 
@@ -334,6 +345,8 @@ class EvmRoutersPrograms(_Base):
         params = enc([dyn(path), aword(WALLET), word(DEADLINE), word(2500 * 10**6), word(2400 * ETH)])
         s = self.run_program([140, 67], "SwapRouter exactInput, two hops USDC -> WETH -> DAI (Ethereum)",
                              "v3-exactInput-1", 1, V3_ROUTER, 0, sel("c04b8d59") + word(32) + params)
+        self.check_fields(s, [("Spend", "2500 USDC"), ("Receive at least", "2400 DAI"), ("Recipient", WALLET),
+                              ("Path (token, fee, token, ...)", "via 100"), ("Path (token, fee, token, ...)", "via 3000")])
         t = self.flat(s)
         for want in ("via 100", "via 3000", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
                      "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "0x6B175474E89094C44Da98b954EedeAC495271d0F"):
@@ -345,6 +358,8 @@ class EvmRoutersPrograms(_Base):
         params = enc([dyn(out_path), aword(WALLET), word(DEADLINE), word(2000 * 10**6), word(ETH)])
         s = self.run_program([140, 67], "SwapRouter exactOutput, receive exactly 2000 USDC for at most 1 WETH (Ethereum)",
                              "v3-exactOutput-1", 1, V3_ROUTER, 0, sel("f28c0498") + word(32) + params)
+        self.check_fields(s, [("Receive exactly", "2000 USDC"), ("Spend at most", "1 WETH"), ("Recipient", WALLET),
+                              ("Path, output token first (token, fee, token, ...)", "via 500")])
         self.has(s, "Receive exactly:\n2000 USDC")
         self.has(s, "Spend at most:\n1 WETH")
         self.has(s, "via 500")
@@ -355,6 +370,8 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([149], "Slipstream exactInput along a path, WETH -> USDC, tick spacing 100 (Base)",
                              "slip-exactInput-8453", 8453, SLIP_ROUTER, 0,
                              SEL["slip-exactInput-8453"] + word(32) + params)
+        self.check_fields(s, [("Spend", raw(ETH, WETH_BASE)), ("Receive at least", raw(2_000_000_000, USDC_BASE)),
+                              ("Path (token, tick spacing, token, ...)", "via 100"), ("Recipient", WALLET)])
         t = self.flat(s)
         self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
         self.assertIn("via 100", t)
@@ -375,6 +392,7 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([68, 141], "SwapRouter02 multicall: exactInput (recipient = the router) then unwrapWETH9 (Ethereum)",
                              "r02-multicall-deadline-1", 1, r02, 0, self.multicall([swap, unwrap]),
                              inner=inner, note="every step is its own certified definition")
+        self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "0 USDC"), ("Receive at least (ETH, wei)", "1 ETH")])
         self.assertTrue(any(t == "Inner action" for t, _ in s), self.shows(s))
         self.has(s, "via 500")
         self.has(s, "1 WETH")
@@ -393,6 +411,7 @@ class EvmRoutersPrograms(_Base):
                              "r02-multicall-deadline-1", 1, r02, 0, self.multicall([swap, unwrap_fee]),
                              inner=inner)
         self.assertTrue(any(t == "Inner action" for t, _ in s), self.shows(s))
+        self.check_fields(s, [("Spend", "2500 USDC"), ("Receive at least", "0 WETH"), ("Receive at least (ETH, wei)", "1 ETH")])
         self.has(s, "2500 USDC")
         self.has(s, "1 ETH")
         self.check_fee(s, fee_recipient)
@@ -405,11 +424,13 @@ class EvmRoutersPrograms(_Base):
         self.assertTrue(any("Fee goes to" in b for _, b in s), self.shows(s))
         self.has(s, "via 500")
 
+        self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "0 USDC"), ("Receive at least", "0.000001 USDC")])
         self.has(s, "1 WETH")
         self.has(s, "0.000001 USDC")
         self.check_fee(s, fee_recipient)
 
     def check_fee(self, screens, recipient):
+        self.check_fields(screens, [("Fee (hundredths of a percent)", 25), ("Fee goes to", recipient)])
         self.assertIn(("Inner field", "Fee (hundredths of a percent):\n25"), screens)
         self.assertIn(("Inner field", "Fee goes to:\n0x" + recipient.hex()), screens)
 
@@ -450,7 +471,7 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([146], "Aerodrome swapExactTokensForTokens, 100 AERO for WETH, one volatile hop (Base)",
                              "aero-swapExactTokensForTokens-8453", 8453, AERO_ROUTER, 0, data)
         self.has(s, "Spend:\n100000000000000000000\nunknown token\n0x940181a94A35A4569E4529A3CDfB74e38FD98631")
-        self.has(s, "Spend")
+        self.check_fields(s, [("Spend", raw(100 * ETH, AERO)), ("Receive at least", raw(0, WETH_BASE)), ("Recipient", WALLET)])
         s = self.run_program([147], "Aerodrome addLiquidity, AERO/WETH volatile (Base)", "aero-addLiquidity-8453", 8453,
                              AERO_ROUTER, 0, sel("5a47ddc3") + enc([aword(AERO), aword(WETH_BASE), word(0), word(100 * ETH),
                                                                     word(ETH), word(0), word(0), aword(WALLET), word(DEADLINE)]))
@@ -466,7 +487,7 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([146], "Aerodrome swapExactETHForTokens, 0.05 ETH for at least 90 AERO (Base)",
                              "aero-swapExactETHForTokens-8453", 8453, AERO_ROUTER, 5 * 10**16, data,
                              selector=sel("903638a4"))
-        self.has(s, "0.05 ETH")
+        self.check_fields(s, [("ETH you spend", "0.05 ETH"), ("Receive at least", raw(90 * ETH, AERO)), ("Recipient", WALLET)])
         self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
         to_weth = [aword(AERO) + aword(WETH_BASE) + word(0) + aword(factory)]
         data = sel("c6b7f1b6") + enc([word(100 * ETH), word(4 * 10**16), array(to_weth), aword(WALLET),
@@ -475,7 +496,7 @@ class EvmRoutersPrograms(_Base):
                              "aero-swapExactTokensForETH-8453", 8453, AERO_ROUTER, 0, data,
                              selector=sel("c6b7f1b6"))
         self.has(s, "Spend:\n100000000000000000000\nunknown token\n0x940181a94A35A4569E4529A3CDfB74e38FD98631")
-        self.has(s, "0.04 ETH")
+        self.check_fields(s, [("Spend", raw(100 * ETH, AERO)), ("Receive at least (ETH, wei)", "0.04 ETH"), ("Recipient", WALLET)])
         self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
         data = sel("b7e0d4c0") + enc([aword(AERO), word(0), word(100 * ETH), word(99 * ETH),
                                       word(4 * 10**16), aword(WALLET), word(DEADLINE)])
@@ -498,7 +519,8 @@ class EvmRoutersPrograms(_Base):
                       word(10**18), word(2000 * 10**6), word(0)])
         s = self.run_program([149], "Slipstream exactInputSingle, 1 WETH for USDC, tick spacing 100 (Base)",
                              "slip-exactInputSingle-8453", 8453, SLIP_ROUTER, 0, SEL["slip-exactInputSingle-8453"] + single)
-        self.has(s, "Tick spacing")
+        self.check_fields(s, [("Spend", raw(ETH, WETH_BASE)), ("Receive at least", raw(2_000_000_000, USDC_BASE)),
+                              ("Tick spacing", 100), ("Recipient", WALLET)])
         self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
 
     # ---- row 150: gauge, row 151: veAERO --------------------------------
@@ -562,7 +584,8 @@ class EvmRoutersPrograms(_Base):
                                       dyn(bytes(range(1, 101)))])
         s = self.run_program([18, 80], "0x AllowanceHolder exec, spend 250 raw USDC (Base)", "zerox-exec-8453", 8453,
                              ALLOWANCE_HOLDER, 0, data)
-        self.has(s, "Spend")
+        self.check_fields(s, [("Spend (pulled from you)", raw(250_000_000, USDC_BASE)), ("ETH sent", "0 Wei"),
+                              ("Spender (settler)", settler), ("Call target", settler)])
         self.has(s, "250000000\nunknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
         self.has(s, "0x" + settler.hex())
 
