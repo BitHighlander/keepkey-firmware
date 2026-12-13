@@ -491,12 +491,14 @@ class EvmRoutersPrograms(_Base):
                              "aero-swapExactTokensForTokens-8453", 8453, AERO_ROUTER, 0, data)
         self.has(s, "Spend:\n100000000000000000000\nunknown token\n0x940181a94A35A4569E4529A3CDfB74e38FD98631")
         self.check_fields(s, [("Spend", raw(100 * ETH, AERO)), ("Receive at least", raw(0, WETH_BASE)), ("Recipient", WALLET)])
+        self.check_fields(s, [("Token you spend", AERO), ("Token you receive", WETH_BASE), ("Pool factory (per hop)", factory)])
         self.has(s, "Spend")
         s = self.run_program([147], "Aerodrome addLiquidity, AERO/WETH volatile (Base)", "aero-addLiquidity-8453", 8453,
                              AERO_ROUTER, 0, sel("5a47ddc3") + enc([aword(AERO), aword(WETH_BASE), word(0), word(100 * ETH),
                                                                     word(ETH), word(0), word(0), aword(WALLET), word(DEADLINE)]))
         self.check_fields(s, [("Deposit up to", raw(100 * ETH, AERO)), ("Deposit up to", raw(ETH, WETH_BASE)),
                               ("At least", raw(0, AERO)), ("At least", raw(0, WETH_BASE)), ("LP tokens go to", WALLET)])
+        self.check_fields(s, [("Token A", AERO), ("Token B", WETH_BASE)])
 
     def test_rows146_147_aerodrome_eth_variants_and_liquidity(self):
         """The ETH-in / ETH-out swaps, addLiquidityETH and removeLiquidity
@@ -508,6 +510,7 @@ class EvmRoutersPrograms(_Base):
                              "aero-swapExactETHForTokens-8453", 8453, AERO_ROUTER, 5 * 10**16, data,
                              selector=sel("903638a4"))
         self.check_fields(s, [("ETH you spend", "0.05 ETH"), ("Receive at least", raw(90 * ETH, AERO)), ("Recipient", WALLET)])
+        self.check_fields(s, [("Token you receive", AERO), ("Pool factory (per hop)", factory)])
         self.has(s, "0.05 ETH")
         self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
         to_weth = [aword(AERO) + aword(WETH_BASE) + word(0) + aword(factory)]
@@ -518,6 +521,7 @@ class EvmRoutersPrograms(_Base):
                              selector=sel("c6b7f1b6"))
         self.has(s, "Spend:\n100000000000000000000\nunknown token\n0x940181a94A35A4569E4529A3CDfB74e38FD98631")
         self.check_fields(s, [("Spend", raw(100 * ETH, AERO)), ("Receive at least (ETH, wei)", "0.04 ETH"), ("Recipient", WALLET)])
+        self.check_fields(s, [("Token you spend", AERO), ("Pool factory (per hop)", factory)])
         self.has(s, "0.04 ETH")
         self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
         data = sel("b7e0d4c0") + enc([aword(AERO), word(0), word(100 * ETH), word(99 * ETH),
@@ -527,6 +531,7 @@ class EvmRoutersPrograms(_Base):
                              selector=sel("b7e0d4c0"))
         self.check_fields(s, [("Deposit up to", raw(100 * ETH, AERO)), ("At least", raw(99 * ETH, AERO)),
                               ("ETH you deposit", "0.05 ETH"), ("At least ETH (wei)", "0.04 ETH"), ("LP tokens go to", WALLET)])
+        self.check_fields(s, [("Token", AERO)])
         data = sel("0dede6c4") + enc([aword(AERO), aword(WETH_BASE), word(0), word(3 * 10**18),
                                       word(10 * ETH), word(10**16), aword(WALLET), word(DEADLINE)])
         s = self.run_program([147], "Aerodrome removeLiquidity, AERO/WETH volatile (Base)",
@@ -534,6 +539,7 @@ class EvmRoutersPrograms(_Base):
                              selector=sel("0dede6c4"))
         self.check_fields(s, [("LP tokens to burn (raw units)", 3 * ETH), ("Tokens go to", WALLET),
                               ("At least", raw(10 * ETH, AERO)), ("At least", raw(10**16, WETH_BASE))])
+        self.check_fields(s, [("Token A", AERO), ("Token B", WETH_BASE)])
 
     # ---- row 149: Slipstream ----------------------------------------------
     def test_row149_slipstream(self):
