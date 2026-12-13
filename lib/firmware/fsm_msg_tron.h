@@ -198,8 +198,9 @@ static bool tron_confirmUnverified(const uint8_t* raw, size_t len) {
       !confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
                "Contract %s", contract) ||
       !confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
-               "Selector %s\nData %u bytes\nValue %s\nFee limit %s", selector,
-               (unsigned)call.data_len, value, fee)) {
+               "Selector %s\nData %u bytes\nValue %s\nEnergy limit "
+               "%s\nBandwidth fees extra",
+               selector, (unsigned)call.data_len, value, fee)) {
     return false;
   }
   if (call.token_value == 0) return true;

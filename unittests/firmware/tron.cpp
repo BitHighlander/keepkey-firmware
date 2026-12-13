@@ -367,12 +367,16 @@ TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsAreWarned) {
   TronSignTx other = f.request(
       rawTx(contractMsg(31, TRIGGER_URL,
                         triggerContractValue(f.owner, tronAddr(0x33), unknown)),
-            nullptr, 0));
+            nullptr, 5000000));
 
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
-  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  ASSERT_TRUE(kkconfirm_preload(3, 1));
   fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
   fsm_msgTronSignTx(&other);
+  const auto calls = kkconfirm_capture_finish();
+  ASSERT_EQ(4u, calls.size());
+  EXPECT_NE(std::string::npos, calls.back().find("Energy limit 5 TRX\nBandwidth fees extra")) << calls.back();
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   EXPECT_EQ(0, kkconfirm_drain());
   EXPECT_TRUE(fsm_test_derivedNodeIsZero());
