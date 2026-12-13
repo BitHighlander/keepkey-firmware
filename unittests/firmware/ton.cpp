@@ -19,7 +19,6 @@ extern "C" {
 #include <vector>
 
 bool kkconfirm_preload(int, int);
-bool kkconfirm_preload_no_sentinel(int, int);
 int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
@@ -251,7 +250,10 @@ class TonSignTxHandler : public ::testing::Test {
     m->address_n[1] = 0x80000000 | 607;
     m->address_n[2] = 0x80000000;
     bool got = false;
-    EXPECT_TRUE(kkconfirm_preload_no_sentinel(30, 0));
+    if (!kkconfirm_preload(30, 0)) {
+      ADD_FAILURE() << "TON preload";
+      return false;
+    }
     kk_test_set_message_hook([&](MessageType type, const void* msg) {
       if (type == MessageType_MessageType_TonSignedTx) {
         memcpy(out, msg, sizeof(*out));

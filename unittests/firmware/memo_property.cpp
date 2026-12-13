@@ -12,7 +12,6 @@ extern "C" {
 #include <vector>
 
 bool kkconfirm_preload(int nYes, int nNo);
-bool kkconfirm_preload_no_sentinel(int nYes, int nNo);
 int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
@@ -134,12 +133,10 @@ std::string unshown_fields(const std::string& memo,
 
 ThorchainMemoResult run(const std::string& memo,
                         std::vector<std::string>* screens) {
-  /* No rejection sentinel: under load the previous memo's unused decisions
-   * can reach the queue after the next preload drained it, and a late
-   * sentinel then cancelled a valid memo. Only accepts are ever queued, so
-   * a late one is harmless. ponytail: a memo needing over 60 screens would
-   * block; real memos need far fewer. */
-  EXPECT_TRUE(kkconfirm_preload_no_sentinel(60, 0));
+  if (!kkconfirm_preload(60, 0)) {
+    ADD_FAILURE() << "memo preload";
+    return THORCHAIN_MEMO_CANCELLED;
+  }
   kkconfirm_capture_start();
   ThorchainMemoResult r =
       thorchain_parseConfirmAnyMemo(memo.data(), memo.size());
