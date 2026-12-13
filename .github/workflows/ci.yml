@@ -1749,7 +1749,7 @@ jobs:
             echo "firmware_version=${FW_VERSION}"
             echo "commit=${GITHUB_SHA}"
             echo "branch=${GITHUB_REF_NAME}"
-            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            date -u +built_at=%Y-%m-%dT%H:%M:%SZ
           } > release-dylib/VERSION.txt
           cat release-dylib/VERSION.txt
           echo "=== Assets ===" && ls -lh release-dylib/
