@@ -18,6 +18,7 @@ extern "C" {
 #include "messages-ethereum.pb.h" /* full EthereumSignTx definition */
 #include "messages-solana.pb.h"
 #include "keepkey/board/memory.h"
+#include "keepkey/board/usb.h"
 #include "keepkey/firmware/fsm.h"
 #include "trezor/crypto/bip32.h"
 #include "trezor/crypto/bip39.h"
@@ -4827,6 +4828,13 @@ TEST_F(TokenIdentityTest, TokenIdentityRefusesWhatCouldMisnameAToken) {
   std::string fourth = kBaseUsdc;
   fourth[39] = '8';
   EXPECT_EQ(token_amount(1500000, fourth, 8453), "1.5 TOK");
+  kk_test_board_init();
+  fsm_init();
+  uint8_t frame[64] = {'?', '#', '#', 0, MessageType_MessageType_SignTx,
+                       0, 0, 0, 4, 8, 0, 16, 0};  // zero outputs and inputs
+  usb_test_receive(frame, sizeof(frame));
+  EXPECT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
 }
 
 /* The packed V3 path (field kind 16) and the Uniswap decoder review read the

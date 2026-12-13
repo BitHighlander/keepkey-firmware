@@ -7,6 +7,7 @@
 #include "keepkey/board/layout.h"   // RUNTIME_ICON + layout_set_runtime_icon
 #include "keepkey/board/variant.h"  // Image / AnimationFrame
 #include "keepkey/board/util.h"
+#include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
@@ -1623,6 +1624,8 @@ static uint8_t token_id_count;
 void signed_metadata_tokens_clear(void) {
   memzero(token_ids, sizeof(token_ids));
   token_id_count = 0;
+  signed_metadata_clear();
+  erc7730_catalog_clear_preload();
 }
 
 /* The chain's own coin as this review or the ordinary one names it. */
