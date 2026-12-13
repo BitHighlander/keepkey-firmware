@@ -93,9 +93,9 @@ class TestOtherChainsReplays(common.KeepKeyTest):
                                              27000, "HBD", True, 1700003600))
         self.log("57 Hive limit_order_create (HIVE to HBD), alone")
         titles = [t for t, _ in self.screens]
-        self.assertIn("Market Order", titles)
+        self.assertIn("Limit Order", titles)
         self.assertIn("Order Terms", titles)
-        body = dict(self.screens)["Market Order"]
+        body = dict(self.screens)["Limit Order"]
         self.assertIn("100 HIVE\nfor >= 27 HBD", body)
         self.assertIn("@kkplayer", body)
 

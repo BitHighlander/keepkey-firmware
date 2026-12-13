@@ -367,12 +367,16 @@ TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsAreWarned) {
   TronSignTx other = f.request(
       rawTx(contractMsg(31, TRIGGER_URL,
                         triggerContractValue(f.owner, tronAddr(0x33), unknown)),
-            nullptr, 0));
+            nullptr, 5000000));
 
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
-  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  ASSERT_TRUE(kkconfirm_preload(3, 1));
   fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
   fsm_msgTronSignTx(&other);
+  const auto calls = kkconfirm_capture_finish();
+  ASSERT_EQ(4u, calls.size());
+  EXPECT_NE(std::string::npos, calls.back().find("Energy limit 5 TRX\nBandwidth fees extra")) << calls.back();
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   EXPECT_EQ(0, kkconfirm_drain());
   EXPECT_TRUE(fsm_test_derivedNodeIsZero());
@@ -1110,15 +1114,15 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
       {"unfreeze_bandwidth",
        {{"TRON Unstake", "Unstake 18 TRX from BANDWIDTH?"}}},
       {"vote_1",
-       {{"TRON Vote", "Vote for 1 SR? This replaces all your current votes."},
+       {{"TRON Vote", "1 vote entry? This replaces all your current votes."},
         {"Vote 1/1", "2498 votes for TFqEaQBVpJmc6y6sbvXgzu9zsXL1pTKw47"}}},
       {"vote_3",
-       {{"TRON Vote", "Vote for 3 SRs? This replaces all your current votes."},
+       {{"TRON Vote", "3 vote entries? This replaces all your current votes."},
         {"Vote 1/3", "83306 votes for TKSXDA8HfE9E1y39RczVQ1ZascUEtaSToF"},
         {"Vote 2/3", "83304 votes for TNeEwWHXLLUgEtfzTnYN8wtVenGxuMzZCE"},
         {"Vote 3/3", "83304 votes for TTMNxTmRpBZnjtUnohX84j25NLkTqDga7j"}}},
       {"vote_7",
-       {{"TRON Vote", "Vote for 7 SRs? This replaces all your current votes."},
+       {{"TRON Vote", "7 vote entries? This replaces all your current votes."},
         {"Vote 1/7", "6400 votes for TVFKwzE8qeETLaZEHMx2tjEsdnujAgAWaA"},
         {"Vote 2/7", "1631 votes for TDpt9adA6QidL1B1sy3D8NC717C6L5JxFo"},
         {"Vote 3/7", "1200 votes for TJvaAeFb8Lykt9RQcVyyTFN2iDvGMuyD4M"},

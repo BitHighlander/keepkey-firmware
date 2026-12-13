@@ -218,7 +218,8 @@ static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
     if (pi->data[2])
       return solana_confirm_inline_key(title, "New authority", pi->extra);
     return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                   "Remove authority");
+                   pi->extra_u8 == 3 ? "Closing authority returns to owner"
+                                     : "Remove authority");
   }
   if (!pi->has_mint)
     return confirm(

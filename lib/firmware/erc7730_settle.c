@@ -555,8 +555,8 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
                 "Seaport moves that many units of it.");
   if (ok && settle->gives_unknown_token)
     ok = append(body, body_size, &used,
-                "This wallet gives a token the device does not know: if it is "
-                "an NFT collection, Seaport moves the NFT whose ID is the "
+                "Token given is not on the device's built-in list. If it is "
+                "an ERC-721 collection, Seaport moves the NFT whose ID is the "
                 "amount.");
   if (ok && settle->given_unread)
     ok = append(body, body_size, &used,

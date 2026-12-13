@@ -1828,7 +1828,7 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
     }
     if (!emit(ctx, "Fee", body, NULL, 0)) return false;
   }
-  /* V4 pools whose hook contract runs during the swap: every one is shown.
+  /* Show every V4 pool hook, even if it has no swap callbacks.
    * The limits above hold whatever a hook does (the router checks them
    * after the swap). */
   for (uint8_t i = 0; i < u->n_hooks && i < UR_MAX_HOOKS; i++) {
@@ -1840,7 +1840,7 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
     } else {
       snprintf(title, sizeof(title), "Pool hook");
     }
-    snprintf(body, sizeof(body), "The swap runs this hook contract\n%s", hook);
+    snprintf(body, sizeof(body), "Pool hook contract\n%s", hook);
     if (!emit(ctx, title, body, NULL, 0)) return false;
   }
   char router[43] = "0x";

@@ -6404,7 +6404,7 @@ TEST_F(SolanaNativeReview, TokenAuthoritiesAndRawAmounts) {
     SCOPED_TRACE(unsigned(tag));
     std::vector<uint8_t> data = {tag, 19, 0, 0, 0, 0, 0, 0, 0};
     if (tag >= 14) data.push_back(7);
-    if (tag == 6) data = {6, 2, 0};
+    if (tag == 6) data = {6, 3, 0};
     uint8_t bytes[512];
     size_t size = build_single_instr_tx(bytes, SOL_TOKEN_PROGRAM, 4,
                                         data.data(), data.size());
@@ -6415,7 +6415,7 @@ TEST_F(SolanaNativeReview, TokenAuthoritiesAndRawAmounts) {
     if (tag == 6) {
       pages = {"Change authority on\n" + payer, "Current authority\n" + second,
                "Additional account\n" + third,  "Additional account\n" + fourth,
-               "Authority role: Account owner", "Remove authority"};
+               "Authority role: Close account", "Closing authority returns to owner"};
     } else {
       const bool mint = tag == 7 || tag == 14;
       const bool approve = tag == 4;

@@ -4411,7 +4411,9 @@ TEST_F(CertifiedMetadataTest, UniswapV4HookIsShown) {
   std::vector<Shown> got;
   review_v4_call(true, &got);
   size_t hooks = 0;
-  for (const auto& s : got) hooks += s.title == "Pool hook";
+  for (const auto& s : got)
+    hooks += s.title == "Pool hook" &&
+             s.body == "Pool hook contract\n0x985C14BAa2a18316ffdA0aeFB3a632fAdfcA2AcC";
   EXPECT_EQ(hooks, 1u);
 }
 

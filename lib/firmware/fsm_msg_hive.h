@@ -926,7 +926,7 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
         hive_format_asset(op->assets[0], sell, sizeof(sell));
         hive_format_asset(op->assets[1], receive, sizeof(receive));
         approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                           "Market Order", "@%s sells\n%s\nfor >= %s", name,
+                           "Limit Order", "@%s sells\n%s\nfor >= %s", name,
                            sell, receive);
         if (approved) {
           // Order id and fill_or_kill decide whether an unfilled order rests
@@ -939,7 +939,7 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
           approved = confirm(
               ButtonRequestType_ButtonRequest_ConfirmOutput, "Order Terms",
               "Order #%u\n%s\nExpires %04u-%02u-%02u %02u:%02u:%02u UTC",
-              (unsigned)op->req_id, op->flag ? "Fill or kill" : "Rests on book",
+              (unsigned)op->req_id, op->flag ? "Fill or kill" : "Partial fills",
               year, month, day, (unsigned)(secs / 3600u),
               (unsigned)(secs / 60u % 60u), (unsigned)(secs % 60u));
         }
@@ -967,7 +967,7 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
                            name, max_payout, percent);
         if (approved) {
           approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                             "Payout Options", "Votes: %s\nCuration: %s",
+                             "Payout Options", "Upvotes: %s\nCuration: %s",
                              op->flag ? "allowed" : "disabled",
                              op->flag2 ? "allowed" : "disabled");
         }

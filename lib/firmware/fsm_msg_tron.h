@@ -84,8 +84,8 @@ static const char* tron_resourceName(uint8_t resource) {
 static bool tron_confirmVotes(const TronParsedTx* p) {
   const unsigned n = p->vote_count;
   if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON Vote",
-               "Vote for %u SR%s? This replaces all your current votes.", n,
-               n == 1 ? "" : "s"))
+               "%u vote entr%s? This replaces all your current votes.", n,
+               n == 1 ? "y" : "ies"))
     return false;
   for (uint8_t i = 0; i < p->vote_count; i++) {
     uint8_t sr[TRON_RAW_ADDRESS_SIZE];
@@ -198,8 +198,9 @@ static bool tron_confirmUnverified(const uint8_t* raw, size_t len) {
       !confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
                "Contract %s", contract) ||
       !confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
-               "Selector %s\nData %u bytes\nValue %s\nFee limit %s", selector,
-               (unsigned)call.data_len, value, fee)) {
+               "Selector %s\nData %u bytes\nValue %s\nEnergy limit "
+               "%s\nBandwidth fees extra",
+               selector, (unsigned)call.data_len, value, fee)) {
     return false;
   }
   if (call.token_value == 0) return true;

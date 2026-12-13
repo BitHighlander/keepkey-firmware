@@ -373,7 +373,7 @@ static bool thorchain_parse_bps(const char* text, uint16_t* bps) {
   return true;
 }
 
-/* Render a swap memo's limit as what the swap must pay out at least. THORChain
+/* Render a swap memo's limit in units of the output asset. THORChain
  * states every asset's amount in 1e8 units, so "6074" swapping to BTC.BTC is
  * 0.00006074 BTC. Only a canonical decimal integer is rendered; anything else
  * returns false and the caller shows the raw text. Outputs on the MAYA chain
@@ -420,8 +420,8 @@ static bool thorchain_formatLimit(const char* limit, const char* chain,
     if (!thorchain_formatAmount(value, ticker, amount, sizeof(amount))) {
       return false;
     }
-    n = snprintf(out, out_len,
-                 agg ? "Intermediate min %s" : "Receive at least %s", amount);
+    n = snprintf(out, out_len, agg ? "Intermediate min %s" : "Swap limit %s",
+                 amount);
   }
   return n > 0 && (size_t)n < out_len;
 }
