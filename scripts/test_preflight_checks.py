@@ -20,6 +20,9 @@ class PreflightChecks(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.PIPE)
 
+    def test_repository_sources(self):
+        self.assertEqual([], unbuilt_tests(Path(__file__).resolve().parents[1]))
+
     def test_cmake_rejects_comment_unused_list_and_same_basename(self):
         names = ['same.c', 'same.cc', 'same.cpp', 'same.cxx', 'capital.C']
         for directory in ['one', 'two']:
