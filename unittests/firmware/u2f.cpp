@@ -1502,7 +1502,7 @@ TEST_F(U2FWait, DeletePromptNamesTheWholeSite) {
                                   storage.credentials[i].rp_id,
                                   &storage.credentials[i].rp_id_length);
   }
-  strcpy(storage.credentials[0].user_name, "eli@example.com");
+  strcpy(storage.credentials[0].user_name, "abcdefghijkl");
   storage_setPasskeyData(&storage);
 
   pin_exchange(9, "1234", 4, CTAP2_OK, token);
