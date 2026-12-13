@@ -262,7 +262,7 @@ static bool verify_pin(const char* prompt, char* accepted_pin) {
       fsm_sendFailure(FailureType_Failure_PinCancelled, "PIN Cancelled");
       goto done;
     }
-    prompt = "Last PIN try\nWrong = wipe";
+    prompt = "Last try\nWill wipe\nif wrong";
   }
   if (!pin_request(prompt, &pin_info)) {
     // PIN entry has been canceled by the user
