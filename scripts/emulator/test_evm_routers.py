@@ -38,6 +38,9 @@ H = bytes.fromhex
 SEL = {p["id"]: bytes.fromhex(p["selector"]) for p in progs.compile_all()}
 USDC_ETH = H("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
 WETH_ETH = H("c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2")
+PATH_LABEL = "Path (token, fee, token, ...)"
+WETH_NODE = "WETH\n0x" + WETH_ETH.hex()
+USDC_NODE = "USDC\n0x" + USDC_ETH.hex()
 USDC_BASE = H("833589fcd6edb6e08f4c7c32d4f71b54bda02913")
 WETH_BASE = H("4200000000000000000000000000000000000006")
 AERO = H("940181a94a35a4569e4529a3cdfb74e38fd98631")
@@ -344,6 +347,7 @@ class EvmRoutersPrograms(_Base):
                              note="the firmware reads the packed path (uniswapV3Path): every token and fee")
         self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "2000 USDC"), ("Recipient", WALLET),
                               ("Path (token, fee, token, ...)", "via 500")])
+        self.check_fields(s, [(PATH_LABEL, f"{WETH_NODE}\nvia 500\n{USDC_NODE}")])
         self.has(s, "Path")
         self.has(s, "via 500")
         self.has(s, "1 WETH")
@@ -370,6 +374,7 @@ class EvmRoutersPrograms(_Base):
                              "v3-exactInput-1", 1, V3_ROUTER, 0, sel("c04b8d59") + word(32) + params)
         self.check_fields(s, [("Spend", "2500 USDC"), ("Receive at least", "2400 DAI"), ("Recipient", WALLET),
                               ("Path (token, fee, token, ...)", "via 100"), ("Path (token, fee, token, ...)", "via 3000")])
+        self.check_fields(s, [(PATH_LABEL, f"{USDC_NODE}\nvia 100\n{WETH_NODE}\nvia 3000\nDAI\n0x{dai.hex()}")])
         t = self.flat(s)
         for want in ("via 100", "via 3000", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
                      "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "0x6B175474E89094C44Da98b954EedeAC495271d0F"):
@@ -383,6 +388,7 @@ class EvmRoutersPrograms(_Base):
                              "v3-exactOutput-1", 1, V3_ROUTER, 0, sel("f28c0498") + word(32) + params)
         self.check_fields(s, [("Receive exactly", "2000 USDC"), ("Spend at most", "1 WETH"), ("Recipient", WALLET),
                               ("Path, output token first (token, fee, token, ...)", "via 500")])
+        self.check_fields(s, [("Path, output token first (token, fee, token, ...)", f"{USDC_NODE}\nvia 500\n{WETH_NODE}")])
         self.has(s, "Receive exactly:\n2000 USDC")
         self.has(s, "Spend at most:\n1 WETH")
         self.has(s, "via 500")
@@ -395,6 +401,7 @@ class EvmRoutersPrograms(_Base):
                              SEL["slip-exactInput-8453"] + word(32) + params)
         self.check_fields(s, [("Spend", raw(ETH, WETH_BASE)), ("Receive at least", raw(2_000_000_000, USDC_BASE)),
                               ("Path (token, tick spacing, token, ...)", "via 100"), ("Recipient", WALLET)])
+        self.check_fields(s, [("Path (token, tick spacing, token, ...)", f"unknown token\n0x{WETH_BASE.hex()}\nvia 100\nunknown token\n0x{USDC_BASE.hex()}")])
         t = self.flat(s)
         self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
         self.assertIn("via 100", t)
@@ -418,6 +425,7 @@ class EvmRoutersPrograms(_Base):
         self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "0 USDC"), ("Receive at least (ETH, wei)", "1 ETH")])
         self.assertTrue(any(t == "Inner action" for t, _ in s), self.shows(s))
         self.has(s, "via 500")
+        self.check_fields(s, [(PATH_LABEL, f"{WETH_NODE}\nvia 500\n{USDC_NODE}")])
         self.has(s, "1 WETH")
 
     def test_rows65_66_multicall_with_fees(self):
@@ -437,6 +445,7 @@ class EvmRoutersPrograms(_Base):
         self.check_fields(s, [("Spend", "2500 USDC"), ("Receive at least", "0 WETH"), ("Receive at least (ETH, wei)", "1 ETH")])
         self.has(s, "2500 USDC")
         self.has(s, "1 ETH")
+        self.check_fields(s, [(PATH_LABEL, f"{USDC_NODE}\nvia 500\n{WETH_NODE}")])
         self.check_fee(s, fee_recipient)
         path2 = WETH_ETH + (500).to_bytes(3, "big") + USDC_ETH
         swap2 = sel("b858183f") + word(32) + enc([dyn(path2), aword(H("0000000000000000000000000000000000000002")),
@@ -449,6 +458,7 @@ class EvmRoutersPrograms(_Base):
 
         self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "0 USDC"), ("Receive at least", "0.000001 USDC")])
         self.check_fields(s, [("Token", USDC_ETH)])
+        self.check_fields(s, [(PATH_LABEL, f"{WETH_NODE}\nvia 500\n{USDC_NODE}")])
         self.has(s, "1 WETH")
         self.has(s, "0.000001 USDC")
         self.check_fee(s, fee_recipient)
