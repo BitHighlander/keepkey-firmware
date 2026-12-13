@@ -273,6 +273,7 @@ class Block13CoinProgress : public Block13ResetProgress,
   std::string Address(const char* prefix) {
     HDNode node = {};
     if (!storage_getRootNode("secp256k1", true, &node)) return "";
+    if (!hdnode_private_ckd(&node, 1)) return "";
     hdnode_fill_public_key(&node);
     char address[128] = {};
     if (!tendermint_getAddress(&node, prefix, address)) return "";
@@ -477,6 +478,7 @@ TEST_F(Block13ResetProgress, GenericTendermintWireSurfaceRemainsUnmapped) {
 class Block13OsmosisWire : public Block13ResetProgress {
  protected:
   HDNode node = {};
+  const char* recipient = "osmo1rs7fckgznkaxs4sq02pexwjgar43p5wnkx9s92";
   char address[128] = {};
   void SetUp() override {
     Block13ResetProgress::SetUp();
@@ -496,7 +498,7 @@ class Block13OsmosisWire : public Block13ResetProgress {
     OsmosisMsgAck ack = {};
     ack.has_send = true;
     ack.send.has_to_address = ack.send.has_amount = ack.send.has_denom = true;
-    std::strcpy(ack.send.to_address, address);
+    std::strcpy(ack.send.to_address, recipient);
     std::strcpy(ack.send.amount, amount);
     std::strcpy(ack.send.denom, denom);
     return ack;
@@ -510,10 +512,11 @@ class Block13OsmosisWire : public Block13ResetProgress {
 TEST_F(Block13OsmosisWire, SendDisplaysFormattedAmount) {
   Start();
   ASSERT_TRUE(kkconfirm_preload(2, 0));
+  ASSERT_STRNE(address, recipient);
   auto ack = Send("1500000");
   kkconfirm_capture_start();
   Receive(ack);
-  EXPECT_EQ((std::vector<std::string>{"1.500000 OSMO", address}),
+  EXPECT_EQ((std::vector<std::string>{"1.500000 OSMO", recipient}),
             kkconfirm_capture_finish());
   EXPECT_EQ(0, kkconfirm_drain());
 }
