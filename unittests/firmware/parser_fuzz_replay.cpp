@@ -192,15 +192,23 @@ Bytes mutate(Bytes in, Rng& rng, const std::vector<Bytes>& corpus) {
 }
 
 struct ParserFuzz : ::testing::Test {
+  const int signals[3] = {SIGABRT, SIGSEGV, SIGBUS};
+  struct sigaction saved[3];
+  int installed = 0;
   void SetUp() override {
-    signal(SIGABRT, report_and_die);
-    signal(SIGSEGV, report_and_die);
-    signal(SIGBUS, report_and_die);
+    struct sigaction action = {};
+    action.sa_handler = report_and_die;
+    sigemptyset(&action.sa_mask);
+    for (int sig : signals) {
+      ASSERT_EQ(0, sigaction(sig, &action, &saved[installed]));
+      ++installed;
+    }
   }
   void TearDown() override {
-    signal(SIGABRT, SIG_DFL);
-    signal(SIGSEGV, SIG_DFL);
-    signal(SIGBUS, SIG_DFL);
+    while (installed) {
+      --installed;
+      EXPECT_EQ(0, sigaction(signals[installed], &saved[installed], nullptr));
+    }
   }
 };
 
