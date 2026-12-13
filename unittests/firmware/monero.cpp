@@ -263,7 +263,9 @@ TEST_F(MoneroSession, MoreOutputsThanAnnouncedEndTheSession) {
   step.tdis_count = 2;
   step.tdis[0] = step.tdis[1] = tds[0];
   MoneroKeyImageSyncStepAck ack = {};
-  EXPECT_FALSE(monero_key_image_step(&step, &ack, nullptr));
+  uint32_t permil = 0;
+  EXPECT_FALSE(monero_key_image_step(&step, &ack, &permil));
+  EXPECT_EQ(UINT32_MAX - 1, permil);
   EXPECT_EQ(0u, ack.kis_count);
   EXPECT_FALSE(monero_key_image_active());
   EXPECT_TRUE(signing_session_is_zero());

@@ -1817,7 +1817,7 @@ TEST_F(HiveScreens, MagiSwapShowsDecodedFieldsAndFullRecipient) {
   });
   EXPECT_EQ(1, count("Custom JSON ID"));
   EXPECT_EQ(0, count("Custom JSON"));
-  EXPECT_EQ("Sell 100.000 HIVE\nfrom @alice", body("Magi Swap"));
+  EXPECT_EQ("Sell 100.000 HIVE\nfrom @alice\nRC limit 1400", body("Magi Swap"));
   EXPECT_EQ("Receive at least\n0.00006096 BTC", body("Magi Minimum"));
   // The recipient is shown whole, never shortened (paged if it must be).
   std::string recipient;
@@ -1828,13 +1828,14 @@ TEST_F(HiveScreens, MagiSwapShowsDecodedFieldsAndFullRecipient) {
 }
 
 TEST_F(HiveScreens, MagiSwapRefusalStopsBeforeSigning) {
-  const std::string json = vsc_json("alice", "HBD", "HIVE", "10000", "276198",
+  std::string json = vsc_json("alice", "HBD", "HIVE", "10000", "276198",
                                     "hive:alice", kDestHive, "10.000", "hbd");
+  json.replace(json.find("1400"), 4, "2400");
   refuse_after(3, [&] {
     sign_ops(wrap_ops({custom_json_op({"alice"}, {}, "vsc.call", json)}),
              HIVE_ROLE_ACTIVE, 0);
   });
-  EXPECT_EQ("Sell 10.000 HBD\nfrom @alice", body("Magi Swap"));
+  EXPECT_EQ("Sell 10.000 HBD\nfrom @alice\nRC limit 2400", body("Magi Swap"));
 }
 
 TEST_F(HiveScreens, MagiSwapOffTemplateKeepsTheRawJsonScreens) {
