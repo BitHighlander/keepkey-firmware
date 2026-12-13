@@ -4632,6 +4632,21 @@ class TokenIdentityTest : public CertifiedMetadataTest {
 };
 }  // namespace
 
+TEST_F(TokenIdentityTest, InvalidTransactionConsumesIdentities) {
+  kk_test_board_init();
+  fsm_init();
+  storage_reset();
+  storage_setMnemonic("all all all all all all all all all all all all");
+  ASSERT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+  EthereumSignTx msg = {};
+  fsm_test_clearLastFailure();
+  fsm_msgEthereumSignTx(&msg);
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_EQ(unknown_token(1500000, kBaseUsdc), token_amount(1500000, kBaseUsdc, 8453));
+  storage_reset();
+}
+
 TEST_F(TokenIdentityTest, TokenIdentityNamesOnlyItsChainAndContract) {
   EXPECT_EQ(token_amount(1500000, kBaseUsdc, 8453),
             unknown_token(1500000, kBaseUsdc));

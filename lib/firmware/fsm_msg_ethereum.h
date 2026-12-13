@@ -1536,7 +1536,7 @@ static void start_erc7730_calldata(Erc7730Workflow* workflow,
   memzero(&tx, sizeof(tx));
 }
 
-void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
+static void start_ethereum_tx(EthereumSignTx* msg) {
   /* A new start supersedes any old Ethereum stream before validation. */
   ethereum_signing_abort();
   erc7730_workflow_abort(erc7730_workflow_state());
@@ -1603,6 +1603,13 @@ void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
   }
   memzero(&definition, sizeof(definition));
   continue_ethereum_sign_tx(msg);
+}
+
+void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
+  start_ethereum_tx(msg);
+  if (!ethereum_signing_isInProgress() &&
+      !erc7730_workflow_active(erc7730_workflow_state()))
+    signed_metadata_tokens_clear();
 }
 
 void fsm_msgEthereumTxAck(EthereumTxAck* msg) {
