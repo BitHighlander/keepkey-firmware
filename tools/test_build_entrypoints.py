@@ -12,6 +12,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
+        script = (ROOT / "scripts/build/verify-repro.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=tmp, text=True).strip()
+            git("init", "-q")
+            git("checkout", "-qb", "release")
+            for name in ("tag", "branch"):
+                git("-c", "user.name=test", "-c", "user.email=test@example.org",
+                    "commit", "--no-gpg-sign", "--allow-empty", "-qm", name)
+                if name == "tag":
+                    git("update-ref", "refs/tags/release", "HEAD")
+            result = subprocess.check_output(
+                ["bash", "-c", script.split("git submodule update")[0] +
+                 'git log -1 --format=%s && git rev-parse --abbrev-ref HEAD', "verify", "release"],
+                env=dict(os.environ, KEEPKEY_REPO=tmp, TMPDIR=tmp), text=True)
+            self.assertEqual(["tag", "HEAD"], result.splitlines()[-2:])
+
     def test_string_prototypes_match_supported_libcs(self):
         header = ROOT / "include/keepkey/board/bsd_compat.h"
         source = ("#include <string.h>\n"
