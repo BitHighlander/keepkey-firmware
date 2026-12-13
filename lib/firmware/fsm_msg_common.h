@@ -59,21 +59,8 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
 
   /* Variant Name */
   resp->has_firmware_variant = true;
-#if BITCOIN_ONLY
-  /* Report the established KeepKeyBTC / EmulatorBTC names rather than the
-     board variant, so that existing hosts recognise a bitcoin-only image and
-     skip multi-chain-only behaviour instead of offering it features this
-     firmware does not implement. */
-#ifdef EMULATOR
-  strlcpy(resp->firmware_variant, "EmulatorBTC",
-          sizeof(resp->firmware_variant));
-#else
-  strlcpy(resp->firmware_variant, "KeepKeyBTC", sizeof(resp->firmware_variant));
-#endif
-#else
   strlcpy(resp->firmware_variant, variant_getName(),
           sizeof(resp->firmware_variant));
-#endif
 
   /* Security settings */
   resp->has_pin_protection = true;
