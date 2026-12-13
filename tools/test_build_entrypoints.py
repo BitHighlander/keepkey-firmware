@@ -22,6 +22,15 @@ class BuildEntrypoints(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "fsm_msgMonero"):
                 identity.main()
 
+    def test_vault_payload_markers(self):
+        for data, variant in [(b"KPKYKeepKeyBTC\0".ljust(256), "bitcoin-only"),
+                              (b"KeepKeyBTCX", "full"), (b"EmulatorBTC", "full")]:
+            with patch.object(Path, "read_bytes", return_value=data), \
+                 patch.object(identity, "functions", return_value=identity.REQUIRED_BITCOIN_SYMBOLS), \
+                 patch("sys.argv", ["check", "--artifact", "a", "--elf", "e", "--variant", variant]), \
+                 self.assertRaisesRegex(SystemExit, "artifact"):
+                identity.main()
+
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)
