@@ -618,6 +618,53 @@ TEST_F(Block13OsmosisWire, MissingAmountAndInvalidDenomFailBeforeReview) {
   }
 }
 
+TEST_F(Block13OsmosisWire, RedelegateShowsAmountAndValidators) {
+  Start();
+  OsmosisMsgAck ack = {};
+  ack.has_redelegate = true;
+  auto& msg = ack.redelegate;
+  msg.has_delegator_address = msg.has_denom = msg.has_amount = true;
+  msg.has_validator_src_address = msg.has_validator_dst_address = true;
+  std::strcpy(msg.delegator_address, address);
+  std::strcpy(msg.denom, "uosmo");
+  std::strcpy(msg.amount, "2345678");
+  ASSERT_TRUE(tendermint_getAddress(&node, "osmovaloper", msg.validator_src_address));
+  const char* dst = "osmovaloper1sjllsnramtg3ewxqwwrwjxfgc4n4ef9ua8h4lf";
+  std::strcpy(msg.validator_dst_address, dst);
+  ASSERT_TRUE(kkconfirm_preload(4, 0));
+  kkconfirm_capture_start();
+  Receive(ack);
+  EXPECT_EQ((std::vector<std::string>{"2.345678 OSMO", address, msg.validator_src_address, dst}), kkconfirm_capture_finish());
+  EXPECT_EQ((std::vector<std::string>{"Redelegate", "Delegator Address", "Validator Source Address", "Validator Dest. Address"}), kkconfirm_captured_titles());
+}
+
+TEST_F(Block13OsmosisWire, IbcTransferShowsAmountAndRoute) {
+  Start();
+  OsmosisMsgAck ack = {};
+  ack.has_ibc_transfer = true;
+  auto& msg = ack.ibc_transfer;
+  msg.has_sender = msg.has_receiver = msg.has_amount = msg.has_denom = true;
+  msg.has_source_channel = msg.has_source_port = true;
+  msg.has_revision_height = msg.has_revision_number = true;
+  std::strcpy(msg.sender, address);
+  std::strcpy(msg.receiver, recipient);
+  std::strcpy(msg.amount, "1234567");
+  std::strcpy(msg.denom, "uosmo");
+  std::strcpy(msg.source_channel, "channel-7");
+  std::strcpy(msg.source_port, "transfer");
+  std::strcpy(msg.revision_height, "987654");
+  std::strcpy(msg.revision_number, "3");
+  ASSERT_TRUE(kkconfirm_preload(6, 0));
+  kkconfirm_capture_start();
+  Receive(ack);
+  EXPECT_EQ((std::vector<std::string>{"1.234567 OSMO", recipient, "channel-7",
+             "transfer", "987654", "3"}), kkconfirm_capture_finish());
+  EXPECT_EQ((std::vector<std::string>{"IBC Transfer", "Confirm Dest. Addr",
+             "Confirm Source Channel", "Confirm Source Port", "Confirm Revision Height",
+             "Confirm Revision Number"}), kkconfirm_captured_titles());
+  EXPECT_TRUE(osmosis_signingIsInited());
+}
+
 TEST_F(Block13OsmosisWire, PoolWithdrawalShowsBothMinimaAndShares) {
   Start();
   OsmosisMsgAck ack = {};
