@@ -132,9 +132,11 @@ std::string unshown_fields(const std::string& memo,
     }
     uint64_t v = 0, shown = 0;
     if (swap && i == 3 && canonical_uint(f[3], &v)) {
-      if (v == 0 && all.find("Nominimumoutput(limit0)") != std::string::npos)
+      const bool agg = !maya && f.size() > 6 && !f[6].empty();
+      if (v == 0 &&
+          all.find(agg ? "Intermediatemin0" : "Nominimumoutput(limit0)") != std::string::npos)
         continue;
-      if (v != 0 && shown_limit(screens, &shown, !maya && f.size() > 6 && !f[6].empty()) && shown == v) continue;
+      if (v != 0 && shown_limit(screens, &shown, agg) && shown == v) continue;
     }
     if (withdraw && i == 2 && canonical_uint(f[2], &v) && v <= 10000) {
       char pct[16];

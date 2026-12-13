@@ -400,7 +400,8 @@ static bool thorchain_formatLimit(const char* limit, const char* chain,
 
   int n;
   if (value == 0) {
-    n = snprintf(out, out_len, "No minimum output (limit 0)");
+    n = snprintf(out, out_len,
+                 agg ? "Intermediate min 0" : "No minimum output (limit 0)");
   } else {
     /* CHAIN.SYMBOL, without a token's contract suffix: the asset screen just
      * before this one already showed the full asset. */
