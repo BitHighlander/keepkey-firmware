@@ -346,7 +346,7 @@ void recovery_cipher_init(uint32_t _word_count, bool passphrase_protection,
       layoutHome();
       return;
     }
-  } else if (!pin_protect("Enter Your PIN")) {
+  } else if (!pin_protect("Enter\nYour PIN")) {
     setup_abort();
     layoutHome();
     return;

@@ -401,11 +401,11 @@ bool change_wipe_code(bool removal) {
   wipe_code_info_second.type =
       PinMatrixRequestType_PinMatrixRequestType_NewSecond;
 
-  if (!pin_request("Enter New Wipe Code", &wipe_code_info_first)) {
+  if (!pin_request("Enter New\nWipe Code", &wipe_code_info_first)) {
     goto done;
   }
 
-  if (!pin_request("Re-Enter New Wipe Code", &wipe_code_info_second)) {
+  if (!pin_request("Re-Enter\nWipe Code", &wipe_code_info_second)) {
     goto done;
   }
 
