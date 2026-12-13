@@ -6734,7 +6734,7 @@ TEST(Solana, CertifiedWrapReviewFollowsCreateAndCloseOrder) {
   const std::string creates = "Creates your wSOL account\n" + account +
                               "\nYou pay its rent deposit if new";
   const std::string closes =
-      "Closes your token account\n" + account + "\nall its SOL returns to you";
+      "Closes token account\n" + account + "\nall its SOL returns to you";
 
   for (bool recreate : {false, true}) {
     SCOPED_TRACE(recreate ? "create, close, create" : "close, create");

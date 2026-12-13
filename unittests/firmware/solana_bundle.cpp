@@ -663,7 +663,7 @@ TEST(SolanaBundle, TokenAccountRentAndClosure) {
   EXPECT_EQ((std::vector<std::string>{
       "Side effects|Creates your token account for mint\n"
       "5bV6jUfhDHCQVA1WfKBUnXUsboJgoKgkzkKcxr3joew5\nYou pay its rent deposit if new",
-      "Side effects|Closes your token account\n"
+      "Side effects|Closes token account\n"
       "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4\nall its SOL returns to you",
       "Memo|ok"}), effects);
 }

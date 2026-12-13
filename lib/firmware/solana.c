@@ -2833,7 +2833,7 @@ static bool review_side_effects(const SolanaParsedTx* tx,
         if (memcmp(pi->authority, signer, SOL_PUBKEY_SIZE) == 0 &&
             memcmp(pi->to, signer, SOL_PUBKEY_SIZE) == 0) {
           snprintf(body, sizeof(body),
-                   "Closes your token account\n%s\nall its SOL returns to you",
+                   "Closes token account\n%s\nall its SOL returns to you",
                    acct);
         } else {
           char to[48];
