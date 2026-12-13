@@ -284,8 +284,13 @@ class EvmRoutersPrograms(_Base):
         screens = list(self.screens)
         self.record(rows, label, chain, to, value, data, envelope, screens, note)
         if inner:
-            self.check_fields(self._first_pages(), [("Recipient", (2).to_bytes(20, "big")), ("Recipient", WALLET),
-                                        ("Path (token, fee, token, ...)", "via 500")])
+            pages = self._first_pages()
+            swap, payout = [i for i, (title, _) in enumerate(pages) if title == "Inner action"]
+            self.check_fields(pages[swap:payout], [("Recipient", (2).to_bytes(20, "big")), (PATH_LABEL, "via 500"),
+                                                   ("Spend", "2500 USDC" if rows == [66] else "1 WETH"),
+                                                   ("Receive at least", "0 WETH" if rows == [66] else "0 USDC")])
+            minimum = ("Receive at least", "0.000001 USDC") if rows == [65] else ("Receive at least (ETH, wei)", "1 ETH")
+            self.check_fields(pages[payout:], [("Recipient", WALLET), minimum])
         if aword(WALLET) in data:
             self.assertIn("0x" + WALLET.hex(), self.flat(screens).lower())
         return self._first_pages()

@@ -3875,8 +3875,9 @@ TEST_F(EmbeddedTest, EveryMulticallStepIsClearSigned) {
                         "0x73d0385F4d8E00C5e6504C6030F47BF6212736A8"));
   EXPECT_TRUE(
       hasScreen(run, "Inner field", "Minimum:\n3.750489828061637096 ETH"));
+  EXPECT_EQ(screens(run).at(7).second, "Recipient:\n0x0000000000000000000000000000000000000002");
   EXPECT_TRUE(
-      hasScreen(run, "Inner field",
+      screens(run).at(14).second == std::string(
                 "Recipient:\n0xB3ddeC0cCC5C3ba733FCdf5a15f98c95Ec5a5FdB\n"
                 "NOT this wallet"));
   EXPECT_EQ(run.depths, (std::vector<uint32_t>{1, 1}));
