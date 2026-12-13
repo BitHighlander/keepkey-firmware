@@ -55,6 +55,9 @@ git() {
             'set(sources ' + source_list + ')\nadd_executable(one ${sources} ${CMAKE_SOURCE_DIR}/lib/helper.c)\n')
         p = self.root / 'unittests/two/CMakeLists.txt'
         p.write_text('# ' + source_list + '\nset(unused ' + source_list + ')\n')
+        with p.open('a') as f:
+            f.write('if(NOT KK_EMULATOR OR NOT KK_DEBUG_LINK OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")\n'
+                    'add_executable(orphan same.cpp)\nendif()\n')
         self.git('add', '.')
         self.assertEqual(sorted('unittests/two/' + n for n in names), unbuilt_tests(self.root))
         p.write_text('set(sources ' + source_list + ')\nadd_executable(two ${sources})\n')
