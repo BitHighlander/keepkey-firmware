@@ -1694,6 +1694,8 @@ TEST_F(HiveScreens, SigningScreensNameTheAccountIndex) {
   approve(3, [&] { sign_ops(wrap_ops({claim}), HIVE_ROLE_POSTING, 5); });
   EXPECT_EQ("Sign 1 Hive operation with the posting key of account 5?",
             body("Sign Transaction"));
+  EXPECT_EQ(2, count("Claim Rewards"));
+  EXPECT_EQ("@alice claims\n1.234 HIVE\n5.678 HBD", body("Claim Rewards"));
   // Claimed VESTS are labelled as VESTS, never converted.
   EXPECT_EQ("@alice claims\n90.123456 VESTS", screens[1]);
 }
