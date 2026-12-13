@@ -568,8 +568,8 @@ jobs:
           \`presign-test-report.pdf\` and \`presign-evidence-manifest.json\` are
           the test report and evidence manifest of CI run
           ${{ needs.validate.outputs.ci_run_id }}, bound by hash to the exact
-          firmware binaries attached here (both products verified in the
-          validate job before anything was packaged).
+          unsigned firmware binaries for both products. The payload hash
+          remains valid after signing.
 
           ### Emulator
           The same firmware built as a host shared library, for running this
