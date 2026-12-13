@@ -61,6 +61,110 @@ class FrameScan(unittest.TestCase):
             raise Failure(f.error)
         return f
 
+    def sequence(self, *instructions):
+        return self.peak("\n".join(f"{0x1000 + 4*i:x}: {op}"
+                                   for i, op in enumerate(instructions)))
+
+    def test_switch_restore_never_uses_previous_arm(self):
+        for table in (("tbb [pc, r0]", ".word 0x0402"),
+                      ("tbh [pc, r0, lsl #1]", ".word 0x00040002"),
+                      ("addw ip, pc, #4", "ldr.w pc, [ip, r0, lsl #2]",
+                       ".word 0x1021", ".word 0x1029")):
+            with self.subTest(table=table), self.assertRaisesRegex(Failure, "f: .*switch frame"):
+                self.sequence("sub sp, #80", "mov r7, sp", "cmp r0, #1", "bhi 1034",
+                              *table, "add r7, sp, #64", "b 1034",
+                              "mov sp, r7", "bl 2000", "bx lr")
+
+    def test_table_arm_bypasses_release(self):
+        for op, data in (("tbb [pc, r0]", ".word 0x0402"),
+                         ("tbh [pc, r0, lsl #1]", ".word 0x00040002")):
+            for edge, attr in (("bl 2000", "calls"), ("blx r4", "indirect"),
+                               ("b 2000", "branches")):
+                with self.subTest(op=op, edge=edge):
+                    f = self.sequence("sub sp, #80", "cmp r0, #1", "bhi 1024",
+                                      op, data, "add sp, #64", "b 101c", edge, "bx lr")
+                    self.assertEqual(getattr(f, attr)[-1][0], 80)
+
+    def test_absolute_table_followed_by_pool(self):
+        prefix = ("sub sp, #80", "cmp r0, #1", "bhi 1030", "addw ip, pc, #4",
+                  "ldr.w pc, [ip, r0, lsl #2]")
+        for target in ("0x1021", "0x1001", "0x100d", "0x2001"):
+            with self.subTest(target=target):
+                body = (*prefix, ".word " + target, ".word 0x1029", ".word 0xdeadbeef",
+                        "add sp, #64", "b 1028", "bl 2000", "bx lr", "bx lr")
+                if target == "0x1021":
+                    self.assertEqual(self.sequence(*body).calls, [(80, 0x2000)])
+                else:
+                    with self.assertRaises(Failure):
+                        self.sequence(*body)
+
+    def test_table_allocation_can_repeat_or_deepen_peak(self):
+        for op in ("b 1000", "sub sp, #32"):
+            with self.subTest(op=op), self.assertRaises(Failure):
+                self.sequence("sub sp, #80", "cmp r0, #1", "bhi 1020", "tbb [pc, r0]",
+                              ".word 0x0402", "add sp, #64", "b 101c", op, "bx lr")
+
+    def test_copy_clobbers(self):
+        for op in ("ldrd r0, r7, [r1]", "ldrd r0, r7, [sp], #8",
+                   "umull r0, r7, r2, r3", "ldmdb r7!, {r0, r1}",
+                   "stmdb r7!, {r0, r1}", "str r0, [r7, #-8]!",
+                   "ldr r0, [r7], #-8", "strb r0, [r7, #-1]!",
+                   "ldrdne r0, r7, [r1]", "add r7, #4294967295"):
+            with self.subTest(op=op), self.assertRaises(Failure):
+                self.sequence("sub sp, #80", "add r7, sp, #64", op, "mov sp, r7", "bl 2000")
+        for reg, op in (("r2", "bl 3000"), ("lr", "blx r4"), ("ip", "bleq 3000"),
+                        ("sl", "ldr r10, [r0]")):
+            with self.subTest(reg=reg), self.assertRaises(Failure):
+                self.sequence("mov " + reg + ", sp", op, "mov sp, " + reg, "bl 2000")
+
+    def test_unsupported_stack_and_control_writes(self):
+        for op in ("strb r0, [sp, #-4]!", "ldrh r0, [sp], #-4", "vpush {d0-d3}",
+                   "stmia sp!, {r4}", "msr PSP, r0", "ldmia r0!, {r4, pc}",
+                   "ldr pc, [sp, #-4]!", "ldr sp, [sp], #4", "sub r13, #8", "b 1004"):
+            with self.subTest(op=op), self.assertRaises(Failure):
+                self.sequence(op, ".word 0x12345679", "bl 2000")
+
+    def test_missing_destination(self):
+        with self.assertRaisesRegex(Failure, "missing branch target"):
+            run("1000 <main>:\n1000: b 1008", config())
+
+    def test_second_entry(self):
+        for op in ("b 1104", "bl 1104", "sub sp, #32"):
+            with self.subTest(op=op), self.assertRaises(Failure):
+                run(f"""1000 <main>:
+                    1000: b 10fc
+                    10fc: {op}
+                    1100 <other>:
+                    1100: bx lr
+                    1104: sub sp, #80
+                    1108: bx lr""", config())
+
+    def test_missing_table_and_bypassed_guard(self):
+        with self.assertRaisesRegex(Failure, "missing switch"):
+            run("1000 <main>:\n1000: tbb [pc, r0]\n1004: bx lr", config())
+        with self.assertRaisesRegex(Failure, "switch target"):
+            self.sequence("bne 100c", "cmp r0, #1", "bhi 1018", "tbb [pc, r0]",
+                          ".word 0x0202", "bx lr", "bx lr")
+        self.assertEqual(self.sequence("push {r4-ip, lr}").peak, 40)
+
+    def test_other_merges_and_kills(self):
+        for branch in ("cbz r0,", "cbnz r0,", "bne", "b"):
+            f = self.sequence("sub sp, #80", "mov r7, sp", branch + " 1010",
+                              "add r7, sp, #64", "mov sp, r7", "bl 2000")
+            self.assertEqual(f.calls, [(80, 0x2000)])
+        for op in ("pop {r7}", "ldmia r0!, {r7}", "ldr r7, [r0]", "eorne r7, r1"):
+            with self.subTest(op=op), self.assertRaises(Failure):
+                self.sequence("push {r4, lr}", "mov r7, sp", op, "mov sp, r7")
+        with self.assertRaisesRegex(Failure, "backward branch"):
+            self.sequence("mov r7, sp", "mov sp, r7", "sub r7, #8", "b 1004")
+        with self.assertRaises(Failure):
+            self.sequence("mov r7, sp", "itte eq", "moveq r0, r1", "umulleq r0, r7, r2, r3",
+                          "eorne r2, r1", "mov sp, r7", "bl 2000")
+        f = self.sequence("sub sp, #80", "mov r7, sp", "itte eq", "addeq r7, #64",
+                          "eoreq r2, r1", "movne r7, sp", "mov r6, r7", "subs r6, #8",
+                          "mov sp, r6", "it eq", "popeq {r4, pc}", "bl 2000")
+        self.assertEqual(f.calls, [(88, 0x2000)])
+
     def test_forward_branch_preserves_deeper_sp_copy(self):
         f = self.peak("""
             1000: sub sp, #76
