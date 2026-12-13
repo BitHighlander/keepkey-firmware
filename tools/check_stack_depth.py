@@ -611,17 +611,17 @@ def cross_check_frames(by_addr, frames):
         for name in f.aliases:
             exact.setdefault(name, set()).add(f)
             base.setdefault(base_name(name), set()).add(f)
-    compared, short = 0, []
+    compared, short = set(), []
     for size, location, _ in frames:
         name = location.rsplit(":", 1)[-1]
         found = exact.get(name) or base.get(base_name(name)) or set()
         if len(found) != 1:
             continue
         f = next(iter(found))
-        compared += 1
+        compared.add(f.addr)
         if f.peak < size and not f.error:
             short.append(f"{f.name} {f.peak} B < {size} B ({location})")
-    return compared, short
+    return len(compared), short
 
 
 class Graph:
@@ -918,7 +918,7 @@ def main(argv=None):
                 args.su_tar, top_n=None, lto_map=args.lto_map))
             print(f"Frame cross-check: {compared} functions compared with "
                   f"-fstack-usage, {len(short)} simulated smaller")
-            if short or compared < len(by_addr) // 2:
+            if short or 2 * compared < len(by_addr):
                 raise Failure("simulated frames disagree with -fstack-usage "
                               f"({compared} compared): " + "; ".join(short[:20]))
         result = analyse(by_addr, stored, config, ram["_stack"] - ram["_ebss"])

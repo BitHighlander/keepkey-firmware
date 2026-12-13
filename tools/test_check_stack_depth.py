@@ -60,6 +60,11 @@ class FrameScan(unittest.TestCase):
         with self.assertRaises(Failure):
             parse_disassembly(["1000 <f>:", " 1000:\tnop"], {4096: ["f"]}, required={4096, 4098})
 
+    def test_duplicate_frames(self):
+        from check_stack_depth import cross_check_frames
+        f = self.sequence("bx lr")
+        self.assertEqual(1, cross_check_frames({f.addr: f}, [(0, "f", "")] * 3)[0])
+
     def peak(self, body, dynamic=None):
         text = "1000 <f>:\n" + body
         by_addr = parse_disassembly(disasm(text), functions(text),
