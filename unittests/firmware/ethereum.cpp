@@ -1486,6 +1486,10 @@ TEST(Ethereum, TransformErc20ShowsLongAmount) {
   screens = TransformErc20Review(msg);
   ASSERT_FALSE(screens.empty());
   EXPECT_EQ(0u, screens.front().find("Input full spendable balance TUSD\n"));
+  std::memcpy(msg.data_initial_chunk.bytes + 16, kNativePseudoAddress, 20);
+  screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(0u, screens.front().find("Input 0 ETH\n"));
 }
 
 TEST(Ethereum, TransformErc20RoutesDifferingOnlyInTransformDataReviewApart) {
