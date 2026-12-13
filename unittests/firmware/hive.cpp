@@ -1600,6 +1600,9 @@ TEST_F(HiveScreens, SavingsToAnotherAccountIsWarned) {
       sign_ops(wrap_ops({savings_op(type, "alice", "bobbybobbybobby1")}),
                HIVE_ROLE_ACTIVE, 0);
     });
+    EXPECT_EQ("1.5 HBD\nfrom @alice\nto @bobbybobbybobby1",
+              body(type == HIVE_OP_TRANSFER_TO_SAVINGS ? "Savings Deposit"
+                                                       : "Savings Withdraw"));
     EXPECT_EQ(1, count("To Another Account"));
     EXPECT_EQ("Funds go to @bobbybobbybobby1,\nnot to @alice.",
               body("To Another Account"));
