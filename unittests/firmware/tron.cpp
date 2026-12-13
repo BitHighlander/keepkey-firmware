@@ -162,11 +162,13 @@ std::vector<uint8_t> triggerContractValue(const std::vector<uint8_t>& owner,
 std::vector<uint8_t> contractMsg(uint64_t type, const char* type_url,
                                  const std::vector<uint8_t>& value) {
   std::vector<uint8_t> any;
+  if (!type) type_url = "type.googleapis.com/protocol.AccountCreateContract";
   putStringField(any, 1, type_url);
   putBytesField(any, 2, value);
 
   std::vector<uint8_t> c;
   putVarintField(c, 1, type);
+  if (!type) c.clear();  // proto3 omits the default enum.
   putBytesField(c, 2, any);
   return c;
 }
