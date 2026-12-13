@@ -32,14 +32,18 @@ for path in $(printf '%s\n' "$paths" | awk '{print $2}'); do
 done
 
 step "duplicate nanopb options"
-for f in $(git ls-files '*.options'); do
+options=$(git ls-files '*.options') || fail "cannot list nanopb options"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
   awk -v f="$f" '
     { sub(/#.*/, "") }
     NF >= 2 { for (i = 2; i <= NF; i++) { split($i, kv, ":"); k = $1 " " kv[1];
       if (k in seen) { printf "%s:%d duplicates line %d (%s)\n", f, NR, seen[k], k; bad = 1 }
       else seen[k] = NR } }
     END { exit bad }' "$f" || fail "duplicate option in $f"
-done
+done <<EOF
+$options
+EOF
 
 step "every unit test file is built"
 python3 -B scripts/preflight_checks.py sources || fail "unit-test CMake source graph"
