@@ -138,6 +138,12 @@ class Base(Erc7730Harness, common.KeepKeyTest):
               % (row, name, streamed, certified, walks))
         return pages, streamed, certified, streamed_pages
 
+    def _signature(self, tx):
+        self.assertIsInstance(tx, eth.EthereumTxRequest)
+        self.assertTrue(tx.HasField("signature_v"))
+        self.assertEqual((len(tx.signature_r), len(tx.signature_s)), (32, 32))
+        return tx.signature_v, tx.signature_r, tx.signature_s
+
     # ---- calldata ----
     def _calldata(self, row, name, to, value, calldata, descriptor, signature,
                   chain=1):
@@ -155,8 +161,6 @@ class Base(Erc7730Harness, common.KeepKeyTest):
                 data_initial_chunk=selector)
 
         baseline, _, _, _ = self._walk(start(), arguments=arguments)
-        self.assertIsInstance(baseline, eth.EthereumTxRequest)
-        self.assertTrue(baseline.HasField("signature_r"))
         program = erc7730_compiler.compile_calldata(
             descriptor, signature, chain, to_bytes,
             capabilities=EXTENDED_CAPABILITIES)
@@ -165,9 +169,7 @@ class Base(Erc7730Harness, common.KeepKeyTest):
         result, buttons, _, _ = self._walk(start(), envelope,
                                            arguments=arguments)
         self.assertGreater(self.definition_requests, 0)
-        self.assertIsInstance(result, eth.EthereumTxRequest)
-        self.assertEqual((result.signature_r, result.signature_s),
-                         (baseline.signature_r, baseline.signature_s))
+        self.assertEqual(self._signature(result), self._signature(baseline))
         pages = self._first_pages()
         self._record(row, name, pages)
         print("ROW %s %s: %d screens" % (row, name, buttons))
