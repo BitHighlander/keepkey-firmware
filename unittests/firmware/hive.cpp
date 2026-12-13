@@ -176,7 +176,7 @@ std::vector<uint8_t> comment_options_op(
   append_string(op, permlink);
   append_asset(op, 1000000, 3, "HBD");
   append_u16_le(op, 10000);
-  op.push_back(1);
+  op.push_back(0);  // allow_votes
   op.push_back(1);
   if (beneficiaries.empty()) {
     append_varint(op, 0);
@@ -1590,6 +1590,14 @@ TEST_F(HiveScreens, TopLevelCommentSaysCreateOrEdit) {
   EXPECT_EQ("Create or edit post by @alice?", body("Post"));
 }
 
+TEST_F(HiveScreens, ConversionShowsAmountAccountAndRequest) {
+  std::vector<uint8_t> op{HIVE_OP_CONVERT};
+  append_string(op, "alice");
+  append_u32_le(op, 42);
+  append_asset(op, 1234, 3, "HBD");
+  approve(2, [&] { sign_ops(wrap_ops({op}), HIVE_ROLE_ACTIVE, 0); });
+  EXPECT_EQ("Convert 1.234 HBD\nto HIVE for @alice\n(#42)", body("Convert"));
+}
 TEST_F(HiveScreens, PayoutBeneficiariesShowTheirShares) {
   approve(12, [&] {
     sign_ops(wrap_ops({comment_op("alice", "my-post"),
@@ -1597,6 +1605,8 @@ TEST_F(HiveScreens, PayoutBeneficiariesShowTheirShares) {
                                           {{"aaron", 1000}, {"zoe", 500}})}),
              HIVE_ROLE_POSTING, 0);
   });
+  EXPECT_EQ("@alice\nMax 1000 HBD\nHBD half kept 100.00%", body("Payout Options"));
+  EXPECT_EQ("Upvotes: disabled\nCuration: allowed", screens.at(7));
   ASSERT_EQ(2, count("Payout Beneficiary"));
   EXPECT_EQ("1/2: @aaron\ngets 10.00%", body("Payout Beneficiary"));
   EXPECT_EQ("Payout Beneficiary", titles.at(9));
@@ -1667,7 +1677,8 @@ TEST_F(HiveScreens, LimitOrderExpiryIsUtcDateTime) {
                                              400, "HBD", false, 0xFFFFFFFFu)}),
              HIVE_ROLE_ACTIVE, 0);
   });
-  EXPECT_EQ("Order #4294967295\nRests on book\nExpires 2106-02-07 06:28:15 UTC",
+  EXPECT_EQ(1, count("Limit Order"));
+  EXPECT_EQ("Order #4294967295\nPartial fills\nExpires 2106-02-07 06:28:15 UTC",
             body("Order Terms"));
 }
 

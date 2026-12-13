@@ -107,6 +107,17 @@ class ReleaseControlGaps(unittest.TestCase):
         self.assertEqual([], report.release_capability_gaps(
             "7.17.0", "bitcoin-only", missing))
 
+    def test_717_requires_typed_controls(self):
+        for cap in ("erc7730-typed-iteration", "erc7730-typed-settlement"):
+            with self.subTest(cap=cap):
+                case = dict(passed("T.test_x"), status="skip",
+                            skip_reason=report.CAPABILITY_SKIP_PREFIX + cap)
+                gaps = report.release_control_gaps("7.17.0", "full", [case])
+                self.assertIn("census %s: missing" % cap, gaps)
+                self.assertIn(cap, gaps)
+                self.assertEqual([], report.release_capability_gaps(
+                    "7.17.0", "bitcoin-only", {cap}))
+
     def test_flag_mapping_names_known_capabilities(self):
         self.assertLessEqual(set(report.SUPPORTS_FLAG_CAPABILITY.values()),
                              report.KNOWN_CAPABILITIES)

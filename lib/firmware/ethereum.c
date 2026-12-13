@@ -370,8 +370,8 @@ bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
     written = snprintf(buf, buflen,
                        data[67] ? "Contract %s\nAllow %s to move ALL your NFTs "
                                   "and tokens in it?"
-                                : "Contract %s\nRemove %s's access to all your "
-                                  "tokens in it?",
+                                : "Contract %s\nRemove collection-wide "
+                                  "approval for %s?",
                        contract, first);
   } else {
     bignum256 number;
@@ -1590,7 +1590,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   const char* what =
       token        ? _("the tokens")
       : is_approve ? _("the approval")
-      : call_title ? (msg->data_initial_chunk.size == 100 ? _("the tokens")
+      : call_title ? (msg->data_initial_chunk.size == 100 ? _("the request")
                                                           : _("the approval"))
                    : _("the request");
   if (!layoutEthereumFee(msg, what, fee_names_to, confirm_body_message,

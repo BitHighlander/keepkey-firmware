@@ -3731,8 +3731,8 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
       {"\xa2\x2c\xb4\x65", 68, "Send the approval from your wallet"},
       {"\x39\x50\x93\x51", 68, "Send the approval from your wallet"},
       {"\xa9\x05\x9c\xbb", 68, "Send the tokens from your wallet"},
-      {"\x23\xb8\x72\xdd", 100, "Send the tokens from your wallet"},
-      {"\x42\x84\x2e\x0e", 100, "Send the tokens from your wallet"},
+      {"\x23\xb8\x72\xdd", 100, "Send the request from your wallet"},
+      {"\x42\x84\x2e\x0e", 100, "Send the request from your wallet"},
   };
   for (const auto& c : cases) {
     EthereumSignTx msg = unlistedCall(c.selector, c.length);

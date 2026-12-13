@@ -127,7 +127,7 @@ const char* kUnknown = "No known coin in listed net receipts.";
 const char* kUnderEth = "This wallet gets under 0.0001 ETH.";
 const char* kCriteria =
     "This wallet gives an item by criteria: the buyer picks its ID (on a "
-    "token, the ID is an amount).";
+    "token, ERC-721 IDs are amounts).";
 const char* kMoreItems = "This wallet gives more items than this screen lists.";
 
 }  // namespace
@@ -279,7 +279,7 @@ TEST(Erc7730Settle, ItemTypeDecidesWhatIsReceived) {
                 .give()
                 .pay(2, kWeth, "1", "1", true, "1")
                 .review(1, ERC7730_SETTLE_COIN_AS_NFT),
-            screen({"An NFT item names the token WETH: Seaport moves its ID "
+            screen({"An NFT item names the token WETH: only ERC-721 uses ID "
                     "as an amount of WETH.",
                     kUnknown},
                    kSellerNft,
@@ -463,7 +463,7 @@ std::string shown_amount(Erc7730Settle* settle, unsigned type, const char* id,
 }
 
 const char* kCoinWeth =
-    "An NFT item names the token WETH: Seaport moves its ID as an amount of "
+    "An NFT item names the token WETH: only ERC-721 uses ID as an amount of "
     "WETH.";
 
 }  // namespace
@@ -560,7 +560,7 @@ const char* kLdo = "5a98fcbea516cf06857215779fd812ca3bef1b32";
 const char* kBaseUsdc = "833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const char* kEns = "57f1887a8bf19b14fc0df6fd9b2acc9af147ea85";
 const char* kGivesUnknown =
-    "This wallet gives a token the device does not know: if it is an NFT "
+    "Token given is not on the device's built-in list. If it is an ERC-721 "
     "collection, Seaport moves the NFT whose ID is the amount.";
 const char* kLargeId =
     "An NFT ID is 2^64 or more: if its contract is a token, Seaport moves "
@@ -1347,7 +1347,7 @@ const Coin kNeverNft[] = {
 
 std::string coinAsNft(const char* ticker) {
   return std::string("An NFT item names the token ") + ticker +
-         ": Seaport moves its ID as an amount of " + ticker + ".";
+         ": only ERC-721 uses ID as an amount of " + ticker + ".";
 }
 
 }  // namespace

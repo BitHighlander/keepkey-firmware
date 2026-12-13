@@ -7,6 +7,7 @@ extern "C" {
 #include "keepkey/firmware/signing_session.h"
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/zcash.h"
+#include "keepkey/rand/rng_health.h"
 #include "monero_probe.h"
 #include "monero_session_probe.h"
 #include "keepkey/board/timer.h"
@@ -483,6 +484,11 @@ TEST_F(MoneroSession, ValidatedKeyImageStepDefersLockUntilProgressStalls) {
   increment_idle_time(delay / 2);
   EXPECT_TRUE(auto_lock_if_due());
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  rng_health_force_verdict(false);
+  fsm_msgMoneroKeyImageSyncStep(&step);
+  rng_health_force_verdict(true);
+  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
   msg_reject_unexpected_tiny();
   EXPECT_TRUE(monero_key_image_begin(c.key_seed, &init));
   fsm_msgMoneroKeyImageSyncStep(&step);
@@ -503,6 +509,12 @@ TEST_F(MoneroSession, DispatchExpiresAnIdleKeyImageSession) {
   EXPECT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_GetFeatures));
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_TRUE(signing_session_is_zero());
+  EXPECT_EQ(AT_HOME, home_get_state());
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  leave_home();
+  advance_monero_test_clock(120001);
+  toggle_screensaver();
+  EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_EQ(AT_HOME, home_get_state());
 }
 

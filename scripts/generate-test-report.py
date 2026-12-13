@@ -485,11 +485,12 @@ RELEASE_CAPABILITIES = {
 
 
 # Fork RC and release share the product contract. The Bitcoin-only build
-# keeps the 7.15 controls; the full build adds the 7.16 controls and Monero.
+# keeps the 7.15 controls.
 RELEASE_CAPABILITIES["7.17.0"] = {
     "bitcoin-only": RELEASE_CAPABILITIES["7.15.0"]["bitcoin-only"],
     "full": RELEASE_CAPABILITIES["7.15.0"]["full"] | {
         "evm-certified-intent", "permit2-review", "solana-certified-review",
+        "erc7730-typed-iteration", "erc7730-typed-settlement",
         "monero-signing",
     },
 }

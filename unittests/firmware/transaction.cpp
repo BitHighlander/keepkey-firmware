@@ -15,6 +15,7 @@ extern "C" {
 bool kkconfirm_preload(int nYes, int nNo);
 int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
+std::vector<std::string> kkconfirm_captured_titles(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 
 TEST(Transaction, TaprootInputWeightIncludesWitness) {
@@ -163,7 +164,12 @@ TEST(Transaction, ChangedInputsTriggerDuplicateOutputRefusal) {
   txin_dgst_addto(changed_input, sizeof(changed_input));
   txin_dgst_final();
   ASSERT_TRUE(kkconfirm_preload(2, 0));
+  kkconfirm_capture_start();
   EXPECT_EQ(-1, compile_output(coin, &root, &output, &compiled, true));
+  const auto bodies = kkconfirm_capture_finish();
+  EXPECT_EQ("Possible duplicate payment", kkconfirm_captured_titles().at(1));
+  EXPECT_EQ("Same amount and destination as before.\n"
+            "To try again, unplug/replug KeepKey.", bodies.at(1));
   EXPECT_EQ(0, kkconfirm_drain());
 
   // Refusing an output must not bless the rejected input set for a retry.
