@@ -1427,6 +1427,7 @@ TEST(UniswapUrLocal, EverySuccessfulCallIsReviewed) {
       ADD_FAILURE() << "refused for another reason: " << c.tx;
     }
   }
+  EXPECT_GT(succeeded, 0u);
   printf("local history: %zu calls, %zu succeeded, %zu reviewed; refused: "
          "%zu permits that miss the swap, %zu wraps of unsent ETH\n",
          url::calls().size(), succeeded, reviewed, permit_misses, wrap_unpaid);
