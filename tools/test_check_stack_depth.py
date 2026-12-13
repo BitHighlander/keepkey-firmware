@@ -72,6 +72,17 @@ class FrameScan(unittest.TestCase):
         """)
         self.assertEqual(f.calls, [(76, 0x2000)])
 
+    def test_conditional_instruction_preserves_deeper_sp_copy(self):
+        f = self.peak("""
+            1000: sub sp, #80
+            1002: mov r7, sp
+            1004: it eq
+            1006: addeq r7, sp, #64
+            1008: mov sp, r7
+            100a: bl 2000 <g>
+        """)
+        self.assertEqual(f.calls, [(80, 0x2000)])
+
     def test_forward_branch_skips_sp_copy(self):
         with self.assertRaisesRegex(Failure, "untracked register"):
             self.peak("""
