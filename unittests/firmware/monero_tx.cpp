@@ -1861,7 +1861,7 @@ TEST_F(MoneroTx, FailedRandomnessProducesNothing) {
   {
     Flow f(simple_plan());
     xmr_test_rng_fail();
-    EXPECT_ENDED(MONERO_TX_ERR_PROOF, f.begin());
+    EXPECT_ENDED(MONERO_TX_ERR_INTERNAL, f.begin());
     EXPECT_EQ(0u, f.init_ack.dst_hmacs_count);
   }
   /* At the range proof. */

@@ -667,7 +667,6 @@ MoneroTxResult monero_tx_begin(const uint8_t node_key[32],
    * Derive the early MAC key here. SetInput then folds every checked source
    * into master before any transaction or payment-proof key is derived. */
   contract256_modm(spend_bytes, spend);
-  result = MONERO_TX_ERR_PROOF;
   if (!xmr_hedge_key(s->master, "KKXMR-K", spend_bytes, sizeof(spend_bytes),
                      plan.digest, sizeof(plan.digest)))
     goto done;
