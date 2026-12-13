@@ -25,7 +25,11 @@ cd "$(dirname "$0")/../../deps/python-keepkey/tests"
 MERGED="$REPORT_ROOT/junit-merged.xml"
 python3 - <<'PY'
 import glob, os, xml.etree.ElementTree as ET
+import runpy
+report = runpy.run_path("../../../scripts/generate-test-report.py")
 os.chdir(os.environ["REPORT_ROOT"])
+if os.environ["KK_FIRMWARE_VARIANT"] == "full":
+    report["require_cosmos"]("python-keepkey/junit-cosmos-memos.xml")
 files = [f for f in sorted(glob.glob("python-keepkey/junit*.xml"))
          if not os.path.basename(f).startswith("junit-stack")]
 native = sorted(glob.glob("firmware-unit/*.xml"))

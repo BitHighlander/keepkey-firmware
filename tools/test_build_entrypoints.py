@@ -58,6 +58,15 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertIn("test_cosmos_memos.py", (scripts / "python-keepkey-tests.sh").read_text())
         self.assertIn("cosmos-memos", (scripts / "validate-integration.sh").read_text())
 
+        import re, runpy
+        report = runpy.run_path(str(ROOT / "scripts/generate-test-report.py"))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "junit-cosmos-memos.xml")
+            names = re.findall(r"def (test_\w+)", (scripts / "test_cosmos_memos.py").read_text())
+            path.write_text("<testsuite>" + "".join(f'<testcase classname="test_cosmos_memos.TestCosmosMemos" name="{n}"><skipped/></testcase>' for n in names) + "</testsuite>")
+            with self.assertRaises(RuntimeError):
+                report["require_cosmos"](path)
+
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)

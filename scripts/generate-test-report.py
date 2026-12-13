@@ -609,6 +609,17 @@ def read_junit_cases(path):
     return cases
 
 
+def require_cosmos(path):
+    cases = read_junit_cases(path)
+    for name in ("btc_maya_only_memo_is_titled_mayachain", "btc_shared_chain_memo_keeps_thorchain_title",
+                 "cosmos_send_swap_memo_is_parsed", "cosmos_send_maya_only_memo_is_titled_mayachain",
+                 "cosmos_send_plain_memo_stays_raw", "cosmos_send_unparseable_swap_memo_stays_raw",
+                 "cosmos_send_refused_swap_memo_signs_nothing"):
+        if [v[0] for k, v in cases.items() if ("." + k).endswith(".test_cosmos_memos.TestCosmosMemos.test_" + name)] != ["pass"]:
+            fail("Missing or unsuccessful Cosmos memo case " + name)
+    return path
+
+
 def validate_contract_junit(root, missing_capabilities=frozenset()):
     """Require every dedicated contract JUnit with exact per-case statuses.
 
@@ -808,6 +819,7 @@ def main():
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     junit_paths = [ROOT / "test-reports" / "python-keepkey" / "junit.xml"]
+    junit_paths.append(require_cosmos(junit_paths[0].with_name("junit-cosmos-memos.xml")))
     junit_paths += require_native_junit(ROOT)
     junit_paths.append(ROOT / "test-reports" / "dylib-junit.xml")
     junit_paths.append(ROOT / "test-reports" / "emulator" / "lifecycle.xml")
