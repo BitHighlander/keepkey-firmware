@@ -106,7 +106,7 @@ std::string unshown_fields(const std::string& memo,
     why += "[asset and chain]";
   const char* add[] = {maya ? "Confirmto" : "Pairedaddress", "bpsto", "Affiliatefee"};
   const char* labels[] = {"Confirmto", "Confirmlimit", "bpsto", "Affiliatefee",
-                          "DEXaggregator", "Finaltoken", "Minoutput"};
+                          "DEXaggregator", "Finaltoken", "RawDEXmin"};
   size_t next = 0;
   for (size_t i = 2; i < f.size(); i++) {
     std::string t = squash(f[i]);
