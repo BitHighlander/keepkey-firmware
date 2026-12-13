@@ -217,22 +217,26 @@ class EvmTokensSimple(common.KeepKeyTest):
             self.assertSays(s, "Deposit " + under,
                             "Deposit 2500 %s into %s, shares go to %s" % (under, share, WALLET_CS))
             s = self.flat(n + "-redeem", 0,
-                          [word(2400 * ETH), aword(WALLET), aword(WALLET)],
+                          [word(2400 * ETH), aword(WALLET), aword(PERMIT2)],
                           "%s redeem(2400 %s, receiver, owner)" % (name, share))
             self.assertSays(s, "Redeem " + share,
                             "Redeem 2400 %s for %s, sent to %s" % (share, under, WALLET_CS))
+            self.assertShows(s, "owner", PERMIT2_CS)
             s = self.flat(n + "-withdraw", 0,
-                          [word(1000 * ETH), aword(WALLET), aword(WALLET)],
+                          [word(1000 * ETH), aword(WALLET), aword(PERMIT2)],
                           "%s withdraw(1000 %s, receiver, owner)" % (name, under))
             self.assertSays(s, "Withdraw " + under,
                             "Withdraw 1000 %s from %s, sent to %s" % (under, share, WALLET_CS))
+            self.assertShows(s, "owner", PERMIT2_CS)
 
     def test_row113_susdai_request_redeem(self):
         s = self.flat("susdai-request-redeem", 0,
-                      [word(750 * ETH), aword(WALLET), aword(WALLET)],
+                      [word(750 * ETH), aword(WALLET), aword(PERMIT2)],
                       "sUSDai requestRedeem(750 sUSDai, controller, owner)")
         self.assertShows(s, "sUSDai request",
                          "Request redemption of 750 sUSDai; USDai is claimed later")
+        self.assertShows(s, "controller", WALLET_CS)
+        self.assertShows(s, "owner", PERMIT2_CS)
 
     # ---- the same calls with no definition, for contrast ---------------
     def test_baseline_without_definition(self):
