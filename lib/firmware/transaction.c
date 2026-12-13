@@ -341,9 +341,8 @@ static int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out,
   sha256_Update(&ctx, out->script_pubkey.bytes, out->script_pubkey.size);
   sha256_Final(&ctx, key);
   if (txin_dgst_compare(key)) {
-    review(ButtonRequestType_ButtonRequest_Other,
-           "WARNING: Duplicate Transaction!",
-           "Already signed a tx with the same outputs\n"
+    review(ButtonRequestType_ButtonRequest_Other, "Possible duplicate payment",
+           "Same amount and destination as before.\n"
            "To try again, unplug/replug KeepKey.");
     return TXOUT_CANCEL;
   }
