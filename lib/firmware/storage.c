@@ -54,6 +54,9 @@
 #include "keepkey/firmware/signing.h"
 #include "keepkey/firmware/u2f.h"
 #include "keepkey/firmware/zcash.h"
+#if MONERO_SIGNING
+#include "keepkey/firmware/monero.h"
+#endif
 #include "keepkey/rand/rng.h"
 #include "keepkey/rand/rng_health.h"
 #include "keepkey/transport/interface.h"
@@ -65,27 +68,32 @@
 #include "trezor/crypto/pbkdf2.h"
 #include "trezor/crypto/rand.h"
 
+#include <stddef.h>
 #include <string.h>
 #include <stdint.h>
 #include <assert.h>
 
 /*
-The PIN_ITER defines below changed between storage version 15 and 16 to
-eliminate the unacceptable multi-second wait while the pin was being stretched
-for a dubious claim to better security. The defines help during upgrades from
-v15 to v16
-*/
+ * PIN wrapping-key parameters are part of the persistent storage format.
+ * Never change an existing set in place: old wallets must first unwrap with
+ * their original parameters, then rewrap after a correct PIN. V19 restores a
+ * meaningful offline-work factor after V16 reduced it to ten iterations.
+ */
 
 #if defined(EMULATOR) || defined(DEBUG_ON)
 #define PIN_ITER_COUNT_v15 1000
 #define PIN_ITER_CHUNK_v15 10
 #define PIN_ITER_COUNT_v16 10
 #define PIN_ITER_CHUNK_v16 1
+#define PIN_ITER_COUNT_v19 1000
+#define PIN_ITER_CHUNK_v19 10
 #else
 #define PIN_ITER_COUNT_v15 100000
 #define PIN_ITER_CHUNK_v15 1000
 #define PIN_ITER_COUNT_v16 10
 #define PIN_ITER_CHUNK_v16 1
+#define PIN_ITER_COUNT_v19 100000
+#define PIN_ITER_CHUNK_v19 1000
 #endif
 
 #define U2F_KEY_PATH 0x80553246
@@ -96,12 +104,6 @@ static SessionState CONFIDENTIAL session;
 static Allocation storage_location = FLASH_INVALID;
 
 /* Shadow memory for configuration data in storage partition */
-_Static_assert(STORAGE_VERSION >= STORAGE_VERSION_LAST_SHIPPED,
-               "STORAGE_VERSION went below a version that already shipped; "
-               "every device in the field would read its blob as an unknown "
-               "future format and wipe. Raise the version, do not lower the "
-               "floor.");
-
 _Static_assert(sizeof(ConfigFlash) <= FLASH_STORAGE_LEN,
                "ConfigFlash struct is too large for storage partition");
 static ConfigFlash CONFIDENTIAL shadow_config;
@@ -109,8 +111,9 @@ static ConfigFlash CONFIDENTIAL shadow_config;
 /* This firmware found storage in flash it must refuse to load or overwrite
  * until the user explicitly wipes: a bitcoin-only wallet seen by multi-chain
  * firmware, or (on bitcoin-only firmware) a newer in-band wallet than this
- * build understands. Set by SUS_BitcoinOnlyLocked or SUS_BitcoinOnlyTooNew
- * (which also sets btc_only_too_new); cleared by each storage_init().
+ * build understands. btc_only_locked is set from SUS_BitcoinOnlyLocked in
+ * either build and from SUS_BitcoinOnlyTooNew, which also sets
+ * btc_only_too_new. storage_init() clears all three locks before classifying.
  */
 static bool btc_only_locked = false;
 static bool btc_only_too_new = false;
@@ -118,7 +121,9 @@ static bool btc_only_too_new = false;
 bool storage_isBitcoinOnlyLocked(void) { return btc_only_locked; }
 bool storage_isBitcoinOnlyTooNew(void) { return btc_only_too_new; }
 
-/* Newer normal-band format: keep flash intact so an upgrade recovers it. */
+/* A downgrade found a normal-band format newer than this build. Keep flash
+ * byte-for-byte intact so reinstalling the newer firmware recovers the
+ * wallet. */
 static bool firmware_too_old = false;
 
 bool storage_isFirmwareTooOld(void) { return firmware_too_old; }
@@ -140,7 +145,6 @@ static void storage_stampBitcoinOnlySeed(void) {}
 // These won't survive resets like the stuff in flash would, but thats a
 // reasonable compromise given how testing works.
 char debuglink_pin[10];
-char debuglink_wipe_code[10];
 char debuglink_mnemonic[241];
 HDNode debuglink_node;
 #endif
@@ -183,11 +187,16 @@ uint32_t storage_nextU2FCounter(void) {
 
 void storage_stageU2FCounter(uint32_t u2f_counter) {
   shadow_config.storage.pub.u2f_counter = u2f_counter;
+  /* This is a setter, not a persistence boundary. All callers finish a
+   * larger atomic update and call storage_commit() themselves. Committing
+   * here used to abort an armed reset/recovery ceremony halfway through
+   * setup_commit(), wiping its mnemonic before storage_setMnemonic(). */
 }
 
+/* Same contract as storage_stageU2FCounter(): the caller commits. Kept as a
+ * separate name because both spellings have callers. */
 void storage_setU2FCounter(uint32_t u2f_counter) {
   storage_stageU2FCounter(u2f_counter);
-  storage_commit();
 }
 
 static bool storage_isActiveSector(const char* flash) {
@@ -215,9 +224,17 @@ static uint8_t read_u8(const char* ptr) { return *ptr; }
 static void write_u8(char* ptr, uint8_t val) { *ptr = val; }
 
 static uint32_t read_u32_le(const char* ptr) {
-  const uint8_t* bytes = (const uint8_t*)ptr;
-  return ((uint32_t)bytes[0]) | ((uint32_t)bytes[1]) << 8 |
-         ((uint32_t)bytes[2]) << 16 | ((uint32_t)bytes[3]) << 24;
+  /* Read through unsigned char. `char` is signed on x86 (the emulator and the
+   * unit tests), so indexing it directly sign-extends any byte >= 0x80 and
+   * floods the upper bits: the flags word always has bit 7 set ("Pin Caching,
+   * enabled always"), so byte 0 is >= 0xC0 and read_u32_le returned
+   * 0xffffffc0. storage_writeStorageV17 read-modify-writes that same word,
+   * which wrote the corrupted value back. ARM defaults to unsigned char, so
+   * shipping firmware was unaffected -- but the signedness of plain `char` is
+   * implementation-defined and must not be relied on either way. */
+  const uint8_t* p = (const uint8_t*)ptr;
+  return ((uint32_t)p[0]) | ((uint32_t)p[1]) << 8 | ((uint32_t)p[2]) << 16 |
+         ((uint32_t)p[3]) << 24;
 }
 
 static void write_u32_le(char* ptr, uint32_t val) {
@@ -242,6 +259,37 @@ enum StorageVersion {
 // bitcoin-only wallet would become loadable by multi-chain firmware.
 _Static_assert(STORAGE_VERSION < STORAGE_VERSION_BTC_ONLY_BASE,
                "storage version must stay below the bitcoin-only band");
+
+_Static_assert(STORAGE_VERSION_BTC_ONLY >=
+                   STORAGE_VERSION_BTC_ONLY_LAST_SHIPPED,
+               "the bitcoin-only stamp went below one that already shipped");
+
+/* HARD CHECK 1 -- a signed upgrade must never wipe.
+ * Lowering STORAGE_VERSION makes every device upgrading FROM a shipped release
+ * unreadable (StorageVersion_NONE -> SUS_Invalid -> storage_reset). */
+_Static_assert(STORAGE_VERSION >= STORAGE_VERSION_LAST_SHIPPED,
+               "STORAGE_VERSION is below a version that has shipped: every "
+               "upgrading device would be wiped. Storage versions only go up.");
+
+/* HARD CHECK 2 -- no shipped version may stop being recognised.
+ * The enum is emitted in .inc order after StorageVersion_NONE = 0, so a
+ * contiguous 1..N list makes StorageVersion_N == N. Deleting, renumbering or
+ * skipping an entry breaks that equality, and each one silently converts some
+ * field device's upgrade into a wipe.
+ *
+ * Asserted on EVERY entry, not just the last. The last entry alone only pins
+ * the entry COUNT: renumbering ENTRY(16) to ENTRY(99) leaves StorageVersion_17
+ * at 17 and compiles clean, while version_from_int loses `case 16` and every
+ * device carrying version 16 is wiped on upgrade.
+ *
+ * STORAGE_VERSION_LAST falls back to STORAGE_VERSION_ENTRY inside the .inc, so
+ * defining ENTRY here covers the last entry too. */
+#define STORAGE_VERSION_ENTRY(VAL)                                       \
+  _Static_assert(StorageVersion_##VAL == (VAL),                          \
+                 "storage_versions.inc is not contiguous from 1: a "     \
+                 "shipped version was removed, renumbered, or skipped, " \
+                 "and devices carrying it would be wiped on upgrade.");
+#include "storage_versions.inc"
 
 static enum StorageVersion version_from_int(uint32_t version) {
 #define STORAGE_VERSION_LAST(VAL)        \
@@ -281,7 +329,7 @@ void storage_writeMeta(char* ptr, size_t len, const Metadata* meta) {
 }
 
 void storage_readPolicyV1(PolicyType* policy, const char* ptr, size_t len) {
-  if (len < 17) return;
+  if (len < 18) return;  // farthest access is ptr+17 (read_bool: 1 byte)
   policy->has_policy_name = read_bool(ptr);
   memset(policy->policy_name, 0, sizeof(policy->policy_name));
   memcpy(policy->policy_name, ptr + 1, 15);
@@ -299,7 +347,7 @@ void storage_readPolicyV2(PolicyType* policy, const char* policy_name,
 }
 
 void storage_writePolicyV1(char* ptr, size_t len, const PolicyType* policy) {
-  if (len < 17) return;
+  if (len < 18) return;  // farthest access is ptr+17 (write_bool: 1 byte)
   write_bool(ptr, policy->has_policy_name);
   memcpy(ptr + 1, policy->policy_name, 15);
   write_bool(ptr + 16, policy->has_enabled);
@@ -343,20 +391,27 @@ void storage_writeHDNode(char* ptr, size_t len, const HDNodeType* node) {
 }
 
 void storage_deriveWrappingKey(const char* pin, uint8_t wrapping_key[64],
-                               bool sca_hardened, bool v15_16_trans,
+                               bool sca_hardened,
+                               pin_kdf_version_t pin_kdf_version,
                                const uint8_t random_salt[RANDOM_SALT_LEN],
                                const char* message) {
   size_t pin_len = strlen(pin);
   if (sca_hardened && pin_len > 0) {
     uint8_t salt[HW_ENTROPY_LEN + RANDOM_SALT_LEN];
-    int iterCount, iterChunk;
+    int iterCount = PIN_ITER_COUNT_v19;
+    int iterChunk = PIN_ITER_CHUNK_v19;
 
-    if (v15_16_trans) {  // can use new counts
-      iterCount = PIN_ITER_COUNT_v16;
-      iterChunk = PIN_ITER_CHUNK_v16;
-    } else {  // need to use storage version 15 counts to derive wrap key
-      iterCount = PIN_ITER_COUNT_v15;
-      iterChunk = PIN_ITER_CHUNK_v15;
+    switch (pin_kdf_version) {
+      case PIN_KDF_V15:
+        iterCount = PIN_ITER_COUNT_v15;
+        iterChunk = PIN_ITER_CHUNK_v15;
+        break;
+      case PIN_KDF_V16:
+        iterCount = PIN_ITER_COUNT_v16;
+        iterChunk = PIN_ITER_CHUNK_v16;
+        break;
+      case PIN_KDF_V19:
+        break;
     }
 
     memset(salt, 0, sizeof(salt));
@@ -422,10 +477,29 @@ void storage_keyFingerprint(const uint8_t key[64], uint8_t fingerprint[32]) {
   sha256_Raw(key, 64, fingerprint);
 }
 
+pin_kdf_version_t storage_activePinKdfVersion(bool v15_16_trans,
+                                              bool pin_kdf_v2) {
+#if STORAGE_PIN_KDF_V19
+  if (pin_kdf_v2) return PIN_KDF_V19;
+#else
+  /* the flag cannot round-trip in V17; see STORAGE_PIN_KDF_V19 */
+  (void)pin_kdf_v2;
+#endif
+  return v15_16_trans ? PIN_KDF_V16 : PIN_KDF_V15;
+}
+
+pin_kdf_version_t storage_rewrapPinKdfVersion(void) {
+#if STORAGE_PIN_KDF_V19
+  return PIN_KDF_V19;
+#else
+  return PIN_KDF_V16;
+#endif
+}
+
 pintest_t storage_isPinCorrect_impl(const char* pin, uint8_t wrapped_key[64],
                                     const uint8_t fingerprint[32],
                                     bool* sca_hardened, bool* v15_16_trans,
-                                    uint8_t key[64],
+                                    bool* pin_kdf_v2, uint8_t key[64],
                                     uint8_t random_salt[RANDOM_SALT_LEN]) {
   /*
       This function tests whether the PIN is correct. It will return
@@ -440,7 +514,9 @@ pintest_t storage_isPinCorrect_impl(const char* pin, uint8_t wrapped_key[64],
      required to update the flash with a storage_commit().
   */
   uint8_t wrapping_key[64];
-  storage_deriveWrappingKey(pin, wrapping_key, *sca_hardened, *v15_16_trans,
+  const pin_kdf_version_t pin_kdf_version =
+      storage_activePinKdfVersion(*v15_16_trans, *pin_kdf_v2);
+  storage_deriveWrappingKey(pin, wrapping_key, *sca_hardened, pin_kdf_version,
                             random_salt, _("Verifying PIN"));
 
   // unwrap the storage key for fingerprint test
@@ -459,16 +535,34 @@ pintest_t storage_isPinCorrect_impl(const char* pin, uint8_t wrapped_key[64],
   if (memcmp_s(fp, fingerprint, 32) == 0) ret = PIN_GOOD;
 
   if (ret == PIN_GOOD) {
-    if (!*sca_hardened || !*v15_16_trans) {
+    /* The v19 rewrap is gated because the flag that records it only survives a
+     * round trip in storage version 19, and this firmware writes version 17.
+     * Rewrapping without persisting the flag would wrap the key with v19
+     * parameters and then read it back as v15/v16 on the next boot -- a silent,
+     * permanent lockout of a wallet whose flash is otherwise intact. Whichever
+     * way STORAGE_PIN_KDF_V19 goes, the KDF version selected here must be the
+     * one the flag will still describe after storage_commit(). */
+#if STORAGE_PIN_KDF_V19
+    const bool needs_rewrap = !*sca_hardened || !*v15_16_trans || !*pin_kdf_v2;
+#else
+    const bool needs_rewrap = !*sca_hardened || !*v15_16_trans;
+    /* No v19 wrap was produced, so the in-RAM flag must not claim one. Also
+     * keeps this an out-parameter in both configurations. */
+    *pin_kdf_v2 = false;
+#endif
+    const pin_kdf_version_t rewrap_to = storage_rewrapPinKdfVersion();
+    if (needs_rewrap) {
       // PIN is correct but:
       //   1. wrapping key needs to be regenerated using stretched key
       //   2. storage key needs a rewrap with new wrapping key and algorithm
       storage_deriveWrappingKey(pin, wrapping_key, true /* sca_hardened */,
-                                true /* v15_16_trans */, random_salt,
-                                _("Verifying PIN"));
+                                rewrap_to, random_salt, _("Verifying PIN"));
       storage_wrapStorageKey(wrapping_key, key, wrapped_key);
       *sca_hardened = true;
       *v15_16_trans = true;
+#if STORAGE_PIN_KDF_V19
+      *pin_kdf_v2 = true;
+#endif
       ret = PIN_REWRAP;
     }
   }
@@ -485,8 +579,8 @@ pintest_t storage_isWipeCodeCorrect_impl(const char* wipe_code,
                                          uint8_t key[64],
                                          uint8_t random_salt[RANDOM_SALT_LEN]) {
   uint8_t wrapping_key[64];
-  storage_deriveWrappingKey(wipe_code, wrapping_key, true, true, random_salt,
-                            _("Verifying PIN"));
+  storage_deriveWrappingKey(wipe_code, wrapping_key, true, PIN_KDF_V16,
+                            random_salt, _("Verifying PIN"));
 
   // unwrap the storage key for fingerprint test
   storage_unwrapStorageKey(wrapping_key, wrapped_key, key);
@@ -509,10 +603,12 @@ pintest_t storage_isWipeCodeCorrect_impl(const char* wipe_code,
 
 /* The seed-time RNG gate, at the paths that CREATE or REWRAP key material.
  *
- * SCOPE, stated because an earlier revision of this work overclaimed it:
+ * SCOPE, stated because the previous revision of this branch overclaimed it:
  * this covers the draws below and nothing else. It is NOT wallet-wide
  * enforcement -- ordinary random_buffer() callers still draw unchecked exactly
- * as they do on develop. Making the default checked was tried and descoped
+ * as they do on develop. (The Orchard RedPallas spend-auth randomness used to
+ * be the headline example here; it is drawn through random_buffer_checked()
+ * now, in fsm_msg_zcash.h.) Making the default checked was tried and descoped
  * from 7.15: it can hang or brick the bootloader when the generator has failed
  * and there is no defined degraded-RNG recovery mode yet.
  *
@@ -579,8 +675,8 @@ void storage_secMigrate(SessionState* ss, Storage* storage, bool encrypt) {
       aes_cbc_decrypt((const uint8_t*)storage->encrypted_sec,
                       (uint8_t*)&scratch[0], sizeof(scratch), iv + 32, &ctx);
     }
-    memzero(&ctx, sizeof(ctx));
     memzero(iv, sizeof(iv));
+    memzero(&ctx, sizeof(ctx));
 
     // De-serialize from scratch.
     storage_readHDNode(&storage->sec.node, &scratch[0], 129);
@@ -645,8 +741,7 @@ void storage_secMigrate(SessionState* ss, Storage* storage, bool encrypt) {
 void storage_deriveAuthdataKey(const char* passphrase,
                                uint8_t authdataKey[64]) {
   storage_deriveWrappingKey(passphrase, authdataKey,
-                            /*sca_hardened*/ true,
-                            /*v15_16_trans*/ true,
+                            /*sca_hardened*/ true, PIN_KDF_V16,
                             shadow_config.storage.pub.random_salt,
                             "deriving authdata key");
   return;
@@ -671,8 +766,8 @@ static void storage_cipherBlock(bool encrypt, const uint8_t* key,
     aes_decrypt_key256(key, &ctx);
     aes_cbc_decrypt((const uint8_t*)ciphertextBlock, plaintextBlock, blockSize,
                     iv + 32, &ctx);
-    memzero(&ctx, sizeof(ctx));
     memzero(iv, sizeof(iv));
+    memzero(&ctx, sizeof(ctx));
   }
 
   return;
@@ -711,6 +806,196 @@ void storage_setPasskeyData(const PasskeyStorage* data) {
   if (data == NULL || btc_only_locked || firmware_too_old) return;
   memcpy(&shadow_config.storage.pub.passkeys, data, sizeof(*data));
   storage_commit();
+}
+
+bool storage_getPasskeySlot(size_t index, PasskeyCredential* credential) {
+  if (index >= PASSKEY_MAX_DISCOVERABLE_CREDENTIALS ||
+      !shadow_config.storage.pub.passkeys.credentials[index].occupied)
+    return false;
+  *credential = shadow_config.storage.pub.passkeys.credentials[index];
+  return true;
+}
+
+bool storage_hasPasskeySlot(const uint8_t rp_hash[32], const uint8_t id[64]) {
+  const PasskeyStorage* storage = &shadow_config.storage.pub.passkeys;
+  for (size_t i = 0; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
+    const PasskeyCredential* slot = &storage->credentials[i];
+    if (slot->occupied && memcmp(slot->credential_id, id, 64) == 0 &&
+        memcmp(slot->rp_id_hash, rp_hash, 32) == 0)
+      return true;
+  }
+  return false;
+}
+
+static bool retiredIdEmpty(const uint8_t id[PASSKEY_RETIRED_ID_SIZE]) {
+  const uint8_t empty[PASSKEY_RETIRED_ID_SIZE] = {0};
+  return memcmp(id, empty, sizeof(empty)) == 0;
+}
+
+bool storage_isPasskeyRetired(const uint8_t id[64]) {
+  const PasskeyStorage* storage = &shadow_config.storage.pub.passkeys;
+  /* Normal operation has no retired legacy IDs. */
+  if (retiredIdEmpty(storage->retired_ids[0])) return false;
+  uint8_t digest[32];
+  sha256_Raw(id, 64, digest);
+  for (size_t i = 0; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
+    if (retiredIdEmpty(storage->retired_ids[i])) return false;
+    if (memcmp(storage->retired_ids[i], digest, PASSKEY_RETIRED_ID_SIZE) == 0)
+      return true;
+  }
+  return false;
+}
+
+static bool retirePasskey(PasskeyStorage* storage, size_t index) {
+  if (index >= PASSKEY_MAX_DISCOVERABLE_CREDENTIALS) return false;
+  PasskeyCredential* slot = &storage->credentials[index];
+  if (slot->occupied && !slot->resident_only) {
+    uint8_t digest[32];
+    sha256_Raw(slot->credential_id, sizeof(slot->credential_id), digest);
+    if (retiredIdEmpty(digest)) return false;
+    size_t i = 0;
+    while (i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS &&
+           !retiredIdEmpty(storage->retired_ids[i]))
+      ++i;
+    if (i == PASSKEY_MAX_DISCOVERABLE_CREDENTIALS) return false;
+    memcpy(storage->retired_ids[i], digest, PASSKEY_RETIRED_ID_SIZE);
+  }
+  memzero(slot, sizeof(*slot));
+  return true;
+}
+
+/* Retired IDs are only kept by the current record version, so a version-1
+ * record must migrate before a slot is retired. Otherwise the next boot clears
+ * the retirement and the deleted legacy handle verifies again. */
+static bool migratePasskeyRecord(void) {
+  uint8_t generation[PASSKEY_CREDENTIAL_GENERATION_SIZE];
+  bool legacy_credentials_enabled;
+  const bool migrated = storage_getPasskeyCredentialGeneration(
+      generation, &legacy_credentials_enabled);
+  memzero(generation, sizeof(generation));
+  return migrated;
+}
+
+bool storage_hasPasskeyPin(void) {
+  return shadow_config.storage.pub.passkeys.pin_set != 0;
+}
+
+/* The slot holding this RP's credential for this user, or
+ * PASSKEY_MAX_DISCOVERABLE_CREDENTIALS. */
+static size_t findPasskeyUser(const uint8_t rp_id_hash[32],
+                              const uint8_t* user_id, size_t user_id_length) {
+  const PasskeyStorage* storage = &shadow_config.storage.pub.passkeys;
+  size_t i = 0;
+  for (; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
+    const PasskeyCredential* slot = &storage->credentials[i];
+    if (slot->occupied &&
+        memcmp(slot->rp_id_hash, rp_id_hash, sizeof(slot->rp_id_hash)) == 0 &&
+        slot->user_id_length == user_id_length &&
+        memcmp(slot->user_id, user_id, user_id_length) == 0)
+      break;
+  }
+  return i;
+}
+
+bool storage_hasPasskeyUser(const uint8_t rp_id_hash[32],
+                            const uint8_t* user_id, size_t user_id_length) {
+  return findPasskeyUser(rp_id_hash, user_id, user_id_length) <
+         PASSKEY_MAX_DISCOVERABLE_CREDENTIALS;
+}
+
+bool storage_storePasskeySlot(const PasskeyCredential* credential) {
+  if (!credential || credential->user_id_length > PASSKEY_USER_ID_MAX ||
+      btc_only_locked || firmware_too_old)
+    return false;
+  PasskeyStorage* storage = &shadow_config.storage.pub.passkeys;
+  /* Replaces this user's credential for the RP; makeCredential warned. */
+  size_t target = findPasskeyUser(credential->rp_id_hash, credential->user_id,
+                                  credential->user_id_length);
+  for (size_t i = 0; target == PASSKEY_MAX_DISCOVERABLE_CREDENTIALS &&
+                     i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS;
+       ++i)
+    if (!storage->credentials[i].occupied) target = i;
+  if (!migratePasskeyRecord() || !retirePasskey(storage, target)) return false;
+  storage->credentials[target] = *credential;
+  storage_commit();
+  return true;
+}
+
+bool storage_deletePasskeySlot(size_t index,
+                               const PasskeyCredential* expected) {
+  if (btc_only_locked || firmware_too_old ||
+      index >= PASSKEY_MAX_DISCOVERABLE_CREDENTIALS)
+    return false;
+  PasskeyStorage* storage = &shadow_config.storage.pub.passkeys;
+  const PasskeyCredential* current = &storage->credentials[index];
+  if (!current->occupied || memcmp(current, expected, sizeof(*current)) != 0 ||
+      !migratePasskeyRecord() || !retirePasskey(storage, index))
+    return false;
+  storage_commit();
+  return true;
+}
+
+/* CTAP 2.1 section 6.8.7, maybe_truncate_rpid(), with
+ * MAX_STORED_RPID_LENGTH = PASSKEY_RP_ID_MAX. */
+void storage_truncatePasskeyRpId(const uint8_t* rp_id, size_t rp_id_length,
+                                 uint8_t stored[PASSKEY_RP_ID_MAX],
+                                 uint8_t* stored_length) {
+  if (rp_id_length <= PASSKEY_RP_ID_MAX) {
+    memcpy(stored, rp_id, rp_id_length);
+    *stored_length = (uint8_t)rp_id_length;
+    return;
+  }
+
+  size_t used = 0;
+  const uint8_t* colon = memchr(rp_id, ':', rp_id_length);
+  if (colon != NULL) {
+    const size_t protocol_length = (size_t)(colon - rp_id) + 1;
+    const size_t to_copy = protocol_length <= PASSKEY_RP_ID_MAX
+                               ? protocol_length
+                               : PASSKEY_RP_ID_MAX;
+    memcpy(stored, rp_id, to_copy);
+    used += to_copy;
+  }
+
+  if (PASSKEY_RP_ID_MAX - used < 3) {
+    *stored_length = (uint8_t)used;
+    return;
+  }
+
+  /* U+2026, horizontal ellipsis. */
+  stored[used++] = 0xe2;
+  stored[used++] = 0x80;
+  stored[used++] = 0xa6;
+
+  const size_t to_copy = PASSKEY_RP_ID_MAX - used;
+  memcpy(&stored[used], rp_id + rp_id_length - to_copy, to_copy);
+  *stored_length = PASSKEY_RP_ID_MAX;
+}
+
+/* The RP ID is accepted only for slots whose stored hash it reproduces. */
+bool storage_fillPasskeyRpId(const uint8_t* rp_id, size_t rp_id_length) {
+  if (rp_id == NULL || rp_id_length == 0 || btc_only_locked || firmware_too_old)
+    return false;
+  uint8_t hash[32];
+  sha256_Raw(rp_id, rp_id_length, hash);
+  PasskeyStorage* storage = &shadow_config.storage.pub.passkeys;
+  uint8_t missing = 0;
+  for (size_t i = 0; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
+    const PasskeyCredential* slot = &storage->credentials[i];
+    if (slot->occupied && slot->rp_id_length == 0 &&
+        memcmp(slot->rp_id_hash, hash, sizeof(hash)) == 0)
+      missing |= 1u << i;
+  }
+  if (!missing) return true;
+  if (!migratePasskeyRecord()) return false;
+  for (size_t i = 0; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
+    if (!(missing & (1u << i))) continue;
+    PasskeyCredential* slot = &storage->credentials[i];
+    storage_truncatePasskeyRpId(rp_id, rp_id_length, slot->rp_id,
+                                &slot->rp_id_length);
+  }
+  storage_commit();
+  return true;
 }
 
 bool storage_getPasskeyCredentialGeneration(
@@ -808,6 +1093,8 @@ bool storage_getAuthData(authType* returnData) {
                           sizeof(shadow_config.storage.sec.authBlock));
     } else {
       // encrypted, passphrase not available
+      memzero(authdataKey, sizeof(authdataKey));
+      memzero((void*)&plaintextAuthBlock, sizeof(plaintextAuthBlock));
       return false;
     }
   } else {
@@ -822,11 +1109,15 @@ bool storage_getAuthData(authType* returnData) {
   // authdata
   if (0 != memcmp(shadow_config.storage.pub.authdata_fingerprint, testFp,
                   sizeof(shadow_config.storage.pub.authdata_fingerprint))) {
+    memzero(authdataKey, sizeof(authdataKey));
+    memzero((void*)&plaintextAuthBlock, sizeof(plaintextAuthBlock));
     return false;
   }
 
   memcpy(returnData, plaintextAuthBlock.authData,
          sizeof(plaintextAuthBlock.authData));
+  memzero(authdataKey, sizeof(authdataKey));
+  memzero((void*)&plaintextAuthBlock, sizeof(plaintextAuthBlock));
   return true;
 }
 
@@ -853,6 +1144,7 @@ void storage_setAuthData(const authType* setData) {
                         (uint8_t*)&shadow_config.storage.sec.authBlock,
                         sizeof(shadow_config.storage.sec.authBlock));
     shadow_config.storage.pub.authdata_encrypted = true;
+    memzero(authdataKey, sizeof(authdataKey));
   } else {
     // not encrypted
     memcpy((void*)&shadow_config.storage.sec.authBlock,
@@ -869,7 +1161,8 @@ void storage_setAuthData(const authType* setData) {
 void storage_readStorageV1(SessionState* ss, Storage* storage, const char* ptr,
                            size_t len) {
   if (len < 464 + 17) return;
-  /* Post-v1 cache at offset 484: bound it before any read or write. */
+  /* Versions after v1 also contain the cache at offset 484. Validate its
+   * entire extent before mutating the destination or reading that record. */
   if (read_u32_le(ptr) != 1 && len < 484 + 75) return;
   storage->version = read_u32_le(ptr);
   storage->pub.has_node = read_bool(ptr + 4);
@@ -883,19 +1176,25 @@ void storage_readStorageV1(SessionState* ss, Storage* storage, const char* ptr,
   memcpy(storage->sec.pin, ptr + 393, 10);
   storage->pub.has_language = read_bool(ptr + 403);
   memset(storage->pub.language, 0, sizeof(storage->pub.language));
-  /* Legacy field is 17 bytes, larger than the destination: bound + NUL. */
+  /* Legacy records reserve 17 bytes; the current destination is smaller.
+   * Bound the copy by the destination and retain a terminating NUL. */
   memcpy(storage->pub.language, ptr + 404, sizeof(storage->pub.language) - 1);
   storage->pub.has_label = read_bool(ptr + 421);
   memset(storage->pub.label, 0, sizeof(storage->pub.label));
   memcpy(storage->pub.label, ptr + 422, 33);
   storage->pub.no_backup = false;
   storage->pub.imported = read_bool(ptr + 456);
-  // A legacy policy name must never shadow the compiled AdvancedMode entry.
+  // A legacy flash record can supply a policy name. Never let it shadow the
+  // compiled AdvancedMode entry when the policy table is upgraded.
   storage_resetPolicies(storage);
   if (storage->version != 1) {
     PolicyType legacy_policy = {0};
-    storage_readPolicyV1(&legacy_policy, ptr + 464, 17);
-    // Only ShapeShift existed here; refuse any other injected name.
+    /* 18, not 17: the record's last field (enabled) is at +17, and
+     * storage_readPolicyV1() refuses anything shorter than 18 (its bounds fix).
+     * Passing 17 made it return early, silently dropping the preference. */
+    storage_readPolicyV1(&legacy_policy, ptr + 464, 18);
+    // Only ShapeShift existed in this format. Preserve its preference while
+    // refusing injected names that could enable later security policies.
     if (legacy_policy.has_policy_name && legacy_policy.has_enabled &&
         strcmp(legacy_policy.policy_name, "ShapeShift") == 0) {
       storage_setPolicy_impl(storage->pub.policies, "ShapeShift",
@@ -922,6 +1221,8 @@ void storage_readStorageV1(SessionState* ss, Storage* storage, const char* ptr,
   _Static_assert(sizeof(storage->pub.storage_key_fingerprint) == 32,
                  "key fingerprint must be 32 bytes");
 
+  /* PIN-KDF salt: unpredictability here is what stops a precomputed
+   * wrapping-key table, so it is key material. */
   storage_drawKeyMaterial(storage->pub.random_salt, 32);
 
   storage->has_sec = true;
@@ -947,23 +1248,30 @@ void storage_writeStorageV11(char* ptr, size_t len, const Storage* storage) {
   if (len < 468 + sizeof(storage->encrypted_sec)) return;
   write_u32_le(ptr, storage->version);
 
-  uint32_t flags = (storage->pub.has_pin ? (1u << 0) : 0) |
-                   (storage->pub.has_language ? (1u << 1) : 0) |
-                   (storage->pub.has_label ? (1u << 2) : 0) |
-                   (storage->pub.has_auto_lock_delay_ms ? (1u << 3) : 0) |
-                   (storage->pub.imported ? (1u << 4) : 0) |
-                   (storage->pub.passphrase_protection ? (1u << 5) : 0) |
-                   (/* ShapeShift policy, enabled always */ (1u << 6)) |
-                   (/* Pin Caching policy, enabled always */ (1u << 7)) |
-                   (storage->pub.has_node ? (1u << 8) : 0) |
-                   (storage->pub.has_mnemonic ? (1u << 9) : 0) |
-                   (storage->pub.has_u2froot ? (1u << 10) : 0) |
-                   (storage_isPolicyEnabled("Experimental") ? (1u << 11) : 0) |
-                   (storage->pub.no_backup ? (1u << 13) : 0) |
-                   (storage->has_sec_fingerprint ? (1u << 14) : 0) |
-                   // cppcheck-suppress badBitmaskCheck
-                   (storage->pub.sca_hardened ? (1u << 15) : 0) |
-                   /* reserved 31:16 */ 0;
+  uint32_t flags =
+      (storage->pub.has_pin ? (1u << 0) : 0) |
+      (storage->pub.has_language ? (1u << 1) : 0) |
+      (storage->pub.has_label ? (1u << 2) : 0) |
+      (storage->pub.has_auto_lock_delay_ms ? (1u << 3) : 0) |
+      (storage->pub.imported ? (1u << 4) : 0) |
+      (storage->pub.passphrase_protection ? (1u << 5) : 0) |
+      (/* ShapeShift policy, enabled always */ (1u << 6)) |
+      (/* Pin Caching policy, enabled always */ (1u << 7)) |
+      (storage->pub.has_node ? (1u << 8) : 0) |
+      (storage->pub.has_mnemonic ? (1u << 9) : 0) |
+      (storage->pub.has_u2froot ? (1u << 10) : 0) |
+      (storage_isPolicyEnabled("Experimental") ? (1u << 11) : 0) |
+      /* bit 12 was AdvancedMode. It is session-scoped now and
+       * MUST NOT be persisted: this section has no authenticated
+       * integrity, so a physical attacker who sets the bit in
+       * flash would silently re-enable blind signing. Written as
+       * zero, ignored on read. Do not reuse the bit -- a device
+       * downgraded to older firmware would read it as the policy. */
+      (storage->pub.no_backup ? (1u << 13) : 0) |
+      (storage->has_sec_fingerprint ? (1u << 14) : 0) |
+      // cppcheck-suppress badBitmaskCheck
+      (storage->pub.sca_hardened ? (1u << 15) : 0) |
+      /* reserved 31:16 */ 0;
   write_u32_le(ptr + 4, flags);
 
   write_u32_le(ptr + 8, storage->pub.pin_failed_attempts);
@@ -1017,6 +1325,10 @@ void storage_readStorageV11(Storage* storage, const char* ptr, size_t len) {
   storage->pub.has_u2froot = flags & (1u << 10);
   storage_readPolicyV2(&storage->pub.policies[2], "Experimental",
                        flags & (1u << 11));
+  /* Ignore whatever bit 12 holds: AdvancedMode is session-scoped and every
+   * boot starts with it OFF. A device upgrading with the bit already set in
+   * flash must not inherit the policy, and neither must one where an attacker
+   * set it. See storage_writeStorageV16Plaintext. */
   storage_readPolicyV2(&storage->pub.policies[3], "AdvancedMode", false);
   storage->pub.no_backup = flags & (1u << 13);
   storage->has_sec_fingerprint = flags & (1u << 14);
@@ -1062,25 +1374,32 @@ void storage_writeStorageV16Plaintext(char* ptr, size_t len,
   if (len < 852) return;
   write_u32_le(ptr, storage->version);
 
-  uint32_t flags = (storage->pub.has_pin ? (1u << 0) : 0) |
-                   (storage->pub.has_language ? (1u << 1) : 0) |
-                   (storage->pub.has_label ? (1u << 2) : 0) |
-                   (storage->pub.has_auto_lock_delay_ms ? (1u << 3) : 0) |
-                   (storage->pub.imported ? (1u << 4) : 0) |
-                   (storage->pub.passphrase_protection ? (1u << 5) : 0) |
-                   (/* ShapeShift policy, enabled always */ (1u << 6)) |
-                   (/* Pin Caching policy, enabled always */ (1u << 7)) |
-                   (storage->pub.has_node ? (1u << 8) : 0) |
-                   (storage->pub.has_mnemonic ? (1u << 9) : 0) |
-                   (storage->pub.has_u2froot ? (1u << 10) : 0) |
-                   (storage_isPolicyEnabled("Experimental") ? (1u << 11) : 0) |
-                   (storage->pub.no_backup ? (1u << 13) : 0) |
-                   (storage->has_sec_fingerprint ? (1u << 14) : 0) |
-                   (storage->pub.sca_hardened ? (1u << 15) : 0) |
-                   (storage->pub.has_wipe_code ? (1u << 16) : 0) |
-                   // cppcheck-suppress badBitmaskCheck
-                   (storage->pub.v15_16_trans ? (1u << 17) : 0) |
-                   /* reserved 31:18 */ 0;
+  uint32_t flags =
+      (storage->pub.has_pin ? (1u << 0) : 0) |
+      (storage->pub.has_language ? (1u << 1) : 0) |
+      (storage->pub.has_label ? (1u << 2) : 0) |
+      (storage->pub.has_auto_lock_delay_ms ? (1u << 3) : 0) |
+      (storage->pub.imported ? (1u << 4) : 0) |
+      (storage->pub.passphrase_protection ? (1u << 5) : 0) |
+      (/* ShapeShift policy, enabled always */ (1u << 6)) |
+      (/* Pin Caching policy, enabled always */ (1u << 7)) |
+      (storage->pub.has_node ? (1u << 8) : 0) |
+      (storage->pub.has_mnemonic ? (1u << 9) : 0) |
+      (storage->pub.has_u2froot ? (1u << 10) : 0) |
+      (storage_isPolicyEnabled("Experimental") ? (1u << 11) : 0) |
+      /* bit 12 was AdvancedMode. It is session-scoped now and
+       * MUST NOT be persisted: this section has no authenticated
+       * integrity, so a physical attacker who sets the bit in
+       * flash would silently re-enable blind signing. Written as
+       * zero, ignored on read. Do not reuse the bit -- a device
+       * downgraded to older firmware would read it as the policy. */
+      (storage->pub.no_backup ? (1u << 13) : 0) |
+      (storage->has_sec_fingerprint ? (1u << 14) : 0) |
+      (storage->pub.sca_hardened ? (1u << 15) : 0) |
+      (storage->pub.has_wipe_code ? (1u << 16) : 0) |
+      // cppcheck-suppress badBitmaskCheck
+      (storage->pub.v15_16_trans ? (1u << 17) : 0) |
+      /* reserved 31:18 */ 0;
   write_u32_le(ptr + 4, flags);
 
   write_u32_le(ptr + 8, storage->pub.pin_failed_attempts);
@@ -1144,12 +1463,17 @@ void storage_readStorageV16Plaintext(Storage* storage, const char* ptr,
   storage->pub.has_u2froot = flags & (1u << 10);
   storage_readPolicyV2(&storage->pub.policies[2], "Experimental",
                        flags & (1u << 11));
+  /* Ignore whatever bit 12 holds: AdvancedMode is session-scoped and every
+   * boot starts with it OFF. A device upgrading with the bit already set in
+   * flash must not inherit the policy, and neither must one where an attacker
+   * set it. See storage_writeStorageV16Plaintext. */
   storage_readPolicyV2(&storage->pub.policies[3], "AdvancedMode", false);
   storage->pub.no_backup = flags & (1u << 13);
   storage->has_sec_fingerprint = flags & (1u << 14);
   storage->pub.sca_hardened = flags & (1u << 15);
   storage->pub.has_wipe_code = flags & (1u << 16);
   storage->pub.v15_16_trans = flags & (1u << 17);
+  storage->pub.pin_kdf_v2 = false;
 
   storage->pub.policies_count = POLICY_COUNT;
 
@@ -1264,14 +1588,42 @@ static void storage_failClosedPasskeyData(PasskeyStorage* passkeys) {
   passkeys->version = PASSKEY_STORAGE_VERSION;
 }
 
+/* Before version 4 the slot ended in a 48-byte user name and the RP ID
+ * length byte was reserved. Keep the first 15 bytes of the name, cut back to
+ * a UTF-8 boundary, and leave the RP ID unknown. Idempotent, so a version-1
+ * record committed in this layout converts to itself. */
+static void storage_upgradePasskeyCredential(PasskeyCredential* credential) {
+  _Static_assert(
+      PASSKEY_USER_NAME_MAX + PASSKEY_RP_ID_MAX == 48 &&
+          offsetof(PasskeyCredential, rp_id) ==
+              offsetof(PasskeyCredential, user_name) + PASSKEY_USER_NAME_MAX &&
+          sizeof(PasskeyCredential) ==
+              offsetof(PasskeyCredential, user_name) + 48,
+      "passkey slot no longer overlays the 48-byte name");
+  uint8_t* name = (uint8_t*)credential + offsetof(PasskeyCredential, user_name);
+  size_t length = 0;
+  while (length < 48 && name[length]) ++length;
+  size_t keep =
+      length < PASSKEY_USER_NAME_MAX - 1 ? length : PASSKEY_USER_NAME_MAX - 1;
+  while (keep > 0 && keep < length && (name[keep] & 0xc0) == 0x80) --keep;
+  memzero(name + keep, 48 - keep);
+  credential->rp_id_length = 0;
+}
+
 static void storage_validatePasskeyData(PasskeyStorage* passkeys) {
-  if ((passkeys->version != 1 &&
-       passkeys->version != PASSKEY_STORAGE_VERSION) ||
+  const uint8_t version = passkeys->version;
+  if (version < 1 || version > PASSKEY_STORAGE_VERSION ||
       passkeys->pin_set > 1 || passkeys->pin_retries > PASSKEY_PIN_RETRIES) {
     storage_failClosedPasskeyData(passkeys);
     return;
   }
-  if (passkeys->version == 1) {
+  /* Version 3 added management: retired IDs and resident_only. */
+  const bool before_management = version < 3;
+  const bool before_rp_ids = version < 4;
+  if (before_management)
+    memzero(passkeys->retired_ids, sizeof(passkeys->retired_ids));
+  if (version == 2 || version == 3) passkeys->version = PASSKEY_STORAGE_VERSION;
+  if (version == 1) {
     /* Version 1 ended immediately after credentials[]. Bytes that now hold the
      * generation belonged to V17's randomized reserved area, so never trust
      * them as serialized state. The first credential operation migrates this
@@ -1285,8 +1637,11 @@ static void storage_validatePasskeyData(PasskeyStorage* passkeys) {
   }
   for (size_t i = 0; i < PASSKEY_MAX_DISCOVERABLE_CREDENTIALS; ++i) {
     PasskeyCredential* credential = &passkeys->credentials[i];
-    if (credential->occupied > 1 ||
-        credential->user_id_length > PASSKEY_USER_ID_MAX) {
+    if (before_management) credential->resident_only = 0;
+    if (before_rp_ids) storage_upgradePasskeyCredential(credential);
+    if (credential->occupied > 1 || credential->resident_only > 1 ||
+        credential->user_id_length > PASSKEY_USER_ID_MAX ||
+        credential->rp_id_length > PASSKEY_RP_ID_MAX) {
       memzero(credential, sizeof(*credential));
       continue;
     }
@@ -1297,6 +1652,11 @@ static void storage_validatePasskeyData(PasskeyStorage* passkeys) {
 void storage_writeStorageV20(char* ptr, size_t len, const Storage* storage) {
   if (len < V20_STORAGE_LEN) return;
   storage_writeStorageV17(ptr, len, storage);
+  // V20 previously wrote bits 21..30 as zero. Older records default to off.
+  uint32_t flags = read_u32_le(ptr + 4);
+  flags |= (uint32_t)storage->pub.pin_failure_limit << 21;
+  flags |= (uint32_t)storage->pub.confirmed_failures << 26;
+  write_u32_le(ptr + 4, flags);
   _Static_assert(sizeof(PasskeyStorage) <= 996,
                  "passkey metadata exceeds the V17 reserved area");
   memcpy(ptr + PASSKEY_STORAGE_OFF, &storage->pub.passkeys,
@@ -1306,9 +1666,39 @@ void storage_writeStorageV20(char* ptr, size_t len, const Storage* storage) {
 void storage_readStorageV20(Storage* storage, const char* ptr, size_t len) {
   if (len < V20_STORAGE_LEN) return;
   storage_readStorageV17(storage, ptr, len);
+  const uint32_t flags = read_u32_le(ptr + 4);
+  uint8_t limit = (flags >> 21) & 31u;
+  uint8_t count = (flags >> 26) & 31u;
+  /* 0/0 is off (all records before rc8 wrote zeros here) and a wallet without
+   * a PIN has nothing to count. Otherwise firmware only stores count < limit
+   * <= MAX, so any other value is tampering: load it as a reached limit, which
+   * storage_init() wipes, never as off (KEEPKEY-250, audit v9 F9-9). */
+  if (!storage->pub.has_pin) {
+    limit = count = 0;
+  } else if ((limit || count) &&
+             (limit > PIN_FAILURE_LIMIT_MAX || count >= limit)) {
+    limit = count = 1;
+  }
+  storage->pub.pin_failure_limit = limit;
+  storage->pub.confirmed_failures = count;
   memcpy(&storage->pub.passkeys, ptr + PASSKEY_STORAGE_OFF,
          sizeof(storage->pub.passkeys));
   storage_validatePasskeyData(&storage->pub.passkeys);
+}
+
+void storage_writeStorageV19(char* ptr, size_t len, const Storage* storage) {
+  if (len < V20_STORAGE_LEN) return;
+  storage_writeStorageV20(ptr, len, storage);
+  uint32_t flags = read_u32_le(ptr + 4);
+  flags |= storage->pub.pin_kdf_v2 ? (1u << 20) : 0;
+  write_u32_le(ptr + 4, flags);
+}
+
+void storage_readStorageV19(Storage* storage, const char* ptr, size_t len) {
+  if (len < V20_STORAGE_LEN) return;
+  storage_readStorageV20(storage, ptr, len);
+  uint32_t flags = read_u32_le(ptr + 4);
+  storage->pub.pin_kdf_v2 = flags & (1u << 20);
 }
 
 void storage_readCacheV1(Cache* cache, const char* ptr, size_t len) {
@@ -1399,17 +1789,29 @@ void storage_writeV20(char* flash, size_t len, const ConfigFlash* src) {
   storage_writeStorageV20(flash + 44, len - 44, &src->storage);
 }
 
+void storage_readV19(ConfigFlash* dst, const char* flash, size_t len) {
+  if (len < 44 + V20_STORAGE_LEN) return;
+  storage_readMeta(&dst->meta, flash, 44);
+  storage_readStorageV19(&dst->storage, flash + 44, len - 44);
+}
+
+void storage_writeV19(char* flash, size_t len, const ConfigFlash* src) {
+  if (len < 44 + V20_STORAGE_LEN) return;
+  storage_writeMeta(flash, 44, &src->meta);
+  storage_writeStorageV19(flash + 44, len - 44, &src->storage);
+}
+
 StorageUpdateStatus storage_fromFlash(SessionState* ss, ConfigFlash* dst,
                                       const char* flash) {
   memzero(dst, sizeof(*dst));
   storage_defaultPasskeyData(&dst->storage.pub.passkeys);
 
-  // Load config values from active config node. The raw value is kept because
-  // the bitcoin-only arm needs the exact stored number, not its classification.
+  // Load config values from active config node.
   uint32_t raw_version = read_u32_le(flash + 44);
   enum StorageVersion version = version_from_int(raw_version);
 
-  /* Unknown versions are newer firmware: refuse, never erase. */
+  /* Unknown normal-band versions are newer firmware, not corruption. Refuse
+   * them without committing so a downgrade can never erase the wallet. */
   if (raw_version > (uint32_t)STORAGE_VERSION &&
       raw_version < STORAGE_VERSION_BTC_ONLY_BASE) {
     return SUS_TooNew;
@@ -1470,8 +1872,11 @@ StorageUpdateStatus storage_fromFlash(SessionState* ss, ConfigFlash* dst,
     case StorageVersion_19:
       return SUS_Invalid;
     case StorageVersion_20:
+    case StorageVersion_21:
       storage_readV20(dst, flash, STORAGE_SECTOR_LEN);
       dst->storage.version = STORAGE_VERSION;
+      // V20 is restamped as V21 so older firmware stops loading it.
+      if (version == StorageVersion_20) return SUS_Updated;
       // Erase legacy unauthenticated AdvancedMode bit 12 (even with no PIN).
       if (read_u32_le(flash + 44 + 4) & (1u << 12)) return SUS_Updated;
       return SUS_Valid;
@@ -1491,7 +1896,7 @@ StorageUpdateStatus storage_fromFlash(SessionState* ss, ConfigFlash* dst,
         return SUS_BitcoinOnlyTooNew;
       }
       // Read via the reader matching the underlying version (same mapping as
-      // the multi-chain arms above), then keep the band stamp so multi-chain
+      // the multi-chain path above), then keep the band stamp so multi-chain
       // firmware still refuses it.
       if (underlying <= 15) {
         storage_readV11(dst, flash, STORAGE_SECTOR_LEN);
@@ -1533,7 +1938,6 @@ StorageUpdateStatus storage_fromFlash(SessionState* ss, ConfigFlash* dst,
   return SUS_Invalid;
 }
 
-/// \brief Shifts sector for config storage
 /// \brief Set root session seed in storage.
 ///
 /// \param cfg[in]    The active storage sector.
@@ -1678,9 +2082,38 @@ static bool storage_selectNewestRecord(Allocation* out) {
   return true;
 }
 
+/* The spare sector after a successful PIN-attempt commit contains no active
+ * wallet. Keep the wipe intent there until BOTH other sectors read erased. */
+static const uint8_t wipe_intent[] = "KK-DURESS-WIPE1";
+#define WIPE_INTENT_OFFSET (STORAGE_SECTOR_LEN - sizeof(wipe_intent))
+
+static bool wipe_pending(Allocation sector) {
+  return memcmp((const void*)(flash_write_helper(sector) + WIPE_INTENT_OFFSET),
+                wipe_intent, sizeof(wipe_intent)) == 0;
+}
+
+static void erase_wallet_sector(Allocation sector) {
+  flash_erase_word(sector);
+  const volatile uint8_t* bytes =
+      (const volatile uint8_t*)flash_write_helper(sector);
+  for (size_t i = 0; i < STORAGE_SECTOR_LEN; ++i) {
+    if (bytes[i] != 0xff) shutdown();
+  }
+}
+
+static void finish_duress_wipe(Allocation journal) {
+  erase_wallet_sector(next_storage(journal));
+  erase_wallet_sector(next_storage(next_storage(journal)));
+  erase_wallet_sector(journal);
+}
+
 void storage_init(void) {
+  for (Allocation s = FLASH_STORAGE1; s <= FLASH_STORAGE3; ++s) {
+    if (wipe_pending(s)) finish_duress_wipe(s);
+  }
 #if !BITCOIN_ONLY
-  /* A reopened flash buffer is a new session (emulator stays loaded). */
+  /* A reopened flash buffer starts a new wallet session, even when an
+   * emulator library remains loaded in the same process. */
   signed_metadata_clear_signers();
 #endif
   // Locks describe the image loaded below, not one an earlier init saw.
@@ -1742,18 +2175,30 @@ void storage_init(void) {
       storage_readMeta(&shadow_config.meta, flash, STORAGE_SECTOR_LEN);
       break;
     case SUS_BitcoinOnlyTooNew:
-      // Recoverable by upgrading; never wipe.
+      // A downgraded Bitcoin-only image must be upgraded to recover this
+      // wallet; wiping it would unnecessarily destroy recoverable data.
       btc_only_locked = true;
       btc_only_too_new = true;
       storage_reset();
       storage_readMeta(&shadow_config.meta, flash, STORAGE_SECTOR_LEN);
       break;
     case SUS_TooNew:
-      // Same: uninitialized in RAM, flash sector never written.
+      // Newer normal-band storage follows the same non-destructive contract:
+      // behave uninitialized in RAM, but never write over the flash sector.
       firmware_too_old = true;
       storage_reset();
       storage_readMeta(&shadow_config.meta, flash, STORAGE_SECTOR_LEN);
       break;
+  }
+
+  /* A record loaded with its PIN failure limit reached gets what reaching it
+   * at a wrong PIN gets: commit (as the attempt does), then the duress wipe,
+   * which re-runs this init on the erased storage. */
+  const uint8_t limit = shadow_config.storage.pub.pin_failure_limit;
+  if (limit && shadow_config.storage.pub.confirmed_failures >= limit) {
+    storage_commit();
+    storage_duressWipe();
+    return;
   }
 
   if (!storage_hasPin()) {
@@ -1781,10 +2226,15 @@ void storage_resetUuid_impl(ConfigFlash* cfg) {
 
 void storage_reset(void) {
   ctap2_clear_session();
+  authenticator_clear_cache();
+  fsm_clearDerivedNode();
   storage_reset_impl(&session, &shadow_config);
 }
 
 void storage_reset_impl(SessionState* ss, ConfigFlash* cfg) {
+  bip32_cache_clear();
+  bip39_cache_clear();
+
   memset(&cfg->storage, 0, sizeof(cfg->storage));
 
   storage_resetPolicies(&cfg->storage);
@@ -1810,6 +2260,9 @@ void storage_reset_impl(SessionState* ss, ConfigFlash* cfg) {
 void storage_wipe(void) {
   ctap2_clear_session();
   fsm_abort_workflows();
+#if !BITCOIN_ONLY
+  signed_metadata_clear_signers();
+#endif
   flash_erase_word(FLASH_STORAGE1);
   flash_erase_word(FLASH_STORAGE2);
   flash_erase_word(FLASH_STORAGE3);
@@ -1820,30 +2273,42 @@ void storage_wipe(void) {
   firmware_too_old = false;
 }
 
-void storage_clearKeys(void) {
+void storage_duressWipe(void) {
+  const Allocation journal = next_storage(next_storage(storage_location));
+  if (!flash_write_word(journal, WIPE_INTENT_OFFSET, sizeof(wipe_intent),
+                        wipe_intent) ||
+      !wipe_pending(journal)) {
+    shutdown();
+  }
+  finish_duress_wipe(journal);
+  ctap2_clear_session();
   fsm_abort_workflows();
-  session_clear_impl(&session, &shadow_config.storage, false);
-  /* The wipe code erases the keys; the seed trezor-crypto cached must go
-   * with them. */
-  bip39_cache_clear();
-  bip32_cache_clear();
-  memzero(&session.storageKey, sizeof(session.storageKey));
-  memzero(&shadow_config.storage.pub.wrapped_storage_key,
-          sizeof(shadow_config.storage.pub.wrapped_storage_key));
-  memzero(&shadow_config.storage.pub.storage_key_fingerprint,
-          sizeof(shadow_config.storage.pub.storage_key_fingerprint));
-
-  session.pinCached = false;
-  storage_commit();
+  storage_init();
+  session_clear(true);
 }
 
 void session_clear(bool clear_pin) {
   /* Every session loss is an authorization boundary even when Initialize asks
    * to preserve the cached PIN. Abort signing and discard all plaintext
-   * setup/authenticator state before the caller can report success. */
+   * setup/authenticator state before the caller can report success.
+   *
+   * Runtime ClearSign trust belongs to the unlocked device session. Any path
+   * that tears that session down must also revoke its RAM-only signer slots. */
 #if !BITCOIN_ONLY
   signed_metadata_clear_signers();
   contact_book_clear(); /* verified against this session's attestor key */
+#endif
+  /* The Orchard spend AUTHORIZING key lives in the Zcash signing session, so it
+   * belongs to the unlocked session for exactly the same reason. Clearing it
+   * here rather than at each caller is what makes the guarantee hold on paths
+   * nobody enumerated: the screensaver auto-lock (home_sm.c toggle_screensaver)
+   * and the PIN-failure path (pin_sm.c) both tear the session down without
+   * going through Initialize or ClearSession, and both left the key live. */
+#if ZCASH_PRIVACY
+  zcash_signing_abort();
+#endif
+#if MONERO_SIGNING
+  monero_session_abort(); /* holds the wallet's spend and view keys */
 #endif
   signing_abort();
   setup_abort();
@@ -1871,15 +2336,31 @@ pintest_t session_clear_impl(SessionState* ss, Storage* storage,
   */
   pintest_t ret = PIN_WRONG;
 
-  /* Direct callers bypass session_clear(), so revoke retained signing state
-   * here whenever PIN authorization is cleared. This writes no flash. Setup
-   * ceremonies are deliberately left alone: pin_protect() reaches this through
-   * the routine wipe-code probe (any PIN that is not the wipe code returns
-   * PIN_WRONG), and a dry-run recovery has already staged its ceremony by
-   * then. The paths that must discard a ceremony -- session_clear(), the
-   * auto-lock, Initialize, ClearSession -- call fsm_abort_workflows()
-   * themselves. */
+  /* AdvancedMode belongs to the unlocked session, like the runtime ClearSign
+   * signers session_clear() revokes -- fsm_msgApplyPolicies calls those signers
+   * "an AdvancedMode capability", so revoking them while leaving the policy
+   * that authorized them armed is the inconsistent half. Re-arming costs
+   * another on-device confirmation.
+   *
+   * Gated on clear_pin, and that gate is load-bearing. clear_pin distinguishes
+   * a LOCK (screensaver home_sm.c, ClearSession fsm.c, recovery) from a soft
+   * re-init: fsm_msgInitialize calls session_clear(false), and hosts send
+   * Initialize routinely -- often before every operation. Disarming there would
+   * demand a fresh button press after each one, which does not make blind
+   * signing session-scoped, it makes it unusable. Signers survive that only
+   * because the host can silently reload them; a physical confirmation cannot
+   * be reloaded.
+   *
+   * Shadow only -- writes no flash, so the "does not modify flash storage
+   * config state" contract above holds. AdvancedMode is never persisted. */
   if (clear_pin) {
+    /* Direct callers bypass session_clear(), so revoke retained signing state
+     * here whenever PIN authorization is cleared. Setup ceremonies are
+     * deliberately left alone: pin_protect() reaches this through the routine
+     * wipe-code probe (any PIN that is not the wipe code returns PIN_WRONG),
+     * and a dry-run recovery has already staged its ceremony by then. The
+     * paths that must discard a ceremony -- session_clear(), the auto-lock,
+     * Initialize, ClearSession -- call fsm_abort_workflows() themselves. */
     fsm_abort_signing_workflows();
 #if !BITCOIN_ONLY
     signed_metadata_clear_signers();
@@ -1891,6 +2372,8 @@ pintest_t session_clear_impl(SessionState* ss, Storage* storage,
     bip32_cache_clear();
   }
 
+  bip32_cache_clear();
+  bip39_cache_clear();
   ss->seedCached = false;
   memset(&ss->seed, 0, sizeof(ss->seed));
 
@@ -1898,11 +2381,11 @@ pintest_t session_clear_impl(SessionState* ss, Storage* storage,
   memset(&ss->passphrase, 0, sizeof(ss->passphrase));
 
   if (!storage_hasPin_impl(storage)) {
-    ret = storage_isPinCorrect_impl("", storage->pub.wrapped_storage_key,
-                                    storage->pub.storage_key_fingerprint,
-                                    &storage->pub.sca_hardened,
-                                    &storage->pub.v15_16_trans, ss->storageKey,
-                                    shadow_config.storage.pub.random_salt);
+    ret = storage_isPinCorrect_impl(
+        "", storage->pub.wrapped_storage_key,
+        storage->pub.storage_key_fingerprint, &storage->pub.sca_hardened,
+        &storage->pub.v15_16_trans, &storage->pub.pin_kdf_v2, ss->storageKey,
+        shadow_config.storage.pub.random_salt);
 
     if (ret == PIN_WRONG) {
       ss->pinCached = false;
@@ -1933,10 +2416,16 @@ void storage_commit(void) {
    * calls us, so anything still armed here is a DIFFERENT operation
    * persisting: end the ceremony rather than let its staged settings, or its
    * arming, outlive a write it did not make. setup_abort() touches no
-   * storage, so this cannot recurse. */
+   * storage, so this cannot recurse.
+   *
+   * Ordered BEFORE the bitcoin-only backstop deliberately: a refused commit
+   * must still not leave a foreign ceremony armed and consumable. */
   if (setup_isArmed()) setup_abort();
 
-  // Locks clear only via storage_wipe() or recomputation in storage_init().
+  // Preserve incompatible bitcoin-only wallets and newer normal-band formats.
+  // The locks are cleared by an explicit storage_wipe() and recomputed from
+  // the image by each storage_init(); nothing else clears them. This is the
+  // backstop behind the per-handler checks.
   if (btc_only_locked || firmware_too_old) return;
 
   // Temporary storage for marshalling secrets in & out of flash.
@@ -1952,6 +2441,9 @@ void storage_commit(void) {
   //
   // Aligned because calc_crc32() casts to uint32_t*: the size assertion below
   // says the buffer is a whole number of words, not that it starts on one.
+  // __attribute__((aligned)) rather than C11 _Alignas -- the ARM toolchain
+  // rejects _Alignas here, and this is the form the rest of the tree already
+  // uses (fsm.c msg_resp, usb.c buffers).
   static char flash_temp[STORAGE_V17_FLASH_BUFFER_LEN]
       __attribute__((aligned(4)));
   _Static_assert(sizeof(flash_temp) % sizeof(uint32_t) == 0,
@@ -1976,6 +2468,8 @@ void storage_commit(void) {
   uint8_t trailer[8];
   memcpy(trailer, STORAGE_PENDING_TAG, 4);
   memcpy(trailer + 4, &crc, sizeof(crc));
+  _Static_assert(sizeof(flash_temp) + sizeof(trailer) <= STORAGE_SECTOR_LEN,
+                 "storage record must fit in one sector");
 
   uint32_t retries = 0;
   for (retries = 0; retries < STORAGE_RETRIES; retries++) {
@@ -2179,7 +2673,8 @@ bool storage_isPinCorrect(const char* pin) {
       pin, shadow_config.storage.pub.wrapped_storage_key,
       shadow_config.storage.pub.storage_key_fingerprint,
       &shadow_config.storage.pub.sca_hardened,
-      &shadow_config.storage.pub.v15_16_trans, session.storageKey,
+      &shadow_config.storage.pub.v15_16_trans,
+      &shadow_config.storage.pub.pin_kdf_v2, session.storageKey,
       shadow_config.storage.pub.random_salt);
 
   switch (ret) {
@@ -2223,10 +2718,23 @@ void storage_setPin(const char* pin) {
 
 void storage_setPin_impl(SessionState* ss, Storage* storage, const char* pin) {
   // Derive the wrapping key for the new pin
+  /* THIS is the function that creates the wrap, so it -- not just the rewrap
+   * path in storage_isPinCorrect_impl -- must honour STORAGE_PIN_KDF_V19.
+   * Hardcoding v19 here while the record is written as V17 wraps the storage
+   * key with parameters the persisted flag cannot describe, and the next boot
+   * derives v15/v16 and fails every PIN: an intact but permanently unopenable
+   * wallet. Every path that CREATES or REWRAPS a wrap must agree with
+   * storage_activePinKdfVersion(). */
+  /* One value, captured once, used for both the derivation and the flag that
+   * describes it. Calling storage_rewrapPinKdfVersion() twice would couple the
+   * persisted description to a second invocation rather than to the wrap
+   * actually produced -- fine today because the helper is pure, and exactly
+   * the kind of gap that reopens this lockout the day it is not. */
+  const pin_kdf_version_t rewrap_to = storage_rewrapPinKdfVersion();
+
   uint8_t wrapping_key[64];
-  storage_deriveWrappingKey(pin, wrapping_key, /*sca_hardened=*/true,
-                            /*v15_16_trans=*/true, storage->pub.random_salt,
-                            _("Encrypting Secrets"));
+  storage_deriveWrappingKey(pin, wrapping_key, /*sca_hardened=*/true, rewrap_to,
+                            storage->pub.random_salt, _("Encrypting Secrets"));
 
   // Derive a new storageKey.
   storage_drawKeyMaterial(ss->storageKey, 64);
@@ -2236,6 +2744,16 @@ void storage_setPin_impl(SessionState* ss, Storage* storage, const char* pin) {
                          storage->pub.wrapped_storage_key);
   storage->pub.sca_hardened = true;
   storage->pub.v15_16_trans = true;
+  /* Describes the wrap actually produced above, because it tests the same
+   * captured value that produced it.
+   *
+   * Always false while STORAGE_PIN_KDF_V19 is 0, and cppcheck is right to say
+   * so — but the comparison is the point. Writing `false` here would leave the
+   * flag agreeing with the KDF only by coincidence, and the next person to flip
+   * the gate would ship a v19 wrap described as v16: the exact lockout this
+   * branch exists to fix. Keep it derived. */
+  // cppcheck-suppress knownConditionTrueFalse
+  storage->pub.pin_kdf_v2 = (rewrap_to == PIN_KDF_V19);
 
   // Fingerprint the storageKey.
   storage_keyFingerprint(ss->storageKey, storage->pub.storage_key_fingerprint);
@@ -2247,20 +2765,22 @@ void storage_setPin_impl(SessionState* ss, Storage* storage, const char* pin) {
   storage_secMigrate(ss, storage, /*encrypt=*/true);
 }
 
-bool storage_isWipeCodeCorrect(const char* wipe_code) {
+bool storage_matchesWipeCode(const char* wipe_code) {
   uint8_t scratch_key[64];
   pintest_t ret = storage_isWipeCodeCorrect_impl(
       wipe_code, shadow_config.storage.pub.wrapped_wipe_code_key,
       shadow_config.storage.pub.wipe_code_key_fingerprint, scratch_key,
       shadow_config.storage.pub.random_salt);
 
-  if (ret == PIN_WRONG) {
-    session_clear_impl(&session, &shadow_config.storage, /*clear_pin=*/true);
-    memzero(session.storageKey, sizeof(session.storageKey));
-  }
+  memzero(scratch_key, sizeof(scratch_key));
+  return ret != PIN_WRONG && shadow_config.storage.pub.has_wipe_code;
+}
 
-  memset(scratch_key, 0, sizeof(scratch_key));
-  return ret;
+bool storage_isWipeCodeCorrect(const char* wipe_code) {
+  if (storage_matchesWipeCode(wipe_code)) return true;
+  session_clear_impl(&session, &shadow_config.storage, /*clear_pin=*/true);
+  memzero(session.storageKey, sizeof(session.storageKey));
+  return false;
 }
 
 bool storage_hasWipeCode(void) {
@@ -2273,10 +2793,6 @@ bool storage_hasWipeCode_impl(const Storage* storage) {
 
 void storage_setWipeCode(const char* wipe_code) {
   storage_setWipeCode_impl(&session, &shadow_config.storage, wipe_code);
-
-#if DEBUG_LINK
-  strlcpy(debuglink_wipe_code, wipe_code, sizeof(debuglink_wipe_code));
-#endif
 }
 
 void storage_setWipeCode_impl(SessionState* ss, Storage* storage,
@@ -2285,7 +2801,7 @@ void storage_setWipeCode_impl(SessionState* ss, Storage* storage,
   // Derive the wrapping key for the new wipe code
   uint8_t wrapping_key[64];
   storage_deriveWrappingKey(wipe_code, wrapping_key, /*sca_hardened=*/true,
-                            /*v15_16_trans=*/true, storage->pub.random_salt,
+                            PIN_KDF_V16, storage->pub.random_salt,
                             _("Updating Wipe Code"));
 
   // Derive a new wipe code key .
@@ -2310,7 +2826,28 @@ void storage_setWipeCode_impl(SessionState* ss, Storage* storage,
 
 bool session_isPinCached(void) { return session.pinCached; }
 
+void storage_setPinFailureLimit(uint8_t limit) {
+  shadow_config.storage.pub.pin_failure_limit = limit;
+  shadow_config.storage.pub.confirmed_failures = 0;
+}
+
+unsigned storage_pinAttemptsRemaining(void) {
+  return shadow_config.storage.pub.pin_failure_limit -
+         shadow_config.storage.pub.confirmed_failures;
+}
+
+void storage_recordWrongPin(void) {
+  const uint8_t limit = shadow_config.storage.pub.pin_failure_limit;
+  if (limit && ++shadow_config.storage.pub.confirmed_failures >= limit) {
+    storage_duressWipe();
+    return;
+  }
+  // Identical flash rotation and reply ordering with the policy on or off.
+  storage_commit();
+}
+
 void storage_resetPinFails(void) {
+  shadow_config.storage.pub.confirmed_failures = 0;
   shadow_config.storage.pub.pin_failed_attempts = 0;
 
   storage_commit();
@@ -2360,9 +2897,14 @@ const uint8_t* storage_getSeed(const ConfigFlash* cfg, bool usePassphrase) {
   return NULL;
 }
 
-/* ── Zcash: ZIP-32 Orchard derives from the raw 64-byte BIP-39 seed. Only
- * derived keys or the fingerprint are returned; the seed pointer never leaves
- * this translation unit. */
+/* ── Zcash storage-scoped wrappers ───────────────────────────────────
+ *
+ * ZIP-32 Orchard derives keys directly from the raw 64-byte BIP-39 seed
+ * (not the BIP-32 master node). Rather than expose a generic
+ * "give me the seed" function, storage owns the seed access and only
+ * returns derived material — Orchard keys or the 32-byte fingerprint.
+ * The seed pointer never leaves this translation unit.
+ */
 
 #if ZCASH_PRIVACY
 static void storage_zcash_orchard_progress(uint32_t completed, uint32_t total,
@@ -2435,6 +2977,10 @@ bool storage_getRootNode(const char* curve, bool usePassphrase, HDNode* node) {
                       &ctx);
       memzero(&ctx, sizeof(ctx));
       memzero(secret, sizeof(secret));
+      /* pctx is keyed by the passphrase and its state derives `secret`, the
+       * AES key that just decrypted the private key and chain code. Both of
+       * those are wiped above; the context that produced them was not. */
+      memzero(&pctx, sizeof(pctx));
     }
 
     return true;

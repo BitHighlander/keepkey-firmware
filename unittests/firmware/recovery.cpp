@@ -345,7 +345,8 @@ TEST_F(RecoveryCipher, RawPrefixAfterMultiBoundaryBackspaceStillCaught) {
   ASSERT_STREQ("zzzz", recovery_get_decoded_mnemonic());
   TypeSpace();
   EXPECT_FALSE(setup_isArmedAs(SETUP_RECOVERY));
-  EXPECT_STREQ("Word not found in BIP39 wordlist", fsm_test_lastFailureMessage());
+  EXPECT_STREQ("Word not found in BIP39 wordlist (word 1)",
+               fsm_test_lastFailureMessage());
 }
 
 /* A cipher-recovery ceremony driven entirely with separators: words_entered
