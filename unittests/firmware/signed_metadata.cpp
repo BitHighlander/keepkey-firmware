@@ -4927,6 +4927,13 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
     EXPECT_EQ(got[i].title, want[i].first) << i;
     EXPECT_EQ(got[i].body, want[i].second) << i;
   }
+  auto md = *signed_metadata_get();
+  memset(md.ur.fee_amount, 0xff, 32);
+  got.clear();
+  ASSERT_TRUE(signed_metadata_build_ur_review(
+      &md, "Test Delegate", "A9531B9D", collect_shown, &got));
+  EXPECT_EQ(got.at(3).body, "115792089237316195423570985008687907853269984665640564"
+                            "039457584007913129.639935 USDT to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c");
 }
 
 /* The 2026-10-03 root ceremony (Base, Arbitrum): the device's own verifier,
