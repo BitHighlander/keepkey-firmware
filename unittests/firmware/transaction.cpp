@@ -70,7 +70,7 @@ TEST(Transaction, MultisigCompilersRejectUnsatisfiableQuorums) {
     multisig.has_m = test.has_m;
     multisig.m = test.m;
     multisig.pubkeys_count = test.n;
-    EXPECT_FALSE(multisig_quorum_is_valid(&multisig));
+    EXPECT_FALSE(transaction_multisig_quorum_is_valid(&multisig));
     EXPECT_EQ(0u, compile_script_multisig(nullptr, &multisig, output));
     EXPECT_EQ(0u, compile_script_multisig_hash(nullptr, &multisig, hash));
   }
