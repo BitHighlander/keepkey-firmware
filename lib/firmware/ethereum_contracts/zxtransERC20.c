@@ -24,6 +24,7 @@
 #include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_contracts.h"
+#include "keepkey/firmware/ethereum_contracts/zxappliquid.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/fsm.h"
 #include "trezor/crypto/address.h"
@@ -136,12 +137,18 @@ bool zx_confirmZxTransERC20(uint32_t data_total, const EthereumSignTx* msg) {
   char inToken[96], outToken[96];
 
   // Get amount data
-  bn_from_bytes(msg->data_initial_chunk.bytes + 4 + 2 * 32, 32, &inAmount);
+  const uint8_t* input = msg->data_initial_chunk.bytes + 4 + 2 * 32;
   bn_from_bytes(msg->data_initial_chunk.bytes + 4 + 3 * 32, 32, &outAmount);
 
-  if (!ethereumFormatAmount(&inAmount, in, msg->chain_id, inToken,
-                            sizeof(inToken)) ||
-      !ethereumFormatAmount(&outAmount, out, msg->chain_id, outToken,
+  if (memcmp(input, MAX_ALLOWANCE, 32) == 0) {
+    snprintf(inToken, sizeof(inToken), "full spendable balance%s", in->ticker);
+  } else {
+    bn_from_bytes(input, 32, &inAmount);
+    if (!ethereumFormatAmount(&inAmount, in, msg->chain_id, inToken,
+                              sizeof(inToken)))
+      return false;
+  }
+  if (!ethereumFormatAmount(&outAmount, out, msg->chain_id, outToken,
                             sizeof(outToken)))
     return false;
 
