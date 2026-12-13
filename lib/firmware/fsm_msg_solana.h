@@ -457,9 +457,10 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       /* An ATA match proves derivation only. SPL Token SetAuthority can
        * reassign ownership after creation. */
       uint8_t recipient_owner[SOL_PUBKEY_SIZE];
+      const bool can_derive =
+          mint_trusted && !solana_isHostLutKey(solana_review_host_lut, pi->to);
       const bool recipient_matches =
-          (verified_review || tx->lut_unverified) && mint_trusted &&
-          !solana_isHostLutKey(solana_review_host_lut, pi->to) &&
+          (verified_review || tx->lut_unverified) && can_derive &&
           solana_findTokenRecipientOwner(msg, pi->program_id, pi->mint, pi->to,
                                          recipient_owner);
       if (recipient_matches) {
@@ -470,9 +471,15 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
         }
       } else if ((verified_review || tx->lut_unverified) && msg &&
                  msg->token_recipient_owner_count > 0) {
-        /* The candidate wallet did not derive the signed destination. */
+        bool checked = false;
+        for (size_t i = 0; can_derive && i < msg->token_recipient_owner_count;
+             i++)
+          checked |= msg->token_recipient_owner[i].size == SOL_PUBKEY_SIZE;
+        const char* warning =
+            checked ? "Recipient owner does not match signed token account."
+                    : "Recipient owner not verified.";
         if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Warning",
-                     "Recipient owner does not match signed token account.")) {
+                     "%s", warning)) {
           return false;
         }
       }

@@ -3204,7 +3204,7 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
       << shown;
   EXPECT_EQ(std::string::npos, shown.find(sol_b58(owner))) << shown;
   EXPECT_NE(std::string::npos,
-            shown.find("Recipient owner does not match signed token account."))
+            shown.find("Recipient owner not verified."))
       << shown;
   expect_marked_first(bodies, sol_b58(ata));
   EXPECT_EQ("Blind Sign", titles[titles.size() - 2]);
