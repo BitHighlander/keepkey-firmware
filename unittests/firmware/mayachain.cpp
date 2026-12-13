@@ -922,6 +922,12 @@ TEST(Mayachain, MemoIsMayaOnlyFollowsTheChainField) {
   EXPECT_TRUE(mayaOnly("SWAP:KUJI.KUJI:kujira1dest:0"));
   EXPECT_TRUE(mayaOnly("=:maya.cacao:maya1dest"));
   EXPECT_TRUE(mayaOnly("+:MAYA.CACAO"));
+  // Maya-only chains whose name is not four letters.
+  EXPECT_TRUE(
+      mayaOnly("=:ARB.ARB:0x41e5560054824ea6b0732e656e3ad64e20e94e45::kk:30"));
+  EXPECT_TRUE(mayaOnly("=:xrd.XRD:account_rdx1dest"));
+  EXPECT_FALSE(mayaOnly("=:AR.ARB:x"));
+  EXPECT_FALSE(mayaOnly("=:ARBX.ARB:x"));
   // Chains both networks serve cannot be told apart from the bytes.
   EXPECT_FALSE(mayaOnly("=:BTC.BTC:bc1qdest"));
   EXPECT_FALSE(
@@ -951,6 +957,18 @@ TEST(Mayachain, AnyMemoShowsMayaTitleOnlyForMayaOnlyChains) {
   EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED,
             thorchain_parseConfirmAnyMemo(maya, strlen(maya)));
   std::vector<std::string> titles = kkconfirm_captured_titles();
+  kkconfirm_capture_finish();
+  kkconfirm_drain();
+  ASSERT_FALSE(titles.empty());
+  for (const auto& t : titles) EXPECT_EQ("Mayachain swap", t);
+
+  const char* arb =
+      "=:ARB.ARB:0x41e5560054824ea6b0732e656e3ad64e20e94e45:0:kk:30";
+  ASSERT_TRUE(kkconfirm_preload(10, 0));
+  kkconfirm_capture_start();
+  EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED,
+            thorchain_parseConfirmAnyMemo(arb, strlen(arb)));
+  titles = kkconfirm_captured_titles();
   kkconfirm_capture_finish();
   kkconfirm_drain();
   ASSERT_FALSE(titles.empty());
