@@ -123,9 +123,9 @@ class TestOtherChainsReplays(common.KeepKeyTest):
 
     def test_60_power_up(self):
         self.requires_firmware("7.15.0")
-        self.sign_ops(_op_transfer_to_vesting("kkplayer", "kkplayer", 5000))
+        self.sign_ops(_op_transfer_to_vesting("kkplayer", "kkfeeacct", 5000))
         self.log("60 Hive transfer_to_vesting (power up)")
-        self.assertIn("5 HIVE\nfrom @kkplayer\nto @kkplayer", dict(self.screens)["Power Up"])
+        self.assertEqual("5 HIVE\nfrom @kkplayer\nto @kkfeeacct", dict(self.screens)["Power Up"])
 
     def test_61_power_down(self):
         self.requires_firmware("7.15.0")
