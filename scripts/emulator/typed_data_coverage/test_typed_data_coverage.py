@@ -443,16 +443,24 @@ class TestHyperliquid(Base):
         self.assertNotIsInstance(result, eth.EthereumTypedDataSignature)
 
     def test_row120_usd_class_transfer_to_perp(self):
-        self._run(120, "UsdClassTransfer",
-                  {"hyperliquidChain": "Mainnet", "amount": "100",
-                   "toPerp": True, "nonce": "1783201736956"},
-                  "Hyperliquid usdClassTransfer to perps")
+        pages = self._run(
+            120, "UsdClassTransfer",
+            {"hyperliquidChain": "Mainnet", "amount": "100",
+             "toPerp": True, "nonce": "1783201736956"},
+            "Hyperliquid usdClassTransfer to perps")[0]
+        self.assertIn(("Signer field", "USDC amount:\n100"), pages)
+        self.assertIn(("Signer field", "Move to:\nlabel set by signer\n"
+                       "Perps account (true)"), pages)
 
     def test_row120_usd_class_transfer_to_spot(self):
-        self._run(120, "UsdClassTransfer",
-                  {"hyperliquidChain": "Mainnet", "amount": "100",
-                   "toPerp": False, "nonce": "1783201736957"},
-                  "Hyperliquid usdClassTransfer to spot")
+        pages = self._run(
+            120, "UsdClassTransfer",
+            {"hyperliquidChain": "Mainnet", "amount": "100",
+             "toPerp": False, "nonce": "1783201736957"},
+            "Hyperliquid usdClassTransfer to spot")[0]
+        self.assertIn(("Signer field", "USDC amount:\n100"), pages)
+        self.assertIn(("Signer field", "Move to:\nlabel set by signer\n"
+                       "Spot account (false)"), pages)
 
 
 PERMIT_DETAILS = [{"name": "token", "type": "address"},
