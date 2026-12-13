@@ -439,14 +439,13 @@ bool erc7730_settle_format_nft_amount(Erc7730Settle* settle,
 
 /* Consume each outgoing amount once across native and wrapped receipts. */
 static bool net_of_given(const Erc7730Settle* settle, uint64_t chain_id,
-                         uint8_t remaining[][32],
-                         const Erc7730SettleItem* received,
+                         uint8_t remaining[][32], bool cross,
                          Erc7730SettleItem* net) {
-  *net = *received;
   for (size_t i = 0; i < settle->given_count; i++) {
     const Erc7730SettleItem* given = &settle->given[i];
-    if (!same_item(given, net) && !(native_or_wrapped(given, chain_id) &&
-                                    native_or_wrapped(net, chain_id)))
+    if (cross ? !(native_or_wrapped(given, chain_id) &&
+                  native_or_wrapped(net, chain_id))
+              : !same_item(given, net))
       continue;
     bool covered = memcmp(net->amount, remaining[i], 32) <= 0;
     uint8_t* larger = covered ? remaining[i] : net->amount;
@@ -489,10 +488,19 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   uint8_t remaining[ERC7730_SETTLE_SLOTS][32];
   for (size_t i = 0; i < settle->given_count; i++)
     memcpy(remaining[i], settle->given[i].amount, 32);
-  for (size_t i = 0; i < settle->received_count; i++) {
-    if (!settle->given_unread &&
-        net_of_given(settle, chain_id, remaining, &settle->received[i],
-                     &net[net_count])) {
+  size_t count = 0;
+  for (unsigned pass = 0; pass < 2 && !settle->given_unread; pass++) {
+    for (size_t i = 0; i < settle->received_count; i++) {
+      if ((settle->received[i].kind == ERC7730_SETTLE_NATIVE) != (pass == 0))
+        continue;
+      net[count] = settle->received[i];
+      if (net_of_given(settle, chain_id, remaining, false, &net[count]))
+        count++;
+    }
+  }
+  for (size_t i = 0; i < count; i++) {
+    net[net_count] = net[i];
+    if (net_of_given(settle, chain_id, remaining, true, &net[net_count])) {
       uint8_t floor[32];
       if (coin_floor(&net[net_count], chain_id, floor)) {
         if (memcmp(net[net_count].amount, floor, 32) >= 0) {

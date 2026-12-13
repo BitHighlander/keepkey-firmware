@@ -717,6 +717,16 @@ TEST(Erc7730Settle, WhatIsReceivedIsNetOfWhatIsGiven) {
                 .pay(0, kZero, "1000000000000000000", true)
                 .review(1, ERC7730_SETTLE_CALM),
             screen({}, "1 WETH", "1 ETH"));
+  for (bool native_first : {false, true}) {
+    Order order;
+    order.give(1, kWeth, "1000000000000000000");
+    if (native_first) order.pay(0, kZero, "60000000000000", true);
+    order.pay(1, kWeth, "1000060000000000000", true);
+    if (!native_first) order.pay(0, kZero, "60000000000000", true);
+    EXPECT_EQ(order.review(1, ERC7730_SETTLE_DUST),
+              screen({"This wallet gets under 0.0001 ETH."}, "1 WETH",
+                     "0.00006 ETH\n0.00006 WETH"));
+  }
   // Back plus one wei: dust.
   EXPECT_EQ(Order()
                 .give()
