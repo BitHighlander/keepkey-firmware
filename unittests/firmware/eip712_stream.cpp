@@ -3081,7 +3081,7 @@ TEST(Eip712Stream, AdditionalSafeApprovalFamiliesHaveDeviceOwnedScreens) {
                           }));
   EXPECT_TRUE(std::any_of(result.titles.begin(), result.titles.end(),
                           [](const std::string& t) {
-                            return t.rfind("Permit2 approval", 0) == 0;
+                            return t.rfind("approve", 0) == 0;
                           }));
 }
 
@@ -3121,6 +3121,15 @@ TEST(Eip712Stream, MultiSendDirtySpenderIsRefused) {
     // Whole, it is refused before any screen of the bytes.
     if (!chunked) EXPECT_EQ(r.first_data, SIZE_MAX);
   }
+}
+
+TEST(Eip712Stream, ApprovalSelectorInOrdinaryBytesSignsAsHex) {
+  const Bytes data = fromHex("095ea7b3");
+  const LongRun r = signLong(data, false);
+  ASSERT_EQ(r.kind, EIP712_REQ_DONE) << r.error;
+  EXPECT_EQ(r.message_hash, expectedLongHash(data, false));
+  EXPECT_EQ(std::count(r.bodies.begin(), r.bodies.end(),
+                       "data\nbytes: 0x095ea7b3"), 1);
 }
 
 // Tokens built before Solidity 0.5 zero-pad a cut-short approval, so it is
@@ -3939,6 +3948,7 @@ TEST(Eip712Stream, SafeTxL2MigrationNeedsSafesOwnArguments) {
 // Permit2 stores expiration 0 as block.timestamp when the call runs, which
 // for a queued SafeTx may be long after it is signed.
 TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
+  const char* target = "000000000022d473030f116ddee9f6b43ac78ba3";
   Bytes permit = fromHex("87517c45");
   permit.resize(132, 0);
   permit[35] = 1;
@@ -3955,12 +3965,12 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
       const Bytes& call = zero ? permit : dated;
       std::vector<std::string> titles, bodies;
       if (batched) {
-        const MsRun r = signMultiSend(multiSendCall(packedCall(kUsdc, call)));
+        const MsRun r = signMultiSend(multiSendCall(packedCall(target, call)));
         ASSERT_EQ(r.kind, EIP712_REQ_DONE);
         titles = r.titles;
         bodies = r.bodies;
       } else {
-        ASSERT_EQ(walkSafeTx(call, false, 400, &titles, &bodies),
+        ASSERT_EQ(walkSafeTx(call, false, 400, &titles, &bodies, -1, false, target),
                   EIP712_REQ_DONE);
       }
       const std::vector<std::string> said =
@@ -3975,9 +3985,9 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
   }
 }
 
-// setApprovalForAll names its collection: two in one batch with the same
+// setApprovalForAll names its target: two in one batch with the same
 // operator read differently.
-TEST(Eip712Stream, OperatorApprovalNamesTheCollection) {
+TEST(Eip712Stream, OperatorApprovalNamesTheTarget) {
   Bytes call = approveCall(0, 0);
   const Bytes selector = fromHex("a22cb465");
   std::copy(selector.begin(), selector.end(), call.begin());
@@ -3987,9 +3997,8 @@ TEST(Eip712Stream, OperatorApprovalNamesTheCollection) {
   ethereum_address_checksum(fromHex(kDai).data(), dai, false, 1);
   ethereum_address_checksum(fromHex(kUsdc).data(), usdc, false, 1);
   const std::string lead =
-      std::string("Authorize 0x") + op + " for ALL items in ";
-  const std::string in_dai = squeezed(lead + "collection 0x" + dai);
-  const std::string in_usdc = squeezed(lead + "collection 0x" + usdc);
+      squeezed(std::string("Authorize 0x") + op + " setApprovalForAll ");
+  const auto in_dai = lead + "0x" + dai, in_usdc = lead + "0x" + usdc;
 
   Bytes calls = packedCall(kDai, call);
   append(&calls, packedCall(kUsdc, call));
@@ -3998,7 +4007,6 @@ TEST(Eip712Stream, OperatorApprovalNamesTheCollection) {
   EXPECT_EQ(screensTitled(r.titles, r.bodies, "Operator approval"),
             (std::vector<std::string>{in_dai, in_usdc}));
 
-  // The whole SafeTx data: SafeTx.to is the collection.
   std::vector<std::string> titles, bodies;
   ASSERT_EQ(walkSafeTx(call, false, 400, &titles, &bodies, -1, false, kDai),
             EIP712_REQ_DONE);
@@ -4010,7 +4018,7 @@ TEST(Eip712Stream, OperatorApprovalNamesTheCollection) {
       walkSafeTx(call, false, 400, &titles, &bodies, -1, false, kDai, TO_LAST),
       EIP712_REQ_DONE);
   EXPECT_EQ(screensTitled(titles, bodies, "Operator approval"),
-            std::vector<std::string>{squeezed(lead + "this collection")});
+            std::vector<std::string>{squeezed(lead + "this contract")});
 }
 
 TEST(Eip712Stream, DecliningASafeLibraryScreenSignsNothing) {

@@ -308,7 +308,8 @@ TEST_F(TonSignTxHandler, VerifiedTransferIsReviewedInFullAndSigned) {
   const std::string all = shown();
   EXPECT_NE(std::string::npos, all.find(v.address)) << all;
   EXPECT_NE(std::string::npos, all.find("0.05 TON")) << all;
-  EXPECT_NE(std::string::npos, all.find(v.memo)) << all;
+  EXPECT_NE(std::string::npos,
+            all.find(R"(deposit\x20id\x204417\x20"x"\x20\x5C\x20~)")) << all;
   EXPECT_NE(std::string::npos, all.find("Seqno: 12")) << all;
   EXPECT_NE(std::string::npos, all.find("Expires: 1764460800")) << all;
   EXPECT_NE(std::string::npos, all.find("Bounce: yes")) << all;

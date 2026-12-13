@@ -1423,7 +1423,7 @@ TEST_F(MoneroTx, ViniMustComeBackUnchangedOnceAndInKeyImageOrder) {
        [](MoneroTxInputViniRequest& r) { r.vini.size -= 1; }},
       {MONERO_TX_ERR_MAC, /* another slot's index */
        [](MoneroTxInputViniRequest& r) { r.orig_idx ^= 1; }},
-      {MONERO_TX_ERR_ORDER,
+      {MONERO_TX_ERR_REQUEST,
        [](MoneroTxInputViniRequest& r) { r.orig_idx = 2; }},
       {MONERO_TX_ERR_REQUEST,
        [](MoneroTxInputViniRequest& r) { r.vini_hmac.size = 16; }},

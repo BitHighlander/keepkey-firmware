@@ -119,7 +119,7 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
   }
   if (!claims_transfer && !storage_isPolicyEnabled("AdvancedMode")) {
     (void)review(ButtonRequestType_ButtonRequest_Other, "Blocked",
-                 "TON transaction signing is blind-only. "
+                 "This TON request is blind-only. "
                  "Enable AdvancedMode in device settings.");
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     _("Transaction signing disabled by policy"));
@@ -152,8 +152,9 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Transfer",
                  "Send %s to\n%s", amount, msg->to_address) ||
         (msg->has_memo && msg->memo[0] &&
-         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Memo",
-                  "%s", msg->memo)) ||
+         !confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                        "TON Memo", (const uint8_t*)msg->memo,
+                        strlen(msg->memo))) ||
         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Fees",
                  "Fees are additional. Send mode 3 ignores action errors.") ||
         !confirm(ButtonRequestType_ButtonRequest_SignTx, "TON WalletV4R2",

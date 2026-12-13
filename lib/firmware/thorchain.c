@@ -400,7 +400,8 @@ static bool thorchain_formatLimit(const char* limit, const char* chain,
 
   int n;
   if (value == 0) {
-    n = snprintf(out, out_len, "No minimum output (limit 0)");
+    n = snprintf(out, out_len,
+                 agg ? "Intermediate min 0" : "No minimum output (limit 0)");
   } else {
     /* CHAIN.SYMBOL, without a token's contract suffix: the asset screen just
      * before this one already showed the full asset. */
@@ -659,7 +660,7 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
     }
     if (pool != NULL) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Thorchain add liquidity", "Confirm to %s", pool)) {
+                   "Thorchain add liquidity", "Paired address %s", pool)) {
         return THORCHAIN_MEMO_CANCELLED;
       }
     }

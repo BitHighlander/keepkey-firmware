@@ -933,7 +933,7 @@ MoneroTxResult monero_tx_input_vini(const MoneroTxInputViniRequest* request) {
       request->vini.size > VINI_MAX_BYTES || !request->has_vini_hmac ||
       request->vini_hmac.size != 32 || !request->has_orig_idx)
     goto fail;
-  result = MONERO_TX_ERR_ORDER;
+  if (request->orig_idx < s->n_inputs) result = MONERO_TX_ERR_ORDER;
   if (request->orig_idx >= s->n_inputs ||
       (s->inputs.seen >> request->orig_idx) & 1u)
     goto fail;

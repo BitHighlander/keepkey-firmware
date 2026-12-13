@@ -1691,9 +1691,10 @@ TEST_F(HiveScreens, SigningScreensNameTheAccountIndex) {
   msg.address_n_count = 5;
   memcpy(msg.address_n, path, sizeof(path));
   msg.has_message = true;
-  msg.message.size = 5;
-  memcpy(msg.message.bytes, "login", 5);
+  msg.message.size = 6;
+  memcpy(msg.message.bytes, " login", 6);
   approve(2, [&] { fsm_msgHiveSignMessage(&msg); });
+  EXPECT_EQ("\\x20login", body("Hive Message"));
   EXPECT_EQ("Signing with posting key of account 5", body("Sign Hive Message"));
 
   std::vector<uint8_t> claim;
@@ -1779,7 +1780,9 @@ TEST_F(HiveScreens, PagedFieldCountersAreExact) {
       joined += screens[pages[k]];
     }
     if (c.title == "Post Body") {
-      EXPECT_EQ(c.body, joined);
+      std::string escaped;
+      for (char ch : c.body) escaped += ch == ' ' ? "\\x20" : std::string(1, ch);
+      EXPECT_EQ(escaped, joined);
     } else {
       std::string hex;
       char byte[3];
@@ -1844,5 +1847,7 @@ TEST_F(HiveScreens, MagiSwapOffTemplateKeepsTheRawJsonScreens) {
   EXPECT_EQ("Custom JSON 1/" + std::to_string(n - 3), titles[2]);
   std::string joined;
   for (int i = 2; i < n - 1; i++) joined += screens[i];
-  EXPECT_EQ(json, joined);
+  std::string escaped;
+  for (char ch : json) escaped += ch == '\\' ? "\\x5C" : std::string(1, ch);
+  EXPECT_EQ(escaped, joined);
 }

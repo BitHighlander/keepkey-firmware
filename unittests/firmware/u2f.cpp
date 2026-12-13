@@ -1503,6 +1503,7 @@ TEST_F(U2FWait, DeletePromptNamesTheWholeSite) {
                                   &storage.credentials[i].rp_id_length);
   }
   strcpy(storage.credentials[0].user_name, "abcdefghijkl");
+  strcpy(storage.credentials[2].user_name, "José");
   storage_setPasskeyData(&storage);
 
   pin_exchange(9, "1234", 4, CTAP2_OK, token);
@@ -1510,8 +1511,8 @@ TEST_F(U2FWait, DeletePromptNamesTheWholeSite) {
       "Hold to delete passkey " + fingerprint(storage.credentials[0]) +
           " for example.com.",
       " for " + widest + ".",
-      "Hold to delete QA account (" + fingerprint(storage.credentials[2]) +
-          ") for a site not stored in full.",
+      "Hold to delete passkey " + fingerprint(storage.credentials[2]) +
+          " for a site not stored in full.",
       "Hold to delete QA account (" + fingerprint(storage.credentials[3]) +
           ") for a site not stored in full.",
   };

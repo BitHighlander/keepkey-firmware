@@ -491,7 +491,8 @@ RELEASE_CAPABILITIES["7.17.0"] = {
     "full": RELEASE_CAPABILITIES["7.15.0"]["full"] | {
         "evm-certified-intent", "permit2-review", "solana-certified-review",
         "erc7730-typed-iteration", "erc7730-typed-settlement",
-        "monero-signing",
+        "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
+        "unverified-tx-confirm", "evm-signed-token-identity",
     },
 }
 
