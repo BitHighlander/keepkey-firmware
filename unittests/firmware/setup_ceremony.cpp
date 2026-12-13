@@ -296,4 +296,3 @@ TEST_F(SetupCeremony, CommitRefusesAbortedOrDifferentCeremony) {
   EXPECT_FALSE(setup_isArmed());
 }
 }  // namespace
-

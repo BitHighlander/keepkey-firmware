@@ -43,14 +43,26 @@ if(${KK_EMULATOR})
         ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-firmware/crypto)
     # libkkemu.c runs the firmware event loop on a dedicated thread (POSIX
     # pthreads; Win32 CreateThread under MinGW). Threads::Threads is a no-op on
-    # the Win32 path and pulls in -lpthread on POSIX. Use the PLAIN signature —
-    # tools/emulator/CMakeLists.txt links this same target plainly, and CMake
-    # forbids mixing keyword (PRIVATE) and plain target_link_libraries calls.
+    # the Win32 path and pulls in -lpthread on POSIX.
     find_package(Threads REQUIRED)
     target_link_libraries(kkemulator_dylib Threads::Threads)
     set_target_properties(kkemulator_dylib PROPERTIES
         OUTPUT_NAME "kkemu"
         POSITION_INDEPENDENT_CODE ON)
-  endif()
 
+    # Link in the defining directory for CMake before 3.13.
+    if(WIN32)
+      # MinGW needs an archive group for kkrand and trezorcrypto's cycle.
+      target_link_libraries(kkemulator_dylib
+          -Wl,--start-group ${FIRMWARE_LIBS} -Wl,--end-group bcrypt)
+      set_property(TARGET kkemulator_dylib APPEND_STRING PROPERTY LINK_FLAGS
+          " -Wl,--export-all-symbols")
+    else()
+      target_link_libraries(kkemulator_dylib ${FIRMWARE_LIBS})
+      if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64")
+        set_property(TARGET kkemulator_dylib APPEND_STRING PROPERTY LINK_FLAGS
+            " -Wl,-no_fixup_chains")
+      endif()
+    endif()
+  endif()
 endif()

@@ -853,7 +853,7 @@ CborValue response_field(const std::vector<uint8_t>& response, int key) {
 }
 
 void pin_exchange(uint8_t command, const char* pin, uint8_t permission,
-                  uint8_t expected, uint8_t token[32]) {
+                  uint8_t expected, uint8_t token[32], const char* rp = nullptr) {
   const auto info = ctap_call({6, 0xa2, 1, 1, 2, 2});
   ASSERT_EQ(CTAP2_OK, info.at(0));
   const CborValue key = response_field(info, 1);
@@ -894,7 +894,7 @@ void pin_exchange(uint8_t command, const char* pin, uint8_t permission,
   uint8_t wire[256] = {CTAP2_CMD_CLIENT_PIN};
   CborEncoder e;
   cbor_encoder_init(&e, wire + 1, sizeof(wire) - 1);
-  cbor_encode_map(&e, command == 5 ? 4 : 5);
+  cbor_encode_map(&e, command == 5 ? 4 : rp ? 6 : 5);
   cbor_encode_uint(&e, 1);
   cbor_encode_uint(&e, 1);
   cbor_encode_uint(&e, 2);
@@ -920,6 +920,10 @@ void pin_exchange(uint8_t command, const char* pin, uint8_t permission,
   if (command == 9) {
     cbor_encode_uint(&e, 9);
     cbor_encode_uint(&e, permission);
+    if (rp) {
+      cbor_encode_uint(&e, 10);
+      cbor_encode_text(&e, rp, strlen(rp));
+    }
   }
   const auto response = ctap_call({wire, wire + 1 + cbor_encoder_size(&e)});
   ASSERT_EQ(expected, response.at(0));
@@ -1374,6 +1378,29 @@ std::string fingerprint(const PasskeyCredential& credential) {
   return hex;
 }
 }  // namespace
+
+TEST_F(U2FWait, ScopedSigningTokenChecksPermissionRpAndChannel) {
+  ctap2_init();
+  uint8_t token[32] = {}, hash[32] = {}, auth[32];
+  pin_exchange(3, "1234", 0, CTAP2_OK, token);
+  pin_exchange(9, "1234", 1, CTAP2_OK, token, "a");
+  std::vector<uint8_t> get = {CTAP2_CMD_GET_ASSERTION, 0xa4, 1, 0x61, 'a', 2, 0x58, 32};
+  hmac_sha256(token, 32, hash, 32, auth);
+  get.insert(get.end(), 32, 0);
+  get.insert(get.end(), {6, 0x50});
+  get.insert(get.end(), auth, auth + 16);
+  get.insert(get.end(), {7, 1});
+  EXPECT_EQ(CTAP2_ERR_PIN_AUTH_INVALID, refused_before_prompt(get).at(0));
+  const auto make = registration_request("a", token);
+  EXPECT_EQ(CTAP2_ERR_PIN_AUTH_INVALID, refused_before_prompt(registration_request("b", token)).at(0));
+  short_presses_then_cancel();
+  EXPECT_EQ(CTAP2_ERR_PIN_AUTH_INVALID, ctap_call(make, kCid + 1).at(0));
+  poll_script.clear();
+  hold_for_ctap();
+  ASSERT_EQ(CTAP2_OK, ctap_call(make).at(0));
+  pin_exchange(9, "1234", 2, CTAP2_OK, token, "a");
+  EXPECT_EQ(CTAP2_ERR_PIN_AUTH_INVALID, refused_before_prompt(registration_request("a", token)).at(0));
+}
 
 // Audit v9 F9-8: a legacy getPINToken token had no RP and no expiry.
 TEST_F(U2FWait, LegacyPinTokenBindsToItsFirstRpAndExpires) {
