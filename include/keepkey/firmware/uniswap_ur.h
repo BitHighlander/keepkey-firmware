@@ -162,12 +162,13 @@ bool ur_recipient_is_constant(const uint8_t recipient[20], uint8_t which);
  * output goes, and any Permit2 allowance or fee riding along. */
 typedef struct {
   bool exact_in;
+  bool minimum_out;
   bool in_is_eth;  /* msg.value wrapped by the router */
   bool out_is_eth; /* output unwrapped to ETH */
   uint8_t token_in[20];
   uint8_t token_out[20];
   /* exact_in: spend exactly amount_in, receive at least amount_out.
-   * !exact_in: spend at most amount_in, receive exactly amount_out. */
+   * !exact_in: spend at most amount_in, amount_out may be a SWEEP minimum. */
   uint8_t amount_in[32];
   uint8_t amount_out[32];
   bool recipient_is_sender;

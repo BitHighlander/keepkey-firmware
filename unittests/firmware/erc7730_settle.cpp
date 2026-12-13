@@ -366,13 +366,13 @@ TEST(Erc7730Settle, EveryNftGivenIsListed) {
                 .give(2, kNft, "1", nullptr, "1")
                 .give(3, kNft, "1", nullptr, "3")
                 .give(3, kNft, "1", nullptr, "3")
-                .give(2, kNft, "1", nullptr, "4")
+                .give(3, kNft, "100", nullptr, "4")
                 .give(2, kNft, "1", nullptr, "5")
                 .pay(0, kZero, "500000000000000000", true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNLISTED),
             screen({kMoreItems},
                    std::string("NFT ID 1\n") + kNftAddress +
-                       "\n2 of NFT ID 3\n" + kNftAddress + "\n+ 2 more NFTs",
+                       "\n2 of NFT ID 3\n" + kNftAddress + "\n+ 2 more NFT items",
                    pay));
   // NFTs and coins given: NFTs first.
   EXPECT_EQ(Order()
@@ -803,7 +803,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
     EXPECT_TRUE(order.settle.given_unread);
     EXPECT_EQ(order.pay(1, kWeth, "2000000000000000000", true)
                   .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
-              screen({unread}, "+ items not listed here", "2 WETH"));
+              screen({unread}, "+ items not listed here", "Net unknown"));
   }
   {
     // A type and no amount.
@@ -845,7 +845,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
                 .pay(1, kWeth, "2000000000000000000", true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
             screen({unread}, "1 Wei\n1 USDC\n+ items not listed here",
-                   "1.999999999999999999 WETH"));
+                   "Net unknown"));
   // Control: a bundle of NFTs and one coin, all read and listed; the same
   // payment nets to nothing.
   Order()
@@ -1078,7 +1078,7 @@ TEST(Erc7730Settle, ReviewR2GivingByCriteriaWarns) {
 }
 
 // Review r2 (MEDIUM): NFTs given past the two the screen lists were only
-// counted, so the item that drains could hide behind "+ N more NFTs". The
+// counted, so the item that drains could hide behind "+ N more NFT items". The
 // screen now says it does not list everything given; an item that warns on
 // its own still does when it is not listed.
 TEST(Erc7730Settle, ReviewR2NftsPastTheListWarn) {
@@ -1093,7 +1093,7 @@ TEST(Erc7730Settle, ReviewR2NftsPastTheListWarn) {
                 .give(2, kLdo, "1", nullptr, "1000")
                 .pay(0, kZero, kCent, true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNLISTED),
-            screen({kMoreItems}, two + "\n+ 2 more NFTs", "0.01 ETH"));
+            screen({kMoreItems}, two + "\n+ 2 more NFT items", "0.01 ETH"));
   // A criteria item past the list.
   EXPECT_EQ(
       Order()
@@ -1102,7 +1102,7 @@ TEST(Erc7730Settle, ReviewR2NftsPastTheListWarn) {
           .give(4, kLdo, "1", nullptr, "0")
           .pay(0, kZero, kCent, true)
           .review(1, ERC7730_SETTLE_GIVES_BY_CRITERIA),
-      screen({kCriteria, kMoreItems}, two + "\n+ 1 more NFT", "0.01 ETH"));
+      screen({kCriteria, kMoreItems}, two + "\n+ 1 more NFT item", "0.01 ETH"));
   // A coin as an NFT, and a large ID, past the list.
   Order()
       .give(2, kNft, "1", nullptr, "1")

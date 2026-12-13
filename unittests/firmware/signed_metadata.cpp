@@ -3416,6 +3416,25 @@ bool collect_shown(void* ctx, const char* title, const char* body,
 }
 }  // namespace
 
+TEST_F(SignedMetadataTest, PortalsMinimumIsNeverAnAllowance) {
+  auto blob = portals_v4_blob(), data = portals_calldata();
+  ASSERT_EQ(signed_metadata_process(blob.data(), blob.size(), TEST_KEY_ID),
+            METADATA_VERIFIED);
+  put_word_u32(data, 164, 0);
+  data[164] = 0x80;
+  EthereumSignTx msg;
+  make_portals_msg(&msg, data);
+  ASSERT_TRUE(signed_metadata_matches_tx(&msg));
+  auto md = *signed_metadata_get();
+  md.version = METADATA_VERSION_SCHEMA_INTENT;  // exercise shared formatter
+  strcpy(md.intent, "{1}");
+  std::vector<Shown> got;
+  ASSERT_TRUE(signed_metadata_build_intent_review(
+      &md, true, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(0).body, "578960446186580977117854925043439539266349923328202"
+                            "82019728792003956564819968 units");
+}
+
 /* Uniswap's first step on any chain: an unlimited approve to Permit2. The
  * pinned spender lets the sentence name the party; the allowance role states
  * the limit as someone else's permission, not as the user's spend. */
@@ -3576,6 +3595,12 @@ TEST_F(SignedMetadataTest, IntentSchemaRelayDepositReviewsWhoWhatWhyLimits) {
   ASSERT_EQ(got.size(), 2u);
   EXPECT_EQ(got[0].title, "Unverified");
   EXPECT_EQ(got[0].body.rfind("Acme (NOT verified by KeepKey) says:\n", 0), 0u);
+  got.clear();
+  auto wide = *md;
+  strcpy(wide.intent, "{v}{0}{0}{0}{0}{0}{0}{0}");
+  ASSERT_TRUE(signed_metadata_build_intent_review(
+      &wide, true, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(1).body, depositor);
 }
 
 /* Body exactly as the ClearSign server serializes the Relay entry (Vault
@@ -3624,13 +3649,11 @@ TEST_F(SignedMetadataTest, IntentSchemaRejectsBadRolesCoverageAndPlaceholders) {
   s = relay_intent();
   s.intent = "{v}{v}{v}{v}";  // 4 x 90 > 280
   EXPECT_EQ(verdict(s), METADATA_MALFORMED);
-  // An address is sized whole (42), never shortened to fit: 90 + 4 x 42 =
-  // 258 fits; 90 + 5 x 42 = 300 does not.
   s = relay_intent();
   s.intent = "{v}{0}{0}{0}{0}";
   EXPECT_EQ(verdict(s), METADATA_VERIFIED);
   s.intent = "{v}{0}{0}{0}{0}{0}";
-  EXPECT_EQ(verdict(s), METADATA_MALFORMED);
+  EXPECT_EQ(verdict(s), METADATA_VERIFIED);
   s = relay_intent();
   s.intent = "Bridge {v} for {2}";  // out of range
   EXPECT_EQ(verdict(s), METADATA_MALFORMED);
@@ -4613,6 +4636,29 @@ class TokenIdentityTest : public CertifiedMetadataTest {
 };
 }  // namespace
 
+TEST_F(TokenIdentityTest, InvalidSigningStartConsumesIdentities) {
+  kk_test_board_init();
+  fsm_init();
+  storage_reset();
+  storage_setMnemonic("all all all all all all all all all all all all");
+  for (bool typed : {false, true}) {
+    ASSERT_EQ(METADATA_VERIFIED,
+              add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+    fsm_test_clearLastFailure();
+    if (typed) {
+      EthereumSignTypedData msg = {};
+      fsm_msgEthereumSignTypedData(&msg);
+    } else {
+      EthereumSignTx msg = {};
+      fsm_msgEthereumSignTx(&msg);
+    }
+    EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+    EXPECT_EQ(unknown_token(1500000, kBaseUsdc),
+              token_amount(1500000, kBaseUsdc, 8453));
+  }
+  storage_reset();
+}
+
 TEST_F(TokenIdentityTest, TokenIdentityNamesOnlyItsChainAndContract) {
   EXPECT_EQ(token_amount(1500000, kBaseUsdc, 8453),
             unknown_token(1500000, kBaseUsdc));
@@ -4821,9 +4867,9 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
   ASSERT_TRUE(signed_metadata_build_ur_review(
       signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
   const std::vector<std::pair<std::string, std::string>> want = {
-      {"Uniswap", "Swap at most 0.591976099483018075 ETH for 1500 USDT"},
+      {"Uniswap", "Swap at most 0.591976099483018075 ETH for at least 1500 USDT"},
       {"Limits", "You spend at most\n0.591976099483018075 ETH"},
-      {"Limits", "You receive\n1500 USDT"},
+      {"Limits", "You receive at least\n1500 USDT"},
       {"Fee", "3.75 USDT to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c"},
       {"Contract", "execute\n0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD"},
       {"KeepKey ClearSign",

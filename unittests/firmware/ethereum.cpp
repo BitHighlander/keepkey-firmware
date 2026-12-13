@@ -1480,8 +1480,8 @@ TEST(Ethereum, TransformErc20ShowsLongAmount) {
               sizeof(amount));
   auto screens = TransformErc20Review(msg);
   ASSERT_FALSE(screens.empty());
-  EXPECT_NE(screens.front().find("100000000.000000000000000001 TUSD"),
-            std::string::npos);
+  EXPECT_EQ(screens.front(), "Input 100000000.000000000000000001 TUSD\n"
+                             "Output 0.000001 USDC");
 }
 
 TEST(Ethereum, TransformErc20RoutesDifferingOnlyInTransformDataReviewApart) {

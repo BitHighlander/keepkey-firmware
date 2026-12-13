@@ -162,7 +162,7 @@ _STACK10_EVM = [
         "test_transfer_account_keeps_raw_review_and_recipient_binding",
         "test_transfer_account_padded_zero_keeps_contract_review",
         "test_transfer_account_rejects_noncanonical_total_length",
-        "test_unlimited_approval_warns_and_raw_signing_requires_advanced_mode",
+        "test_unlimited_approval_warns_and_standard_transfer_signs_in_both_modes",
     )]
 
 _STACK12_HIVE = [

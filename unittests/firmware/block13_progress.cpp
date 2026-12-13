@@ -604,6 +604,7 @@ TEST_F(Block13OsmosisWire, MissingAmountAndInvalidDenomFailBeforeReview) {
 
 TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {
   constexpr char wide[] = "12345678901234567890123456789012";
+  constexpr char minimum[] = "98765432109876543210987654321098";
   const std::string in = "ibc/" + std::string(64, '1');
   const std::string out = "ibc/" + std::string(64, '2');
   for (bool pool : {false, true}) {
@@ -633,14 +634,14 @@ TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {
       std::strcpy(msg.token_in_denom, in.c_str());
       std::strcpy(msg.token_out_denom, out.c_str());
       std::strcpy(msg.token_in_amount, wide);
-      std::strcpy(msg.token_out_min_amount, wide);
+      std::strcpy(msg.token_out_min_amount, minimum);
     }
     ASSERT_TRUE(kkconfirm_preload(pool ? 4 : 3, 0));
     kkconfirm_capture_start();
     Receive(ack);
     const auto pages = kkconfirm_capture_finish();
     if (!pool)
-      EXPECT_EQ((std::vector<std::string>{wide + (" " + in), wide + (" " + out), "1"}),
+      EXPECT_EQ((std::vector<std::string>{wide + (" " + in), minimum + (" " + out), "1"}),
                 pages);
     EXPECT_EQ(0, kkconfirm_drain());
     EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));

@@ -322,7 +322,7 @@ TEST(UniswapUrVelo, ExactOutputV3PathRunsOutputToInput) {
 
 TEST(UniswapUrVelo, V4SwapIsNotDecodedOnTheVeloRouter) {
   /* Its V4Router layout was not read: any V4_SWAP is refused. */
-  const auto& call = urx::calls().at(0);
+  const auto& call = urx::calls().at(2);
   const Bytes cd = unhex(call.calldata);
   UrPlan plan;
   ASSERT_TRUE(decode(cd, unhex(call.router), &plan));

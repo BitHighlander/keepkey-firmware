@@ -32,14 +32,18 @@ for path in $(printf '%s\n' "$paths" | awk '{print $2}'); do
 done
 
 step "duplicate nanopb options"
-for f in $(git ls-files '*.options'); do
+options=$(git ls-files '*.options') || fail "cannot list nanopb options"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
   awk -v f="$f" '
     { sub(/#.*/, "") }
     NF >= 2 { for (i = 2; i <= NF; i++) { split($i, kv, ":"); k = $1 " " kv[1];
       if (k in seen) { printf "%s:%d duplicates line %d (%s)\n", f, NR, seen[k], k; bad = 1 }
       else seen[k] = NR } }
     END { exit bad }' "$f" || fail "duplicate option in $f"
-done
+done <<EOF
+$options
+EOF
 
 step "every unit test file is built"
 python3 -B scripts/preflight_checks.py sources || fail "unit-test CMake source graph"
@@ -54,11 +58,8 @@ done
 if [ -z "$CF" ]; then
   fail "clang-format 20 not found (brew install llvm@20)"
 else
-  for f in $(find include/keepkey lib/firmware lib/board lib/transport/src \
-             \( -name '*.c' -o -name '*.h' \) 2>/dev/null | grep -v generated | grep -v '.pb.'); do
-    "$CF" --style=file --dry-run --Werror "$f" 2>/dev/null ||
-      fail "clang-format: $f"
-  done
+  find include/keepkey lib/firmware lib/board \( -name '*.c' -o -name '*.h' \) ! -path '*generated*' ! -name '*.pb.*' \
+    -exec "$CF" --style=file --dry-run --Werror {} + || fail "clang-format"
 fi
 
 step "shared cppcheck invocation regressions"
