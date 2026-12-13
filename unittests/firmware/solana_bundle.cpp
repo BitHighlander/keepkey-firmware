@@ -634,6 +634,37 @@ TEST(SolanaBundle, NativeInstructionsAreNeverDescribedByAnEntry) {
   FAIL() << "Missing native transfer";
 }
 
+TEST(SolanaBundle, TokenAccountRentAndClosure) {
+  const auto payload = bundle({a_schema(), b_schema()});
+  const auto raw = message(
+      {key(0x11), key(0x22), key(0x33), key(0x44), key(kSystem), key(kProg),
+       key(SOL_ATA_PROGRAM), key(SOL_TOKEN_PROGRAM), key(SOL_MEMO_PROGRAM)}, 6,
+      {Ix{6, {0, 2, 0, 3, 4, 7}, {1}}, Ix{5, {1}, a_data(1, 5)},
+       Ix{7, {2, 0, 0}, {9}}, Ix{8, {}, {'o', 'k'}}});
+  auto tx = inspect(raw);
+  SolanaInstrSchema scratch;
+  SolanaBundleMatch m;
+  ASSERT_TRUE(solana_schemaBundleAppliesCertified(
+      payload.data(), payload.size(), &tx, tx.accounts[0], &scratch, &m));
+  std::vector<Screen> got;
+  ASSERT_TRUE(solana_buildBundleReview(
+      &msg0, &tx, payload.data(), payload.size(), &m, &scratch, tx.accounts[0],
+      "Test", "abcd1234", collect, &got));
+  ASSERT_GE(got.size(), 2u);
+  EXPECT_EQ("Limits", got[1].title);
+  EXPECT_EQ("Network fee up to 0.000005000 SOL", got[1].body);
+  std::vector<std::string> effects;
+  for (const auto& sc : got)
+    if (sc.title == "Side effects" || sc.title == "Memo")
+      effects.push_back(sc.title + "|" + sc.body);
+  EXPECT_EQ((std::vector<std::string>{
+      "Side effects|Creates your token account for mint\n"
+      "5bV6jUfhDHCQVA1WfKBUnXUsboJgoKgkzkKcxr3joew5\nYou pay its rent deposit if new",
+      "Side effects|Closes your token account\n"
+      "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4\nall its SOL returns to you",
+      "Memo|ok"}), effects);
+}
+
 TEST(SolanaBundle, BadFramingIsRefused) {
   const auto good = bundle({a_schema(), b_schema()});
   SolanaInstrSchema s;
