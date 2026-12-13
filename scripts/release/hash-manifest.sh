@@ -191,6 +191,11 @@ self_test() {
   fi
   printf '#!/bin/sh\nexit 7\n' > "$e/sha256sum"
   chmod +x "$e/sha256sum"
+  for cmd in head tail; do
+    ln "$e/sha256sum" "$d/$cmd"
+    PATH="$d:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "$cmd failure ignored"
+    rm "$d/$cmd"
+  done
   ln "$e/sha256sum" "$e/shasum"
   PATH="$e:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "digest failure ignored"
   cp "$e/firmware.keepkey.v0.0.0.bin" "$e/firmware.keepkey.v0.0.0-bitcoin-only.bin"
@@ -217,7 +222,8 @@ cd "$DIR"
 
 DEST="HASHES${SUFFIX}.txt"
 OUT=$(mktemp "$DEST.XXXXXX")
-trap 'rm -f "$OUT"' EXIT
+trap 'rm -f "$OUT" "${PART:-}"' EXIT
+PART=$(mktemp "$DEST.XXXXXX")
 
 # Signed-ness is read off the artifacts rather than passed in, so the manifest
 # cannot claim a state the bytes do not support.
@@ -311,8 +317,10 @@ for f in *.bin *.elf; do
     exit 1
   fi
 
-  DEVICE=$(head -c $((256 + CODELEN)) "$f" | digest)
-  PAYLOAD=$(tail -c +257 "$f" | digest)
+  head -c $((256 + CODELEN)) "$f" > "$PART"
+  DEVICE=$(digest < "$PART")
+  tail -c +257 "$f" > "$PART"
+  PAYLOAD=$(digest < "$PART")
 
   if has_quorum "$f"; then
     STATE="signed, signer slots $(signer_slots "$f")"
