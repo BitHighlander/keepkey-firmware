@@ -212,6 +212,8 @@ self_test() {
   for dir in "" -P; do
     (cd "$e" && HOME="$e" sh "$script" --require-signed "$dir" 0.0.0 full) >/dev/null 2>&1 && fail "wrong directory: $dir"
   done
+  printf '%s' "$ALPHA_CLEARSIGN_ROOT_HEX" | xxd -r -p > "$app.elf"
+  sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "alpha root in ELF accepted"
   rm -f "$e/firmware.keepkey.v0.0.0.bin" "$e/HASHES.txt"
 
   # A normal unsigned application still produces an explicitly unsigned manifest.
@@ -297,6 +299,7 @@ APPS=0
 artifacts=(*.bin *.elf)
 for f in "${artifacts[@]}"; do
   [ -f "$f" ] || continue
+  if [ "$REQUIRE_SIGNED" -eq 1 ] && has_alpha_clearsign_root "$f"; then echo "ERROR: alpha ClearSign root in $f" >&2; exit 1; fi
   is_kpky "$f" || continue
   if [ "$f" != "$EXPECTED_APP" ]; then
     echo "ERROR: unexpected application image '$f'; this manifest is for" >&2
@@ -305,12 +308,6 @@ for f in "${artifacts[@]}"; do
     exit 1
   fi
   APPS=$((APPS + 1))
-  if [ "$REQUIRE_SIGNED" -eq 1 ] && has_alpha_clearsign_root "$f"; then
-    echo "ERROR: alpha ClearSign root in a release artifact: production needs" >&2
-    echo "       its own root (new ceremony after the 7.15 re-release)." >&2
-    echo "       Artifact: $f" >&2
-    exit 1
-  fi
   has_quorum "$f" || UNSIGNED=1
 done
 
