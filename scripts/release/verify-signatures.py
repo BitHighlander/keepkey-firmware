@@ -169,6 +169,10 @@ def self_test():
     failures = []
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "f.bin"
+        from unittest.mock import patch
+        with patch(__name__ + ".self_test", return_value=0):
+            if main(["verify", "--self-test", str(p)]) == 0:
+                failures.append("self-test accepted an image argument")
 
         def check(label, blob, expect):
             p.write_bytes(blob)
@@ -205,8 +209,8 @@ def self_test():
 
 
 def main(argv):
-    if "--self-test" in argv:
-        return self_test()
+    if "--self-test" in argv[1:]:
+        return self_test() if argv[1:] == ["--self-test"] else 2
     if len(argv) < 2:
         return print(__doc__.strip()) or 2
 
