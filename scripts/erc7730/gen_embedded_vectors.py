@@ -12,7 +12,9 @@ The Safe formats are copied from the official registry
 common-Safe.json and common-SafeProxyFactory.json). The others are
 KeepKey-authored test descriptors.
 
-Usage: scripts/erc7730/gen_embedded_vectors.py > unittests/firmware/erc7730_embedded_vectors.h
+Usage:
+  h=unittests/firmware/erc7730_embedded_vectors.h
+  python3 scripts/erc7730/gen_embedded_vectors.py > "$h.tmp" && mv "$h.tmp" "$h"
 """
 
 import json
