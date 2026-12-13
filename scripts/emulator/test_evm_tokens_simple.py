@@ -280,9 +280,11 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
             s = self.run_program([71, 78, 138], "Permit2.approve(%s, Universal Router, 25 USDC, exp 2030-01-01) chain %d" % (symbol, chain),
                                  "permit2-approve-%d" % chain, chain, PERMIT2, 0,
                                  data)
+            self.assertIn("spender:\n0x" + UR.hex(), [b.lower() for _, b in s])
             if chain == 1:  # USDC is in the firmware token table
                 self.assertTrue(any("25 USDC" in b for _, b in s), s)
             else:  # Base USDC is not: raw units plus the token address
+                self.assertIn(token.hex(), "".join(b for _, b in s).lower())
                 self.assertTrue(any("25000000\nunknown token" in b for _, b in s), s)
 
     def test_row20_propass_mint_with_voucher(self):
@@ -291,7 +293,7 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
                 word(65) + bytes(range(1, 66)) + bytes(31))
         s = self.run_program([20], "Pro Pass mintWithVoucher(to, deadline 2030-01-01, 65-byte signature)",
                              "propass-mintwithvoucher", 8453, PRO_PASS, 0, data)
-        self.assertTrue(any("Pass goes to" in b for _, b in s), s)
+        self.assertTrue(any("Pass goes to:\n" + WALLET_CS in b for _, b in s), s)
 
     def test_rows109_110_any_address_vaults(self):
         # A vault no per-vault definition names (Spark sUSDC, Ethereum
@@ -325,6 +327,9 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
                              "clanker-deploytoken-8453", 8453,
                              bytes.fromhex("E85A59c628F7d27878ACeB4bf3b35733630083a9"),
                              10**16, data)
+        text = "".join(b for _, b in s).lower()
+        for field in ("0.01 eth", WALLET.hex(), data[4+45*32+12:4+46*32].hex(), data[4+61*32+12:4+62*32].hex()):
+            self.assertIn(field, text)
         # A space inside a signer string is shown as \x20 by design.
         self.assertTrue(any("Example\\x20Coin" in b for _, b in s), s)
 
@@ -463,6 +468,7 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
                 (8453, AERO_NPM, "aerodrome-slipstream-npm-approve-8453", "Aerodrome Slipstream position NFT")):
             s = self.run_tx([152], "%s approve(spender, id 987654), drafted entry" % label, chain, npm, 0,
                             sel("095ea7b3") + aword(SWAP_ROUTER02) + word(987654), id_)
+            self.assertTrue(any("Spender:\n" + ROUTER02_CS in b for _, b in s), s)
             self.assertTrue(any("987654" in b and "Position ID" in (t + b) for t, b in s), s)
 
     def test_row21_swapspro_access_personal_sign(self):
