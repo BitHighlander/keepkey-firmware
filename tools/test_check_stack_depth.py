@@ -52,6 +52,14 @@ def run(text, cfg, stored=(), available=100000, dynamic=None):
 
 
 class FrameScan(unittest.TestCase):
+    def test_incomplete_disassembly(self):
+        for line in (" 1000:    bl 2000 <g>", "", " 1000:\tbl"):
+            with self.subTest(line=line), self.assertRaises(Failure):
+                parse_disassembly(["1000 <f>:", line], {4096: ["f"]})
+
+        with self.assertRaises(Failure):
+            parse_disassembly(["1000 <f>:", " 1000:\tnop"], {4096: ["f"]}, required={4096, 4098})
+
     def peak(self, body, dynamic=None):
         text = "1000 <f>:\n" + body
         by_addr = parse_disassembly(disasm(text), functions(text),
