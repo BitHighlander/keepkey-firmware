@@ -44,12 +44,12 @@ class GitleaksAllowlists(unittest.TestCase):
                 path.write_text(contents)
             report = root / "report.json"
             result = subprocess.run([
-                "gitleaks", "detect", "--no-git", "--source", str(source),
+                "gitleaks", "detect", "--no-git", "--source", ".",
                 "--config", str(config), "--redact", "--report-format=json",
-                "--report-path", str(report)], capture_output=True, text=True)
+                "--report-path", str(report)], cwd=source, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stderr)
             findings = json.loads(report.read_text())
-            return sorted((str(Path(f["File"]).relative_to(source)),
+            return sorted((f["File"],
                            f["StartLine"], f["RuleID"]) for f in findings)
 
     def test_documented_commit_does_not_exempt_credentials(self):

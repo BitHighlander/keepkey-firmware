@@ -114,9 +114,6 @@ negative control: a planted EC private key under lib/firmware/ is still detected
 paths = [
   '''include/keepkey/firmware/u2f/trezordevkey\.pem''',
   '''include/keepkey/firmware/u2f/u2f_keys\.h''',
-  '''^deps/''',
-  '''^docs/''',
-  '''^tests/''',
 ]
 
 # Release/security docs record the exact submodule commits a build pins, e.g.
