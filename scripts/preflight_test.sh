@@ -6,6 +6,12 @@ sed -n '/^  publish-emulator-libs:/,/^    steps:/p' .github/workflows/ci.yml |
 step() { :; }
 fail() { failed=1; }
 failed=0
+git() { echo "submodule.probe.path ."; }
+awk() { return 2; }
+check=$(sed -n '/^step "submodules/,/^step "duplicate/p' scripts/preflight.sh)
+eval "$check"
+test "$failed" = 1
+failed=0
 git() { return 128; }
 eval "$(sed -n '/^step "duplicate/,/^step "every unit/p' scripts/preflight.sh)"
 test "$failed" = 1

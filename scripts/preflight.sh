@@ -20,16 +20,20 @@ if ! pins=$(git submodule status); then
   fail "cannot inspect submodule pins"
 elif printf '%s\n' "$pins" | grep '^[-+U]'; then
   fail "submodule not at its pinned commit (or not initialised)"
+elif [ "$?" -ne 1 ]; then fail "cannot check pins"
 fi
 paths=$(git config --file .gitmodules --get-regexp path) || fail "cannot list submodules"
-for path in $(printf '%s\n' "$paths" | awk '{print $2}'); do
+paths=$(printf '%s\n' "$paths" | awk '{sub(/^[^ ]+ /, ""); print}') || fail "cannot extract paths"
+while IFS= read -r path; do
   [ -e "$path/.git" ] || continue
   if ! changes=$(git -C "$path" status --porcelain); then
     fail "cannot inspect submodule $path"
   elif [ -n "$changes" ]; then
     fail "submodule $path has uncommitted changes"
   fi
-done
+done <<EOF
+$paths
+EOF
 
 step "duplicate nanopb options"
 options=$(git ls-files '*.options') || fail "cannot list nanopb options"
