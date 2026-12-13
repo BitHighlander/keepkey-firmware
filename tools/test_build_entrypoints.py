@@ -36,6 +36,15 @@ class BuildEntrypoints(unittest.TestCase):
             self.assertNotEqual(0, subprocess.call(
                 ["make", "-f", ROOT / "Makefile", "lint", "CLANG_FORMAT=true"], cwd=tmp))
 
+    def test_pallas_forward_branch(self):
+        from tools.check_pallas_ct_disassembly import verify_full
+        loop = "".join(f"{i}:\t00\tbl\t<{fn}>\n" for i, fn in enumerate(
+            ("ct_point_double", "ct_point_add_internal", "ct_point_select"))) + "4:\t00\tbne\t0\n"
+        code = "".join(f"0 <pallas_ct_point_mult{suffix}>:\n{loop}" for suffix in ("", "_progress"))
+        for branch in ("bhs.n", "blo", "beq"):
+            with self.assertRaisesRegex(ValueError, "non-loop"):
+                verify_full(code + f"400 <ct_point_select>:\n400:\t00\t{branch}\t404\n402:\t00\tbl\t<__stack_chk_fail>")
+
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)
