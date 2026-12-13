@@ -65,6 +65,12 @@ class FrameScan(unittest.TestCase):
         f = self.sequence("bx lr")
         self.assertEqual(1, cross_check_frames({f.addr: f}, [(0, "f", "")] * 3)[0])
 
+    def test_failed_simulation_does_not_count(self):
+        from check_stack_depth import cross_check_frames
+        text = "1000 <f>:\n1000: mov sp, r7"
+        funcs = parse_disassembly(disasm(text), functions(text))
+        self.assertEqual((0, []), cross_check_frames(funcs, [(128, "f", "static")]))
+
     def peak(self, body, dynamic=None):
         text = "1000 <f>:\n" + body
         by_addr = parse_disassembly(disasm(text), functions(text),

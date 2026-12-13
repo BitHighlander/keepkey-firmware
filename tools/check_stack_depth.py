@@ -620,8 +620,10 @@ def cross_check_frames(by_addr, frames):
         if len(found) != 1:
             continue
         f = next(iter(found))
+        if f.error:
+            continue
         compared.add(f.addr)
-        if f.peak < size and not f.error:
+        if f.peak < size:
             short.append(f"{f.name} {f.peak} B < {size} B ({location})")
     return len(compared), short
 
