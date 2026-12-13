@@ -46,7 +46,7 @@ for f in files + native:
 for case in root.iter("testcase"):
     report["case_status"](case)
 ET.ElementTree(root).write("junit-merged.xml", xml_declaration=True, encoding="unicode")
-report["read_junit_cases"]("junit-merged.xml")
+report["read_junit_cases"]("junit-merged.xml", merged=True)
 print("Merged %d Python + %d native JUnit files" % (len(files), len(native)))
 PY
 
