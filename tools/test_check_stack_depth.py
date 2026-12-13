@@ -61,6 +61,18 @@ class FrameScan(unittest.TestCase):
             raise Failure(f.error)
         return f
 
+    def test_backward_branch_deepens_call(self):
+        with self.assertRaisesRegex(Failure, "backward branch"):
+            self.peak("""
+                1000: bl 2000 <g>
+                1004: sub sp, #8
+                1006: bne 1000 <f>
+            """)
+
+    def test_backward_branch_at_stable_depth(self):
+        f = self.peak("1000: push {r4, lr}\n1002: bl 2000 <g>\n1006: bne 1002 <f+2>")
+        self.assertEqual(f.calls, [(8, 0x2000)])
+
     def test_push_and_sub_sum(self):
         f = self.peak("""
             1000: push {r4, r5, r6, lr}
