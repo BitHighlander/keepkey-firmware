@@ -964,9 +964,12 @@ TEST(Thorchain, MemoWithdrawTooManyFieldsRejected) {
 // router-executed and must be shown — asset/chain + dest + limit + affiliate +
 // aggregator + final + min = 7 screens (none hidden).
 TEST(Thorchain, MemoSwapAggregatorShowsAllFields) {
+  kkconfirm_capture_start();
   ASSERT_TRUE(kkconfirm_preload(7, 0));
   EXPECT_TRUE(parseMemo(
       "SWAP:ETH.ETH:0xdest:420:kk:75:0xaggregator:0xfinaltoken:1000"));
+  const auto shown = kkconfirm_capture_finish();
+  EXPECT_EQ("Intermediate min 0.0000042 ETH.ETH", shown.at(2));
   EXPECT_EQ(0, kkconfirm_drain());
 }
 

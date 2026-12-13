@@ -380,8 +380,8 @@ static bool thorchain_parse_bps(const char* text, uint16_t* bps) {
  * are never rendered: CACAO uses 1e10, and the BTC OP_RETURN caller cannot
  * tell a Maya memo from a THORChain one. */
 static bool thorchain_formatLimit(const char* limit, const char* chain,
-                                  const char* asset, char* out,
-                                  size_t out_len) {
+                                  const char* asset, char* out, size_t out_len,
+                                  const char* agg) {
   if (!limit || !chain || !asset || limit[0] == '\0') return false;
   if (strlen(chain) == 4 && (chain[0] | 0x20) == 'm' &&
       (chain[1] | 0x20) == 'a' && (chain[2] | 0x20) == 'y' &&
@@ -420,7 +420,8 @@ static bool thorchain_formatLimit(const char* limit, const char* chain,
     if (!thorchain_formatAmount(value, ticker, amount, sizeof(amount))) {
       return false;
     }
-    n = snprintf(out, out_len, "Receive at least %s", amount);
+    n = snprintf(out, out_len,
+                 agg ? "Intermediate min %s" : "Receive at least %s", amount);
   }
   return n > 0 && (size_t)n < out_len;
 }
@@ -582,11 +583,11 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
     /* A plain decimal limit is an amount of the output asset in THORChain's
      * 1e8 units: show it as one. Anything else (streaming "LIM/INT/QTY",
      * scientific notation, an empty field) is shown verbatim as before. */
-    char limit_str[64];
+    char buf[64];
     const bool ok =
-        thorchain_formatLimit(limit, chain, asset, limit_str, sizeof(limit_str))
+        thorchain_formatLimit(limit, chain, asset, buf, sizeof(buf), agg_addr)
             ? confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                      "Thorchain swap", "%s", limit_str)
+                      "Thorchain swap", "%s", buf)
             : confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                       "Thorchain swap", "%s%s",
                       nfields <= 3
