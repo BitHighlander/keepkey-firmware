@@ -523,6 +523,7 @@ TEST(SigningSession, UnpublishedReservationIsExclusiveAndCanBeWiped) {
 
 #if ZCASH_PRIVACY
 TEST(SigningSession, ZcashActivityPredicateDoesNotModifyTheArena) {
+  kk_test_board_init();
   fsm_abort_signing_workflows();
   ASSERT_NE(nullptr, signing_session_claim(SIGNING_SESSION_ZCASH));
   signing_session_arena.zcash.active = true;
