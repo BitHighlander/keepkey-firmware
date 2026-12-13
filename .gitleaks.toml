@@ -374,3 +374,10 @@ regexes = [
   '''^fea29e903e5a00644bc2d9959854a30f3200f7b6b090a1a94abda16fad3fa834$''',
   '''^ffe600e2655bed5a892c995bb00007b9b6b4c60e807e6c2797d1bf00a3667c09$''',
 ]
+
+[[allowlists]]
+description = "Public CoW and Base token addresses"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)scripts/emulator/(typed_data_coverage/fixtures/real-data\.json|gen_evm_routers_fixture\.py)$''']
+regexes = ['''^(0x)?(2260fac5e5542a773aa44fbcfedf7c193bc2c599|833589fcd6edb6e08f4c7c32d4f71b54bda02913|a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48|c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2|cbb7c0000ab88b473b1f5afd9ef808440eed33bf|dac17f958d2ee523a2206206994597c13d831ec7|faba6f8e4a5e8ab82f62fe7c39859fa577269be3)$''']
