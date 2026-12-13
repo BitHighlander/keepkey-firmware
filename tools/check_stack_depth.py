@@ -510,7 +510,7 @@ class Graph:
             self.stale.append(pattern)
 
     def wire_indirect(self, stored):
-        """Indirect calls reach only functions whose address is stored."""
+        """Charge all configured matches, even for register-built addresses."""
         spec = self.config["indirect"]
         taken = sorted((self.by_addr[a] for a in stored if a in self.by_addr),
                        key=lambda f: f.addr)
@@ -525,7 +525,7 @@ class Graph:
                     + ": wire its targets in the stack-depth config")
             depth = max(d for d, _ in f.indirect)
             for key in keys:
-                for callee in taken:
+                for callee in self.by_addr.values():
                     if matches_any(callee.aliases, spec[key]["targets"]):
                         self.edges[f.name].append((depth, callee.name))
         wired = [p for entry in spec.values() for p in entry["targets"]]

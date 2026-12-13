@@ -237,6 +237,11 @@ class CallGraph(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "handle_usb_rx makes an indirect call"):
             run(CHAIN, config(flags=GUARD), HANDLERS)
 
+    def test_configured_target_without_a_stored_pointer(self):
+        cfg = config(indirect=DISPATCH, flags=GUARD)
+        self.assertEqual(run(CHAIN, cfg)["thread"],
+                         run(CHAIN, cfg, HANDLERS)["thread"])
+
     def test_stored_function_pointer_must_be_wired(self):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
             run(CHAIN, config(indirect={"handle_usb_rx": {
