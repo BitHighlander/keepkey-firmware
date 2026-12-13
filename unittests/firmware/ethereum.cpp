@@ -1481,7 +1481,11 @@ TEST(Ethereum, TransformErc20ShowsLongAmount) {
   auto screens = TransformErc20Review(msg);
   ASSERT_FALSE(screens.empty());
   EXPECT_EQ(screens.front(), "Input 100000000.000000000000000001 TUSD\n"
-                             "Output 0.000001 USDC");
+                             "Minimum output 0.000001 USDC");
+  std::memset(msg.data_initial_chunk.bytes + 68, 0xff, 32);
+  screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(0u, screens.front().find("Input full spendable balance TUSD\n"));
 }
 
 TEST(Ethereum, TransformErc20RoutesDifferingOnlyInTransformDataReviewApart) {
@@ -1863,6 +1867,19 @@ TEST(Ethereum, LpApprovalRefusesPaddedValue) {
   EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
 }
 
+static void check_liquidity_minima(EthereumSignTx& msg, HDNode& node) {
+  set_word_u64(msg, 2, 2);
+  set_word_u64(msg, 3, 3);
+  kkconfirm_capture_start();
+  EXPECT_TRUE(zx_confirmZxLiquidTx(msg.data_initial_chunk.size, &msg, &node));
+  const auto bodies = kkconfirm_capture_finish();
+  const auto titles = kkconfirm_captured_titles();
+  EXPECT_EQ("Uniswap Token Min", titles.at(1));
+  EXPECT_EQ("0.000000000000000002 DAI", bodies.at(1));
+  EXPECT_EQ("Uniswap ETH Min", titles.at(titles.size() - 2));
+  EXPECT_EQ("0.000000000000000003 ETH", bodies.at(bodies.size() - 2));
+}
+
 TEST(Ethereum, AddLiquidityToThirdPartyCanCompleteAllConfirmations) {
   const uint8_t seed[32] = {1};
   HDNode node;
@@ -1870,7 +1887,7 @@ TEST(Ethereum, AddLiquidityToThirdPartyCanCompleteAllConfirmations) {
   EthereumSignTx msg = liquidity_tx(true, true);
 
   ASSERT_TRUE(kkconfirm_preload(6, 0));
-  EXPECT_TRUE(zx_confirmZxLiquidTx(msg.data_initial_chunk.size, &msg, &node));
+  check_liquidity_minima(msg, node);
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
@@ -1881,7 +1898,7 @@ TEST(Ethereum, RemoveLiquidityToThirdPartyCanCompleteAllConfirmations) {
   EthereumSignTx msg = liquidity_tx(true, false);
 
   ASSERT_TRUE(kkconfirm_preload(5, 0));
-  EXPECT_TRUE(zx_confirmZxLiquidTx(msg.data_initial_chunk.size, &msg, &node));
+  check_liquidity_minima(msg, node);
   EXPECT_EQ(0, kkconfirm_drain());
 }
 

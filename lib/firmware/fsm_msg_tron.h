@@ -151,14 +151,14 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
   if (!approve && token &&
       !contact_book_confirm_address("tron:0x2b6653dc", to_str))
     return false;
-  const char* asset = token ? token->symbol : "tokens";
-  if (approve && ethereum_allowanceAmountIsUnlimited(p->trc20_amount)) {
+  const char* asset = approve && token ? token->symbol : NULL;
+  if (asset && ethereum_allowanceAmountIsUnlimited(p->trc20_amount)) {
     return confirm(ButtonRequestType_ButtonRequest_SignTx, "UNLIMITED approval",
                    "Allow %s to spend ALL your %s?", to_str, asset);
   }
   bool zero = true;
   for (int i = 0; i < 32; i++) zero = zero && p->trc20_amount[i] == 0;
-  if (approve && zero) {
+  if (asset && zero) {
     return confirm(ButtonRequestType_ButtonRequest_SignTx, title,
                    "Remove approval for %s to spend your %s?", to_str, asset);
   }

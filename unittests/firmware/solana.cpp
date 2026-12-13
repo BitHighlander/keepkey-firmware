@@ -6042,6 +6042,13 @@ class SolanaNativeReview : public ::testing::Test {
     emulator_flash_base = previous_flash;
   }
 
+  void instruction_titles(size_t count, bool opaque = false) {
+    std::vector<std::string> titles(count, "Instr 1/1");
+    if (opaque) titles.push_back("Blind Sign");
+    titles.push_back("Solana");
+    EXPECT_EQ(titles, kkconfirm_captured_titles());
+  }
+
   void check(const std::vector<uint8_t>& raw, SolanaTxReview expected,
              const std::vector<std::string>& bodies, bool certified = false) {
     SolanaParsedTx tx;
@@ -6196,6 +6203,7 @@ TEST_F(SolanaNativeReview, OpaqueTokenReviewsAllOperands) {
       {"1 raw units (token and decimals not stated in this instruction)", blind,
        final_confirm});
   check(raw, SOL_TX_REVIEW_OPAQUE, bodies);
+  instruction_titles(257, true);
 }
 
 TEST_F(SolanaNativeReview, PartialAtaDoesNotInventAMint) {
@@ -6236,6 +6244,7 @@ TEST_F(SolanaNativeReview, AtaReviewChangesWithRentFunder) {
            "For wallet owner\n" + sol_b58(owner),
            "Rent, if new, paid by\n" + sol_b58(funder), "Token mint\n" + sol_b58(mint),
            final_confirm});
+    instruction_titles(4);
   }
 }
 
@@ -6348,6 +6357,7 @@ TEST_F(SolanaNativeReview, PriorityFeeUnknownWithWrongLengthBudgetInstruction) {
          "Fee payer\n" + payer,
          "Priority fee could not be determined from this transaction.", blind,
          final_confirm});
+  EXPECT_EQ((std::vector<std::string>{"Instr 1/2", "Instr 2/2", "Fee", "Fee", "Blind Sign", "Solana"}), kkconfirm_captured_titles());
 }
 
 TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
@@ -6361,6 +6371,8 @@ TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
        "Priority fee\n0.000000026 SOL\nCompute unit limit 251\n",
        "Loaded account data limit 1048576 bytes", blind,
        final_confirm});
+  EXPECT_EQ((std::vector<std::string>{"Instr 1/2", "Instr 2/2", "Instr 2/2", "Fee",
+                                      "Fee 1/2", "Fee 2/2", "Blind Sign", "Solana"}), kkconfirm_captured_titles());
 }
 
 TEST_F(SolanaNativeReview, V1SettingsShownWithoutPriorityFee) {
@@ -6378,6 +6390,7 @@ TEST_F(SolanaNativeReview, V1SettingsShownWithoutPriorityFee) {
                std::to_string(settings.loaded_bytes) + " bytes\nHeap size " +
                std::to_string(settings.heap_bytes) + " bytes",
            final_confirm});
+    EXPECT_EQ((std::vector<std::string>{"Instr 1/1", "Instr 1/1", "Fee", "Solana"}), kkconfirm_captured_titles());
   }
   auto raw = original;
   raw[4] = 0;
@@ -6423,6 +6436,7 @@ TEST_F(SolanaNativeReview, TokenAuthoritiesAndRawAmounts) {
     }
     pages.insert(pages.end(), {blind, final_confirm});
     check({bytes, bytes + size}, SOL_TX_REVIEW_OPAQUE, pages);
+    instruction_titles(tag == 6 ? 6 : 5, true);
   }
 }
 TEST_F(SolanaNativeReview, ReplaceAuthority) {
@@ -6435,6 +6449,7 @@ TEST_F(SolanaNativeReview, ReplaceAuthority) {
         {"Change authority on\n" + payer,
          "Current authority\n" + sol_b58(raw + 36), "Authority role: 42",
          "New authority\n" + sol_b58(data.data() + 3), blind, final_confirm});
+  instruction_titles(4, true);
 }
 
 TEST_F(SolanaNativeReview, OpaqueTransferShowsDestinationAfterOwnerChange) {
@@ -6495,10 +6510,12 @@ TEST_F(SolanaNativeReview, CloseAccountNamesTokenProgramAndBalanceDestination) {
                  payer.substr(0, key_chars_on_first_page),
              payer.substr(key_chars_on_first_page),
              "Send SOL balance to\n" + destination, final_confirm});
+      EXPECT_EQ((std::vector<std::string>{"Instr 1/1 1/2", "Instr 1/1 2/2", "Instr 1/1", "Solana"}), kkconfirm_captured_titles());
     } else {
       check({raw, raw + size}, SOL_TX_REVIEW_VERIFIED,
             {"Close token account\n" + payer, "send balance to\n" + destination,
              final_confirm});
+      instruction_titles(2);
     }
   }
 }
@@ -6548,6 +6565,7 @@ TEST_F(SolanaNativeReview, Token2022CheckedTransferReviewsAdditionalAccounts) {
          "Token-2022: fees may reduce receipt or token code may run. "
          "The sending account is debited at most the amount shown.",
          "Send 42 tokens to " + sol_b58(raw + 68) + "?", blind, final_confirm});
+    instruction_titles(7, true);
   }
 }
 
@@ -6629,6 +6647,7 @@ TEST_F(SolanaNativeReview, Token2022UsesItsOwnMintScaleAndRecipientAddress) {
          "Token-2022: fees may reduce receipt or token code may run. "
          "The sending account is debited at most the amount shown.",
          "Send 1 tokens to " + sol_b58(raw + 68) + "?", final_confirm});
+  instruction_titles(5);
 }
 
 TEST(Solana, Token2022AtaDoesNotDescribeAnSplWrap) {
@@ -6838,6 +6857,7 @@ TEST_F(SolanaNativeReview, OptionalSeedBaseAndOwnerPrograms) {
            "Base\n" + sol_b58(raw.data() + 68), "Seed: \"" + seed + "\"",
            "Fund with 1.000000000 SOL", "Space 2048 bytes", owner.second,
            final_confirm});
+    instruction_titles(7);
   }
 }
 
@@ -6907,6 +6927,7 @@ TEST_F(SolanaNativeReview, InitializeCheckedAndLockups) {
         {"Initialize stake account\n" + sol_b58(checked.data() + 100),
          "Staker\n" + sol_b58(checked.data() + 68), "Withdrawer\n" + payer,
          "No lockup", final_confirm});
+  instruction_titles(4);
   std::vector<uint8_t> data(116, 0);
   std::fill_n(data.begin() + 4, 32, 0xab);
   std::fill_n(data.begin() + 36, 32, 0xcd);
@@ -6931,6 +6952,7 @@ TEST_F(SolanaNativeReview, InitializeCheckedAndLockups) {
       screens.push_back("No lockup");
     screens.push_back(final_confirm);
     check(raw, SOL_TX_REVIEW_VERIFIED, screens);
+    instruction_titles(screens.size() - 1);
   }
 }
 

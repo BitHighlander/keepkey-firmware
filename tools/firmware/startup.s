@@ -16,6 +16,7 @@ memset_reg:
     cmp r0, r1
   bne .L_loop_begin
   bx lr
+  .size memset_reg, . - memset_reg
 
   .global reset_handler
   .type reset_handler, STT_FUNC
@@ -51,6 +52,7 @@ unsigned_firmware:
 
   // loop forever if the application code returns
   b .
+  .size reset_handler, . - reset_handler
 
   .global shutdown
   .type shutdown, STT_FUNC
@@ -75,6 +77,7 @@ shutdown:
   mov r12, r0
   ldr lr, =0xffffffff
   b .                     // loop forever
+  .size shutdown, . - shutdown
 
 
   .set vtor, 0xe000ed08

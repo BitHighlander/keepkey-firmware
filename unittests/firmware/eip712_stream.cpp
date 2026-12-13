@@ -2501,6 +2501,9 @@ std::string joinParts(const LongRun& r, const std::string& type,
   unsigned next = 1, total = 0;
   bool in_part = false;
   *parts = 0;
+  EXPECT_EQ(r.bodies.size(), r.titles.size());
+  for (size_t i = 1; i < r.titles.size(); ++i)
+    EXPECT_TRUE(r.titles[i] == "EIP-712 Message" || r.titles[i].find("EIP-712 Message ") == 0);
   for (const std::string& body : r.bodies) {
     if (body.compare(0, 6, "data (") != 0) {
       in_part = in_part && body.compare(0, 2, "n\n") != 0;
@@ -4845,6 +4848,7 @@ TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
   EXPECT_EQ(g_review[1].second, "Spender may take\n2.5 cbBTC");
   EXPECT_EQ(g_review[4].second,
             "cbBTC\n0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf");
+  EXPECT_EQ(g_review.at(8).first, "KeepKey ClearSign");
   EXPECT_EQ(g_review[8].second,
             "Token named by KeepKey Alpha 716 A9531B9D\ncertified by KeepKey");
 
@@ -4854,6 +4858,7 @@ TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
   EXPECT_EQ(g_review[0].second,
             "Allow Uniswap to spend 2.5 cbBTC from this wallet until "
             "2026-05-10 06:19 UTC");
+  EXPECT_EQ(g_review.at(8).first, "KeepKey ClearSign");
   EXPECT_EQ(g_review[8].second,
             "Spender and token named by KeepKey Alpha 716 A9531B9D\n"
             "certified by KeepKey");

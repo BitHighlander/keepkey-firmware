@@ -518,6 +518,8 @@ TEST_F(Block13OsmosisWire, SendDisplaysFormattedAmount) {
   Receive(ack);
   EXPECT_EQ((std::vector<std::string>{"1.500000 OSMO", recipient}),
             kkconfirm_capture_finish());
+  EXPECT_EQ((std::vector<std::string>{"Send Amount", "Send To"}),
+            kkconfirm_captured_titles());
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
@@ -615,6 +617,48 @@ TEST_F(Block13OsmosisWire, MissingAmountAndInvalidDenomFailBeforeReview) {
     EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
     EXPECT_FALSE(osmosis_signingIsInited());
     EXPECT_EQ(2, kkconfirm_drain());
+  }
+}
+
+TEST_F(Block13OsmosisWire, StakingShowsAddressesAndAmountOrRewards) {
+  const char* validator = "osmovaloper1sjllsnramtg3ewxqwwrwjxfgc4n4ef9ua8h4lf";
+  for (int op : {0, 1, 2}) {
+    SCOPED_TRACE(op);
+    Start();
+    OsmosisMsgAck ack = {};
+    auto addresses = [&](auto& msg) {
+      msg.has_delegator_address = msg.has_validator_address = true;
+      std::strcpy(msg.delegator_address, address);
+      std::strcpy(msg.validator_address, validator);
+    };
+    auto stake = [&](auto& msg) {
+      addresses(msg);
+      msg.has_denom = msg.has_amount = true;
+      std::strcpy(msg.denom, "uosmo");
+      std::strcpy(msg.amount, "2345678");
+    };
+    ack.has_delegate = op == 0;
+    ack.has_undelegate = op == 1;
+    ack.has_rewards = op == 2;
+    if (ack.has_delegate) stake(ack.delegate);
+    if (ack.has_undelegate) stake(ack.undelegate);
+    if (ack.has_rewards) addresses(ack.rewards);
+    std::vector<std::string> titles{"Delegator Address", "Validator Address"};
+    std::vector<std::string> bodies{address, validator};
+    if (ack.has_rewards) {
+      titles.insert(titles.begin(), "Claim Rewards");
+      bodies.insert(bodies.begin(), "Claim all available rewards?");
+    } else {
+      titles.push_back("Confirm Amount");
+      bodies.push_back("2.345678 OSMO");
+    }
+    ASSERT_TRUE(kkconfirm_preload(3, 0));
+    kkconfirm_capture_start();
+    Receive(ack);
+    EXPECT_EQ(bodies, kkconfirm_capture_finish());
+    EXPECT_EQ(titles, kkconfirm_captured_titles());
+    EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
+    EXPECT_TRUE(osmosis_signingIsInited());
   }
 }
 

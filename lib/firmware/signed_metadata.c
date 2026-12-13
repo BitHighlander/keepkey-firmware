@@ -1578,7 +1578,7 @@ static bool ur_token_info(const SignedMetadata* md, const uint8_t address[20],
                                         symbol);
 }
 
-/* Amount with symbol; a token's all-ones maximum reads as UNLIMITED. A token
+/* Only a maximum Permit2 allowance reads as UNLIMITED. A token
  * with no identity reads as raw units of an unverified token; its address is
  * its own screen (ur_emit_unverified). */
 static const char* ur_native_symbol(uint32_t chain_id) {
@@ -1712,7 +1712,7 @@ static bool ur_amount_text(const SignedMetadata* md, bool eth,
   }
   char suffix[40];
   snprintf(suffix, sizeof(suffix), " %s", symbol);
-  bool is_max = width_bytes <= 32;
+  bool is_max = width_bytes == 20; /* Permit2 allowance only */
   for (size_t i = 32 - width_bytes; i < 32 && is_max; i++) {
     if (amount[i] != 0xFF) is_max = false;
   }

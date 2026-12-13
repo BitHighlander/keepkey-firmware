@@ -392,6 +392,7 @@ class TestHyperliquid(Base):
         result = self._typed(row, label, hl_doc(primary, message, chain),
                            d["descriptor"], chain)
         pages = result[0]
+        self.check_fields(pages, [("Network", message["hyperliquidChain"])])
         if "agentAddress" in message:
             self.check_fields(pages, [("Agent may trade for you", message["agentAddress"])])
         if "destination" in message:
@@ -668,6 +669,7 @@ class TestCertifiedTier(Base):
         if row == 137:
             self.check_fields(pages, [("Spender", UR), ("Amount", "1000 USDC")])
         if row == 116:
+            self.check_fields(pages, [("Network", doc["message"]["hyperliquidChain"])])
             self.check_fields(pages, [("Agent may trade for you", doc["message"]["agentAddress"])])
         self._record(row, name + " [certified by test root]", pages)
         titles = [t for t, _ in pages]

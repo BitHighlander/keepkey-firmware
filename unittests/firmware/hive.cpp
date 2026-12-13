@@ -1590,6 +1590,19 @@ TEST_F(HiveScreens, TopLevelCommentSaysCreateOrEdit) {
   EXPECT_EQ("Create or edit post by @alice?", body("Post"));
 }
 
+TEST_F(HiveScreens, PayoutBeneficiariesShowTheirShares) {
+  approve(12, [&] {
+    sign_ops(wrap_ops({comment_op("alice", "my-post"),
+                       comment_options_op("alice", "my-post",
+                                          {{"aaron", 1000}, {"zoe", 500}})}),
+             HIVE_ROLE_POSTING, 0);
+  });
+  ASSERT_EQ(2, count("Payout Beneficiary"));
+  EXPECT_EQ("1/2: @aaron\ngets 10.00%", body("Payout Beneficiary"));
+  EXPECT_EQ("Payout Beneficiary", titles.at(9));
+  EXPECT_EQ("2/2: @zoe\ngets 5.00%", screens.at(9));
+}
+
 // F9-6: savings with to != from pays another account. A warning names the
 // full recipient; a transfer within one's own savings gets no warning.
 TEST_F(HiveScreens, SavingsToAnotherAccountIsWarned) {
@@ -1600,6 +1613,9 @@ TEST_F(HiveScreens, SavingsToAnotherAccountIsWarned) {
       sign_ops(wrap_ops({savings_op(type, "alice", "bobbybobbybobby1")}),
                HIVE_ROLE_ACTIVE, 0);
     });
+    EXPECT_EQ("1.5 HBD\nfrom @alice\nto @bobbybobbybobby1",
+              body(type == HIVE_OP_TRANSFER_TO_SAVINGS ? "Savings Deposit"
+                                                       : "Savings Withdraw"));
     EXPECT_EQ(1, count("To Another Account"));
     EXPECT_EQ("Funds go to @bobbybobbybobby1,\nnot to @alice.",
               body("To Another Account"));
@@ -1678,6 +1694,8 @@ TEST_F(HiveScreens, SigningScreensNameTheAccountIndex) {
   approve(3, [&] { sign_ops(wrap_ops({claim}), HIVE_ROLE_POSTING, 5); });
   EXPECT_EQ("Sign 1 Hive operation with the posting key of account 5?",
             body("Sign Transaction"));
+  EXPECT_EQ(2, count("Claim Rewards"));
+  EXPECT_EQ("@alice claims\n1.234 HIVE\n5.678 HBD", body("Claim Rewards"));
   // Claimed VESTS are labelled as VESTS, never converted.
   EXPECT_EQ("@alice claims\n90.123456 VESTS", screens[1]);
 }
