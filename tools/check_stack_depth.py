@@ -136,7 +136,7 @@ class FunctionScan:
         self.entries = {}       # instruction -> (depth, saved SP copies)
         self.flow = {}          # address -> (release, branch, fallthrough)
         self.recheck = self.switch = self.restore = self.changed_copies = False
-        self.pending = {}        # forward branch target -> depth
+        self.pending = {}        # forward target -> incoming states
         self.saved = {}          # register -> depth of the SP copy it holds
 
     def error(self, addr, text, ops):
@@ -145,9 +145,15 @@ class FunctionScan:
 
     def step(self, addr, mnemonic, ops):
         if addr in self.pending:
-            arrive = self.pending.pop(addr)
-            self.depth = arrive if self.dead else max(self.depth, arrive)
-            self.dead = False
+            incoming = self.pending.pop(addr)
+            if not self.dead:
+                incoming.append((self.depth, self.saved))
+            self.depth, self.saved = incoming.pop()
+            # A restore is bounded only if every path tracks its source.
+            for depth, saved in incoming:
+                self.depth = max(self.depth, depth)
+                self.saved = {r: max(d, saved[r]) for r, d in self.saved.items()
+                              if r in saved}
             self.unwind_from = None
         self.dead = False
         self.entries[addr] = self.depth, self.saved.copy()
@@ -251,8 +257,8 @@ class FunctionScan:
             target = int(TARGET.search(ops).group(1), 16)
             self.f.branches.append((self.depth, target))
             if target > addr:
-                self.pending[target] = max(self.pending.get(target, 0),
-                                           self.depth)
+                self.pending.setdefault(target, []).append(
+                    (self.depth, self.saved.copy()))
             elif target >= self.f.addr:
                 # The scan will not revisit this call path. Require its entry
                 # state to be stable, including SP copies if SP is restored.
