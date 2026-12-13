@@ -1212,7 +1212,8 @@ MoneroTxResult monero_tx_sign_input(const MoneroTxSignInputRequest* request,
       request->vini.size > VINI_MAX_BYTES || !request->has_vini_hmac ||
       request->vini_hmac.size != 32 || !request->has_pseudo_out ||
       request->pseudo_out.size != 32 || !request->has_pseudo_out_hmac ||
-      request->pseudo_out_hmac.size != 32 || !request->has_orig_idx)
+      request->pseudo_out_hmac.size != 32 || !request->has_orig_idx ||
+      request->orig_idx >= s->n_inputs)
     goto fail;
   result = MONERO_TX_ERR_INTERNAL;
   if (!scratch || scratch_size < MONERO_TX_CLSAG_SCRATCH_BYTES ||

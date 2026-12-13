@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build fail-closed, self-binding 7.14.2 presign evidence."""
 
+import ast
 import datetime
 import glob
 import hashlib
@@ -632,6 +633,15 @@ def require_cosmos(path):
             fail("Missing or unsuccessful Cosmos memo case " + name)
     return path
 
+def contracts(variant):
+    yield from CONTRACT_JUNIT.items()
+    if variant == "full":
+        for suite, modules in (("safe-incident", ["ethereum_erc7730_safe"]),
+                               ("native-contacts", ["native_certified_contacts", "ethereum_certified_contacts"])):
+            cases = {f"{m}.{c.name}.{t.name}": "pass" for m in ("test_msg_" + n for n in modules)
+                     for c in ast.parse((REPORT_GENERATOR.parents[1] / "tests" / (m + ".py")).read_text()).body
+                     if isinstance(c, ast.ClassDef) for t in c.body if isinstance(t, ast.FunctionDef) and t.name.startswith("test_")}
+            yield f"junit-{suite}.xml", {variant: cases}
 
 def validate_contract_junit(root, missing_capabilities=frozenset()):
     """Require every dedicated contract JUnit with exact per-case statuses.
@@ -642,7 +652,7 @@ def validate_contract_junit(root, missing_capabilities=frozenset()):
     """
     inputs = []
     for variant, directory in sorted(CONTRACT_JUNIT_DIRS.items()):
-        for filename, by_variant in sorted(CONTRACT_JUNIT.items()):
+        for filename, by_variant in sorted(contracts(variant)):
             path = Path(root) / directory / filename
             if not path.is_file() or path.stat().st_size == 0:
                 fail("required %s contract JUnit missing: %s" % (variant, path))

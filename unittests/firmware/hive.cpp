@@ -1721,6 +1721,10 @@ TEST_F(HiveScreens, VestingAmountsAreLabelledVests) {
   append_asset(power_down, 5000000, 6, "VESTS");
   approve(2, [&] { sign_ops(wrap_ops({power_down}), HIVE_ROLE_ACTIVE, 0); });
   EXPECT_EQ("Power down\n5 VESTS\nfrom @alice", body("Power Down"));
+  power_down.resize(power_down.size() - HIVE_ASSET_LEN);
+  append_asset(power_down, 0, 6, "VESTS");
+  approve(2, [&] { sign_ops(wrap_ops({power_down}), HIVE_ROLE_ACTIVE, 0); });
+  EXPECT_EQ("Cancel power down\nfor @alice", body("Stop Power Down"));
 
   std::vector<uint8_t> delegate;
   append_varint(delegate, HIVE_OP_DELEGATE_VESTING_SHARES);
@@ -1729,6 +1733,10 @@ TEST_F(HiveScreens, VestingAmountsAreLabelledVests) {
   append_asset(delegate, 1000000, 6, "VESTS");
   approve(2, [&] { sign_ops(wrap_ops({delegate}), HIVE_ROLE_ACTIVE, 0); });
   EXPECT_EQ("@alice delegates\n1 VESTS\nto @bob", body("Delegate"));
+  delegate.resize(delegate.size() - HIVE_ASSET_LEN);
+  append_asset(delegate, 0, 6, "VESTS");
+  approve(2, [&] { sign_ops(wrap_ops({delegate}), HIVE_ROLE_ACTIVE, 0); });
+  EXPECT_EQ("@alice removes its\ndelegation to @bob?", body("Remove Delegation"));
 }
 
 // F9-7: a paged field shows "Title k/N" for k = 1..N in order, each page is

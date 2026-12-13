@@ -104,9 +104,9 @@ std::string unshown_fields(const std::string& memo,
   const auto pos = all.find(asset);
   if (pos == std::string::npos || !ends.count(pos + asset.size()))
     why += "[asset and chain]";
-  const char* add[] = {maya ? "Confirmto" : "Pairedaddress", "bpsto", "Affiliatefee"};
+  const char* add[] = {"Pairedaddress", "bpsto", "Affiliatefee"};
   const char* labels[] = {"Confirmto", "Confirmlimit", "bpsto", "Affiliatefee",
-                          "DEXaggregator", "Finaltoken", "Minoutput"};
+                          "DEXaggregator", "Finaltoken", "RawDEXmin"};
   size_t next = 0;
   for (size_t i = 2; i < f.size(); i++) {
     std::string t = squash(f[i]);
@@ -214,6 +214,7 @@ TEST(MemoProperty, EveryFieldOfAConfirmedMemoIsShown) {
       "=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm:0:kk:30:"
       "aggregator:token",
       "+:MAYA.CACAO",
+      "+:DASH.DASH:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm",
       "+:BTC.BTC:thor18vhdczjut44gpsy804crfhnd5nq003nzf5s36n:kk:30",
       "ADD:BTC.BTC:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm",
       "-:BTC.BTC:5000",
