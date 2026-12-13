@@ -318,6 +318,10 @@ void recovery_cipher_init(uint32_t _word_count, bool passphrase_protection,
     return;
   }
 
+  if (_dry_run && !storage_hasMnemonic()) {
+    fsm_sendFailure(FailureType_Failure_Other, "No stored recovery phrase");
+    return;
+  }
   /* Stage before anything else, dry run included: staging is what claims the
    * ceremony slot, and a dry run must not be startable on top of an armed
    * ResetDevice either. setup_stage() zeroes the recovery statics below, so
