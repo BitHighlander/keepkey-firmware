@@ -1502,12 +1502,13 @@ TEST_F(U2FWait, DeletePromptNamesTheWholeSite) {
                                   storage.credentials[i].rp_id,
                                   &storage.credentials[i].rp_id_length);
   }
+  strcpy(storage.credentials[0].user_name, "eli@example.com");
   storage_setPasskeyData(&storage);
 
   pin_exchange(9, "1234", 4, CTAP2_OK, token);
   const std::string expected[] = {
-      "Hold to delete QA account (" + fingerprint(storage.credentials[0]) +
-          ") for example.com.",
+      "Hold to delete passkey " + fingerprint(storage.credentials[0]) +
+          " for example.com.",
       " for " + widest + ".",
       "Hold to delete QA account (" + fingerprint(storage.credentials[2]) +
           ") for a site not stored in full.",
