@@ -119,7 +119,7 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
   }
   if (!claims_transfer && !storage_isPolicyEnabled("AdvancedMode")) {
     (void)review(ButtonRequestType_ButtonRequest_Other, "Blocked",
-                 "TON transaction signing is blind-only. "
+                 "This TON request is blind-only. "
                  "Enable AdvancedMode in device settings.");
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     _("Transaction signing disabled by policy"));
