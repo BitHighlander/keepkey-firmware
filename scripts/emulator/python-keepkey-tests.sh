@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -eo pipefail
 
 # Bound every test individually.
 #
@@ -103,7 +103,7 @@ if [ "$part" = all ] || [ "$part" = screenshots ]; then
   if [ -z "$FW_VERSION" ]; then
       # Fail rather than defaulting: a wrong version silently narrows the
       # screenshot catalog and report validation.
-      FW_VERSION=$(sed -n 's/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\).*/\1/p' /kkemu/CMakeLists.txt | head -1)
+      FW_VERSION=$(sed -n 's/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\).*/\1/p' /kkemu/CMakeLists.txt) || exit 1
       if [ -z "$FW_VERSION" ]; then
           echo "FATAL: could not read VERSION from /kkemu/CMakeLists.txt."
           echo "Refusing to guess -- a wrong FW_VERSION silently narrows the"

@@ -5,7 +5,8 @@ if [ "$#" -ne 1 ]; then
   echo 'usage: sh scripts/cppcheck.sh OUTPUT_FILE' >&2
   exit 2
 fi
-version=$(cat "$(dirname "$0")/cppcheck-version")
+version=$(cat scripts/cppcheck-version)
+jobs=$(getconf _NPROCESSORS_ONLN)
 installed=$(dpkg-query -W -f='${Version}' cppcheck)
 if [ "$installed" != "$version" ]; then
   echo "cppcheck package mismatch: expected $version, got $installed" >&2
@@ -28,7 +29,7 @@ do
 done
 mkdir -p .cppcheck-build
 exec cppcheck \
-  -j "$(getconf _NPROCESSORS_ONLN)" \
+  -j "$jobs" \
   --cppcheck-build-dir=.cppcheck-build \
   --enable=warning,style,performance,portability \
   --std=c11 --platform=unspecified --inconclusive --force --inline-suppr \

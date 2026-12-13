@@ -996,6 +996,12 @@ void fsm_msgClearSession(ClearSession* msg) {
 #include "fsm_msg_crypto.h"
 #include "fsm_msg_debug.h"
 #if !BITCOIN_ONLY
+static void step_reply(MessageType id, const void* response) {
+  if (msg_write(id, response)) return;
+  fsm_abort_signing_workflows();
+  layoutHome();
+}
+
 #include "fsm_msg_ethereum.h"
 #include "fsm_msg_nano.h"
 #include "fsm_msg_cosmos.h"

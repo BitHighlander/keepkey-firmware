@@ -2,8 +2,10 @@
 # Mirror CI Stage-1 locally before any push. A red Stage-1 job skips the whole
 # CI build graph, so every check here costs a full hosted round when missed.
 # Exit status is non-zero if any check fails; each check says what to fix.
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -u
-cd "$(git rev-parse --show-toplevel)" || exit 2
+set -o pipefail
+root=$(git rev-parse --show-toplevel) && cd "$root" || exit 2
 CI=.github/workflows/ci.yml
 failed=0
 fail() { printf 'FAIL: %s\n' "$1"; failed=1; }
@@ -73,7 +75,7 @@ step "cppcheck with CI's pinned package and shared arguments"
 if ! python3 -B scripts/preflight_checks.py docker; then
   fail "docker unresponsive: cppcheck not run"
 else
-  version=$(cat scripts/cppcheck-version)
+  version=$(cat scripts/cppcheck-version) || exit 1
   case "$version" in ''|*[!0-9a-zA-Z.+:~-]*) fail "invalid cppcheck package pin" ;;
   *)
     image="kk-preflight-cppcheck:$version"

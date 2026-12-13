@@ -33,6 +33,7 @@ def whitespace(root, base=None):
         ancestor = subprocess.check_output(
             ['git', 'merge-base', 'HEAD', '@{upstream}'], cwd=root, text=True).strip()
     subprocess.run(['git', 'diff', '--check', ancestor, 'HEAD'], cwd=root, check=True)
+    subprocess.run(['git', 'diff', '--cached', '--check'], cwd=root, check=True)
     subprocess.run(['git', 'diff', '--check', 'HEAD'], cwd=root, check=True)
 
 
@@ -51,7 +52,7 @@ def unbuilt_tests(root):
     with tempfile.TemporaryDirectory(prefix='kk-preflight-cmake-') as tmp:
         project = Path(tmp)
         # Preserve repository-root paths used by the actual test definitions.
-        for name in ('lib', 'include', 'deps', 'fuzzer'):
+        for name in ('lib', 'include', 'deps', 'fuzzer', 'tools'):
             if (root / name).exists():
                 (project / name).symlink_to(root / name, target_is_directory=True)
         # Configure the real test CMake tree for both variants. No dependencies
