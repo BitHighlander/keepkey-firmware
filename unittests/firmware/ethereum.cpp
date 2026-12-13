@@ -1876,6 +1876,10 @@ static void check_liquidity_minima(EthereumSignTx& msg, HDNode& node) {
   const auto titles = kkconfirm_captured_titles();
   EXPECT_EQ("Uniswap Token Min", titles.at(1));
   EXPECT_EQ("0.000000000000000002 DAI", bodies.at(1));
+  if (msg.value.size) {
+    EXPECT_EQ("Uniswap ETH", titles.at(3));
+    EXPECT_EQ("0.000000000000000004 ETH", bodies.at(3));
+  }
   EXPECT_EQ("Uniswap ETH Min", titles.at(titles.size() - 2));
   EXPECT_EQ("0.000000000000000003 ETH", bodies.at(bodies.size() - 2));
 }
@@ -1886,6 +1890,7 @@ TEST(Ethereum, AddLiquidityToThirdPartyCanCompleteAllConfirmations) {
   ASSERT_EQ(1, hdnode_from_seed(seed, sizeof(seed), SECP256K1_NAME, &node));
   EthereumSignTx msg = liquidity_tx(true, true);
 
+  msg.value.bytes[0] = 4;
   ASSERT_TRUE(kkconfirm_preload(6, 0));
   check_liquidity_minima(msg, node);
   EXPECT_EQ(0, kkconfirm_drain());
