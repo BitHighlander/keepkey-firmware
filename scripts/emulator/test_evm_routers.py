@@ -174,8 +174,8 @@ class EvmRouters(_Base):
                         "aero-usdc-to-token", "ur-aerodrome-8453")
         self.assertIn("USDC", self.shows(s))
 
-    def test_row148_aerodrome_ur_named_tokens_and_fee(self):
-        s = self.run_ur([148], "Aerodrome UR, AERO into WETH with a pay-portion fee",
+    def test_row148_aerodrome_ur_named_tokens_and_unwrap(self):
+        s = self.run_ur([148], "Aerodrome UR, AERO into WETH then unwrap to ETH",
                         "aero-aero-to-weth-fee", "ur-aerodrome-8453")
         t = self.shows(s)
         self.assertIn("AERO", t)
