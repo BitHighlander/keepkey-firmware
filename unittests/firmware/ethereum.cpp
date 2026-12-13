@@ -1588,6 +1588,14 @@ TEST(Ethereum, LongNativeValueReachesTheFeeScreen) {
   EXPECT_EQ(0, kkconfirm_drain()) << "the fee screen was never shown";
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   EXPECT_FALSE(ethereum_signing_isInProgress());
+  msg.chain_id = 1;
+  msg.has_data_length = msg.has_data_initial_chunk = true;
+  msg.data_length = msg.data_initial_chunk.size = 4;
+  msg.value.size = 32;
+  std::memset(msg.value.bytes, 0xff, 32);
+  ASSERT_TRUE(kkconfirm_preload(2, 1));  // both Send pages, decline warning
+  ethereum_signing_init(&msg, &node, true);
+  EXPECT_EQ(0, kkconfirm_drain()) << "unverified warning was never shown";
 }
 
 TEST(Ethereum, TypedHashSigningRequiresAdvancedMode) {
