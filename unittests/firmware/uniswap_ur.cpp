@@ -1324,6 +1324,7 @@ TEST(UniswapUrV4Routers, ExactOutputOnlyWhereDeliveredInFull) {
   ASSERT_TRUE(ur_summarize(&p, eth212.data(), value, &s));
   EXPECT_FALSE(s.exact_in);
   EXPECT_EQ(s.amount_out[31], 100);
+  EXPECT_FALSE(s.minimum_out);
   EXPECT_FALSE(ur_summarize(&p, eth211.data(), value, &s));
   EXPECT_FALSE(ur_summarize(
       &p, unhex("66a9893cc07d91d95644aedd05d03f95e1dba8af").data(), value, &s));
@@ -1735,6 +1736,7 @@ TEST(UniswapUr, TransferFromExactOutputWithRefundIsReviewed) {
   memset(m.steps[4].amount, 0, 32);
   m.steps[4].amount[31] = 1;
   ASSERT_TRUE(ur_summarize(&m, r211.data(), value, &s));
+  EXPECT_TRUE(s.minimum_out);
   EXPECT_EQ(hex(s.amount_out, 32), std::string(62, '0') + "01");
   ASSERT_TRUE(ur_summarize(&m, r212.data(), value, &s));
   EXPECT_EQ(hex(s.amount_out, 32), std::string(46, '0') + "36f813ab9906180000");

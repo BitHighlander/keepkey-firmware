@@ -4831,6 +4831,12 @@ TEST_F(TokenIdentityTest, TokenIdentityNamesPathAndUniswapTokens) {
   ASSERT_GE(got.size(), 3u);
   EXPECT_EQ(got[2].body, "You receive at least\n1.5 USDC");
   for (const auto& s : got) EXPECT_NE(s.title, "Token you receive");
+  md.ur.exact_in = false;
+  got.clear();
+  ASSERT_TRUE(signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(0).body, "Swap at most 0.000000000000000001 ETH for 1.5 USDC");
+  EXPECT_EQ(got.at(2).body, "You receive\n1.5 USDC");
+  md.ur.minimum_out = true;
   md.chain_id = 10;
   got.clear();
   ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
