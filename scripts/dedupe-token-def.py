@@ -35,11 +35,15 @@ def main(argv):
         for line in source:
             row = parse(line)
             if row:
-                keep[row[0]] = row[1]
+                if keep.setdefault(row[0], row[1]) != row[1]:
+                    sys.exit("conflicting token row: " + line.rstrip())
+    seen = {}
     kept, dropped = [], 0
     with open(argv[2]) as source:
         for line in source:
             row = parse(line)
+            if row and seen.setdefault(row[0], row[1]) != row[1]:
+                sys.exit("conflicting token row: " + line.rstrip())
             if row and row[0] in keep:
                 if keep[row[0]] != row[1]:
                     print("token %s labelled %s in %s but %s in %s" %
