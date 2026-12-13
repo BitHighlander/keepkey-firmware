@@ -1,4 +1,8 @@
 
+bool cosmos_single_send(bool send, uint32_t count) {
+  return send && count == 1;
+}
+
 static void cosmos_formatAmount(uint64_t amount, char* out, size_t out_len) {
   if (!bn_format_uint64(amount, NULL, " ATOM", 6, 0, false, out, out_len)) {
     strlcpy(out, "AMOUNT TOO LARGE TO DISPLAY", out_len);
@@ -567,7 +571,9 @@ void fsm_msgCosmosMsgAck(const CosmosMsgAck* msg) {
      * memo screen is a refusal to sign and is never re-asked as raw bytes. */
     const size_t memo_len = strlen(sign_tx->memo);
     const ThorchainMemoResult memo_result =
-        thorchain_parseConfirmAnyMemo(sign_tx->memo, memo_len);
+        cosmos_single_send(msg->has_send, sign_tx->msg_count)
+            ? thorchain_parseConfirmAnyMemo(sign_tx->memo, memo_len)
+            : THORCHAIN_MEMO_UNPARSED;
     if (memo_result == THORCHAIN_MEMO_CANCELLED ||
         (memo_result == THORCHAIN_MEMO_UNPARSED &&
          !confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmMemo, _("Memo"),

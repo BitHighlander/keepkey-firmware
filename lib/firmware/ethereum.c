@@ -1076,9 +1076,7 @@ static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
   const uint8_t* data = msg->data_initial_chunk.bytes;
   for (size_t i = 0; i < sizeof(exec) / sizeof(exec[0]); i++) {
     if (memcmp(data, exec[i], 4) != 0) continue;
-    if (msg->data_initial_chunk.size >= 132 &&
-        memcmp(data + 100, zero, 32) == 0)
-      return true;
+    if (memcmp(data + 100, zero, 32) == 0) return true;
     return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
                    "Runs other code as your Safe. It can take everything the "
                    "Safe holds.");
@@ -1107,9 +1105,11 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
          confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
                  "To %s", to) &&
          confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
-                 "Selector %s\nData %lu bytes\nValue %s", selector,
-                 (unsigned long)data_total, value) &&
-         (msg->data_initial_chunk.size < 4 ||
+                 "%s%s\nData %lu bytes\nValue %s",
+                 msg->to.size ? "Selector " : "Init code",
+                 msg->to.size ? selector : "", (unsigned long)data_total,
+                 value) &&
+         (msg->to.size != 20 || msg->data_initial_chunk.size < 132 ||
           ethereum_confirmDelegatecall(msg));
 }
 
@@ -1588,11 +1588,10 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
 
   memset(confirm_body_message, 0, sizeof(confirm_body_message));
   const char* what =
-      token        ? _("the tokens")
-      : is_approve ? _("the approval")
-      : call_title ? (msg->data_initial_chunk.size == 100 ? _("the request")
-                                                          : _("the approval"))
-                   : _("the request");
+      token ? _("the tokens")
+      : is_approve || (call_title && msg->data_initial_chunk.size == 68)
+          ? _("the approval change")
+          : _("the request");
   if (!layoutEthereumFee(msg, what, fee_names_to, confirm_body_message,
                          sizeof(confirm_body_message))) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,

@@ -3732,14 +3732,15 @@ std::string lastBody(const Shown& shown, const char* title) {
 // The last screen says what the transaction sends, not "the message".
 TEST(Fsm, FinalScreenNamesWhatIsSent) {
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const char* approval = "Send the approval change from your wallet";
   const struct {
     const char* selector;
     size_t length;
     const char* phrase;
   } cases[] = {
-      {"\x09\x5e\xa7\xb3", 68, "Send the approval from your wallet"},
-      {"\xa2\x2c\xb4\x65", 68, "Send the approval from your wallet"},
-      {"\x39\x50\x93\x51", 68, "Send the approval from your wallet"},
+      {"\x09\x5e\xa7\xb3", 68, approval},
+      {"\xa2\x2c\xb4\x65", 68, approval},
+      {"\x39\x50\x93\x51", 68, approval},
       {"\xa9\x05\x9c\xbb", 68, "Send the tokens from your wallet"},
       {"\x23\xb8\x72\xdd", 100, "Send the request from your wallet"},
       {"\x42\x84\x2e\x0e", 100, "Send the request from your wallet"},
@@ -3757,6 +3758,10 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
         << ::testing::PrintToString(shown.bodies);
     EXPECT_EQ(std::string::npos, last.find("message"));
   }
+  auto revoke = unlistedCall("\xa2\x2c\xb4\x65", 68);
+  revoke.data_initial_chunk.bytes[67] = 0;
+  for (auto msg : {revoke, usdcApproval(0), unlistedCall("\xa4\x57\xc2\xd7", 68)})
+    EXPECT_EQ(0u, lastBody(signApproval(&msg, 20), "Transaction").find(approval));
   // Unreviewed contract data, accepted through the NOT VERIFIED warning.
   EthereumSignTx other = unlistedCall("\xde\xad\xbe\xef", 68);
   Shown shown = signApproval(&other, 20);
@@ -3766,6 +3771,15 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
       0u,
       lastBody(shown, "Transaction").find("Send the request from your wallet"))
       << ::testing::PrintToString(shown.bodies);
+  for (bool call : {false, true}) {
+    for (int n : {13, 132}) {
+      auto msg = unlistedCall("\x6a\x76\x12\x02", n);
+      msg.has_to = call;
+      shown = signApproval(&msg, 20);
+      EXPECT_EQ(call && n == 132, !lastBody(shown, "DELEGATECALL").empty());
+      EXPECT_EQ(!call, lastBody(shown, "Unverified Call").find("Init code") == 0);
+    }
+  }
 }
 
 // A refusal of the request's shape is not the user declining it.

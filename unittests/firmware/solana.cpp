@@ -6524,15 +6524,19 @@ TEST_F(SolanaNativeReview, Token2022CheckedTransferShowsSignedFee) {
   uint8_t raw[512];
   const size_t size = build_single_instr_tx(
       raw, SOL_TOKEN_2022_PROGRAM, 4, kCheckedFee, sizeof(kCheckedFee));
+  request.token_recipient_owner_count = 1;
+  request.token_recipient_owner[0].size = SOL_PUBKEY_SIZE;
   check({raw, raw + size}, SOL_TX_REVIEW_VERIFIED,
         {"Transfer from Token-2022 account\n" + payer,
          "Token mint\n" + sol_b58(raw + 36),
+         "Not the supplied wallet's associated token account.",
          "Transfer fee 0.01 tokens\ndeducted from amount sent",
          "Token-2022: fees may reduce receipt or token code may run. "
          "The sending account is debited at most the amount shown.",
          "Send 1 tokens to " + sol_b58(raw + 68) + "?", final_confirm});
-  EXPECT_EQ((std::vector<std::string>{"Instr 1/1", "Instr 1/1", "Instr 1/1",
-             "Instr 1/1", "Instr 1/1", "Solana"}), kkconfirm_captured_titles());
+  EXPECT_EQ((std::vector<std::string>{"Instr 1/1", "Instr 1/1", "Warning",
+             "Instr 1/1", "Instr 1/1", "Instr 1/1", "Solana"}),
+            kkconfirm_captured_titles());
 }
 
 TEST_F(SolanaNativeReview, Token2022MainnetTransfer) {

@@ -1130,6 +1130,11 @@ TEST_F(MoneroTx, InitRefusesWhatSevenSeventeenDoesNotSign) {
     MoneroTxResult expected;
     std::function<void(MoneroTxInitRequest&)> change;
   };
+  Flow split(sweep_plan(2));
+  --split.plan.init.tsx_data.outputs[0].amount;
+  ++split.plan.init.tsx_data.outputs[1].amount;
+  EXPECT_STREQ("Monero: only one integrated address and no other paid recipient",
+               monero_tx_result_text(split.begin()));
   const Recipient third = other_address(0, 2);
   const std::vector<Case> cases = {
       {MONERO_TX_ERR_OUTPUT_COUNT,
@@ -1305,6 +1310,7 @@ TEST_F(MoneroTx, BeginOpensOnlyThePlanThatWasReviewed) {
 /* ------------------------------------------------------------ inputs */
 
 TEST_F(MoneroTx, SetInputRefusesBadRingsAndForeignOutputs) {
+  EXPECT_STREQ("Invalid Monero public key or commitment", monero_tx_result_text(MONERO_TX_ERR_POINT));
   EXPECT_STREQ("Cannot verify Monero input ownership", monero_tx_result_text(MONERO_TX_ERR_NOT_OWNED));
   EXPECT_STREQ("Monero amount and mask do not match commitment", monero_tx_result_text(MONERO_TX_ERR_COMMITMENT));
   struct Case {
@@ -1325,7 +1331,7 @@ TEST_F(MoneroTx, SetInputRefusesBadRingsAndForeignOutputs) {
        [](MoneroTxSourceEntry& s) {
          s.ring[8].global_index = s.ring[7].global_index;
        }},
-      {MONERO_TX_ERR_RING,
+      {MONERO_TX_ERR_REQUEST,
        [](MoneroTxSourceEntry& s) { s.real_index = 16; }},
       {MONERO_TX_ERR_RING,
        [](MoneroTxSourceEntry& s) { s.ring[4].dest.size = 31; }},
@@ -1602,6 +1608,8 @@ TEST_F(MoneroTx, SignInputAcceptsOnlyTheStateItIssued) {
        [](MoneroTxSignInputRequest& r) {
          r.src.real_index = (r.src.real_index + 1) % 16;
        }},
+      {MONERO_TX_ERR_REQUEST,
+       [](MoneroTxSignInputRequest& r) { r.src.has_real_index = false; }},
       {MONERO_TX_ERR_RING,
        [](MoneroTxSignInputRequest& r) { r.src.ring_count = 15; }},
       {MONERO_TX_ERR_REQUEST,
@@ -1797,6 +1805,9 @@ TEST_F(MoneroTx, EveryStepIsRefusedOutsideItsExactPlace) {
           << "stage " << stage << " call " << c;
     }
   }
+  Flow complete(simple_plan());
+  advance(complete, OUTS);
+  EXPECT_ENDED(MONERO_TX_ERR_REQUEST, monero_tx_all_out_set(nullptr));
   /* With no session at all every continuation is refused. */
   for (int c = SET_INPUT; c <= FINAL; ++c) {
     Flow f(simple_plan());
@@ -1858,7 +1869,7 @@ TEST_F(MoneroTx, FailedRandomnessProducesNothing) {
   {
     Flow f(simple_plan());
     xmr_test_rng_fail();
-    EXPECT_ENDED(MONERO_TX_ERR_PROOF, f.begin());
+    EXPECT_ENDED(MONERO_TX_ERR_INTERNAL, f.begin());
     EXPECT_EQ(0u, f.init_ack.dst_hmacs_count);
   }
   /* At the range proof. */

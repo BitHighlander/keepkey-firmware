@@ -167,9 +167,9 @@ const char* monero_tx_result_text(MoneroTxResult result) {
     case MONERO_TX_ERR_PAYMENT_ID:
       return "Monero payment ID must be 8 bytes for one integrated address";
     case MONERO_TX_ERR_INTEGRATED:
-      return "Monero: only one integrated destination is supported";
+      return "Monero: only one integrated address and no other paid recipient";
     case MONERO_TX_ERR_POINT:
-      return "Invalid Monero public key";
+      return "Invalid Monero public key or commitment";
     case MONERO_TX_ERR_SCALAR:
       return "Invalid Monero scalar";
     case MONERO_TX_ERR_CHANGE:
@@ -484,7 +484,7 @@ static MoneroTxResult plan_build(const bignum256modm spend,
     memcpy(plan->pid_view, paid_to->view_public_key.bytes, 32);
   else if (paid == 0 && t->has_change_dts)
     memcpy(plan->pid_view, plan->own + 32, 32);
-  if (t->has_payment_id && !plan->has_pid_view) return MONERO_TX_ERR_PAYMENT_ID;
+  if (t->has_payment_id && !plan->has_pid_view) return MONERO_TX_ERR_INTEGRATED;
 
   /* T: the device's canonical encoding of what is reviewed. */
   static const char domain[16] = "KKXMR-init-v1";
@@ -667,7 +667,6 @@ MoneroTxResult monero_tx_begin(const uint8_t node_key[32],
    * Derive the early MAC key here. SetInput then folds every checked source
    * into master before any transaction or payment-proof key is derived. */
   contract256_modm(spend_bytes, spend);
-  result = MONERO_TX_ERR_PROOF;
   if (!xmr_hedge_key(s->master, "KKXMR-K", spend_bytes, sizeof(spend_bytes),
                      plan.digest, sizeof(plan.digest)))
     goto done;
@@ -748,9 +747,7 @@ static MoneroTxResult input_open(const TxSession* s,
   MoneroTxResult result = MONERO_TX_ERR_RING;
   memzero(in, sizeof(*in));
 
-  if (src->ring_count != MONERO_TX_RING_SIZE || !src->has_real_index ||
-      src->real_index >= MONERO_TX_RING_SIZE)
-    goto done;
+  if (src->ring_count != MONERO_TX_RING_SIZE) goto done;
   for (unsigned i = 0; i < MONERO_TX_RING_SIZE; ++i) {
     const MoneroTxRingMember* member = &src->ring[i];
     if (!member->has_global_index || !member->has_dest ||
@@ -760,7 +757,8 @@ static MoneroTxResult input_open(const TxSession* s,
       goto done;
   }
   result = MONERO_TX_ERR_REQUEST;
-  if (!src->has_real_out_tx_key || src->real_out_tx_key.size != 32 ||
+  if (!src->has_real_index || src->real_index >= MONERO_TX_RING_SIZE ||
+      !src->has_real_out_tx_key || src->real_out_tx_key.size != 32 ||
       (src->has_real_out_additional_key &&
        src->real_out_additional_key.size != 32) ||
       !src->has_real_output_in_tx_index || !src->has_amount || !src->has_mask ||
@@ -1135,7 +1133,7 @@ MoneroTxResult monero_tx_all_out_set(MoneroTxAllOutSetAck* ack) {
   TxSession* s = session_in(STEP_OUTPUT, &result);
   if (ack) memzero(ack, sizeof(*ack));
   if (!s) goto fail;
-  result = MONERO_TX_ERR_STEP;
+  result = ack ? MONERO_TX_ERR_STEP : MONERO_TX_ERR_REQUEST;
   if (!ack || s->out_pos != MONERO_TX_OUTPUTS) goto fail;
   /* No signature exists yet: the fee the user approved must be exactly
    * what the inputs leave after the outputs. */

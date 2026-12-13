@@ -4770,6 +4770,8 @@ TEST_F(TokenIdentityTest, TokenIdentityRefusesWhatCouldMisnameAToken) {
             add_identity(identity_entry(100, kBaseUsdc, 18, "xDAI")));
   EXPECT_EQ(METADATA_MALFORMED,
             add_identity(identity_entry(999999, kBaseUsdc, 18, "Wei")));
+  EXPECT_EQ(METADATA_MALFORMED,
+            add_identity(identity_entry(8453, kBaseUsdc, 0, "Wei")));
   // The native placeholders are no token's contract.
   EXPECT_EQ(METADATA_MALFORMED,
             add_identity(identity_entry(
