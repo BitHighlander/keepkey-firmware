@@ -1854,10 +1854,7 @@ TEST(Ethereum, LpApprovalRequiresMainnetDerivedPairAndCanonicalSpender) {
   EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
 }
 
-// An all-zero `value` of any length is not the same message as no value at
-// all: ethereum_isStandardERC20Approve() requires value.size == 0, so a padded
-// spelling of the byte-identical transaction (RLP strips leading zeros) would
-// be claimed here while the generic approve classifier disagreed.
+// Direct LP checks require the normalized zero that dispatch supplies.
 TEST(Ethereum, LpApprovalRefusesPaddedValue) {
   EthereumSignTx msg = approve_liquidity_tx();
   ASSERT_TRUE(zx_isZxApproveLiquid(&msg));
