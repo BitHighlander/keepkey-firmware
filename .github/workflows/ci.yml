@@ -283,8 +283,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
 
-      - name: Checkout pinned Python corpus
-        run: git submodule update --init -- deps/python-keepkey
+      - name: Checkout pinned Python corpus and crypto test sources
+        run: git submodule update --init -- deps/python-keepkey deps/crypto/trezor-firmware
 
       - name: Validate release report evidence gates
         run: |
