@@ -1001,12 +1001,18 @@ TEST(Thorchain, MemoAddTooManyFieldsRejected) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
-// The full-memo pager is the authoritative disclosure the native THOR/MAYA
-// handlers page after their structured summary. A short ASCII memo is one page.
+static std::string memoBody() {
+  std::string body;
+  for (const auto& page : kkconfirm_capture_finish()) body += page;
+  return body;
+}
+
 TEST(Thorchain, FullMemoShortAsciiIsOnePage) {
   const char memo[] = "=:ETH.ETH:0xdest:420:kk:75";
   ASSERT_TRUE(kkconfirm_preload(1, 0));
+  kkconfirm_capture_start();
   EXPECT_TRUE(thorchain_confirm_full_memo("Memo", memo, strlen(memo)));
+  EXPECT_EQ(memo, memoBody());
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
@@ -1034,7 +1040,9 @@ TEST(Thorchain, FullMemoLongAsciiPagesAll) {
       ":0x1111111254eeb25477b68fb85ed929f73a960582"
       ":0xdac17f958d2ee523a2206206994597c13d831ec7:100000000";
   ASSERT_TRUE(kkconfirm_preload(2, 0));
+  kkconfirm_capture_start();
   EXPECT_TRUE(thorchain_confirm_full_memo("Memo", memo, strlen(memo)));
+  EXPECT_EQ(memo, memoBody());
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
@@ -1064,15 +1072,19 @@ TEST(Thorchain, FullMemoBinaryPagesAsHex) {
   char memo[100];
   memset(memo, 0x01, sizeof(memo));
   ASSERT_TRUE(kkconfirm_preload(4, 0));
+  kkconfirm_capture_start();
   EXPECT_TRUE(thorchain_confirm_full_memo("Memo", memo, sizeof(memo)));
+  std::string escaped;
+  for (size_t i = 0; i < sizeof(memo); ++i) escaped += "\\x01";
+  EXPECT_EQ(escaped, memoBody());
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
-// An empty memo must show a single "(empty)" screen — not fall through to the
-// hex branch, which would pass an uninitialized buffer to %s.
 TEST(Thorchain, FullMemoEmptyShowsEmpty) {
   ASSERT_TRUE(kkconfirm_preload(1, 0));
+  kkconfirm_capture_start();
   EXPECT_TRUE(thorchain_confirm_full_memo("Memo", "", 0));
+  EXPECT_EQ("(no data)", memoBody());
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
