@@ -4644,7 +4644,6 @@ TEST(Fsm, InputQuorumCheckedOnTxAck) {
   }
   signing_abort();
 }
-// Exercise the funding-transaction exchange up to the first output review.
 // Both input amounts must be authenticated before the output shape is known.
 TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
   kk_test_board_init();
@@ -4666,6 +4665,7 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
         start.has_overwintered = start.overwintered = true;
         start.version = 4;
       }
+      const uint64_t amounts[] = {10000, 10001};
       signing_init(&start, coin, &root);
       for (unsigned index = 0; index < 2; ++index) {
         TransactionType current = {}, meta = {}, ancestor = {}, funding = {};
@@ -4680,7 +4680,7 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
         spend.address_n[0] = index;
         spend.prev_hash.size = 32;
         spend.has_amount = true;
-        spend.amount = 10000 + index;
+        spend.amount = amounts[index];
         auto& prev = ancestor.inputs[0];
         prev.prev_hash.size = 32;
         prev.prev_index = 0xffffffffU;
@@ -4741,6 +4741,38 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
                                      : "Encountered invalid prevhash 2",
                        fsm_test_lastFailureMessage());
         }
+      }
+      if (scenario == 0 && strcmp(name, "Bitcoin") == 0) {
+        TransactionType payment = {};
+        payment.outputs_count = 1;
+        auto& out = payment.outputs[0];
+        out.amount = 9000;
+        out.script_type = OutputScriptType_PAYTOADDRESS;
+        out.has_address = true;
+        strcpy(out.address, "1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
+        char expected[48];
+        snprintf(expected, sizeof(expected), "transaction fee of 0.%08u BTC.",
+                 unsigned(amounts[0] + amounts[1] - out.amount));
+        unsigned polls = 0;
+        kk_test_set_poll_hook([&] {
+          if (polls++ % 2 == 0) {
+            ButtonAck ack = {};
+            receiveMessage(MessageType_MessageType_ButtonAck, ButtonAck_fields,
+                           &ack);
+          } else {
+            DebugLinkDecision yes = {};
+            yes.yes_no = true;
+            receiveMessage(MessageType_MessageType_DebugLinkDecision,
+                           DebugLinkDecision_fields, &yes);
+          }
+        });
+        kkconfirm_capture_start();
+        signing_txack(&payment);
+        kk_test_set_poll_hook({});
+        std::string shown;
+        for (const auto& page : kkconfirm_capture_finish()) shown += page;
+        EXPECT_TRUE(signing_is_active()) << fsm_test_lastFailureMessage();
+        EXPECT_NE(std::string::npos, shown.find(expected)) << shown;
       }
       signing_abort();
     }
