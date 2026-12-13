@@ -33,6 +33,7 @@ def whitespace(root, base=None):
         ancestor = subprocess.check_output(
             ['git', 'merge-base', 'HEAD', '@{upstream}'], cwd=root, text=True).strip()
     subprocess.run(['git', 'diff', '--check', ancestor, 'HEAD'], cwd=root, check=True)
+    subprocess.run(['git', 'diff', '--cached', '--check'], cwd=root, check=True)
     subprocess.run(['git', 'diff', '--check', 'HEAD'], cwd=root, check=True)
 
 

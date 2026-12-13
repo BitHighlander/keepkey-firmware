@@ -39,4 +39,4 @@ format:
 
 ## help: List available targets.
 help:
-	@grep -E '^## ' $(MAKEFILE_LIST) | sed 's/^## /  make /'
+	@bash -o pipefail -c "grep -E '^## ' $(MAKEFILE_LIST) | sed 's/^## /  make /'"

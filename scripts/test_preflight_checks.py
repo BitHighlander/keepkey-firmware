@@ -81,6 +81,10 @@ git() {
         p.write_text('bad worktree \n')
         with self.assertRaises(subprocess.CalledProcessError):
             whitespace(self.root, 'HEAD')
+        self.git('add', '.')
+        p.write_text('fixed\n')
+        with self.assertRaises(subprocess.CalledProcessError):
+            whitespace(self.root, 'HEAD')
 
     def test_explicit_base_rejects_descendant_divergent_missing_and_empty_refs(self):
         p = self.root / 'file.txt'
