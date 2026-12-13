@@ -449,7 +449,7 @@ static bool net_of_given(const Erc7730Settle* settle, uint64_t chain_id,
       continue;
     bool covered = memcmp(net->amount, remaining[i], 32) <= 0;
     uint8_t* larger = covered ? remaining[i] : net->amount;
-    uint8_t* smaller = covered ? net->amount : remaining[i];
+    const uint8_t* smaller = covered ? net->amount : remaining[i];
     unsigned borrow = 0;
     for (int k = 31; k >= 0; k--) {
       const unsigned difference = (unsigned)larger[k] - smaller[k] - borrow;
