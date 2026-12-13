@@ -709,6 +709,12 @@ TEST(Erc7730Settle, WhatIsReceivedIsNetOfWhatIsGiven) {
                 .pay(0, kZero, "1500000000000000000", true)
                 .review(1, ERC7730_SETTLE_CALM),
             screen({}, kSellerNft + "\n1 ETH", "0.5 ETH"));
+  EXPECT_EQ(Order()
+                .give(1, kWeth, "1000000000000000000")
+                .pay(1, kWeth, "1000000000000000000", true)
+                .pay(0, kZero, "1000000000000000000", true)
+                .review(1, ERC7730_SETTLE_CALM),
+            screen({}, "1 WETH", "1 ETH"));
   // Back plus one wei: dust.
   EXPECT_EQ(Order()
                 .give()
@@ -758,7 +764,7 @@ TEST(Erc7730Settle, ReviewFlashLoanDrainViaTheNativeCoinWarns) {
                 .pay(1, kWeth, "2000000000000000000", true)
                 .review(1, ERC7730_SETTLE_NOTHING),
             screen({kBack}, kSellerNft + "\n2 ETH", "Nothing"));
-  // Split across both coins: each is netted against all that is given.
+  // Split across both coins: together they cover exactly what is given.
   Order()
       .give()
       .give(1, kWeth, "2000000000000000000")

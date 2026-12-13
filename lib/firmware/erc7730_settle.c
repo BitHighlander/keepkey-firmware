@@ -437,11 +437,9 @@ bool erc7730_settle_format_nft_amount(Erc7730Settle* settle,
   return true;
 }
 
-/* What `settle` receives of `received`, net of what it gives of the same
- * coin (the native coin and its wrapped coin are one); false when it gets
- * back no more than that. Each received coin is netted against all of it,
- * so the net is never more than what is received. */
+/* Consume each outgoing amount once across native and wrapped receipts. */
 static bool net_of_given(const Erc7730Settle* settle, uint64_t chain_id,
+                         uint8_t remaining[][32],
                          const Erc7730SettleItem* received,
                          Erc7730SettleItem* net) {
   *net = *received;
@@ -450,14 +448,17 @@ static bool net_of_given(const Erc7730Settle* settle, uint64_t chain_id,
     if (!same_item(given, net) && !(native_or_wrapped(given, chain_id) &&
                                     native_or_wrapped(net, chain_id)))
       continue;
-    if (memcmp(net->amount, given->amount, 32) <= 0) return false;
+    bool covered = memcmp(net->amount, remaining[i], 32) <= 0;
+    uint8_t* larger = covered ? remaining[i] : net->amount;
+    uint8_t* smaller = covered ? net->amount : remaining[i];
     unsigned borrow = 0;
     for (int k = 31; k >= 0; k--) {
-      const unsigned difference =
-          (unsigned)net->amount[k] - given->amount[k] - borrow;
-      net->amount[k] = (uint8_t)difference;
+      const unsigned difference = (unsigned)larger[k] - smaller[k] - borrow;
+      larger[k] = (uint8_t)difference;
       borrow = (difference >> 8) & 1u;
     }
+    if (covered) return false;
+    memzero(remaining[i], 32);
   }
   return true;
 }
@@ -485,8 +486,12 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   bool any_known = false, any_above = false;
   Erc7730SettleItem dust;
   memzero(&dust, sizeof(dust));
+  uint8_t remaining[ERC7730_SETTLE_SLOTS][32];
+  for (size_t i = 0; i < settle->given_count; i++)
+    memcpy(remaining[i], settle->given[i].amount, 32);
   for (size_t i = 0; i < settle->received_count; i++) {
-    if (net_of_given(settle, chain_id, &settle->received[i], &net[net_count])) {
+    if (net_of_given(settle, chain_id, remaining, &settle->received[i],
+                     &net[net_count])) {
       uint8_t floor[32];
       if (coin_floor(&net[net_count], chain_id, floor)) {
         if (memcmp(net[net_count].amount, floor, 32) >= 0) {
