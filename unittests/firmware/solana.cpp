@@ -6062,9 +6062,10 @@ class SolanaNativeReview : public ::testing::Test {
     kk_test_set_message_hook([&](MessageType id, const void* response) {
       if (id == MessageType_MessageType_ButtonRequest)
         EXPECT_TRUE(kkconfirm_answerButtonRequest(true));
-      if (id == MessageType_MessageType_SolanaSignedTx)
-        signed_tx =
-            static_cast<const SolanaSignedTx*>(response)->signature.size == 64;
+      if (id != MessageType_MessageType_SolanaSignedTx) return;
+      const auto& sig = static_cast<const SolanaSignedTx*>(response)->signature;
+      signed_tx = sig.size == 64 && !ed25519_sign_open(
+          request.raw_tx.bytes, raw.size(), device_key, sig.bytes);
     });
     fsm_test_clearLastFailure();
     kkconfirm_capture_start();
