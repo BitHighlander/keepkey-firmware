@@ -179,7 +179,7 @@ const char* monero_tx_result_text(MoneroTxResult result) {
     case MONERO_TX_ERR_RING:
       return "Monero ring must be 16 sorted, distinct members";
     case MONERO_TX_ERR_NOT_OWNED:
-      return "Monero input does not belong to this wallet";
+      return "Cannot verify Monero input ownership";
     case MONERO_TX_ERR_COMMITMENT:
       return "Monero input amount does not match its commitment";
     case MONERO_TX_ERR_MAC:

@@ -1305,6 +1305,7 @@ TEST_F(MoneroTx, BeginOpensOnlyThePlanThatWasReviewed) {
 /* ------------------------------------------------------------ inputs */
 
 TEST_F(MoneroTx, SetInputRefusesBadRingsAndForeignOutputs) {
+  EXPECT_STREQ("Cannot verify Monero input ownership", monero_tx_result_text(MONERO_TX_ERR_NOT_OWNED));
   struct Case {
     MoneroTxResult expected;
     std::function<void(MoneroTxSourceEntry&)> change;
