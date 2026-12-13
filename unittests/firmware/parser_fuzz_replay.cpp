@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
@@ -59,9 +58,19 @@ std::vector<Bytes> load_corpus(const std::string& parser) {
   std::sort(names.begin(), names.end());
   std::vector<Bytes> corpus;
   for (const std::string& n : names) {
-    std::ifstream f(dir + "/" + n, std::ios::binary);
-    corpus.emplace_back(std::istreambuf_iterator<char>(f),
-                        std::istreambuf_iterator<char>());
+    const auto path = dir + "/" + n;
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = f.tellg();
+    if (size <= 0) {
+      ADD_FAILURE() << path;
+      return {};
+    }
+    Bytes seed(size);
+    if (!f.seekg(0).read(reinterpret_cast<char*>(seed.data()), size)) {
+      ADD_FAILURE() << path;
+      return {};
+    }
+    corpus.push_back(std::move(seed));
   }
   return corpus;
 }
