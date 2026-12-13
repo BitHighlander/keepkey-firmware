@@ -1763,10 +1763,10 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
   snprintf(body, sizeof(body), "%s\n%s",
            u->exact_in ? "You spend" : "You spend at most", in);
   if (!emit(ctx, "Limits", body, NULL, 0)) return false;
-  snprintf(
-      body, sizeof(body), "%s\n%s",
-      (u->exact_in || u->minimum_out) ? "You receive at least" : "You receive",
-      out);
+  const bool other =
+      !u->recipient_is_sender && memcmp(u->recipient, account, 20);
+  snprintf(body, sizeof(body), "%s%s\n%s", other ? "Output" : "You receive",
+           u->exact_in || u->minimum_out ? " at least" : "", out);
   if (!emit(ctx, "Limits", body, NULL, 0)) return false;
   /* Tokens the device cannot name: the whole address, never shortened. */
   {
@@ -1775,7 +1775,8 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
     const uint8_t* const toks[3] = {u->in_is_eth ? NULL : u->token_in,
                                     u->out_is_eth ? NULL : u->token_out,
                                     u->has_permit ? u->permit_token : NULL};
-    const char* const what[3] = {"Token you spend", "Token you receive",
+    const char* const what[3] = {"Token you spend",
+                                 other ? "Output token" : "Token you receive",
                                  "Token allowed"};
     for (int i = 0; i < 3; i++) {
       if (!toks[i] || ur_token_info(md, toks[i], &dec, &sym)) continue;
