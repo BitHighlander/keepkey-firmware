@@ -105,6 +105,8 @@ class Base(Erc7730Harness, common.KeepKeyTest):
         self.client.apply_policy("AdvancedMode", 1)
 
     def _record(self, row, name, pages):
+        if row in (2, 3, 5, 6):
+            self.assertTrue(any(t == "Transaction" and "paying up to 65535 Wei for gas?" in b for t, b in pages), pages)
         REPLAYS.append([row, name, [list(p) for p in pages]])
 
     # ---- typed data ----
@@ -159,11 +161,28 @@ class Base(Erc7730Harness, common.KeepKeyTest):
         self.check_fields(pages, [("Pay up to", expected), ("Receive at least", buy),
                                   ("Receiver (0x0 is you)", order["receiver"])])
 
+    def check_ethflow(self, pages, data, value=None):
+        cancel = value is None
+        sell = int(data[138:202], 16)
+        if not cancel:
+            self.assertEqual(value, sell)
+            self.check_fields(pages, [("Fee amount", str(int(data[330:394], 16)))])
+        whole, wei = divmod(sell, 10**18)
+        units, fraction = divmod(int(data[202:266], 16), 10**6)
+        self.check_fields(pages, [
+            ("Refund up to" if cancel else "Sell (native coin)", f"{whole}.{wei:018d}".rstrip("0") + " ETH"),
+            ("Order bought at least" if cancel else "Receive at least", f"{units}.{fraction:06d} USDC"),
+            ("Receiver", "0x" + data[98:138])])
+
     def check_uid(self, pages, calldata):
         args = bytes.fromhex(calldata[10:])
         start = int.from_bytes(args[:32], "big") + 32
         self.assertEqual(int.from_bytes(args[start-32:start], "big"), 56)
         self.check_fields(pages, [("Order UID", "0x" + args[start:start+56].hex())])
+        if start == 96:
+            flag = int.from_bytes(args[32:64], "big")
+            effect = load("cow-gpv2-settlement.calldata.json")["descriptor"]["metadata"]["enums"]["signed"][str(flag)]
+            self.check_fields(pages, [("Effect", f"label set by signer\n{effect} ({str(bool(flag)).lower()})")])
 
     def _signature(self, tx):
         self.assertIsInstance(tx, eth.EthereumTxRequest)
@@ -349,13 +368,7 @@ class TestCowCalldata(Base):
                 % (tx["hash"], tx["value"]), ETHFLOW, tx["value"], tx["input"],
                 d["descriptor"], [s for s in d["descriptor"]["display"]["formats"]
                                   if s.startswith("createOrder")][0])
-            whole, wei = divmod(tx["value"], 10**18)
-            amount = f"{whole}.{wei:018d}".rstrip("0").rstrip(".")
-            self.assertIn(("Signer field", f"Sell (native coin):\n{amount} ETH"), pages)
-            # The receiver is the low 20 bytes of the second ABI word.
-            receiver = tx["input"][10 + 64 + 24:10 + 128].lower()
-            self.assertIn("receiver:\n0x" + receiver,
-                          [b.lower() for t, b in pages if t == "Signer field"])
+            self.check_ethflow(pages, tx["input"], tx["value"])
 
     def test_row6_ethflow_invalidate_order(self):
         d = load("cow-ethflow.calldata.json")
@@ -368,10 +381,7 @@ class TestCowCalldata(Base):
             "createOrder tx %s under selector 0x7bc41b96; no user-called "
             "invalidateOrder was found in ~2M blocks)" % tx["hash"],
             ETHFLOW, 0, data, d["descriptor"], sig)
-        sell = int(data[10+128:10+192], 16)
-        whole, wei = divmod(sell, 10**18)
-        self.assertIn(("Signer field", f"Refund up to:\n{whole}.{wei:018d} ETH"), pages)
-        self.assertIn("receiver:\n0x" + data[10+64+24:10+128].lower(), [b.lower() for _, b in pages])
+        self.check_ethflow(pages, data)
 
 
 class TestHyperliquid(Base):
@@ -704,8 +714,7 @@ class TestCertifiedTier(Base):
         self.assertEqual(self._signature(result), self._signature(baseline))
         pages = self._first_pages()
         if row == 5:
-            self.assertIn(("Signer field", "Sell (native coin):\n0.121224931843080001 ETH"), pages)
-            self.assertIn("receiver:\n0x" + calldata[98:138].lower(), [b.lower() for _, b in pages])
+            self.check_ethflow(pages, calldata, value)
         if row in (2, 3):
             self.check_uid(pages, calldata)
         self._record(row, name + " [certified by test root]", pages)
