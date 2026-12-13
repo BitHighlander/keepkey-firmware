@@ -236,11 +236,11 @@ class EvmRouters(_Base):
 
         self.client.callback_ButtonRequest = cb
         try:
-            self.client.ethereum_sign_tx(
+            sig = self.client.ethereum_sign_tx(
                 n=parse_path(PATH), nonce=7, gas_price=20 * 10**9, gas_limit=900000,
                 to=to, value=0, data=data, chain_id=t["chain"])
-        except CallException as e:
-            screens.append(("refused", str(e.args)))
+            self.assertEqual(len(sig[1]), 32)
+            self.assertIn("Unverified Call", [t for t, _ in screens])
         finally:
             self.client.callback_ButtonRequest = orig
         self.record([148], "(before) Aerodrome UR swap with NO definition, AdvancedMode off", t["chain"], to, 0,
