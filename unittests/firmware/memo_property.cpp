@@ -107,7 +107,6 @@ std::string unshown_fields(const std::string& memo,
   const char* add[] = {"Pairedaddress", "bpsto", "Affiliatefee"};
   const char* labels[] = {"Confirmto", "Confirmlimit", "bpsto", "Affiliatefee",
                           "DEXaggregator", "Finaltoken", "RawDEXmin"};
-  size_t next = 0;
   for (size_t i = 2; i < f.size(); i++) {
     std::string t = squash(f[i]);
     if (swap && i == 2 && t.find('/') != std::string::npos)
@@ -115,19 +114,15 @@ std::string unshown_fields(const std::string& memo,
     if (t.empty()) continue;
     std::string label;
     if (withdraw) label = i == 2 ? "" : "Withdrawsingle-sidedas";
-    else if (maya && i >= (swap ? 6u : 3u))
-      label = i > 7 ? ":" : "Additionalmemofield";
     else if (i <= (swap ? 8u : 4u))
       label = (swap ? labels : add)[i - 2];
     if (swap && i == 2 && f[i][0] == '/') label = "Destinationfieldempty";
     if (swap && !maya && i == 4 && t.find('/') != std::string::npos)
       label = "bpseachto";
     const auto token = label + t + (label == "Affiliatefee" ? "bps" : "");
-    const auto pos = all.find(token, maya && i >= (swap ? 6u : 3u) ? next : 0);
+    const auto pos = all.find(token);
     if (!label.empty() && pos != std::string::npos &&
-        (label == "Affiliatefee" || ends.count(pos + token.size()) ||
-         (maya && i >= 7 && all[pos + token.size()] == ':'))) {
-      next = pos + label.size() + t.size();
+        (label == "Affiliatefee" || ends.count(pos + token.size()))) {
       continue;
     }
     uint64_t v = 0, shown = 0;
@@ -191,6 +186,9 @@ TEST(MemoProperty, OracleAcceptsKnownGoodScreens) {
   EXPECT_EQ("", unshown_fields(m, screens));
   // A field the screens did not carry is reported.
   EXPECT_NE("", unshown_fields(m + ":hidden", screens));
+  EXPECT_EQ(THORCHAIN_MEMO_UNPARSED, run("=:MAYA.CACAO:dest::t1/t2/t3:20", &screens));
+  EXPECT_EQ(THORCHAIN_MEMO_UNPARSED, run("+:MAYA.CACAO::t1/t2:20", &screens));
+  EXPECT_EQ(THORCHAIN_MEMO_UNPARSED, run("=:MAYA.CACAO:dest::::agg:token:1|out", &screens));
   kkconfirm_drain();
 }
 
@@ -212,8 +210,8 @@ TEST(MemoProperty, EveryFieldOfAConfirmedMemoIsShown) {
       "0xdac17f958d2ee523a2206206994597c13d831ec7:1|"
       "0x41e5560054824ea6b0732e656e3ad64e20e94e45",
       "=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm:0:kk:30:"
-      "aggregator:token",
-      "+:MAYA.CACAO",
+      "aggregator:token:1",
+      "+:MAYA.CACAO::kk:30",
       "+:DASH.DASH:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm",
       "+:BTC.BTC:thor18vhdczjut44gpsy804crfhnd5nq003nzf5s36n:kk:30",
       "ADD:BTC.BTC:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm",
