@@ -1372,7 +1372,7 @@ static bool confirm_safe_library(uint8_t lib, const char* who) {
           "SafeMigration.";
       break;
     case SAFE_LIB_TO_L2_SETUP:
-      what = "moves your Safe to Safe's SafeL2, with Safe's SafeToL2Setup.";
+      what = "calls SafeToL2Setup: switches to SafeL2 only off Ethereum.";
       break;
     case SAFE_LIB_TO_L2_MIGRATION:
       what =
