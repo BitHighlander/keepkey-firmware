@@ -2467,6 +2467,10 @@ TEST_F(SignedMetadataTest, V4PortalsDecodesSafetyDefiningOuterOrder) {
   EXPECT_EQ(md->args[1].value[0], 0);
   EXPECT_EQ(md->args[1].value[1], 5);
   EXPECT_EQ(memcmp(md->args[1].value + 2, "units", 5), 0);
+  std::vector<uint8_t> minimum(32);
+  put_word_u32(minimum, 0, 658188);
+  ASSERT_EQ(md->args[1].value_len, 7 + minimum.size());
+  EXPECT_EQ(memcmp(md->args[1].value + 7, minimum.data(), minimum.size()), 0);
   EXPECT_STREQ(md->args[2].name, "Recipient");
   EXPECT_EQ(memcmp(md->args[2].value, RECIPIENT, 20), 0);
 }
