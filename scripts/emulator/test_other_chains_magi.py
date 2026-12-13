@@ -191,7 +191,9 @@ class TestMagiVscCall(common.KeepKeyTest):
         tx = custom_json_tx("kkplayer", "vsc.call", j)
         resp, screens = self.walk(tx)
         self.assertIsInstance(resp, hive.HiveSignedOperations)
-        self.assertTrue(any(t == "Magi Swap" for t, _ in screens))
+        self.assertIn(("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer"), screens)
+        self.assertIn(("Magi Minimum", "Receive at least\n0.00006096 BTC"), screens)
+        self.assertEqual("".join(b for t, b in screens if t.startswith("Magi Recipient")), BTC)
         for i in range(len(screens)):
             resp, _ = self.walk(tx, cancel=i)
             self.assertIsInstance(resp, proto.Failure)
