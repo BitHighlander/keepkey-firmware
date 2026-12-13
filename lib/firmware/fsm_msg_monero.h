@@ -203,6 +203,12 @@ void fsm_msgMoneroGetWatchKey(const MoneroGetWatchKey* msg) {
   layoutHome();
 }
 
+static void monero_ack(MessageType id, const void* resp) {
+  if (msg_write(id, resp)) return;
+  monero_session_abort();
+  layoutHome();
+}
+
 void fsm_msgMoneroKeyImageExportInit(
     const MoneroKeyImageExportInitRequest* msg) {
   monero_session_abort();
@@ -253,7 +259,7 @@ void fsm_msgMoneroKeyImageExportInit(
   }
   layoutProgress(_("Syncing key images"), 0);
   RESP_INIT(MoneroKeyImageExportInitAck);
-  msg_write(MessageType_MessageType_MoneroKeyImageExportInitAck, resp);
+  monero_ack(MessageType_MessageType_MoneroKeyImageExportInitAck, resp);
 }
 
 void fsm_msgMoneroKeyImageSyncStep(const MoneroKeyImageSyncStepRequest* msg) {
@@ -267,7 +273,7 @@ void fsm_msgMoneroKeyImageSyncStep(const MoneroKeyImageSyncStepRequest* msg) {
   }
   note_workflow_progress();
   layoutProgress(_("Syncing key images"), permil);
-  msg_write(MessageType_MessageType_MoneroKeyImageSyncStepAck, resp);
+  monero_ack(MessageType_MessageType_MoneroKeyImageSyncStepAck, resp);
 }
 
 void fsm_msgMoneroKeyImageSyncFinal(const MoneroKeyImageSyncFinalRequest* msg) {
@@ -368,8 +374,7 @@ static bool monero_tx_confirm(const MoneroTxReview* review) {
       if (!confirm(
               ButtonRequestType_ButtonRequest_ConfirmOutput,
               monero_tx_title(review->network, _("Monero zero-amount output"),
-                              _("Monero TESTNET zero-amount output"),
-                              _("Monero STAGENET zero-amount output")),
+                              _(MONERO_TESTNET_ZERO), _(MONERO_STAGENET_ZERO)),
               _("Zero-amount output: %s to %s\n%s"), amount,
               out->is_subaddress ? _("subaddress") : _("standard address"),
               out->address))
@@ -526,7 +531,7 @@ void fsm_msgMoneroTxInit(const MoneroTxInitRequest* msg) {
     return;
   }
   monero_tx_show_progress(_("Signing Monero"), 0);
-  msg_write(MessageType_MessageType_MoneroTxInitAck, resp);
+  monero_ack(MessageType_MessageType_MoneroTxInitAck, resp);
 }
 
 void fsm_msgMoneroTxSetInput(const MoneroTxSetInputRequest* msg) {
@@ -537,7 +542,7 @@ void fsm_msgMoneroTxSetInput(const MoneroTxSetInputRequest* msg) {
     return;
   }
   monero_tx_show_progress(_("Signing Monero"), 25);
-  msg_write(MessageType_MessageType_MoneroTxSetInputAck, resp);
+  monero_ack(MessageType_MessageType_MoneroTxSetInputAck, resp);
 }
 
 void fsm_msgMoneroTxInputVini(const MoneroTxInputViniRequest* msg) {
@@ -548,7 +553,7 @@ void fsm_msgMoneroTxInputVini(const MoneroTxInputViniRequest* msg) {
   }
   monero_tx_show_progress(_("Signing Monero"), 50);
   RESP_INIT(MoneroTxInputViniAck);
-  msg_write(MessageType_MessageType_MoneroTxInputViniAck, resp);
+  monero_ack(MessageType_MessageType_MoneroTxInputViniAck, resp);
 }
 
 void fsm_msgMoneroTxAllInputsSet(const MoneroTxAllInputsSetRequest* msg) {
@@ -560,7 +565,7 @@ void fsm_msgMoneroTxAllInputsSet(const MoneroTxAllInputsSetRequest* msg) {
   }
   monero_tx_show_progress(_("Signing Monero"), 60);
   RESP_INIT(MoneroTxAllInputsSetAck);
-  msg_write(MessageType_MessageType_MoneroTxAllInputsSetAck, resp);
+  monero_ack(MessageType_MessageType_MoneroTxAllInputsSetAck, resp);
 }
 
 void fsm_msgMoneroTxSetOutput(const MoneroTxSetOutputRequest* msg) {
@@ -580,7 +585,7 @@ void fsm_msgMoneroTxSetOutput(const MoneroTxSetOutputRequest* msg) {
   }
   if (scratch) frame_arena_scratch_wipe();
   monero_tx_show_progress(_("Signing Monero"), scratch ? 850 : 70);
-  msg_write(MessageType_MessageType_MoneroTxSetOutputAck, resp);
+  monero_ack(MessageType_MessageType_MoneroTxSetOutputAck, resp);
 }
 
 void fsm_msgMoneroTxAllOutSet(const MoneroTxAllOutSetRequest* msg) {
@@ -592,7 +597,7 @@ void fsm_msgMoneroTxAllOutSet(const MoneroTxAllOutSetRequest* msg) {
     return;
   }
   monero_tx_show_progress(_("Signing Monero"), 850);
-  msg_write(MessageType_MessageType_MoneroTxAllOutSetAck, resp);
+  monero_ack(MessageType_MessageType_MoneroTxAllOutSetAck, resp);
 }
 
 void fsm_msgMoneroTxSignInput(const MoneroTxSignInputRequest* msg) {
@@ -616,7 +621,7 @@ void fsm_msgMoneroTxSignInput(const MoneroTxSignInputRequest* msg) {
   }
   frame_arena_scratch_wipe();
   monero_tx_show_progress(text, 850 + 140 * (position + 1) / inputs);
-  msg_write(MessageType_MessageType_MoneroTxSignInputAck, resp);
+  monero_ack(MessageType_MessageType_MoneroTxSignInputAck, resp);
   /* The encoder has copied the sealed signature out. */
   FSM_SCRUB_OBJ(*resp);
 }

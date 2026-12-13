@@ -12,6 +12,7 @@ extern "C" {
 #include <string>
 #include <vector>
 
+#include "uniswap_ur_v4_routers.h"
 #include "uniswap_ur_velo_real.h"
 
 namespace {
@@ -321,11 +322,11 @@ TEST(UniswapUrVelo, ExactOutputV3PathRunsOutputToInput) {
 
 TEST(UniswapUrVelo, V4SwapIsNotDecodedOnTheVeloRouter) {
   /* Its V4Router layout was not read: any V4_SWAP is refused. */
-  Bytes in = word(0x40);
-  put(in, word(0x80));
-  put(in, word(0));
+  const auto& call = urx::calls().at(2);
+  const Bytes cd = unhex(call.calldata);
   UrPlan plan;
-  EXPECT_FALSE(decode(execute(Bytes{0x10}, {in}), velo_router(), &plan));
+  ASSERT_TRUE(decode(cd, unhex(call.router), &plan));
+  EXPECT_FALSE(decode(cd, velo_router(), &plan));
 }
 
 TEST(UniswapUrVelo, SlipstreamExactInReviewsWithAllowance) {

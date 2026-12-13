@@ -846,7 +846,9 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
     entropy_audit_approved_remaining = 0;
   }
   auto_lock_if_due();
+  const bool signing = !setup_isArmed() && fsm_workflowInProgress();
   if (!fsm_dispatchGate(msg_id)) return false;
+  if (signing && !fsm_workflowInProgress()) layoutHome();
   auto_lock_if_due();
 #if !BITCOIN_ONLY
   local_replays = 2;
@@ -996,6 +998,12 @@ void fsm_msgClearSession(ClearSession* msg) {
 #include "fsm_msg_crypto.h"
 #include "fsm_msg_debug.h"
 #if !BITCOIN_ONLY
+static void step_reply(MessageType id, const void* response) {
+  if (msg_write(id, response)) return;
+  fsm_abort_signing_workflows();
+  layoutHome();
+}
+
 #include "fsm_msg_ethereum.h"
 #include "fsm_msg_nano.h"
 #include "fsm_msg_cosmos.h"

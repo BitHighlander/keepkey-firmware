@@ -1,6 +1,7 @@
 #!/bin/bash -e
+unset CDPATH
 
-KEEPKEY_FIRMWARE="$(dirname "$(dirname "$(dirname "$(dirname "$( cd "$(dirname "$0")" ; pwd -P )")")")")"
+KEEPKEY_FIRMWARE=$(here=$(dirname "$0") && cd "$here/../../../.." && pwd -P) || exit 1
 cd "$KEEPKEY_FIRMWARE"
 
 IMAGETAG=kktech/firmware@sha256:7438e53933d47d53157ed6d96d864cb208597e62dce26235ace09d1063427fa2
@@ -23,5 +24,5 @@ docker run -t \
       cp -r /root/build /root/keepkey-firmware/bin/ &&
       cp bin/*.bin /root/keepkey-firmware/bin/ &&
       cp bin/*.elf /root/keepkey-firmware/bin/ &&
-      chown -R "$(stat -c "%u:%g" /root/keepkey-firmware)" /root/keepkey-firmware/bin
+      chown -R --reference=/root/keepkey-firmware /root/keepkey-firmware/bin
   ' keepkey-release "$@"

@@ -2501,6 +2501,9 @@ std::string joinParts(const LongRun& r, const std::string& type,
   unsigned next = 1, total = 0;
   bool in_part = false;
   *parts = 0;
+  EXPECT_EQ(r.bodies.size(), r.titles.size());
+  for (size_t i = 1; i < r.titles.size(); ++i)
+    EXPECT_TRUE(r.titles[i] == "EIP-712 Message" || r.titles[i].find("EIP-712 Message ") == 0);
   for (const std::string& body : r.bodies) {
     if (body.compare(0, 6, "data (") != 0) {
       in_part = in_part && body.compare(0, 2, "n\n") != 0;
@@ -3962,8 +3965,8 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
       const std::string until =
           squeezed(std::string("3 base units until ") +
                    (zero ? "the end of the block that executes it" : date));
-      ASSERT_GE(said[0].size(), until.size());
-      EXPECT_EQ(said[0].substr(said[0].size() - until.size()), until);
+      EXPECT_EQ(said[0], "Token0x0000000000000000000000000000000000000001"
+                         "Spender0x0000000000000000000000000000000000000002" + until);
     }
   }
 }
@@ -4323,7 +4326,21 @@ TEST(Eip712Stream, SafeTxValueIsShownInTheChainsCoin) {
   // The real one: 0.85 ETH on Base.
   const SafeChainTx& real = kSafeChainTxs.back();
   ASSERT_STREQ(real.doc.id, "base-native-send");
-  EXPECT_EQ(valueScreen(walkDoc(real.doc)), "value\nuint256: 0.85 ETH");
+  const auto send = walkDoc(real.doc);
+  ASSERT_EQ(send.kind, EIP712_REQ_DONE);
+  EXPECT_EQ(squeezedAll({
+                "chainId\nuint256: 8453",
+                "verifyingContract\naddress: 0xA80fA74CcF66EaD317d6c432D1877Fa6b3764146"}),
+            screensTitled(send.titles, send.bodies, "EIP-712 Domain"));
+  EXPECT_EQ(squeezedAll({
+                "to\naddress: 0x957f996D64fD4aB8dC07140aE0fc1ebA281a7808",
+                "value\nuint256: 0.85 ETH", "data\nbytes: 0x", "operation\nuint8: 0",
+                "safeTxGas\nuint256: 0", "baseGas\nuint256: 0", "gasPrice\nuint256: 0",
+                "gasToken\naddress: 0x0000000000000000000000000000000000000000",
+                "refundReceiver\naddress: 0x0000000000000000000000000000000000000000",
+                "nonce\nuint256: 25"}),
+            screensTitled(send.titles, send.bodies, "EIP-712 Message"));
+  EXPECT_EQ(valueScreen(send), "value\nuint256: 0.85 ETH");
   const std::vector<std::tuple<uint32_t, const char*, const char*>> cases = {
       {1, "1500000000000000000", "1.5 ETH"},
       {10, "1500000000000000000", "1.5 ETH"},
@@ -4831,6 +4848,7 @@ TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
   EXPECT_EQ(g_review[1].second, "Spender may take\n2.5 cbBTC");
   EXPECT_EQ(g_review[4].second,
             "cbBTC\n0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf");
+  EXPECT_EQ(g_review.at(8).first, "KeepKey ClearSign");
   EXPECT_EQ(g_review[8].second,
             "Token named by KeepKey Alpha 716 A9531B9D\ncertified by KeepKey");
 
@@ -4840,6 +4858,7 @@ TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
   EXPECT_EQ(g_review[0].second,
             "Allow Uniswap to spend 2.5 cbBTC from this wallet until "
             "2026-05-10 06:19 UTC");
+  EXPECT_EQ(g_review.at(8).first, "KeepKey ClearSign");
   EXPECT_EQ(g_review[8].second,
             "Spender and token named by KeepKey Alpha 716 A9531B9D\n"
             "certified by KeepKey");

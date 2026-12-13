@@ -1,4 +1,5 @@
 extern "C" {
+#include "keepkey/board/messages.h"
 #include "keepkey/board/keepkey_button.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
@@ -409,8 +410,10 @@ TEST_F(MoneroSession, DispatchGateKeepsOnlyStatusRequestsAndOwnSteps) {
 
   /* Any other top-level request ends it too, before its handler runs. */
   ASSERT_TRUE(monero_key_image_begin(cases[0]->key_seed, &init));
+  leave_home();
   EXPECT_TRUE(
-      keepkey_before_message_dispatch(MessageType_MessageType_GetAddress));
+      keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  EXPECT_EQ(AT_HOME, home_get_state());
   EXPECT_FALSE(monero_key_image_active());
   EXPECT_TRUE(signing_session_is_zero());
 }
@@ -480,6 +483,11 @@ TEST_F(MoneroSession, ValidatedKeyImageStepDefersLockUntilProgressStalls) {
   increment_idle_time(delay / 2);
   EXPECT_TRUE(auto_lock_if_due());
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  msg_reject_unexpected_tiny();
+  EXPECT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  fsm_msgMoneroKeyImageSyncStep(&step);
+  EXPECT_TRUE(msg_take_tiny_rejection());
+  EXPECT_TRUE(signing_session_is_zero());
   layoutHomeForced();
   reset_idle_time();
 }
@@ -488,12 +496,14 @@ TEST_F(MoneroSession, DispatchExpiresAnIdleKeyImageSession) {
   const auto& c = monero_core_cases[0];
   auto init = init_request({transfer(c, true)});
   ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  leave_home();
   advance_monero_test_clock(120001);
   keepkey_user_activity();
   EXPECT_EQ(SIGNING_SESSION_MONERO_KEY_IMAGE, signing_session_owner());
   EXPECT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_GetFeatures));
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_TRUE(signing_session_is_zero());
+  EXPECT_EQ(AT_HOME, home_get_state());
 }
 
 TEST(SigningSession, UnpublishedReservationIsExclusiveAndCanBeWiped) {
@@ -513,6 +523,7 @@ TEST(SigningSession, UnpublishedReservationIsExclusiveAndCanBeWiped) {
 
 #if ZCASH_PRIVACY
 TEST(SigningSession, ZcashActivityPredicateDoesNotModifyTheArena) {
+  kk_test_board_init();
   fsm_abort_signing_workflows();
   ASSERT_NE(nullptr, signing_session_claim(SIGNING_SESSION_ZCASH));
   signing_session_arena.zcash.active = true;
@@ -522,7 +533,9 @@ TEST(SigningSession, ZcashActivityPredicateDoesNotModifyTheArena) {
   EXPECT_TRUE(zcash_signing_is_active());
   EXPECT_TRUE(fsm_workflowInProgress());
   EXPECT_EQ(0, memcmp(&before, &signing_session_arena, sizeof(before)));
-  fsm_abort_signing_workflows();
+  leave_home();
+  ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  EXPECT_EQ(AT_HOME, home_get_state());
 }
 
 #endif

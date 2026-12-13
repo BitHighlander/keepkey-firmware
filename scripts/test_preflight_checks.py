@@ -20,6 +20,26 @@ class PreflightChecks(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.PIPE)
 
+    def test_submodule_status_errors(self):
+        script = Path(__file__).with_name("preflight.sh").read_text()
+        check = script[script.index('step "submodules'):script.index('step "duplicate')]
+        (self.root / "probe/.git").mkdir(parents=True)
+        for failure in ("submodule", "-C"):
+            stub = """failed=0
+step() { :; }
+fail() { failed=1; }
+git() {
+  if [ "$1" = config ]; then echo "submodule.probe.path probe"; return; fi
+  [ "$1" != "$0" ]
+}
+"""
+            result = subprocess.run(["sh", "-c", stub + check + 'exit "$failed"', failure],
+                                    cwd=self.root)
+            self.assertEqual(1, result.returncode, failure)
+
+    def test_repository_sources(self):
+        self.assertEqual([], unbuilt_tests(Path(__file__).resolve().parents[1]))
+
     def test_cmake_rejects_comment_unused_list_and_same_basename(self):
         names = ['same.c', 'same.cc', 'same.cpp', 'same.cxx', 'capital.C']
         for directory in ['one', 'two']:
@@ -35,6 +55,10 @@ class PreflightChecks(unittest.TestCase):
             'set(sources ' + source_list + ')\nadd_executable(one ${sources} ${CMAKE_SOURCE_DIR}/lib/helper.c)\n')
         p = self.root / 'unittests/two/CMakeLists.txt'
         p.write_text('# ' + source_list + '\nset(unused ' + source_list + ')\n')
+        with p.open('a') as f:
+            f.write('if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)\nadd_executable(extra same.cc)\nendif()\n')
+            f.write('if(NOT KK_EMULATOR OR NOT KK_DEBUG_LINK OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")\n'
+                    'add_executable(orphan same.cpp)\nendif()\n')
         self.git('add', '.')
         self.assertEqual(sorted('unittests/two/' + n for n in names), unbuilt_tests(self.root))
         p.write_text('set(sources ' + source_list + ')\nadd_executable(two ${sources})\n')
@@ -59,6 +83,10 @@ class PreflightChecks(unittest.TestCase):
         self.git('commit', '-qm', 'fix')
         whitespace(self.root, base)
         p.write_text('bad worktree \n')
+        with self.assertRaises(subprocess.CalledProcessError):
+            whitespace(self.root, 'HEAD')
+        self.git('add', '.')
+        p.write_text('fixed\n')
         with self.assertRaises(subprocess.CalledProcessError):
             whitespace(self.root, 'HEAD')
 

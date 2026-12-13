@@ -300,7 +300,6 @@ bool attempt_auto_complete(char* partial_word) {
  *     - pin_protection: whether to use pin protection
  *     - language: language for device
  *     - label: label for device
- *     - _enforce_wordlist: whether to enforce bip 39 word list
  * OUTPUT
  *     none
  */

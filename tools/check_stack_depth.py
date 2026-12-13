@@ -356,6 +356,8 @@ class FunctionScan:
         self.flow[addr] = release or 0, target, not self.dead
 
     def finish(self):
+        if not self.flow and not self.f.error:
+            raise Failure(f"{self.f.name}: empty disassembly")
         if self.f.error:
             return
         # Every direct edge must enter an instruction at its recorded
@@ -483,6 +485,8 @@ def read_elf(path):
 
     with open(path, "rb") as stream:
         elf = ELFFile(stream)
+        if elf["e_type"] != "ET_EXEC":
+            raise Failure("expected linked firmware")
         symtab = elf.get_section_by_name(".symtab")
         if symtab is None:
             raise Failure(f"{path} has no .symtab")
@@ -506,19 +510,29 @@ def read_elf(path):
         if missing:
             raise Failure(f"{path} missing symbols: {sorted(missing)}")
         stored = set()
+        required = set()
         is_code = instruction_test(marks, extents)
         for section in elf.iter_sections():
-            if section["sh_type"] != "SHT_PROGBITS" or not section["sh_addr"]:
+            if not section["sh_flags"] & 2 or section["sh_type"] == "SHT_NOBITS":
                 continue
             data = section.data()
-            for off in range(0, len(data) - 3, 4):
+            off = 0
+            while off + 2 <= len(data):
+                addr = section["sh_addr"] + off
+                if is_code(addr):
+                    required.add(addr)
+                    # Thumb-2 wide encodings start with 11101, 11110 or 11111.
+                    if data[off + 1] >= 0xe8:
+                        off += 2
+                off += 2
+            for off in range(len(data) - 3):
                 value = struct.unpack_from("<I", data, off)[0]
                 if value & 1 and not is_code(section["sh_addr"] + off):
                     stored.add(value & ~1)
-    return funcs, objects, ram, stored
+    return funcs, objects, ram, stored, required
 
 
-def parse_disassembly(lines, funcs, objects=(), dynamic=None):
+def parse_disassembly(lines, funcs, objects=(), dynamic=None, required=None):
     """Scan objdump -d output into Function records keyed by address."""
     lines = [COMMENT.sub("", raw.rstrip("\n")) for raw in lines]
     # Assembly routines often lack a function type; a label that bl/blx
@@ -546,6 +560,11 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None):
                 current = scan = None
             continue
         insn = INSN.match(line)
+        # objdump prints "..." for the zero padding it skips between functions.
+        if scan and not insn and line.strip() not in ("", "...") and not line.startswith("Disassembly of section "):
+            raise Failure(f"{current.name}: unparsed line {line!r}")
+        if insn and scan and required is not None and not insn[2].startswith("."):
+            required.discard(int(insn[1], 16))
         if not insn or scan is None or current.error:
             continue
         mnemonic = insn.group(2)
@@ -558,6 +577,8 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None):
         try:
             scan.step(int(insn.group(1), 16), mnemonic,
                       (insn.group(3) or "").strip())
+        except (AttributeError, ValueError) as exc:
+            raise Failure(f"{current.name}: malformed instruction {line!r}") from exc
         except Failure as exc:
             # Only fatal if a chain reaches it (handler-mode code does not).
             current.error = str(exc)
@@ -567,6 +588,8 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None):
             # Targets past the last symbol can still be external in a
             # disassembly fragment. Graph must reject them in a full image.
             current.unresolved = set(scan.pending)
+    if required:
+        raise Failure(f"missing instruction at {min(required):x}")
     if not by_addr:
         raise Failure("no functions found in the disassembly")
     # Static functions can share a name; keep every key unique.
@@ -591,17 +614,19 @@ def cross_check_frames(by_addr, frames):
         for name in f.aliases:
             exact.setdefault(name, set()).add(f)
             base.setdefault(base_name(name), set()).add(f)
-    compared, short = 0, []
+    compared, short = set(), []
     for size, location, _ in frames:
         name = location.rsplit(":", 1)[-1]
         found = exact.get(name) or base.get(base_name(name)) or set()
         if len(found) != 1:
             continue
         f = next(iter(found))
-        compared += 1
-        if f.peak < size and not f.error:
+        if f.error:
+            continue
+        compared.add(f.addr)
+        if f.peak < size:
             short.append(f"{f.name} {f.peak} B < {size} B ({location})")
-    return compared, short
+    return len(compared), short
 
 
 class Graph:
@@ -662,6 +687,7 @@ class Graph:
     def wire_indirect(self, stored):
         """Charge all configured matches, even for register-built addresses."""
         spec = self.config["indirect"]
+        wired = set()
         taken = sorted((self.by_addr[a] for a in stored if a in self.by_addr),
                        key=lambda f: f.addr)
         for f in self.by_addr.values():
@@ -675,16 +701,16 @@ class Graph:
                     + ": wire its targets in the stack-depth config")
             depth = max(d for d, _ in f.indirect)
             for key in keys:
+                wired.update(spec[key]["targets"])
                 for callee in self.by_addr.values():
                     if matches_any(callee.aliases, spec[key]["targets"]):
                         self.edges[f.name].append((depth, callee.name))
-        wired = [p for entry in spec.values() for p in entry["targets"]]
         excluded = [p for entry in self.config.get("not_called", {}).values()
                     for p in entry["functions"]]
-        for pattern in list(spec) + wired + excluded:
+        for pattern in list(spec) + sorted(wired) + excluded:
             self.check_pattern(pattern)
         loose = [f.name for f in taken
-                 if not matches_any(f.aliases, wired + excluded)]
+                 if not matches_any(f.aliases, wired.union(excluded))]
         if loose:
             raise Failure(
                 "functions whose address is stored in the image are neither "
@@ -883,20 +909,22 @@ def main(argv=None):
     with open(args.config) as stream:
         config = json.load(stream)
     try:
-        funcs, objects, ram, stored = read_elf(args.elf)
+        funcs, objects, ram, stored, required = read_elf(args.elf)
         with open(args.disasm) as stream:
             if any(re.match(r"^\s*[0-9a-f]+:\t[0-9a-f]{4}(?: [0-9a-f]{4})? *\t", line) for line in stream):
                 raise Failure("raw instruction bytes: use objdump -d --no-show-raw-insn")
             stream.seek(0)
             by_addr = parse_disassembly(stream, funcs, objects, {
-                d["function"]: d["max_bytes"] for d in config.get("dynamic", [])})
+                d["function"]: d["max_bytes"] for d in config.get("dynamic", [])}, required)
+        if funcs.keys() - by_addr.keys():
+            raise Failure("missing linked function disassembly")
         if args.su_tar:
             from check_sram_budget import largest_frames
             compared, short = cross_check_frames(by_addr, largest_frames(
                 args.su_tar, top_n=None, lto_map=args.lto_map))
             print(f"Frame cross-check: {compared} functions compared with "
                   f"-fstack-usage, {len(short)} simulated smaller")
-            if short or compared < len(by_addr) // 2:
+            if short or 2 * compared < len(by_addr):
                 raise Failure("simulated frames disagree with -fstack-usage "
                               f"({compared} compared): " + "; ".join(short[:20]))
         result = analyse(by_addr, stored, config, ram["_stack"] - ram["_ebss"])

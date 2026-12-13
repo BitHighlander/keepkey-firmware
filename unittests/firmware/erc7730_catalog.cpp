@@ -479,6 +479,17 @@ class Erc7730SigningHandlers : public ::testing::Test {
   }
 };
 
+TEST_F(Erc7730SigningHandlers, LegacyJsonIsDisabled) {
+  Ethereum712TypesValues request{};
+  fsm_msgEthereum712TypesValues(&request);
+  Failure response{};
+  ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_Failure,
+                                     Failure_fields, &response));
+  EXPECT_EQ(FailureType_Failure_Other, response.code);
+  EXPECT_STREQ("Structured EIP-712 disabled pending canonical display hardening",
+               response.message);
+}
+
 // 7.17: an approve() or increaseAllowance() definition starts its replay like
 // any other, with the allowance policy armed for the first calldata pass; a
 // short recognized allowance is refused before review begins.
@@ -2448,7 +2459,10 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
   const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
   const auto program = [&](uint8_t program_flags, uint8_t kind, uint8_t flags) {
     auto p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
-    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    const uint8_t raw = ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
+                        ERC7730_FORMATTER_FLAG_SETTLE_ID;
+    const uint8_t formatter = flags & raw ? 1 : 10;
+    p = replaceTable(p, 6, {formatter, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
     p[6] = program_flags;
     p[7] = kind;
     return p;
@@ -2469,7 +2483,11 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
       // 4 is no role (an item is given when it has no recipient).
       {0, typed, to, ERC7730_CATALOG_BAD_PROGRAM},
       {on, typed, 4, ERC7730_CATALOG_BAD_PROGRAM},
-      {on, typed, to | 4, ERC7730_CATALOG_BAD_PROGRAM},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_ID, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
+                      ERC7730_FORMATTER_FLAG_SETTLE_ID,
+       ERC7730_CATALOG_BAD_PROGRAM},
       {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT,
        ERC7730_CATALOG_BAD_PROGRAM},
       {on, typed, 0x80, ERC7730_CATALOG_BAD_PROGRAM},
@@ -2497,10 +2515,16 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
 // the settlement review. Without it a drainer order (an NFT for 1 wei to a
 // stranger) reads as calm as a real listing under "Verified by KeepKey".
 TEST(Erc7730Catalog, CertifiedSeaportOrderNeedsTheSettlementReview) {
-  static const uint8_t seaport[32] = {
-      0xfa, 0x44, 0x56, 0x60, 0xb7, 0xe2, 0x15, 0x15, 0xa5, 0x96, 0x17,
-      0xfc, 0xd6, 0x89, 0x10, 0xb4, 0x87, 0xaa, 0x58, 0x08, 0xb8, 0xab,
-      0xda, 0x3d, 0x78, 0xbc, 0x85, 0xdf, 0x36, 0x4b, 0x2c, 0x2f};
+  static const char type[] =
+      "OrderComponents(address offerer,address zone,OfferItem[] offer,"
+      "ConsiderationItem[] consideration,uint8 orderType,uint256 startTime,"
+      "uint256 endTime,bytes32 zoneHash,uint256 salt,bytes32 conduitKey,uint256 counter)"
+      "ConsiderationItem(uint8 itemType,address token,uint256 identifierOrCriteria,"
+      "uint256 startAmount,uint256 endAmount,address recipient)"
+      "OfferItem(uint8 itemType,address token,uint256 identifierOrCriteria,"
+      "uint256 startAmount,uint256 endAmount)";
+  uint8_t seaport[32];
+  keccak_256(reinterpret_cast<const uint8_t*>(type), sizeof(type) - 1, seaport);
   const auto typed = [](const uint8_t* type_hash, uint8_t flags) {
     auto p = minimalProgram();
     p[6] = flags;
@@ -3549,6 +3573,8 @@ TEST_F(EmbeddedTest, SafeCreationShowsItsOwnersAndThreshold) {
   EXPECT_TRUE(hasScreen(run, "Inner field 2 of 2",
                         "Signer:\n0x3Ef438C34cE51A697a24247fe033C4562C94F0Fd"));
   EXPECT_TRUE(hasScreen(run, "Inner field", "Threshold:\n1"));
+  EXPECT_TRUE(hasScreen(run, "Inner field", "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
+  EXPECT_TRUE(hasScreen(run, "Inner field", "Payment receiver:\n0x0000000000000000000000000000000000000000"));
   EXPECT_TRUE(hasScreen(
       run, "Inner field",
       "Module:\nTo 0x0000000000000000000000000000000000000000\nNo data"));
@@ -3588,6 +3614,8 @@ TEST_F(EmbeddedTest, SafeCreationWithSafeToL2SetupSigns) {
       "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"))
       << dump(run);
   EXPECT_FALSE(run.shows("full authority")) << dump(run);
+  EXPECT_TRUE(hasScreen(run, "Inner field", "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
+  EXPECT_TRUE(hasScreen(run, "Inner field", "Payment receiver:\n0x5afe7A11E7000000000000000000000000000000"));
   EXPECT_FALSE(run.shows("Use L2 singleton"));
   EXPECT_EQ(run.depths, std::vector<uint32_t>{1});
 }
@@ -3750,7 +3778,11 @@ TEST_F(EmbeddedTest, ASafeExecShowsTheSignedValueWhateverTheDefinitionSays) {
   const EmbeddedRun run = signEmbedded(catalog, "safe_exec_b_no_value", tx);
   ASSERT_EQ(run.code, (FailureType)0) << dump(run);
   EXPECT_TRUE(run.signature);
-  EXPECT_NE(dump(run).find("Value "), std::string::npos) << dump(run);
+  const auto pages = screens(run);
+  EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const auto& page) {
+    return page.first == "Signer field" &&
+           page.second.find("Value 1.765246451935994706 ETH\n") != std::string::npos;
+  })) << dump(run);
 }
 
 // G13: a Safe calling itself (tx 0x5e3b4323...: the Safe executes
@@ -3847,8 +3879,9 @@ TEST_F(EmbeddedTest, EveryMulticallStepIsClearSigned) {
                         "0x73d0385F4d8E00C5e6504C6030F47BF6212736A8"));
   EXPECT_TRUE(
       hasScreen(run, "Inner field", "Minimum:\n3.750489828061637096 ETH"));
+  EXPECT_EQ(screens(run).at(7).second, "Recipient:\n0x0000000000000000000000000000000000000002");
   EXPECT_TRUE(
-      hasScreen(run, "Inner field",
+      screens(run).at(14).second == std::string(
                 "Recipient:\n0xB3ddeC0cCC5C3ba733FCdf5a15f98c95Ec5a5FdB\n"
                 "NOT this wallet"));
   EXPECT_EQ(run.depths, (std::vector<uint32_t>{1, 1}));

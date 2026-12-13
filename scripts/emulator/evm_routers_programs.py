@@ -352,5 +352,8 @@ def compile_all():
 
 
 if __name__ == "__main__":
-    for p in compile_all():
+    programs = compile_all()
+    for p in programs:
         print(p["id"], p["selector"], "OK %d B" % len(p["program"]) if p["program"] else "ERR " + p["error"])
+    if any(p["error"] for p in programs):
+        raise SystemExit(1)

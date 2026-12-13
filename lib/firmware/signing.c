@@ -840,8 +840,9 @@ static bool is_multisig_output_script_type(const TxOutputType* txoutput) {
 }
 
 bool signing_output_multisig_quorum_is_valid(const TxOutputType* txoutput) {
-  return txoutput != NULL && (!txoutput->has_multisig ||
-                              multisig_quorum_is_valid(&txoutput->multisig));
+  return txoutput != NULL &&
+         (!txoutput->has_multisig ||
+          transaction_multisig_quorum_is_valid(&txoutput->multisig));
 }
 
 /// Exposed for unit tests: pure predicate, no signing state involved.
@@ -1000,13 +1001,6 @@ static bool signing_validate_output(const TxOutputType* txoutput) {
   if (txoutput->has_multisig && !is_multisig_output_script_type(txoutput)) {
     fsm_sendFailure(FailureType_Failure_UnexpectedMessage,
                     _("Multisig field provided but not expected."));
-    signing_abort();
-    return false;
-  }
-  if (txoutput->has_multisig &&
-      !transaction_multisig_quorum_is_valid(&txoutput->multisig)) {
-    fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    _("Invalid multisig quorum"));
     signing_abort();
     return false;
   }

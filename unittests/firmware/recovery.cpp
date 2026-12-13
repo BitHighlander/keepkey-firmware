@@ -107,7 +107,7 @@ TEST(Recovery, WordlistLengths) {
 // raw-byte mirror (coded_mnemonic); the audited 7.15 assembly fixes it with
 // coded_word_unknown / resync_current_word_after_delete() and has no such
 // mirror, so these tests keep every behavioural assertion (plaintext state,
-// armed ceremony, raw-prefix detection) and drop the coded_mnemonic ones.
+// armed ceremony) and drop the coded_mnemonic ones.
 // The delete-resync unit contract itself is pinned by
 // DeleteKeepsTypedCipherCharactersNotTheCurrentMapping. These tests drive recovery_character()/
 // recovery_delete_character() directly, via the DEBUG_LINK-only
@@ -181,7 +181,7 @@ TEST_F(RecoveryCipher, BackspaceWithinWord) {
   EXPECT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
 }
 
-TEST_F(RecoveryCipher, BackspaceAcrossOneWordBoundaryRestoresRawBytes) {
+TEST_F(RecoveryCipher, BackspaceAcrossOneWordBoundaryRestoresDecodedWord) {
   recovery_debugLinkStart(/*word_count=*/0);
   ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
 
@@ -203,10 +203,8 @@ TEST_F(RecoveryCipher, BackspaceAcrossOneWordBoundaryRestoresRawBytes) {
 
 // The exact repro from #584: complete two words, then back up across BOTH
 // of them (deleting word2 entirely and the space in front of it), landing
-// back in the middle of editing word1. coded_mnemonic must hold word1's own
-// raw bytes, not word2's -- which is precisely what the single-slot
-// last_completed_coded_word fix in PR #582 got wrong.
-TEST_F(RecoveryCipher, BackspaceAcrossTwoWordBoundariesRestoresRawBytes) {
+// back in the middle of editing word1.
+TEST_F(RecoveryCipher, BackspaceAcrossTwoWordBoundariesRestoresDecodedWord) {
   recovery_debugLinkStart(/*word_count=*/0);
   ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
 
@@ -237,7 +235,7 @@ TEST_F(RecoveryCipher, BackspaceAcrossTwoWordBoundariesRestoresRawBytes) {
 // guarantees every word's first four letters are a globally unique prefix,
 // so kk_bip39_words[i]'s first four characters are always a valid, unambiguous
 // word to type here.
-TEST_F(RecoveryCipher, BackspaceAcross23WordBoundariesRestoresRawBytes) {
+TEST_F(RecoveryCipher, BackspaceAcross23WordBoundariesRestoresDecodedWord) {
   recovery_debugLinkStart(/*word_count=*/0);
   ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
 
@@ -309,11 +307,7 @@ TEST_F(RecoveryCipher, RepeatedDeleteRetypeStaysAligned) {
   EXPECT_STREQ(recovery_get_decoded_mnemonic(), "aban abov ");
 }
 
-// After a multi-boundary backspace, a host sending a real BIP39 prefix
-// directly (bypassing the cipher entirely) must still be caught -- proving
-// coded_word/coded_mnemonic aren't left holding stale bytes from an earlier,
-// already-backed-out-of word that would mask the raw prefix.
-TEST_F(RecoveryCipher, RawPrefixAfterMultiBoundaryBackspaceStillCaught) {
+TEST_F(RecoveryCipher, InvalidDecodedWordRejectedAfterMultiBoundaryBackspace) {
   recovery_debugLinkStart(/*word_count=*/0);
   ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
 

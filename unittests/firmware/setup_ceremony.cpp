@@ -283,8 +283,6 @@ TEST_F(SetupCeremony, InvalidRecoveryWordCountDisarmsCeremony) {
   EXPECT_TRUE(recovery_cipher_test_word_fragments_are_zero());
 }
 
-// BIP39 owns a static output buffer.  Once setup is abandoned, retaining the
-// generated sentence there is retaining an otherwise unowned device seed.
 TEST_F(SetupCeremony, CommitRefusesAbortedOrDifferentCeremony) {
   ASSERT_TRUE(setup_stage(false, "english", "aborted", 0, 0, false));
   setup_arm(SETUP_RESET);

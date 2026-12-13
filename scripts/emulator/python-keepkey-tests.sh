@@ -1,5 +1,6 @@
 #!/bin/sh
-set -e
+unset CDPATH
+set -eo pipefail
 
 # Bound every test individually.
 #
@@ -98,17 +99,12 @@ RC=0
 export PYTHONPATH="..${PYTHONPATH:+:$PYTHONPATH}"
 
 if [ "$part" = all ] || [ "$part" = screenshots ]; then
-  # Phase 1: Screenshot captures driven by report SECTIONS (single source of truth)
-  #
-  # Use exact module::method selectors from the report catalog, so unrelated tests
-  # with similar names cannot satisfy a screenshot expectation.
-  echo "=== Phase 1: Report-driven screenshot capture ==="
   # Detect firmware version from CMakeLists if not set in env.
   # The Alpine/BusyBox container needs a portable sed expression here.
   if [ -z "$FW_VERSION" ]; then
       # Fail rather than defaulting: a wrong version silently narrows the
       # screenshot catalog and report validation.
-      FW_VERSION=$(sed -n 's/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\).*/\1/p' /kkemu/CMakeLists.txt | head -1)
+      FW_VERSION=$(sed -n 's/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9]\{1,\}\.[0-9]\{1,\}\.[0-9]\{1,\}\).*/\1/p' /kkemu/CMakeLists.txt) || exit 1
       if [ -z "$FW_VERSION" ]; then
           echo "FATAL: could not read VERSION from /kkemu/CMakeLists.txt."
           echo "Refusing to guess -- a wrong FW_VERSION silently narrows the"
@@ -119,6 +115,14 @@ if [ "$part" = all ] || [ "$part" = screenshots ]; then
       echo "Detected FW_VERSION=$FW_VERSION from CMakeLists.txt"
   fi
   export FW_VERSION
+fi
+
+if [ "${KK_CI_REHEARSAL:-}" != 1 ] && { [ "$part" = all ] || [ "$part" = screenshots ]; }; then
+  # Phase 1: Screenshot captures driven by report SECTIONS (single source of truth)
+  #
+  # Use exact module::method selectors from the report catalog, so unrelated tests
+  # with similar names cannot satisfy a screenshot expectation.
+  echo "=== Phase 1: Report-driven screenshot capture ==="
   SCREENSHOT_TESTS=$(python3 ../scripts/generate-test-report.py \
       --screenshot-test-list --fw-version="$FW_VERSION")
   if [ -z "$SCREENSHOT_TESTS" ]; then
@@ -187,6 +191,9 @@ fi
 
 if [ "$part" = all ] || [ "$part" = contracts ]; then
   if [ "$KK_FIRMWARE_VARIANT" = "full" ]; then
+    PYTHONPATH=/kkemu/deps/python-keepkey:/kkemu/deps/python-keepkey/tests \
+    pytest -v /kkemu/scripts/emulator/test_cosmos_memos.py \
+      --junitxml=/kkemu/test-reports/python-keepkey/junit-cosmos-memos.xml || RC=1
     echo "=== Safe ClearSign incident regressions (isolated test root) ==="
     python3 /kkemu/scripts/emulator/test_safe_clearsign.py \
       --emulator "$KK_EMULATOR_BIN" \

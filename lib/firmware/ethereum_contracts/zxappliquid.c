@@ -107,13 +107,7 @@ static bool approve_shape_is_clear_signable(const EthereumSignTx* msg,
                                             const TokenType** token_out) {
   /* UNISWAP_ROUTER_ADDRESS (as ERC20 approve spender) is an Ethereum-mainnet
    * identity. See GH #431. */
-  /* value.size == 0 is the CANONICAL zero, not merely a zero: by the time this
-   * runs ethereum_signing_init() has already normalized an absent value to
-   * size 0. Accepting any all-zero value of length <= 32 instead let a host
-   * pad `value` with 32 zero bytes and send a byte-identical transaction (RLP
-   * strips leading zeros) that this path claimed while
-   * ethereum_isStandardERC20Approve() -- which requires size 0 -- did not. The
-   * two shape checks must agree on what an ERC-20 approve looks like. */
+  /* Dispatch normalizes all-zero values before this stricter shape check. */
   if (!msg->has_chain_id || msg->chain_id != 1 || !msg->has_to ||
       msg->to.size != 20 || !msg->has_data_initial_chunk ||
       msg->data_initial_chunk.size != UNISWAP_APPROVE_CALL_SIZE ||

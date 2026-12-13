@@ -265,7 +265,7 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
             self.assertEqual(retried.signature_r, baseline.signature_r)
             self.assertEqual(retried.signature_s, baseline.signature_s)
 
-    def test_unlimited_approval_warns_and_raw_signing_requires_advanced_mode(self):
+    def test_unlimited_approval_warns_and_standard_transfer_signs_in_both_modes(self):
         tx = self._tx(True, (1 << 256) - 1)
         # Unlimited approvals are allowed after the explicit warning. Pin its
         # spender and unknown token contract, and prove it cannot be bypassed
@@ -278,13 +278,4 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
         assert_failure(self, result, types.Failure_ActionCancelled,
                        "Signing cancelled by user")
         self.assertEqual(buttons, 1)
-        self._assert_standard_call_needs_no_advanced_mode()
-
-    def test_unlimited_approval_is_reviewed_and_disabled_advanced_mode_still_refuses(self):
-        # D-010: an unlimited approve() is reviewed on screen and signed, not
-        # refused (it was refused before 7.16).
-        result, buttons, _, _ = self._walk(self._tx(True, (1 << 256) - 1))
-        self.assertIsInstance(result, eth.EthereumTxRequest)
-        self.assertTrue(result.HasField("signature_r"))
-        self.assertGreater(buttons, 0)
         self._assert_standard_call_needs_no_advanced_mode()

@@ -2,8 +2,10 @@
 # Mirror CI Stage-1 locally before any push. A red Stage-1 job skips the whole
 # CI build graph, so every check here costs a full hosted round when missed.
 # Exit status is non-zero if any check fails; each check says what to fix.
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -u
-cd "$(git rev-parse --show-toplevel)" || exit 2
+set -o pipefail
+root=$(git rev-parse --show-toplevel) && cd "$root" || exit 2
 CI=.github/workflows/ci.yml
 failed=0
 fail() { printf 'FAIL: %s\n' "$1"; failed=1; }
@@ -16,25 +18,38 @@ python3 -B scripts/preflight_checks.py whitespace ||
 step "submodules pinned and clean"
 # Local qualification must run the pinned dependencies CI runs. A dirty or
 # moved submodule makes a local pass describe a tree CI never builds.
-if git submodule status | grep -q '^[-+U]'; then
-  git submodule status | grep '^[-+U]'
+if ! pins=$(git submodule status); then
+  fail "cannot inspect submodule pins"
+elif printf '%s\n' "$pins" | grep '^[-+U]'; then
   fail "submodule not at its pinned commit (or not initialised)"
+elif [ "$?" -ne 1 ]; then fail "cannot check pins"
 fi
-for path in $(git config --file .gitmodules --get-regexp path | awk '{print $2}'); do
-  if [ -e "$path/.git" ] && [ -n "$(git -C "$path" status --porcelain)" ]; then
+paths=$(git config --file .gitmodules --get-regexp path) || fail "cannot list submodules"
+paths=$(printf '%s\n' "$paths" | awk '{sub(/^[^ ]+ /, ""); print}') || fail "cannot extract paths"
+while IFS= read -r path; do
+  [ -e "$path/.git" ] || continue
+  if ! changes=$(git -C "$path" status --porcelain); then
+    fail "cannot inspect submodule $path"
+  elif [ -n "$changes" ]; then
     fail "submodule $path has uncommitted changes"
   fi
-done
+done <<EOF
+$paths
+EOF
 
 step "duplicate nanopb options"
-for f in $(git ls-files '*.options'); do
+options=$(git ls-files '*.options') || fail "cannot list nanopb options"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
   awk -v f="$f" '
     { sub(/#.*/, "") }
     NF >= 2 { for (i = 2; i <= NF; i++) { split($i, kv, ":"); k = $1 " " kv[1];
       if (k in seen) { printf "%s:%d duplicates line %d (%s)\n", f, NR, seen[k], k; bad = 1 }
       else seen[k] = NR } }
     END { exit bad }' "$f" || fail "duplicate option in $f"
-done
+done <<EOF
+$options
+EOF
 
 step "every unit test file is built"
 python3 -B scripts/preflight_checks.py sources || fail "unit-test CMake source graph"
@@ -49,11 +64,8 @@ done
 if [ -z "$CF" ]; then
   fail "clang-format 20 not found (brew install llvm@20)"
 else
-  for f in $(find include/keepkey lib/firmware lib/board lib/transport/src \
-             \( -name '*.c' -o -name '*.h' \) 2>/dev/null | grep -v generated | grep -v '.pb.'); do
-    "$CF" --style=file --dry-run --Werror "$f" 2>/dev/null ||
-      fail "clang-format: $f"
-  done
+  find include/keepkey lib/firmware lib/board \( -name '*.c' -o -name '*.h' \) ! -path '*generated*' ! -name '*.pb.*' \
+    -exec "$CF" --style=file --dry-run --Werror {} + || fail "clang-format"
 fi
 
 step "shared cppcheck invocation regressions"
@@ -63,7 +75,7 @@ step "cppcheck with CI's pinned package and shared arguments"
 if ! python3 -B scripts/preflight_checks.py docker; then
   fail "docker unresponsive: cppcheck not run"
 else
-  version=$(cat scripts/cppcheck-version)
+  version=$(cat scripts/cppcheck-version) || exit 1
   case "$version" in ''|*[!0-9a-zA-Z.+:~-]*) fail "invalid cppcheck package pin" ;;
   *)
     image="kk-preflight-cppcheck:$version"

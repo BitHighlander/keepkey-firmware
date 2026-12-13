@@ -59,9 +59,9 @@ def lto_reports(link_map):
 
 
 def frame_key(location):
-    """(source file, function) without GCC clone suffixes like .constprop.0."""
-    source, _, name = location.partition(":")
-    return source, name.rsplit(":", 1)[-1].split(".", 1)[0]
+    """Keep the definition location, ignoring GCC clone suffixes."""
+    source, _, name = location.rpartition(":")
+    return source, name.split(".", 1)[0]
 
 
 def largest_frames(su_tar_path, top_n=15, lto_map=None):
@@ -85,13 +85,10 @@ def largest_frames(su_tar_path, top_n=15, lto_map=None):
             count_before = len(target)
             for line in data.splitlines():
                 parts = line.rsplit("\t", 2)
-                if len(parts) != 3:
-                    continue
+                if len(parts) != 3 or not parts[1].isdecimal() or not parts[2].strip():
+                    sys.exit(f"ERROR: invalid stack record in {member.name}: {line}")
                 loc, size, qual = parts
-                try:
-                    target.append((int(size), loc.split("/")[-1], qual, member.name))
-                except ValueError:
-                    continue
+                target.append((int(size), loc, qual, member.name))
             if len(target) > count_before:
                 missing.discard(path)
     if missing:
@@ -106,7 +103,7 @@ def largest_frames(su_tar_path, top_n=15, lto_map=None):
         if "dynamic" in qualifiers and "bounded" not in qualifiers:
             sys.exit(f"ERROR: unbounded dynamic stack frame in "
                      f"{report}: {loc} ({qual})")
-    frames = [frame[:3] for frame in frames]
+    frames = [(size, loc.rsplit("/", 1)[-1], qual) for size, loc, qual, _ in frames]
     frames.sort(reverse=True)
     return frames[:top_n]
 

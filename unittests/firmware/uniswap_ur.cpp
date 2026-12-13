@@ -946,8 +946,8 @@ TEST(UniswapUrModel, EveryCallReadsAsThePythonModelReadsIt) {
                 commands_hex(c.cd)]++;
     }
   }
-  printf("model: %zu calls x 6 chunkings, %zu decoded, %zu reviewed, all as "
-         "the Python model reads them\n", calls, decoded, reviewed);
+  printf("Python model: %zu calls, %zu decoded, %zu reviewed\n",
+         calls, decoded, reviewed);
   printf("D-021 sample: %zu of 1000 reviewed end to end; not reviewed:\n",
          sample_reviewed);
   for (const auto& r : refused) printf("  %zu  %s\n", r.second, r.first.c_str());
@@ -1324,6 +1324,7 @@ TEST(UniswapUrV4Routers, ExactOutputOnlyWhereDeliveredInFull) {
   ASSERT_TRUE(ur_summarize(&p, eth212.data(), value, &s));
   EXPECT_FALSE(s.exact_in);
   EXPECT_EQ(s.amount_out[31], 100);
+  EXPECT_FALSE(s.minimum_out);
   EXPECT_FALSE(ur_summarize(&p, eth211.data(), value, &s));
   EXPECT_FALSE(ur_summarize(
       &p, unhex("66a9893cc07d91d95644aedd05d03f95e1dba8af").data(), value, &s));
@@ -1427,6 +1428,7 @@ TEST(UniswapUrLocal, EverySuccessfulCallIsReviewed) {
       ADD_FAILURE() << "refused for another reason: " << c.tx;
     }
   }
+  EXPECT_GT(succeeded, 0u);
   printf("local history: %zu calls, %zu succeeded, %zu reviewed; refused: "
          "%zu permits that miss the swap, %zu wraps of unsent ETH\n",
          url::calls().size(), succeeded, reviewed, permit_misses, wrap_unpaid);
@@ -1734,6 +1736,7 @@ TEST(UniswapUr, TransferFromExactOutputWithRefundIsReviewed) {
   memset(m.steps[4].amount, 0, 32);
   m.steps[4].amount[31] = 1;
   ASSERT_TRUE(ur_summarize(&m, r211.data(), value, &s));
+  EXPECT_TRUE(s.minimum_out);
   EXPECT_EQ(hex(s.amount_out, 32), std::string(62, '0') + "01");
   ASSERT_TRUE(ur_summarize(&m, r212.data(), value, &s));
   EXPECT_EQ(hex(s.amount_out, 32), std::string(46, '0') + "36f813ab9906180000");

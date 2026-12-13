@@ -48,8 +48,6 @@ docs/release/audit-units/715-12-resume-evidence-20260927.json:generic-api-key:11
 # word "token". Not a credential.
 8ea25a5528298298e42a6ca33be4668c97e72427:scripts/erc7730/gen_embedded_vectors.py:generic-api-key:31
 8ea25a5528298298e42a6ca33be4668c97e72427:unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:18
-scripts/erc7730/gen_embedded_vectors.py:generic-api-key:32
-unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:22
 
 # Public USDC mint used as a pager test string (renamed to mint in the next commit); reviewed 2026-12-10
 4bdc1540297c5d69c0360c7dec39d04ec4971821:unittests/board/board.cpp:generic-api-key:552
@@ -70,13 +68,3 @@ unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:22
 9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:79
 # gen_evm_routers_fixture.py BASE_TOKENS: USDC on Base (833589fc...2913).
 a4ab62b04138593997538c8117e08edb9b1890a2:scripts/emulator/gen_evm_routers_fixture.py:generic-api-key:28
-
-# Manual/no-git counterparts of the eight lines above.
-scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:12
-scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:13
-scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:34
-scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:56
-scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:57
-scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:78
-scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:79
-scripts/emulator/gen_evm_routers_fixture.py:generic-api-key:28

@@ -23,6 +23,9 @@
 #   └─ publish-emulator   DockerHub push, full/default variant only (workflow_dispatch only)
 
 name: CI
+defaults:
+  run:
+    shell: bash
 
 on:
   push:
@@ -230,11 +233,11 @@ jobs:
           sh scripts/cppcheck.sh cppcheck_report.txt || CPPCHECK_RC=$?
 
           # Count issues by severity
-          ERRORS=$(grep -c '\berror:' cppcheck_report.txt 2>/dev/null || true)
-          WARNINGS=$(grep -c '\bwarning:' cppcheck_report.txt 2>/dev/null || true)
-          STYLE=$(grep -c '\bstyle:' cppcheck_report.txt 2>/dev/null || true)
-          PERF=$(grep -c '\bperformance:' cppcheck_report.txt 2>/dev/null || true)
-          PORT=$(grep -c '\bportability:' cppcheck_report.txt 2>/dev/null || true)
+          ERRORS=$(grep -c '\berror:' cppcheck_report.txt || test "$?" = 1)
+          WARNINGS=$(grep -c '\bwarning:' cppcheck_report.txt || test "$?" = 1)
+          STYLE=$(grep -c '\bstyle:' cppcheck_report.txt || test "$?" = 1)
+          PERF=$(grep -c '\bperformance:' cppcheck_report.txt || test "$?" = 1)
+          PORT=$(grep -c '\bportability:' cppcheck_report.txt || test "$?" = 1)
           : "${ERRORS:=0}" "${WARNINGS:=0}" "${STYLE:=0}" "${PERF:=0}" "${PORT:=0}"
           TOTAL=$((ERRORS + WARNINGS + STYLE + PERF + PORT))
 
@@ -283,14 +286,15 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
 
-      - name: Checkout pinned Python corpus
-        run: git submodule update --init -- deps/python-keepkey
+      - name: Checkout pinned Python corpus and crypto test sources
+        run: git submodule update --init -- deps/python-keepkey deps/crypto/trezor-firmware
 
       - name: Validate release report evidence gates
         run: |
           python3 -B -m unittest tools/test_build_entrypoints.py
           python3 -B -m unittest scripts/emulator/test_ci_shard.py
           python3 -B tools/erc7730-validate/check_revocations.py
+          sh scripts/preflight_test.sh
           python3 -B -m unittest scripts/test_preflight_cppcheck.py scripts/test_preflight_checks.py
           python3 -B -m unittest discover -s unittests/firmware -p test_eip712_corpus_gen.py -v
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.
@@ -322,9 +326,10 @@ jobs:
 
       - name: Enforce RNG source invariants
         run: |
-          if grep -q 'RAND_PLATFORM_INDEPENDENT=0' CMakeLists.txt; then
+          if grep 'RAND_PLATFORM_INDEPENDENT=0' CMakeLists.txt; then
             echo "::error::RAND_PLATFORM_INDEPENDENT is a definedness switch, not a value toggle"
             exit 1
+          else test "$?" = 1
           fi
           grep -q 'add_definitions(-DRAND_PLATFORM_INDEPENDENT)' CMakeLists.txt
           grep -q '#ifndef RAND_PLATFORM_INDEPENDENT' lib/rand/rng.c
@@ -332,6 +337,7 @@ jobs:
           if grep -En 'return[[:space:]]+random\(\)' lib/rand/rng.c; then
             echo "::error::Emulator cryptography must not use libc random()"
             exit 1
+          else test "$?" = 1
           fi
 
   # ═══════════════════════════════════════════════════════════
@@ -386,9 +392,10 @@ jobs:
             UBSAN_OPTIONS=halt_on_error=1 ./tests/test_pallas_ct
       - name: Enforce RNG source invariants
         run: |
-          if grep -q 'RAND_PLATFORM_INDEPENDENT=0' CMakeLists.txt; then
+          if grep 'RAND_PLATFORM_INDEPENDENT=0' CMakeLists.txt; then
             echo "::error::RAND_PLATFORM_INDEPENDENT is a definedness switch, not a value toggle"
             exit 1
+          else test "$?" = 1
           fi
           grep -q 'add_definitions(-DRAND_PLATFORM_INDEPENDENT)' CMakeLists.txt
           grep -q '#ifndef RAND_PLATFORM_INDEPENDENT' lib/rand/rng.c
@@ -396,6 +403,7 @@ jobs:
           if grep -En 'return[[:space:]]+random\(\)' lib/rand/rng.c; then
             echo "::error::Emulator cryptography must not use libc random()"
             exit 1
+          else test "$?" = 1
           fi
 
   # ═══════════════════════════════════════════════════════════
@@ -621,7 +629,8 @@ jobs:
               if command -v arm-none-eabi-size >/dev/null 2>&1; then \
                 arm-none-eabi-size -A bin/firmware.keepkey.elf > /root/keepkey-firmware/bin/firmware.keepkey.size.txt; \
               fi; \
-              find . -name '*.su' -print0 | tar czf /root/keepkey-firmware/bin/stack-usage.tgz --null -T -; \
+              find . -name '*.su' -print0 > /tmp/su.list; \
+              tar czf /root/keepkey-firmware/bin/stack-usage.tgz --null -T /tmp/su.list; \
               arm-none-eabi-objdump -d --no-show-raw-insn bin/firmware.keepkey.elf > /root/keepkey-firmware/bin/firmware.keepkey.dis; \
               chmod -R a+rw /root/keepkey-firmware/bin"
 
@@ -766,6 +775,7 @@ jobs:
             label: " (bitcoin-only)"
             cmake_flags: "-DKK_BITCOIN_ONLY=ON"
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Download emulator image
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
@@ -785,10 +795,11 @@ jobs:
       - name: Require unit test JUnit evidence (${{ matrix.variant }})
         if: always()
         run: |
+          python3 -c 'import runpy; runpy.run_path("scripts/generate-test-report.py")["require_native_junit"](".", variant="${{ matrix.variant }}")'
           cd test-reports/firmware-unit
           test "$(cat status)" = 0
           suites=(firmware board crypto)
-          if [ "${{ matrix.variant }}" = full ]; then suites+=(zcash-display pallas-ct); fi
+          if [ "${{ matrix.variant }}" = full ]; then suites+=(zcash-display pallas-ct zcash-crypto); fi
           for suite in "${suites[@]}"; do
             test -s "$suite.xml" || { echo "::error::Missing $suite.xml"; exit 1; }
           done
@@ -907,7 +918,7 @@ jobs:
       fail-fast: false
       matrix:
         variant: [full, bitcoin-only]
-        part: [screenshots, contracts, broad-0]
+        part: ${{ fromJSON(vars.KK_CI_REHEARSAL == '1' && '["contracts","broad-0"]' || '["screenshots","contracts","broad-0"]') }}
         include:
           # Bitcoin-only skips most of the broad suite. Keep it on one worker.
           - {variant: full, part: broad-1}
@@ -1012,6 +1023,7 @@ jobs:
 
       - name: Verify complete coverage and validate the product catalog
         env:
+          KK_CI_REHEARSAL: ${{ vars.KK_CI_REHEARSAL }}
           KK_FIRMWARE_VARIANT: ${{ matrix.variant }}
           KK_SHARD_COUNT: ${{ matrix.variant == 'full' && env.FULL_PYTHON_SHARDS || '1' }}
         run: |
@@ -1025,8 +1037,10 @@ jobs:
           dest=test-reports/python-keepkey
           mkdir -p "$dest"
           cp -R parts/contracts/python-keepkey/. "$dest/"
-          cp parts/screenshots/python-keepkey/junit-screenshots.xml "$dest/"
-          mv parts/screenshots/screenshots test-reports/screenshots
+          if [ "$KK_CI_REHEARSAL" != 1 ]; then
+            cp parts/screenshots/python-keepkey/junit-screenshots.xml "$dest/"
+            mv parts/screenshots/screenshots test-reports/screenshots
+          fi
           python3 scripts/emulator/ci_shard.py --parts parts --count "$KK_SHARD_COUNT" \
             --output "$dest/junit.xml"
           FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+')
@@ -1155,7 +1169,7 @@ jobs:
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -B build-win .
           cmake --build build-win --target kkemulator_dylib -j "$(nproc)"
-          DLL=$(find build-win -name 'libkkemu*.dll' | head -1)
+          DLL=$(find build-win -name 'libkkemu*.dll' -print -quit)
           test -f "$DLL" || (echo "::error::libkkemu.dll not built" && exit 1)
           ls -la "$DLL"
 
@@ -1282,7 +1296,7 @@ jobs:
           # Surface the resolved binary path for the run step. macOS
           # produces .dylib; .so is preserved as a fallback for when this
           # job goes cross-platform.
-          DYLIB=$(find build-emu \( -name 'libkkemu.dylib' -o -name 'libkkemu.so' \) | head -1)
+          DYLIB=$(find build-emu \( -name 'libkkemu.dylib' -o -name 'libkkemu.so' \) -print -quit)
           test -f "$DYLIB" || (echo "::error::libkkemu artifact not found" && exit 1)
           echo "DYLIB_PATH=$(pwd)/$DYLIB" >> "$GITHUB_ENV"
 
@@ -1330,13 +1344,14 @@ jobs:
           # system DLLs only. MinGW's emulated thread-locals once pulled in
           # libgcc_s_seh-1.dll and this job stayed green.
           x86_64-w64-mingw32-objdump -p "$DLL" > win-objdump.txt
-          awk '/DLL Name:/ {print tolower($3)}' win-objdump.txt | sort -u > win-imports.txt
+          awk '/DLL Name:/ {if (!sub(/^[[:space:]]*DLL Name: /, "")) exit 1; print tolower($0)}' win-objdump.txt | sort -u > win-imports.txt
           cat win-imports.txt
           # An empty list means the imports were not read, not that there are none.
-          grep -qx kernel32.dll win-imports.txt || (echo "::error::could not read libkkemu.dll imports" && exit 1)
-          if grep -v -E '^(kernel32|bcrypt|api-ms-win-crt-.*)\.dll$' win-imports.txt; then
+          grep -Fx kernel32.dll win-imports.txt || (echo "::error::could not read libkkemu.dll imports" && exit 1)
+          if grep -v -E '^(kernel32|bcrypt|api-ms-win-crt-[a-z0-9-]+)\.dll$' win-imports.txt; then
             echo "::error::libkkemu.dll imports a DLL outside the allowed system set"
             exit 1
+          else test "$?" = 1
           fi
           echo "WIN_DLL_PATH=$(pwd)/$DLL" >> "$GITHUB_ENV"
 
@@ -1505,7 +1520,7 @@ jobs:
       - name: Extract firmware version
         id: version
         run: |
-          FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+' || echo "unknown")
+          FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+')
           echo "fw_version=${FW_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Init report and protocol submodules
@@ -1680,6 +1695,7 @@ jobs:
   # check here is fatal.
   # ═══════════════════════════════════════════════════════════
   publish-emulator-libs:
+    concurrency: emulator-dylib-latest
     # ci-gate: publishing must not bypass a failed required job.
     needs: [ci-gate, python-dylib-tests]
     if: >-
@@ -1733,7 +1749,7 @@ jobs:
             echo "firmware_version=${FW_VERSION}"
             echo "commit=${GITHUB_SHA}"
             echo "branch=${GITHUB_REF_NAME}"
-            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            date -u +built_at=%Y-%m-%dT%H:%M:%SZ
           } > release-dylib/VERSION.txt
           cat release-dylib/VERSION.txt
           echo "=== Assets ===" && ls -lh release-dylib/
@@ -1761,10 +1777,10 @@ jobs:
           \`develop\` and \`alpha\`. Not a signed firmware release."
           if ! gh release view emulator-dylib-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create emulator-dylib-latest --repo "$GITHUB_REPOSITORY" \
-              --prerelease --title "Emulator libraries (rolling)" --notes "$NOTES"
-          else
-            gh release edit emulator-dylib-latest --repo "$GITHUB_REPOSITORY" \
-              --notes "$NOTES"
+              --prerelease --title "Emulator libraries (rolling)" --notes "First upload pending"
           fi
           gh release upload emulator-dylib-latest release-dylib/* \
             --repo "$GITHUB_REPOSITORY" --clobber
+          gh release download emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --dir uploaded
+          diff -r release-dylib uploaded
+          gh release edit emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --notes "$NOTES"

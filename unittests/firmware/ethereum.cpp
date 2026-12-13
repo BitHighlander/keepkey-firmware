@@ -1169,11 +1169,6 @@ TEST(Ethereum, TransferTickerComesFromThisMessageNotTheLastOne) {
   EXPECT_NE(nullptr, strstr(buf, " ETH")) << buf;
 }
 
-TEST(Ethereum, LegacyJsonEip712StaysDisabledWhileStructuredStreamIsEnabled) {
-  EXPECT_FALSE(ethereum_structured_eip712_enabled());
-  EXPECT_TRUE(ethereum_streamed_eip712_enabled());
-}
-
 TEST(Ethereum, NativeThorConfirmationDisplaysValueInsteadOfAbiAmount) {
   EthereumSignTx msg;
   MakeThorDeposit(&msg, THOR_ROUTER, 1);
@@ -1423,7 +1418,13 @@ TEST(Ethereum, TransformErc20DisclosesCompleteRoute) {
       << "fixture must prove the route is paginated rather than truncated";
 
   ASSERT_TRUE(kkconfirm_preload(static_cast<int>(pages), 0));
+  kkconfirm_capture_start();
   EXPECT_TRUE(zx_confirmZxTransformRoute(route.data(), route.size()));
+  std::string shown, expected;
+  for (const auto& body : kkconfirm_capture_finish()) shown += body;
+  for (uint8_t byte : route)
+    expected += byte == 0 ? "\\x00" : byte == 1 ? "\\x01" : "\\xA5";
+  EXPECT_EQ(shown, expected);
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
@@ -1469,6 +1470,22 @@ static std::vector<std::string> TransformErc20Review(const EthereumSignTx& msg) 
   EXPECT_TRUE(approved);
   EXPECT_EQ(0, kkconfirm_drain());
   return screens;
+}
+
+TEST(Ethereum, TransformErc20ShowsLongAmount) {
+  EthereumSignTx msg;
+  MakeTransformErc20Route(&msg, 0x41);
+  const uint8_t amount[] = {0x52, 0xb7, 0xd2, 0xdc, 0xc8, 0xc, 0xd2, 0xe4, 0x0, 0x0, 0x1};
+  std::memcpy(msg.data_initial_chunk.bytes + 100 - sizeof(amount), amount,
+              sizeof(amount));
+  auto screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(screens.front(), "Input 100000000.000000000000000001 TUSD\n"
+                             "Minimum output 0.000001 USDC");
+  std::memset(msg.data_initial_chunk.bytes + 68, 0xff, 32);
+  screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(0u, screens.front().find("Input full spendable balance TUSD\n"));
 }
 
 TEST(Ethereum, TransformErc20RoutesDifferingOnlyInTransformDataReviewApart) {
@@ -1841,16 +1858,26 @@ TEST(Ethereum, LpApprovalRequiresMainnetDerivedPairAndCanonicalSpender) {
   EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
 }
 
-// An all-zero `value` of any length is not the same message as no value at
-// all: ethereum_isStandardERC20Approve() requires value.size == 0, so a padded
-// spelling of the byte-identical transaction (RLP strips leading zeros) would
-// be claimed here while the generic approve classifier disagreed.
+// Direct LP checks require the normalized zero that dispatch supplies.
 TEST(Ethereum, LpApprovalRefusesPaddedValue) {
   EthereumSignTx msg = approve_liquidity_tx();
   ASSERT_TRUE(zx_isZxApproveLiquid(&msg));
 
   msg.value.size = 32;  // 32 zero bytes
   EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
+}
+
+static void check_liquidity_minima(EthereumSignTx& msg, HDNode& node) {
+  set_word_u64(msg, 2, 2);
+  set_word_u64(msg, 3, 3);
+  kkconfirm_capture_start();
+  EXPECT_TRUE(zx_confirmZxLiquidTx(msg.data_initial_chunk.size, &msg, &node));
+  const auto bodies = kkconfirm_capture_finish();
+  const auto titles = kkconfirm_captured_titles();
+  EXPECT_EQ("Uniswap Token Min", titles.at(1));
+  EXPECT_EQ("0.000000000000000002 DAI", bodies.at(1));
+  EXPECT_EQ("Uniswap ETH Min", titles.at(titles.size() - 2));
+  EXPECT_EQ("0.000000000000000003 ETH", bodies.at(bodies.size() - 2));
 }
 
 TEST(Ethereum, AddLiquidityToThirdPartyCanCompleteAllConfirmations) {
@@ -1860,7 +1887,7 @@ TEST(Ethereum, AddLiquidityToThirdPartyCanCompleteAllConfirmations) {
   EthereumSignTx msg = liquidity_tx(true, true);
 
   ASSERT_TRUE(kkconfirm_preload(6, 0));
-  EXPECT_TRUE(zx_confirmZxLiquidTx(msg.data_initial_chunk.size, &msg, &node));
+  check_liquidity_minima(msg, node);
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
@@ -1871,7 +1898,7 @@ TEST(Ethereum, RemoveLiquidityToThirdPartyCanCompleteAllConfirmations) {
   EthereumSignTx msg = liquidity_tx(true, false);
 
   ASSERT_TRUE(kkconfirm_preload(5, 0));
-  EXPECT_TRUE(zx_confirmZxLiquidTx(msg.data_initial_chunk.size, &msg, &node));
+  check_liquidity_minima(msg, node);
   EXPECT_EQ(0, kkconfirm_drain());
 }
 

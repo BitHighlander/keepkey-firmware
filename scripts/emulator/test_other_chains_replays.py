@@ -96,7 +96,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         self.assertIn("Market Order", titles)
         self.assertIn("Order Terms", titles)
         body = dict(self.screens)["Market Order"]
-        self.assertIn("100", body)
+        self.assertIn("100 HIVE\nfor >= 27 HBD", body)
         self.assertIn("@kkplayer", body)
 
     def test_58_fee_transfer_is_its_own_signing(self):
@@ -112,6 +112,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         self.log("58 Hive market fee transfer (HiveSignTx), memo swappro fee")
         titles = [t for t, _ in self.screens]
         self.assertEqual(titles[0], "Send Hive")
+        self.assertEqual(self.screens[0][1], "Send 0.25 HIVE to @kkfeeacct?")
         self.assertIn("Memo", titles)
 
     def test_59_limit_order_cancel(self):
@@ -122,15 +123,15 @@ class TestOtherChainsReplays(common.KeepKeyTest):
 
     def test_60_power_up(self):
         self.requires_firmware("7.15.0")
-        self.sign_ops(_op_transfer_to_vesting("kkplayer", "kkplayer", 5000))
+        self.sign_ops(_op_transfer_to_vesting("kkplayer", "kkfeeacct", 5000))
         self.log("60 Hive transfer_to_vesting (power up)")
-        self.assertIn("Power Up", [t for t, _ in self.screens])
+        self.assertEqual("5 HIVE\nfrom @kkplayer\nto @kkfeeacct", dict(self.screens)["Power Up"])
 
     def test_61_power_down(self):
         self.requires_firmware("7.15.0")
         self.sign_ops(_op_withdraw_vesting("kkplayer", 5000000))
         self.log("61 Hive withdraw_vesting (power down)")
-        self.assertIn("Power Down", [t for t, _ in self.screens])
+        self.assertIn("5 VESTS\nfrom @kkplayer", dict(self.screens)["Power Down"])
 
     def test_62_magi_deposit_transfer_to_gateway(self):
         """vsc.gateway and the to=<user> memo are what Magi's deposit uses on
@@ -145,7 +146,8 @@ class TestOtherChainsReplays(common.KeepKeyTest):
                             memo="to=kkplayer")
         self.assertEqual(len(resp.signature), 65)
         self.log("62 Magi deposit: transfer to vsc.gateway, memo to=kkplayer")
-        self.assertIn("@vsc.gateway", dict(self.screens)["Send Hive"])
+        self.assertEqual("Send 100 HIVE to @vsc.gateway?", dict(self.screens)["Send Hive"])
+        self.assertIn("to=kkplayer", dict(self.screens)["Memo"])
 
     # ---- Deposit-address sends (rows 38, 39, 43, 42) ------------------------
 
@@ -157,6 +159,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
             chain_id=1)
         self.assertTrue(resp[2])
         self.log("38 EVM native send, 0.001 ETH to a deposit address")
+        self.assertIn("0.001 ETH", "".join(b for _, b in self.screens))
         self.assertIn(DEPOSIT_EVM.lower(),
                       "".join(b for _, b in self.screens).lower().replace(" ", ""))
 
@@ -175,12 +178,15 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         self.log("39 ERC-20 transfer, USDC on Ethereum, 25 USDC to a deposit address")
         text = "".join(b for _, b in self.screens).lower().replace(" ", "")
         self.assertIn(DEPOSIT_EVM.lower(), text)
+        self.assertIn("25usdc", text)
 
     def test_39_erc20_transfer_base_usdc(self):
         self._erc20(USDC_BASE, 8453, 25_000_000)
         self.log("39 ERC-20 transfer, USDC on Base (8453), 25 USDC to a deposit address")
         text = "".join(b for _, b in self.screens).lower().replace(" ", "")
         self.assertIn(DEPOSIT_EVM.lower(), text)
+        self.assertIn("25000000baseunits", text)
+        self.assertIn(USDC_BASE.lower(), text)
 
     def test_43_xrp_payment_with_destination_tag(self):
         self.requires_firmware("6.4.0")
@@ -195,6 +201,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         self.assertTrue(resp.signature)
         self.log("43 XRP payment with destination tag 2147483649")
         text = "".join(b for _, b in self.screens)
+        self.assertIn("100 XRP", text)
         self.assertIn(XRP_DEPOSIT, text.replace("\n", ""))
         self.assertIn("2147483649", text)
 
@@ -211,6 +218,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         self.assertTrue(sig.signature)
         self.log("43 Cosmos MsgSend, 0.1 ATOM")
         text = "".join(b for _, b in self.screens).replace("\n", "")
+        self.assertIn("0.1 ATOM", text)
         self.assertIn(COSMOS_TO, text)
 
     def test_42_solana_system_transfer(self):
@@ -227,6 +235,9 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         resp = self.client.call(solana_messages.SolanaSignTx(
             address_n=parse_path("m/44'/501'/0'/0'"), raw_tx=raw_tx))
         self.assertEqual(len(resp.signature), 64)
+        text = "".join(b for _, b in self.screens).replace("\n", "")
+        self.assertIn(SOL_DEPOSIT_B58, text)
+        self.assertIn("1.000000000 SOL", text)
         self.log("42 Solana SystemProgram transfer, 1 SOL")
 
     # ---- Round 2: rows 40, 44 and the swaps.pro batches (57, 62) ------------
@@ -247,6 +258,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         self.assertTrue(serialized)
         self.log("40 BTC send, 0.0038 BTC to a deposit address")
         text = "".join(b for _, b in self.screens).replace("\n", "")
+        self.assertIn("0.0038 BTC", text)
         self.assertIn(BTC_DEPOSIT, text)
 
     def _tron_owner(self, path):
@@ -271,6 +283,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
                                                          raw_data=raw))
         self.assertEqual(len(resp.signature), 65)
         self.log("44 TRON TRX send, 25 TRX to a deposit address")
+        self.assertIn("25 TRX", "".join(b for _, b in self.screens))
         self.assertIn(TRON_DEPOSIT, "".join(b for _, b in self.screens))
 
     def test_44_tron_usdt_send(self):
@@ -301,6 +314,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         self.assertEqual(len(resp.signature), 64)
         self.log("44 TON send, 0.05 TON with a deposit memo")
         text = "".join(b for _, b in self.screens)
+        self.assertIn("0.05 TON", text)
         self.assertIn(TON_DEPOSIT["to_address"], text.replace("\n", ""))
         self.assertIn(TON_DEPOSIT["memo"], text)
 

@@ -162,7 +162,7 @@ _STACK10_EVM = [
         "test_transfer_account_keeps_raw_review_and_recipient_binding",
         "test_transfer_account_padded_zero_keeps_contract_review",
         "test_transfer_account_rejects_noncanonical_total_length",
-        "test_unlimited_approval_warns_and_raw_signing_requires_advanced_mode",
+        "test_unlimited_approval_warns_and_standard_transfer_signs_in_both_modes",
     )]
 
 _STACK12_HIVE = [
@@ -356,6 +356,10 @@ def case_status(testcase):
         return "fail"
     if testcase.find("error") is not None:
         return "error"
+    if (testcase.get("status", "run") != "run" or testcase.get("result", "completed") != "completed"
+            or testcase.get("disabled", "false") not in ("false", "0") or "DISABLED_" in (testcase.get("classname", "") + "." + testcase.get("name", ""))):
+        if testcase.find("skipped") is None:
+            ET.SubElement(testcase, "skipped")
     if testcase.find("skipped") is not None:
         return "skip"
     return "pass"
@@ -396,6 +400,7 @@ def merge_junit(paths, output=None):
         })
     ET.ElementTree(root).write(
         output or MERGED_JUNIT, xml_declaration=True, encoding="unicode")
+    read_junit_cases(output or MERGED_JUNIT, merged=True)
     return cases, inputs
 
 
@@ -594,7 +599,7 @@ def validate_cases(cases):
                      "found %s" % (required, found or "nothing"))
 
 
-def read_junit_cases(path):
+def read_junit_cases(path, merged=False):
     try:
         parsed = ET.parse(path)
     except ET.ParseError as exc:
@@ -603,13 +608,27 @@ def read_junit_cases(path):
     for testcase in parsed.getroot().iter("testcase"):
         name = "%s.%s" % (testcase.get("classname", ""),
                           testcase.get("name", ""))
-        # A second copy could mask a failing one; evidence must be unambiguous.
-        if name in cases:
-            fail("duplicate JUnit testcase %s in %s" % (name, path))
         skipped = testcase.find("skipped")
-        cases[name] = (case_status(testcase),
-                       skipped.get("message", "") if skipped is not None else "")
+        case = (case_status(testcase),
+                skipped.get("message", "") if skipped is not None else "")
+        # A second copy could mask a failing one; evidence must be unambiguous.
+        # Only a merged census may repeat a name (the Zcash sources are built
+        # into more than one native binary), and then with the same result.
+        if name in cases and (not merged or cases[name][0] != case[0]):
+            fail("duplicate JUnit testcase %s in %s" % (name, path))
+        cases[name] = case
     return cases
+
+
+def require_cosmos(path):
+    cases = read_junit_cases(path)
+    for name in ("btc_maya_only_memo_is_titled_mayachain", "btc_shared_chain_memo_keeps_thorchain_title",
+                 "cosmos_send_swap_memo_is_parsed", "cosmos_send_maya_only_memo_is_titled_mayachain",
+                 "cosmos_send_plain_memo_stays_raw", "cosmos_send_unparseable_swap_memo_stays_raw",
+                 "cosmos_send_refused_swap_memo_signs_nothing"):
+        if [v[0] for k, v in cases.items() if ("." + k).endswith(".test_cosmos_memos.TestCosmosMemos.test_" + name)] != ["pass"]:
+            fail("Missing or unsuccessful Cosmos memo case " + name)
+    return path
 
 
 def validate_contract_junit(root, missing_capabilities=frozenset()):
@@ -778,10 +797,12 @@ def validate_arm_manifests(arm_dir, firmware_sha, python_sha):
     return manifests
 
 
-def require_native_junit(root, product_dir=Path("test-reports")):
-    """Require each native suite before discovering any additional XML inputs."""
+def require_native_junit(root, product_dir=Path("test-reports"), variant="full"):
+    """Merge only the native suites required for this product."""
     native_dir = Path(root) / product_dir / "firmware-unit"
     required = ("firmware.xml", "board.xml", "crypto.xml")
+    if variant == "full":
+        required += ("zcash-display.xml", "pallas-ct.xml", "zcash-crypto.xml")
     missing = [name for name in required
                if not (native_dir / name).is_file()
                or (native_dir / name).stat().st_size == 0]
@@ -790,12 +811,12 @@ def require_native_junit(root, product_dir=Path("test-reports")):
                          ", ".join(missing))
     for name in required:
         try:
-            parsed = ET.parse(native_dir / name)
-        except ET.ParseError as exc:
+            statuses = [status for status, _ in read_junit_cases(native_dir / name).values()]
+        except RuntimeError as exc:
             raise SystemExit("ERROR: malformed native JUnit %s: %s" % (name, exc))
-        if next(parsed.iter("testcase"), None) is None:
-            raise SystemExit("ERROR: native JUnit contains no test cases: " + name)
-    return sorted(native_dir.glob("*.xml"))
+        if "pass" not in statuses or "fail" in statuses or "error" in statuses:
+            raise SystemExit("ERROR: invalid native JUnit results: " + name)
+    return sorted(native_dir / name for name in required)
 
 
 def prepare_monero_evidence(path, firmware_sha):
@@ -854,6 +875,7 @@ def main():
     monero_path = os.environ.get("KK_MONERO_EVIDENCE", "")
     monero = prepare_monero_evidence(monero_path, firmware_sha) if monero_path else None
     junit_paths = [ROOT / "test-reports" / "python-keepkey" / "junit.xml"]
+    junit_paths.append(require_cosmos(junit_paths[0].with_name("junit-cosmos-memos.xml")))
     junit_paths += require_native_junit(ROOT)
     junit_paths.append(ROOT / "test-reports" / "dylib-junit.xml")
     junit_paths.append(ROOT / "test-reports" / "emulator" / "lifecycle.xml")
@@ -873,7 +895,7 @@ def main():
     if not btc_junit.is_file():
         fail("bitcoin-only JUnit missing: %s" % btc_junit)
     btc_cases, btc_inputs = merge_junit(
-        [btc_junit] + require_native_junit(ROOT, btc_dir), BTC_MERGED_JUNIT)
+        [btc_junit] + require_native_junit(ROOT, btc_dir, "bitcoin-only"), BTC_MERGED_JUNIT)
     btc_missing_capabilities = release_missing_capabilities(btc_cases)
     contract_inputs = validate_contract_junit(ROOT, missing_capabilities)
     contract_inputs += validate_native_contract_junit(ROOT, missing_capabilities)

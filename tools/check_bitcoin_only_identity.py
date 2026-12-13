@@ -14,7 +14,6 @@ import subprocess
 from pathlib import Path
 
 
-BTC_ONLY_MARKER = b"KeepKeyBTC\x00"
 REQUIRED_BITCOIN_SYMBOLS = (
     b"fsm_msgGetAddress",
     b"fsm_msgGetPublicKey",
@@ -29,6 +28,7 @@ FORBIDDEN_HANDLER_PREFIXES = (
     b"fsm_msgHive",
     b"fsm_msgLoadClearsignSigner",
     b"fsm_msgMayachain",
+    b"fsm_msgMonero",
     b"fsm_msgNano",
     b"fsm_msgOsmosis",
     b"fsm_msgRipple",
@@ -64,16 +64,18 @@ def main() -> None:
     args = parser.parse_args()
 
     data = args.artifact.read_bytes()
-    count = data.count(BTC_ONLY_MARKER)
+    if len(data) >= 256 and data.startswith(b"KPKY"):
+        data = data[256:]
+    count = data.count(b"KeepKeyBTC") + data.count(b"EmulatorBTC")
 
     if args.variant == "bitcoin-only" and count == 0:
         raise SystemExit(
-            "bitcoin-only artifact does not embed KeepKeyBTC; Vault cannot "
+            "bitcoin-only artifact does not embed a Bitcoin-only marker; Vault cannot "
             "identify or restrict this firmware"
         )
     if args.variant == "full" and count != 0:
         raise SystemExit(
-            "full artifact embeds KeepKeyBTC; Vault would misclassify it as "
+            "full artifact embeds a Bitcoin-only marker; Vault would misclassify it as "
             "bitcoin-only"
         )
 
@@ -94,7 +96,7 @@ def main() -> None:
 
     print(
         f"Firmware identity verified: variant={args.variant}, "
-        f"KeepKeyBTC markers={count}"
+        f"Bitcoin-only markers={count}"
         + (", Bitcoin handlers present and altcoin handlers absent"
            if args.variant == "bitcoin-only" else "")
     )

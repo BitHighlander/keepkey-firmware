@@ -131,7 +131,12 @@ class TestMagiVscCall(common.KeepKeyTest):
         j2 = swap_json("kkplayer", "hive", "btc", "100000", "6096", BTC, None,
                        "100.000", "hive", contract="vsc1" + "A" * 34)
         resp, screens = self.walk(custom_json_tx("kkplayer", "vsc.call", j2))
+        self.assertIsInstance(resp, hive.HiveSignedOperations)
         self.assertFalse(any(t.startswith("Magi") for t, _ in screens))
+        raw = "".join(b for t, b in screens
+                      if t.startswith("Custom JSON") and not t.startswith("Custom JSON ID")
+                      and not t.startswith("Custom JSON Auth"))
+        self.assertEqual(raw, j2)
 
     def test_upper_case_emitter_shape_with_the_largest_referral(self):
         # crosschain-core writes display symbols (HIVE/BTC) and a lower-case
@@ -184,7 +189,11 @@ class TestMagiVscCall(common.KeepKeyTest):
                       {"beneficiary": "hive:sopadevs", "ref_bps": 100},
                       "100.000", "hive")
         tx = custom_json_tx("kkplayer", "vsc.call", j)
-        _, screens = self.walk(tx)
+        resp, screens = self.walk(tx)
+        self.assertIsInstance(resp, hive.HiveSignedOperations)
+        self.assertIn(("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer"), screens)
+        self.assertIn(("Magi Minimum", "Receive at least\n0.00006096 BTC"), screens)
+        self.assertEqual("".join(b for t, b in screens if t.startswith("Magi Recipient")), BTC)
         for i in range(len(screens)):
             resp, _ = self.walk(tx, cancel=i)
             self.assertIsInstance(resp, proto.Failure)

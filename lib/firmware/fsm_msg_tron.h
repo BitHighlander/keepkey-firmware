@@ -139,6 +139,7 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
   const bool approve = p->type == TRON_TX_TRC20_APPROVE;
   const char* title = approve ? "TRC-20 Approve" : "TRC-20 Transfer";
   if (!tron_addressFromBytes(p->to, to_str, sizeof(to_str))) return false;
+  if (approve && !token) title = "Approve";
   if (!token) { /* name the contract, amounts in base units */
     char contract_str[TRON_ADDRESS_MAX_LEN];
     if (!tron_addressFromBytes(p->contract, contract_str,
@@ -150,14 +151,14 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
   if (!approve && token &&
       !contact_book_confirm_address("tron:0x2b6653dc", to_str))
     return false;
-  const char* asset = token ? token->symbol : "tokens";
-  if (approve && ethereum_allowanceAmountIsUnlimited(p->trc20_amount)) {
+  const char* asset = approve && token ? token->symbol : NULL;
+  if (asset && ethereum_allowanceAmountIsUnlimited(p->trc20_amount)) {
     return confirm(ButtonRequestType_ButtonRequest_SignTx, "UNLIMITED approval",
                    "Allow %s to spend ALL your %s?", to_str, asset);
   }
   bool zero = true;
   for (int i = 0; i < 32; i++) zero = zero && p->trc20_amount[i] == 0;
-  if (approve && zero) {
+  if (asset && zero) {
     return confirm(ButtonRequestType_ButtonRequest_SignTx, title,
                    "Remove approval for %s to spend your %s?", to_str, asset);
   }

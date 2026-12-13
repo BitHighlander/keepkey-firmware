@@ -25,7 +25,7 @@ typedef struct _MayachainMsgDeposit MayachainMsgDeposit;
 // and contains only lowercase alpha, digits, '.', '/', or '-'.
 bool mayachain_isValidDenom(const char* denom);
 
-// Deposit asset grammar: as above but uppercase alpha also allowed.
+// Deposit asset grammar: also accepts uppercase letters and '~'.
 bool mayachain_isValidAsset(const char* asset);
 
 bool mayachain_signTxInit(const HDNode* _node, const MayachainSignTx* _msg);

@@ -1,5 +1,6 @@
 extern "C" {
 #include "keepkey/board/memory.h"
+#include "keepkey/board/messages.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/app_confirm.h"
@@ -39,6 +40,7 @@ extern "C" {
 #include "storage.h"
 }
 #include "gtest/gtest.h"
+#include "test_board.h"
 #include <cstring>
 #include <algorithm>
 #include <functional>
@@ -69,6 +71,9 @@ class ReviewHandlers : public ::testing::Test {
   void SetUp() override {
     ASSERT_TRUE(kkconfirm_preload(0, 0));
     ASSERT_EQ(0, kkconfirm_drain());
+    loadWallet();
+  }
+  void loadWallet() {
     previous = emulator_flash_base;
     emulator_flash_base = flash.data();
     storage_init();
@@ -87,6 +92,15 @@ class ReviewHandlers : public ::testing::Test {
     storage_wipe();
     storage_reset();
     emulator_flash_base = previous;
+  }
+};
+
+class OfflineHandlers : public ReviewHandlers {
+  void SetUp() override {
+    kk_test_board_init();
+    fsm_init();
+    msg_reject_unexpected_tiny();
+    loadWallet();
   }
 };
 
@@ -425,6 +439,14 @@ static void answer_eip712_ping_structs() {
     fsm_msgEthereumTypedDataStructAck(&definition);
   }
   ASSERT_EQ(EIP712_WANT_VALUE, eip712_stream_waiting());
+}
+
+TEST_F(OfflineHandlers, Eip712FailedReplyEndsStream) {
+  EthereumSignTypedData start = {};
+  strcpy(start.primary_type, "Note");
+  fsm_msgEthereumSignTypedData(&start);
+  EXPECT_TRUE(msg_take_tiny_rejection());
+  EXPECT_EQ(EIP712_IDLE, eip712_stream_waiting());
 }
 
 static void start_eip712_ping_stream() {
@@ -2383,6 +2405,18 @@ void zcashTexClaimDigest(ZcashTexStep2& t) {
       &in, 1, &out, 1, t.msg.transparent_digest.bytes));
 }
 }  // namespace
+
+TEST_F(OfflineHandlers, ZcashFailedReplyReleasesArena) {
+  auto t = zcashTexStep2(false);
+  ASSERT_TRUE(signing_session_claim(SIGNING_SESSION_ZCASH));
+  signing_session_arena.zcash.active = true;
+  signing_session_arena.zcash.n_transparent_inputs = 2;
+  fsm_msgZcashTransparentInput(&t.input);
+  EXPECT_TRUE(msg_take_tiny_rejection());
+  EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
+  EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  EXPECT_TRUE(signing_session_is_zero());
+}
 
 // ZIP 320 TEX step 2, built by librustzcash in v6 and v5: no shielded action,
 // one input from the account's one-time address, one P2PKH output to the TEX

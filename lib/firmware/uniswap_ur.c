@@ -1471,6 +1471,7 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
   if (!add32(direct, from_router)) return false;
 
   out->exact_in = exact_in;
+  out->minimum_out = exact_in || from_router_step;
   out->out_is_eth = z.eth;
   memcpy(out->token_out, z.eth ? last_swap->token_out : z.token, 20);
   memcpy(out->amount_out, direct, 32);

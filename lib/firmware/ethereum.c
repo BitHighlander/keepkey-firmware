@@ -554,7 +554,8 @@ static void send_request_chunk(void) {
   layoutProgress(_("Signing"), (data_total - data_left) * 1000 / data_total);
   msg_tx_request.has_data_length = true;
   msg_tx_request.data_length = data_left <= 1024 ? data_left : 1024;
-  msg_write(MessageType_MessageType_EthereumTxRequest, &msg_tx_request);
+  if (!msg_write(MessageType_MessageType_EthereumTxRequest, &msg_tx_request))
+    ethereum_signing_abort();
 }
 
 static int ethereum_is_canonic(uint8_t v, uint8_t signature[64]) {
@@ -2000,7 +2001,7 @@ void ethereum_typed_hash_sign(const EthereumSignTypedHash* msg,
 
 void failMessage(int err);
 
-const char* failMsgReturn[JSON_TYPE_WNOVAL - GENERAL_ERROR + 1] = {
+const char* failMsgReturn[] = {
     "EIP-712 general error",  //  3
     "EIP-712 user defined type name too long",
     "EIP-712 too many user defined types",

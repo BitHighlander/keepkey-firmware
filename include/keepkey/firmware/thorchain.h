@@ -22,7 +22,7 @@ typedef struct _ThorchainMsgDeposit ThorchainMsgDeposit;
 // Valid: [a-z0-9./\-]. Rejects empty string, quotes, backslashes, whitespace.
 bool thorchain_isValidDenom(const char* denom);
 
-// Deposit asset grammar: as above but uppercase alpha also allowed.
+// Deposit asset grammar: also accepts uppercase letters and '~'.
 bool thorchain_isValidAsset(const char* asset);
 
 bool thorchain_signTxInit(const HDNode* _node, const ThorchainSignTx* _msg);
@@ -78,12 +78,8 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
 ThorchainMemoResult thorchain_parseConfirmAnyMemo(const char* memo,
                                                   size_t size);
 
-// Pages the COMPLETE raw memo (ASCII as text pages, binary as hex pages) so no
-// byte is ever truncated behind confirm()'s body budget. Native THOR/MAYA
-// deposit/send handlers call this as the authoritative disclosure after their
-// best-effort structured summary, so a field the structured view omits (or a
-// long field that would truncate) can never be signed unseen. Returns false if
-// the user rejects any page. Shared by the MAYA path (same memo grammar).
+// Page escaped bytes for native MAYA and after EVM deposit summaries.
+// Native THORChain uses confirm_bytes directly for unparsed memos.
 bool thorchain_confirm_full_memo(const char* title, const char* memo,
                                  size_t len);
 

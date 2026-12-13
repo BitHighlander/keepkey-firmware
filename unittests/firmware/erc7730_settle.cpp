@@ -98,12 +98,14 @@ struct Order {
     return pay(type, token, amount, amount, to_signer);
   }
 
-  std::string review(uint64_t chain, Erc7730SettleVerdict expected) {
-    if (refused) return "<refused>";
+  std::string review(uint64_t chain, int expected) {
     Erc7730SettleVerdict verdict = ERC7730_SETTLE_CALM;
     char body[ERC7730_SETTLE_BODY_MAX];
-    if (!erc7730_settle_review(&settle, chain, &verdict, body, sizeof(body)))
+    if (refused ||
+        !erc7730_settle_review(&settle, chain, &verdict, body, sizeof(body))) {
+      EXPECT_EQ(expected, -1);
       return "<refused>";
+    }
     EXPECT_EQ(verdict, expected) << body;
     return body;
   }
@@ -121,7 +123,7 @@ const char* kNftAddress = "0x387C41B0B2F1128dE44dB1Bcf8baad085f26392C";
 const std::string kSellerNft = std::string("NFT ID 5318\n") + kNftAddress;
 const char* kNothing = "Nothing in this order is paid to this wallet.";
 const char* kBack = "This wallet gets back no more than it gives.";
-const char* kUnknown = "This wallet gets only unknown tokens or NFTs.";
+const char* kUnknown = "No known coin in listed net receipts.";
 const char* kUnderEth = "This wallet gets under 0.0001 ETH.";
 const char* kCriteria =
     "This wallet gives an item by criteria: the buyer picks its ID (on a "
@@ -295,7 +297,7 @@ TEST(Erc7730Settle, ItemTypeDecidesWhatIsReceived) {
   EXPECT_EQ(Order()
                 .give()
                 .pay(6, kZero, "1000000000000000000", true)
-                .review(1, ERC7730_SETTLE_UNVALUED),
+                .review(1, -1),
             "<refused>");
   // Start and end in two tokens: unread.
   Order order;
@@ -364,13 +366,13 @@ TEST(Erc7730Settle, EveryNftGivenIsListed) {
                 .give(2, kNft, "1", nullptr, "1")
                 .give(3, kNft, "1", nullptr, "3")
                 .give(3, kNft, "1", nullptr, "3")
-                .give(2, kNft, "1", nullptr, "4")
+                .give(3, kNft, "100", nullptr, "4")
                 .give(2, kNft, "1", nullptr, "5")
                 .pay(0, kZero, "500000000000000000", true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNLISTED),
             screen({kMoreItems},
                    std::string("NFT ID 1\n") + kNftAddress +
-                       "\n2 of NFT ID 3\n" + kNftAddress + "\n+ 2 more NFTs",
+                       "\n2 of NFT ID 3\n" + kNftAddress + "\n+ 2 more NFT items",
                    pay));
   // NFTs and coins given: NFTs first.
   EXPECT_EQ(Order()
@@ -709,6 +711,22 @@ TEST(Erc7730Settle, WhatIsReceivedIsNetOfWhatIsGiven) {
                 .pay(0, kZero, "1500000000000000000", true)
                 .review(1, ERC7730_SETTLE_CALM),
             screen({}, kSellerNft + "\n1 ETH", "0.5 ETH"));
+  EXPECT_EQ(Order()
+                .give(1, kWeth, "1000000000000000000")
+                .pay(1, kWeth, "1000000000000000000", true)
+                .pay(0, kZero, "1000000000000000000", true)
+                .review(1, ERC7730_SETTLE_CALM),
+            screen({}, "1 WETH", "1 ETH"));
+  for (bool native_first : {false, true}) {
+    Order order;
+    order.give(1, kWeth, "1000000000000000000");
+    if (native_first) order.pay(0, kZero, "60000000000000", true);
+    order.pay(1, kWeth, "1000060000000000000", true);
+    if (!native_first) order.pay(0, kZero, "60000000000000", true);
+    EXPECT_EQ(order.review(1, ERC7730_SETTLE_DUST),
+              screen({"This wallet gets under 0.0001 ETH."}, "1 WETH",
+                     "0.00006 ETH\n0.00006 WETH"));
+  }
   // Back plus one wei: dust.
   EXPECT_EQ(Order()
                 .give()
@@ -758,7 +776,7 @@ TEST(Erc7730Settle, ReviewFlashLoanDrainViaTheNativeCoinWarns) {
                 .pay(1, kWeth, "2000000000000000000", true)
                 .review(1, ERC7730_SETTLE_NOTHING),
             screen({kBack}, kSellerNft + "\n2 ETH", "Nothing"));
-  // Split across both coins: each is netted against all that is given.
+  // Split across both coins: together they cover exactly what is given.
   Order()
       .give()
       .give(1, kWeth, "2000000000000000000")
@@ -795,7 +813,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
     EXPECT_TRUE(order.settle.given_unread);
     EXPECT_EQ(order.pay(1, kWeth, "2000000000000000000", true)
                   .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
-              screen({unread}, "+ items not listed here", "2 WETH"));
+              screen({unread}, "+ items not listed here", "Net unknown"));
   }
   {
     // A type and no amount.
@@ -818,7 +836,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
     EXPECT_EQ(Order()
                   .give(2, kNft, "1", nullptr, nullptr)
                   .pay(0, kZero, "1000000000000000000", true)
-                  .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+                  .review(1, -1),
               "<refused>");
     // Without the amount screen (a definition that never shows it).
     Order order;
@@ -837,7 +855,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
                 .pay(1, kWeth, "2000000000000000000", true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
             screen({unread}, "1 Wei\n1 USDC\n+ items not listed here",
-                   "1.999999999999999999 WETH"));
+                   "Net unknown"));
   // Control: a bundle of NFTs and one coin, all read and listed; the same
   // payment nets to nothing.
   Order()
@@ -976,7 +994,7 @@ TEST(Erc7730Settle, ReviewAnErc721NamingAnUnlistedTokenWarns) {
 TEST(Erc7730Settle, ReviewALongNftLineFailsClosed) {
   EXPECT_EQ(Order()
                 .pay(3, kNft, kMax, kMax, true, kMax)
-                .review(1, ERC7730_SETTLE_CALM),
+                .review(1, -1),
             "<refused>");
 }
 
@@ -1070,7 +1088,7 @@ TEST(Erc7730Settle, ReviewR2GivingByCriteriaWarns) {
 }
 
 // Review r2 (MEDIUM): NFTs given past the two the screen lists were only
-// counted, so the item that drains could hide behind "+ N more NFTs". The
+// counted, so the item that drains could hide behind "+ N more NFT items". The
 // screen now says it does not list everything given; an item that warns on
 // its own still does when it is not listed.
 TEST(Erc7730Settle, ReviewR2NftsPastTheListWarn) {
@@ -1085,7 +1103,7 @@ TEST(Erc7730Settle, ReviewR2NftsPastTheListWarn) {
                 .give(2, kLdo, "1", nullptr, "1000")
                 .pay(0, kZero, kCent, true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNLISTED),
-            screen({kMoreItems}, two + "\n+ 2 more NFTs", "0.01 ETH"));
+            screen({kMoreItems}, two + "\n+ 2 more NFT items", "0.01 ETH"));
   // A criteria item past the list.
   EXPECT_EQ(
       Order()
@@ -1094,7 +1112,7 @@ TEST(Erc7730Settle, ReviewR2NftsPastTheListWarn) {
           .give(4, kLdo, "1", nullptr, "0")
           .pay(0, kZero, kCent, true)
           .review(1, ERC7730_SETTLE_GIVES_BY_CRITERIA),
-      screen({kCriteria, kMoreItems}, two + "\n+ 1 more NFT", "0.01 ETH"));
+      screen({kCriteria, kMoreItems}, two + "\n+ 1 more NFT item", "0.01 ETH"));
   // A coin as an NFT, and a large ID, past the list.
   Order()
       .give(2, kNft, "1", nullptr, "1")
@@ -1170,7 +1188,7 @@ TEST(Erc7730Settle, ReviewR2Attacks) {
       .pay(0, kZero, "1000000000000000000", true)
       .pay(0, kZero, "1000000000000000000", true)
       .review(1, ERC7730_SETTLE_NOTHING);
-  // 2 WETH given, 1 ETH and 1 WETH paid back: each nets against all given.
+  // 2 WETH given, 1 ETH and 1 WETH paid back: together they cover the debit.
   Order()
       .give()
       .give(1, kWeth, "2000000000000000000")

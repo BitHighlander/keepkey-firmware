@@ -52,6 +52,26 @@ def run(text, cfg, stored=(), available=100000, dynamic=None):
 
 
 class FrameScan(unittest.TestCase):
+    def test_incomplete_disassembly(self):
+        for line in (" 1000:    bl 2000 <g>", "", " 1000:\tbl"):
+            with self.subTest(line=line), self.assertRaises(Failure):
+                parse_disassembly(["1000 <f>:", line], {4096: ["f"]})
+
+        with self.assertRaises(Failure):
+            parse_disassembly(["1000 <f>:", " 1000:\tnop"], {4096: ["f"]}, required={4096, 4098})
+        parse_disassembly(["1000 <f>:", " 1000:\tnop", "\t..."], {4096: ["f"]})
+
+    def test_duplicate_frames(self):
+        from check_stack_depth import cross_check_frames
+        f = self.sequence("bx lr")
+        self.assertEqual(1, cross_check_frames({f.addr: f}, [(0, "f", "")] * 3)[0])
+
+    def test_failed_simulation_does_not_count(self):
+        from check_stack_depth import cross_check_frames
+        text = "1000 <f>:\n1000: mov sp, r7"
+        funcs = parse_disassembly(disasm(text), functions(text))
+        self.assertEqual((0, []), cross_check_frames(funcs, [(128, "f", "static")]))
+
     def peak(self, body, dynamic=None):
         text = "1000 <f>:\n" + body
         by_addr = parse_disassembly(disasm(text), functions(text),
@@ -357,6 +377,25 @@ class CallGraph(unittest.TestCase):
         self.assertEqual(run(CHAIN, cfg)["thread"],
                          run(CHAIN, cfg, HANDLERS)["thread"])
 
+    def test_packed_callbacks(self):
+        from unittest.mock import MagicMock, patch
+        from check_stack_depth import read_elf
+        with patch("elftools.elf.elffile.ELFFile") as load:
+            elf, section = load.return_value, MagicMock()
+            elf.__getitem__.return_value = "ET_EXEC"
+            symbols = [MagicMock() for _ in range(2)]
+            for sym, name in zip(symbols, ("_stack", "_ebss")):
+                sym.name = name
+            elf.get_section_by_name().iter_symbols.return_value = symbols
+            elf.iter_sections.return_value = [section]
+            section.data.return_value = bytes.fromhex("ff 01 16 00 00")
+            for kind in ("SHT_PROGBITS", "SHT_INIT_ARRAY"):
+                section.__getitem__.side_effect = dict(sh_type=kind, sh_addr=4, sh_flags=2).__getitem__
+                with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
+                    run(CHAIN, config(indirect={"handle_usb_rx": {"targets": []},
+                                                "absent": {"targets": ["fsm_msgPing"]}}),
+                        read_elf(__file__)[3])
+
     def test_stored_function_pointer_must_be_wired(self):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
             run(CHAIN, config(indirect={"handle_usb_rx": {
@@ -432,6 +471,27 @@ class ShippedConfig(unittest.TestCase):
                          self.define("include/keepkey/firmware/eip712_stream.h",
                                      "EIP712_MAX_DEPTH") + 1)
 
+    def test_qualified_message_fields(self):
+        from unittest.mock import Mock
+        proto = Mock()
+        proto.read_text.return_value = "message A { optional B/* child */b = 1; } message B {}"
+        self.assertEqual(1, proto_nesting([proto]))
+        for prefix in ("sample.", ".sample."):
+            proto.read_text.return_value = (
+                f"package sample; message A {{ optional {prefix}B b = 1; }} message B {{}}")
+            self.assertEqual(1, proto_nesting([proto]))
+            proto.read_text.return_value = f"package sample; message A {{ optional {prefix}A a = 1; }}"
+            with self.assertRaisesRegex(AssertionError, "recursive message"):
+                proto_nesting([proto])
+
+        proto.read_text.return_value = ("package demo; message Node { optional O . Child next = 1; }"
+                                        "message O { message Child { optional .demo.Node n = 1; } }")
+        with self.assertRaisesRegex(AssertionError, "recursive message"):
+            proto_nesting([proto])
+        proto.read_text.return_value = "message Node { map<string, Node> children = 1; }"
+        with self.assertRaisesRegex(AssertionError, "map"):
+            proto_nesting([proto])
+
     def test_nanopb_bounds_cover_the_deepest_message(self):
         protos = sorted((ROOT / "deps" / "device-protocol").glob("*.proto"))
         if not protos:
@@ -446,14 +506,20 @@ class ShippedConfig(unittest.TestCase):
 
 def proto_nesting(paths):
     """Longest chain of message-typed fields; recursive messages fail."""
+    # Pinned subset: nested messages and oneofs, simple or qualified field
+    # types with decimal tags. No groups, aggregate options or quoted comment markers.
     fields = {}
     for path in paths:
-        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
-        text = re.sub(r"//.*", "", text)
-        scope = []
+        text = re.sub(r"/\*.*?\*/", " ", path.read_text(), flags=re.S)
+        text = re.sub(r"//.*", " ", text)
+        if re.search(r"\bmap\s*<", text):
+            raise AssertionError("unsupported protobuf map field")
+        qualified = r"(?:\.\s*)?\w+(?:\s*\.\s*\w+)*"
+        package = re.search(r"\bpackage\s+(" + qualified + r")\s*;", text)
+        scope = [("message", re.sub(r"\s", "", package.group(1)))] if package else []
         for tok in re.finditer(
                 r"(message|enum|oneof|extend|service)\s+([\w.]+)\s*\{|\}|"
-                r"([\w.]+)\s+\w+\s*=\s*\d+", text):
+                r"(?:(?:optional|required|repeated)\s+)?(" + qualified + r")\s+\w+\s*=\s*\d+", text):
             if tok.group(1):
                 scope.append((tok.group(1), tok.group(2)))
                 if tok.group(1) == "message":
@@ -462,9 +528,11 @@ def proto_nesting(paths):
                 scope.pop()
             elif scope and scope[-1][0] in ("message", "oneof"):
                 fields[".".join(n for k, n in scope if k == "message")].append(
-                    tok.group(3))
+                    re.sub(r"\s", "", tok.group(3)))
 
     def resolve(owner, name):
+        if name.startswith("."):
+            return name[1:] if name[1:] in fields else None
         parts = owner.split(".")
         while True:
             candidate = ".".join(parts + [name])

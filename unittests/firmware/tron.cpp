@@ -20,6 +20,7 @@ extern "C" {
 
 #include "gtest/gtest.h"
 #include "test_board.h"
+#include <algorithm>
 #include <cstring>
 #include <set>
 #include <string>
@@ -383,8 +384,8 @@ TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsAreWarned) {
   auto screens = kkconfirm_capture_finish();
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   ASSERT_EQ(2u, screens.size());
-  EXPECT_EQ(0u, screens[0].find("Token contract T")) << screens[0];
-  EXPECT_EQ(0u, screens[1].find("Send 42 base units to T")) << screens[1];
+  EXPECT_EQ("Token contract TEdvoHEatmDKvTh3o9vBRB9Vdtbhn4QFhy", screens[0]);
+  EXPECT_EQ("Send 42 base units to TD5gsCwxykWsLN9aPrq2TAfNjByuZKYp4E?", screens[1]);
   EXPECT_EQ(0, kkconfirm_drain());
   EXPECT_TRUE(fsm_test_derivedNodeIsZero());
 
@@ -1047,8 +1048,7 @@ TEST(Tron, RealTransactionsParseAsTronGridDecodesThem) {
 // Each real approve, stake, unstake and vote clear-signs on its own screens,
 // with every value spelled out (expected text computed from TronGrid's decode,
 // not by the firmware), and signs sha256(raw_data) with the account's key.
-// TRC-20 calls to a contract outside the trusted table keep needing
-// AdvancedMode, and then name the contract first.
+// Unlisted approvals name the token contract first, even with AdvancedMode off.
 TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
   ASSERT_TRUE(kkconfirm_preload(0, 0));
   ASSERT_EQ(0, kkconfirm_drain());
@@ -1089,14 +1089,16 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
          "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 to spend ALL your USDD?"},
         {"TRON", "Energy fee limit 100 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve",
-       {{"TRC-20 Approve", "Token contract TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9"},
-        {"TRC-20 Approve",
+       {{"Approve", "Token contract TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9"},
+        {"Approve",
          "Allow TDH4dhmVQQNc1ZNudJwWzBcs2h6ahhWrpp amount or token ID: 57066?"},
         {"TRON", "Energy fee limit 200 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve_unlimited",
-       {{"TRC-20 Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
-        {"UNLIMITED approval",
-         "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 to spend ALL your tokens?"},
+       {{"Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
+        {"Approve 1/2",
+         "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 amount or token ID: "},
+        {"Approve 2/2", "115792089237316195423570985008687907853269984665640564"
+                        "039457584007913129639935?"},
         {"TRON", "Energy fee limit 150 TRX\nBandwidth fees are extra"}}},
       {"freeze_energy", {{"TRON Stake", "Stake 13 TRX for ENERGY?"}}},
       {"freeze_bandwidth",
@@ -1167,6 +1169,17 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
     EXPECT_EQ(0, memcmp(hash + 12, f.owner.data() + 1, 20));
     EXPECT_TRUE(fsm_test_derivedNodeIsZero());
   }
+  auto raw = withOwner(vec("unlisted_contract_approve_unlimited"), f.owner);
+  auto id = std::search_n(raw.begin(), raw.end(), 32, 0xff);
+  ASSERT_NE(id, raw.end());
+  std::fill_n(id, 32, 0);
+  auto tx = f.request(raw);
+  ASSERT_TRUE(kkconfirm_preload(1, 1));
+  kkconfirm_capture_start();
+  fsm_msgTronSignTx(&tx);
+  EXPECT_NE(std::string::npos,
+            kkconfirm_capture_finish().at(1).find("amount or token ID: 0?"));
+  EXPECT_EQ(0, kkconfirm_drain());
 }
 
 // A multisig Permission_id still leaves the device unable to say whose
@@ -1301,7 +1314,7 @@ TEST(Tron, BlindSignShowsAccountAndExpiryAndKeepsPermissionsToOwnAccount) {
     const std::string body = joined(screens);
     EXPECT_EQ(0u, body.find("Sign " + std::to_string(mine.size()) +
                             "-byte TRON transaction?\nFrom: " +
-                            tronB58(f.owner) + "\nExpires: 20"))
+                            tronB58(f.owner) + "\nExpires: 2026-10-29 22:51 UTC"))
         << body;
     EXPECT_EQ(body.size() - 4, body.rfind(" UTC")) << body;
     (void)kkconfirm_drain();

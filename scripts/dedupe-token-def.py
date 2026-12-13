@@ -12,12 +12,17 @@ from __future__ import print_function
 import re
 import sys
 
-ROW = re.compile(r'^X\((\d+), "((?:\\x[0-9A-Fa-f]{2}){20})", " ([^"]*)", (\d+)\)')
+ROW = re.compile(r'^\s*X\s*\(\s*(0|[1-9][0-9]*)\s*,\s*"((?:\\x[0-9A-Fa-f]{2}){20})"\s*,'
+                 r'\s*" ([A-Za-z0-9]+)"\s*,\s*(0|[1-9][0-9]*)\s*\)\s*(?://.*)?$')
 
 
 def parse(line):
+    if line.rstrip().endswith("\\"):
+        sys.exit("continued token row: " + line.rstrip())
     match = ROW.match(line)
     if not match:
+        if line.strip() not in ("", "#undef X") and not line.lstrip().startswith("//"):
+            sys.exit("invalid token row: " + line.rstrip())
         return None
     chain, address, ticker, decimals = match.groups()
     return (int(chain), address.lower()), (ticker, int(decimals))
@@ -32,11 +37,15 @@ def main(argv):
         for line in source:
             row = parse(line)
             if row:
-                keep[row[0]] = row[1]
+                if keep.setdefault(row[0], row[1]) != row[1]:
+                    sys.exit("conflicting token row: " + line.rstrip())
+    seen = {}
     kept, dropped = [], 0
     with open(argv[2]) as source:
         for line in source:
             row = parse(line)
+            if row and seen.setdefault(row[0], row[1]) != row[1]:
+                sys.exit("conflicting token row: " + line.rstrip())
             if row and row[0] in keep:
                 if keep[row[0]] != row[1]:
                     print("token %s labelled %s in %s but %s in %s" %

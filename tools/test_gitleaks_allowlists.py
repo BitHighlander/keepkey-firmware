@@ -55,15 +55,24 @@ class GitleaksAllowlists(unittest.TestCase):
                 path = source / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(contents)
+            shutil.copy(config.with_name(".gitleaksignore"), source)
             report = root / "report.json"
             result = subprocess.run([
-                "gitleaks", "detect", "--no-git", "--source", str(source),
+                "gitleaks", "detect", "--no-git", "--source", ".",
                 "--config", str(config), "--redact", "--report-format=json",
-                "--report-path", str(report)], capture_output=True, text=True)
+                "--report-path", str(report)], cwd=source, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stderr)
             findings = json.loads(report.read_text())
-            return sorted((str(Path(f["File"]).relative_to(source)),
+            return sorted((f["File"],
                            f["StartLine"], f["RuleID"]) for f in findings)
+
+    def test_ed25519_declaration_does_not_exempt_credentials(self):
+        header = "deps/crypto/trezor-firmware/crypto/ed25519-donna/ed25519.h"
+        line = 'char *ed25519_secret_key = "synthetic_' + '39oG97AmQf6SvR8kT2uZhP0cE5jW4xBn"; // signature'
+        # Split so the secret scan does not read this file's copy as a credential.
+        valid = ("void ed25519_sign(const unsigned char *m, size_t mlen, const ed25519_secret_key sk, ed25519_"
+                 "signature RS);")
+        self.assertEqual([(header, 2, "generic-api-key")], self.scan({header: valid + "\n" + line}))
 
     def test_documented_commit_does_not_exempt_credentials(self):
         credential = "synthetic_" + "39oG97AmQf6SvR8kT2uZhP0cE5jW4xBn"
@@ -99,14 +108,14 @@ class GitleaksAllowlists(unittest.TestCase):
         header = ('  {"token_transfer", "' + token + '",\n'
                   '  {"api_key", "' + credential + '",\n')
         actual = self.scan({
-            "scripts/erc7730/gen_embedded_vectors.py": script,
+            "scripts/erc7730/gen_embedded_vectors.py": "\n" * 30 + script,
             "unittests/firmware/erc7730_embedded_vectors.h": header,
             "outside.py": script,
         })
         self.assertEqual(actual, [
             ("outside.py", 1, "generic-api-key"),
             ("outside.py", 2, "generic-api-key"),
-            ("scripts/erc7730/gen_embedded_vectors.py", 2, "generic-api-key"),
+            ("scripts/erc7730/gen_embedded_vectors.py", 32, "generic-api-key"),
             ("unittests/firmware/erc7730_embedded_vectors.h", 2, "generic-api-key"),
         ])
 

@@ -43,6 +43,10 @@ class TestCosmosMemos(common.KeepKeyTest):
         self.addCleanup(setattr, self.client, "callback_ButtonRequest", original)
         return screens
 
+    def assert_destination(self, screens, title, expected):
+        body = "".join(b for t, b in screens if t.startswith(title))
+        self.assertEqual(body.split("Confirm to ")[1].split("Confirm limit ")[0], expected)
+
     def btc_memo(self, memo):
         screens = self.capture()
         inp = proto_types.TxInputType(address_n=[0], prev_hash=PREV, prev_index=0)
@@ -57,6 +61,8 @@ class TestCosmosMemos(common.KeepKeyTest):
             address_n=parse_path("m/44'/118'/0'/0/0"), account_number=19637,
             chain_id="cosmoshub-4", fee=5000, gas=200000,
             msgs=[make_send(ATOM_FROM, ATOM_TO, 8675309)], memo=memo, sequence=3)
+        send = "".join(b for t, b in screens if not t)
+        self.assertEqual(send, "Send 8.675309 ATOM to\n" + ATOM_TO)
         return screens, sig
 
     # Row 33: a memo that names a Maya-only chain is shown as Maya.
@@ -68,7 +74,7 @@ class TestCosmosMemos(common.KeepKeyTest):
         self.assertNotIn("Thorchain swap", titles)
         text = "\n".join(b for _, b in screens)
         self.assertIn("asset CACAO", text)
-        self.assertIn(MAYA_DEST[:20], text)
+        self.assert_destination(screens, "Mayachain swap", MAYA_DEST)
 
     # A BTC.BTC memo exists on both networks: the bytes cannot say which.
     def test_btc_shared_chain_memo_keeps_thorchain_title(self):
@@ -76,6 +82,7 @@ class TestCosmosMemos(common.KeepKeyTest):
             ("=:BTC.BTC:%s:0/1/0:kk:30" % THOR_BTC_DEST).encode())
         self.assertIn("Thorchain swap", {t for t, _ in screens})
         self.assertNotIn("Mayachain swap", {t for t, _ in screens})
+        self.assert_destination(screens, "Thorchain swap", THOR_BTC_DEST)
 
     # Row 35: the Cosmos Hub send to a THORChain inbound shows the swap fields.
     def test_cosmos_send_swap_memo_is_parsed(self):
@@ -86,7 +93,7 @@ class TestCosmosMemos(common.KeepKeyTest):
         self.assertNotIn("Memo", titles)
         text = "\n".join(b for _, b in screens)
         self.assertIn("asset BTC", text)
-        self.assertIn(THOR_BTC_DEST[:20], text)
+        self.assert_destination(screens, "Thorchain swap", THOR_BTC_DEST)
         self.assertEqual(len(sig.signature), 64)
 
     def test_cosmos_send_maya_only_memo_is_titled_mayachain(self):
@@ -94,6 +101,8 @@ class TestCosmosMemos(common.KeepKeyTest):
         titles = {t for t, _ in screens}
         self.assertIn("Mayachain swap", titles)
         self.assertNotIn("Thorchain swap", titles)
+        self.assertIn("Confirm to " + MAYA_DEST + "Limit field omitted",
+                      "".join(b for t, b in screens if t.startswith("Mayachain swap")))
 
     # Anything that is not a swap memo keeps the raw Memo page.
     def test_cosmos_send_plain_memo_stays_raw(self):
@@ -107,6 +116,7 @@ class TestCosmosMemos(common.KeepKeyTest):
         memo = "=:BTC.BTC:%s:0:kk:notanumber" % THOR_BTC_DEST
         screens, _ = self.cosmos_memo(memo)
         self.assertIn("Memo", [t for t, _ in screens])
+        self.assertIn(memo, "".join(b for t, b in screens if t.startswith("Memo")))
 
     # Refusing a parsed memo screen aborts the signature and does not re-ask
     # the same bytes on a raw Memo screen.

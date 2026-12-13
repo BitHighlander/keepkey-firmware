@@ -1,4 +1,5 @@
 #!/bin/sh
+unset CDPATH
 # build-plan-adapter.sh <output-binary>
 # Builds plan-adapter.cpp against an existing Monero Core v0.18.5.4 build
 # that has the wallet library (cmake --build <core-build> --target wallet).

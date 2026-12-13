@@ -155,7 +155,7 @@ static void send_erc7730_definition_request(void) {
                      ? remaining
                      : ERC7730_TRANSPORT_CHUNK_MAX;
   memzero(definition_id, sizeof(definition_id));
-  msg_write(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
+  step_reply(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
 }
 
 /* HDWallet checks for a definition request to detect a dropped preload in
@@ -242,7 +242,7 @@ static void send_erc7730_fetch_request(void) {
                      ? remaining
                      : ERC7730_TRANSPORT_CHUNK_MAX;
   note_workflow_progress();
-  msg_write(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
+  step_reply(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
 }
 
 static void send_erc7730_calldata_request(void) {
@@ -260,7 +260,7 @@ static void send_erc7730_calldata_request(void) {
                           ? remaining
                           : ERC7730_TRANSPORT_CHUNK_MAX;
   note_workflow_progress();
-  msg_write(MessageType_MessageType_EthereumTxRequest, resp);
+  step_reply(MessageType_MessageType_EthereumTxRequest, resp);
 }
 
 static void continue_ethereum_sign_tx(EthereumSignTx* msg) {
@@ -1536,7 +1536,7 @@ static void start_erc7730_calldata(Erc7730Workflow* workflow,
   memzero(&tx, sizeof(tx));
 }
 
-void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
+static void start_ethereum_tx(EthereumSignTx* msg) {
   /* A new start supersedes any old Ethereum stream before validation. */
   ethereum_signing_abort();
   erc7730_workflow_abort(erc7730_workflow_state());
@@ -1603,6 +1603,13 @@ void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
   }
   memzero(&definition, sizeof(definition));
   continue_ethereum_sign_tx(msg);
+}
+
+void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
+  start_ethereum_tx(msg);
+  if (!ethereum_signing_isInProgress() &&
+      !erc7730_workflow_active(erc7730_workflow_state()))
+    signed_metadata_tokens_clear();
 }
 
 void fsm_msgEthereumTxAck(EthereumTxAck* msg) {
@@ -2685,7 +2692,7 @@ static MetadataNameRecord typed_data_name;
  * node live here. One pump serves all three so the wire behaviour has exactly
  * one definition.
  */
-static void eip712_pump(void) {
+static void eip712_emit_request(void) {
   const Eip712Next* next = eip712_stream_next();
 
   switch (next->kind) {
@@ -2718,7 +2725,7 @@ static void eip712_pump(void) {
       RESP_INIT(EthereumTypedDataStructRequest);
       strlcpy(resp->name, next->struct_name, sizeof(resp->name));
       note_workflow_progress();
-      msg_write(MessageType_MessageType_EthereumTypedDataStructRequest, resp);
+      step_reply(MessageType_MessageType_EthereumTypedDataStructRequest, resp);
       return;
     }
     case EIP712_REQ_VALUE: {
@@ -2729,7 +2736,7 @@ static void eip712_pump(void) {
       resp->has_value_offset = next->has_value_offset;
       resp->value_offset = next->value_offset;
       note_workflow_progress();
-      msg_write(MessageType_MessageType_EthereumTypedDataValueRequest, resp);
+      step_reply(MessageType_MessageType_EthereumTypedDataValueRequest, resp);
       return;
     }
     case EIP712_REQ_DONE: {
@@ -2899,7 +2906,18 @@ static void eip712_pump(void) {
   }
 }
 
-void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
+static void clear_idle_typed_tokens(void) {
+  if (eip712_stream_waiting() == EIP712_IDLE &&
+      !erc7730_workflow_active(erc7730_workflow_state()))
+    signed_metadata_tokens_clear();
+}
+
+static void eip712_pump(void) {
+  eip712_emit_request();
+  clear_idle_typed_tokens();
+}
+
+static void start_typed_data(const EthereumSignTypedData* msg) {
   /* First, before any exit: this request owns the record sent ahead of it. */
   signed_metadata_take_name(&typed_data_name);
   CHECK_INITIALIZED
@@ -2929,7 +2947,12 @@ void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
   }
   memzero(&definition, sizeof(definition));
   eip712_stream_begin(msg, certified);
-  eip712_pump();
+  eip712_emit_request();
+}
+
+void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
+  start_typed_data(msg);
+  clear_idle_typed_tokens();
 }
 
 void fsm_msgEthereumTypedDataStructAck(const EthereumTypedDataStructAck* msg) {
