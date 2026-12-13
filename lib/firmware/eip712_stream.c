@@ -1097,6 +1097,13 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
     char expires[40];
     const char* until = "the end of the block that executes it";
     uint64_t timestamp = be_u64(value + 126, 6);
+    if (!to || memcmp(to, EIP712_PERMIT2_ADDRESS, 20))
+      return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                     unlimited ? "UNLIMITED approve" : "approve",
+                     "%s\n%s\n%s, %llu", token, spender, amount,
+                     (unsigned long long)timestamp)
+                 ? EIP712_LEAF_OK
+                 : EIP712_LEAF_CANCELLED;
     if (timestamp) {
       eip712_format_utc(timestamp, expires, sizeof(expires));
       until = expires;
@@ -1117,9 +1124,9 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
     ethereum_address_checksum(value + 16, operator_address + 2, false, cid);
     if (to) ethereum_address_checksum(to, collection + 2, false, cid);
     return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Operator approval", "%s %s for ALL items in %s%s",
+                   "Operator approval", "%s %s\nsetApprovalForAll %s",
                    value[67] ? "Authorize" : "Remove", operator_address,
-                   to ? "collection " : "this collection", to ? collection : "")
+                   to ? collection : "this contract")
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   }
