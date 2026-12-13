@@ -979,6 +979,7 @@ bool ctap2_confirm_delete(const PasskeyCredential* slot) {
   const char* title = "Delete Passkey";
   bool fits =
       i < sizeof(account) - 4 && /* UTF-8 truncation can back up three bytes. */
+      memcmp(account, slot->user_name, i) == 0 &&
       layoutU2FDialog(true, title, "Hold to delete %s (%s) for %s.",
                       account[0] ? account : "passkey", fingerprint, place);
   if (!fits)
