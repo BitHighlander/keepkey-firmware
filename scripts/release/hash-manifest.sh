@@ -183,6 +183,12 @@ self_test() {
   sh "$0" --require-signed "$e" 0.0.0 full "" >/dev/null 2>&1 || {
     rm -rf "$e"; fail "signed image without the alpha root was refused"
   }
+  script=$PWD/$0
+  [[ $0 = /* ]] && script=$0
+  mkdir "$e/-P"
+  for dir in "" -P; do
+    (cd "$e" && HOME="$e" sh "$script" --require-signed "$dir" 0.0.0 full) >/dev/null 2>&1 && fail "wrong directory: $dir"
+  done
   rm -f "$e/firmware.keepkey.v0.0.0.bin" "$e/HASHES.txt"
 
   # A normal unsigned application still produces an explicitly unsigned manifest.
@@ -239,7 +245,9 @@ case "$VARIANT" in
   *) echo "Unknown variant: $VARIANT" >&2; exit 1 ;;
 esac
 [ "${4-$SUFFIX}" = "$SUFFIX" ] || { echo "Variant and suffix disagree" >&2; exit 1; }
-cd "$DIR"
+[ -n "$DIR" ] && [ -d "$DIR" ] || exit 2
+case "$DIR" in /*) ;; *) DIR=./$DIR ;; esac
+cd -P -- "$DIR" && DIR=$(pwd -P) || exit 2
 
 DEST="HASHES${SUFFIX}.txt"
 OUT=$(mktemp "$DEST.XXXXXX")
@@ -280,7 +288,7 @@ for f in *.bin; do
 done
 
 if [ "$APPS" -ne 1 ]; then
-  echo "ERROR: no application image '${EXPECTED_APP}' in $(pwd) —" >&2
+  echo "ERROR: no application image '${EXPECTED_APP}' in $DIR —" >&2
   echo "       nothing to publish." >&2
   exit 1
 fi
