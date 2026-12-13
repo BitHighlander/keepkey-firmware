@@ -1806,7 +1806,7 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
     }
     ur_date_text(u->permit_expiration, date, sizeof(date));
     snprintf(body, sizeof(body), "This router may spend up to %s until %s", amt,
-             date);
+             u->permit_expiration ? date : "the execution block ends");
     if (!emit(ctx, "Allowance", body, NULL, 0)) return false;
   }
   if (u->has_fee) {

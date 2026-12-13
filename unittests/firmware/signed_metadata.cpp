@@ -4571,6 +4571,15 @@ TEST_F(CertifiedMetadataTest,
         EXPECT_EQ(got[i].body, want_screens->second[i].second)
             << x.tx << " " << i;
       }
+      if (want.has_permit) {
+        SignedMetadata zero = *md;
+        zero.ur.permit_expiration = 0;
+        got.clear();
+        ASSERT_TRUE(signed_metadata_build_ur_review(
+            &zero, "Test Delegate", "A9531B9D", collect_shown, &got));
+        EXPECT_EQ(got.at(4).body, "This router may spend up to UNLIMITED TOKA "
+                                  "until the execution block ends");
+      }
     }
     done.insert(x.router);
   }
