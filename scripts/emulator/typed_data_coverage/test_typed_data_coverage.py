@@ -545,6 +545,7 @@ class TestPermit2(Base):
             "Permit2 PermitSingle: the catalog's shipped chain-1 program, "
             "USDC to Universal Router v2")
         self.assertIn(UR, "\n".join(b for _, b in pages))
+        self.assertIn("1000 USDC", "\n".join(b for _, b in pages))
 
     def test_row137_permit_batch_new_definition(self):
         d = load("permit2-permitbatch.eip712.json")
@@ -560,6 +561,8 @@ class TestPermit2(Base):
             "Universal Router v2", doc, d["descriptor"])
         text = "\n".join(b for _, b in pages)
         self.assertIn(UR, text)
+        self.assertIn(("Signer field 1 of 2", "Amount:\n1000 USDC"), pages)
+        self.assertIn(("Signer field 2 of 2", "Amount:\n0.5 WETH"), pages)
         self.assertLess(certified, streamed)
 
     def test_row137_permit_batch_unlimited_amount(self):
@@ -571,6 +574,8 @@ class TestPermit2(Base):
         pages = self._typed(
             137, "Permit2 PermitBatch with the maximum uint160 amount",
             doc, d["descriptor"])[0]
+        self.assertIn(UR.lower(), self._flat(pages))
+        self.assertIn("USDC", "\n".join(b for _, b in pages))
         self.assertIn("Unlimited", "\n".join(b for _, b in pages).replace(
             "unlimited", "Unlimited"))
 
@@ -629,6 +634,9 @@ class TestCertifiedTier(Base):
         pages = self._first_pages()
         for uid in doc["message"].get("orderUids", []):
             self.assertIn(uid.lower(), self._flat(pages))
+        if row == 137:
+            self.assertIn(UR.lower(), self._flat(pages))
+            self.assertIn("1000 USDC", "\n".join(b for _, b in pages))
         if row == 116:
             self.assertIn(doc["message"]["agentAddress"].lower(), self._flat(pages))
         self._record(row, name + " [certified by test root]", pages)
