@@ -646,6 +646,8 @@ static bool hive_confirm_slice(ButtonRequestType type, const char* title,
   if (len == 0) return confirm(type, title, "(empty)");
 
   bool ascii = hive_slice_is_ascii(s, len);
+  if (ascii && (memchr(s, ' ', len) || memchr(s, '\\', len)))
+    return confirm_bytes(type, title, s, len);
   uint16_t pages = 0;
   uint16_t offset = 0;
   while (offset < len) {
