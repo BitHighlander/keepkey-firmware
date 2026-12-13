@@ -1952,6 +1952,21 @@ TEST(Ethereum, UnlimitedLpApprovalIsReviewedAsUnlimited) {
   EXPECT_EQ("UNLIMITED LP", screens[0]);
 }
 
+TEST(Ethereum, LongFiniteLpApprovalShowsAmountAndPool) {
+  EthereumSignTx msg = approve_liquidity_tx();
+  memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
+  msg.data_initial_chunk.bytes[67] = 0xfe;
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  kkconfirm_capture_start();
+  EXPECT_TRUE(zx_confirmApproveLiquidity(68, &msg));
+  const auto screens = kkconfirm_capture_finish();
+  EXPECT_EQ(0, kkconfirm_drain());
+  ASSERT_EQ(2u, screens.size());
+  EXPECT_EQ("115792089237316195423570985008687907853269984665640564039457"
+            ".584007913129639934 LP", screens[0]);
+  EXPECT_EQ(" DAI\n0xa478c2975ab1ea89e8196811f51a7b7ade33eb11", screens[1]);
+}
+
 // ---- THORChain deposit(address,address,uint256,string) fixtures ----------
 
 static void thor_hex20(const char* hex, uint8_t out[20]) {
