@@ -1305,6 +1305,7 @@ TEST_F(MoneroTx, BeginOpensOnlyThePlanThatWasReviewed) {
 /* ------------------------------------------------------------ inputs */
 
 TEST_F(MoneroTx, SetInputRefusesBadRingsAndForeignOutputs) {
+  EXPECT_STREQ("Invalid Monero public key or commitment", monero_tx_result_text(MONERO_TX_ERR_POINT));
   EXPECT_STREQ("Cannot verify Monero input ownership", monero_tx_result_text(MONERO_TX_ERR_NOT_OWNED));
   EXPECT_STREQ("Monero amount and mask do not match commitment", monero_tx_result_text(MONERO_TX_ERR_COMMITMENT));
   struct Case {

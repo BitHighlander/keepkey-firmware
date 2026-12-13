@@ -169,7 +169,7 @@ const char* monero_tx_result_text(MoneroTxResult result) {
     case MONERO_TX_ERR_INTEGRATED:
       return "Monero: only one integrated destination is supported";
     case MONERO_TX_ERR_POINT:
-      return "Invalid Monero public key";
+      return "Invalid Monero public key or commitment";
     case MONERO_TX_ERR_SCALAR:
       return "Invalid Monero scalar";
     case MONERO_TX_ERR_CHANGE:
