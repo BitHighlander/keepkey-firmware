@@ -505,7 +505,7 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:5000/health
-          test "$(docker inspect -f '{{.State.Running}}' smoke)" = true
+          docker exec smoke python3 -c 'import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); s.sendto(b"PINGPING", ("127.0.0.1", 11044)); sys.exit(s.recv(64) != b"PONGPONG")'
           docker rm -f smoke
 
       # Use the same binaries for the service and the tests that restart it.
