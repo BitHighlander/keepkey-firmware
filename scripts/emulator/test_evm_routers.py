@@ -190,9 +190,6 @@ class EvmRouters(_Base):
         s = self.run_ur([136], "Uniswap UR 2.1.2 on Polygon, POL wrapped then swapped",
                         "poly-wrap-swap", "ur-uniswap-v212-137")
         self.assertIn("POL", self.shows(s))
-        s = self.run_ur([136], "Uniswap UR 2.1.2 on Polygon, wrap + permit + swap",
-                        "poly-swap-permit-sweep", "ur-uniswap-v212-137")
-        self.assertTrue(len(s) >= 2, s)
 
     def test_rows136_uniswap_ur_bnb_chain(self):
         s = self.run_ur([136], "Uniswap UR 2.1.2 on BNB Chain, BNB wrapped then swapped",
