@@ -30,6 +30,7 @@ void fsm_msgTendermintMsgAck(const TendermintMsgAck* msg);
 
 extern "C" void keepkey_user_activity(void);  // lib/firmware/home_sm.c
 void kk_test_board_init(void);
+std::vector<std::string> kkconfirm_captured_titles(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 bool kkconfirm_preload(int nYes, int nNo);
@@ -640,6 +641,11 @@ TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {
     kkconfirm_capture_start();
     Receive(ack);
     const auto pages = kkconfirm_capture_finish();
+    const std::vector<std::string> titles =
+        pool ? std::vector<std::string>{"Max Deposit A", "Max Deposit B",
+                                        "Confirm Pool ID", "Confirm Share Out Amount"}
+             : std::vector<std::string>{"Swap Input", "Minimum Output", "Confirm Pool ID"};
+    EXPECT_EQ(titles, kkconfirm_captured_titles());
     if (pool)
       EXPECT_EQ((std::vector<std::string>{"12345678901234567890123456.789012 OSMO",
                 "98765432109876543210987654321098 uatom", "1",
