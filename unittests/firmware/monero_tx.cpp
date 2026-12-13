@@ -1590,6 +1590,8 @@ TEST_F(MoneroTx, SignInputAcceptsOnlyTheStateItIssued) {
        [](MoneroTxSignInputRequest& r) {
          memcpy(r.pseudo_out_hmac.bytes, r.vini_hmac.bytes, 32);
        }},
+      {MONERO_TX_ERR_REQUEST,
+       [](MoneroTxSignInputRequest& r) { r.orig_idx = 2; }},
       {MONERO_TX_ERR_ORDER, /* the other input's slot */
        [](MoneroTxSignInputRequest& r) { r.orig_idx ^= 1; }},
       {MONERO_TX_ERR_MAC, /* a different ring than the one in the prefix */
