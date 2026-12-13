@@ -186,6 +186,8 @@ TEST(MemoProperty, OracleAcceptsKnownGoodScreens) {
   EXPECT_EQ("", unshown_fields(m, screens));
   // A field the screens did not carry is reported.
   EXPECT_NE("", unshown_fields(m + ":hidden", screens));
+  EXPECT_EQ(THORCHAIN_MEMO_UNPARSED, run("=:ETH.ETH:dest::t1/t2/t3:20", &screens));
+  EXPECT_EQ(THORCHAIN_MEMO_UNPARSED, run("+:BTC.BTC::t1/t2:20", &screens));
   EXPECT_EQ(THORCHAIN_MEMO_UNPARSED, run("=:MAYA.CACAO:dest::t1/t2/t3:20", &screens));
   EXPECT_EQ(THORCHAIN_MEMO_UNPARSED, run("+:MAYA.CACAO::t1/t2:20", &screens));
   EXPECT_EQ(THORCHAIN_MEMO_UNPARSED, run("=:MAYA.CACAO:dest::::agg:token:1|out", &screens));

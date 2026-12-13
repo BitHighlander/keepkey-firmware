@@ -427,8 +427,8 @@ static bool thorchain_formatLimit(const char* limit, const char* chain,
   return n > 0 && (size_t)n < out_len;
 }
 
-ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
-                                               size_t size) {
+static ThorchainMemoResult parse_memo(const char* swapStr, size_t size,
+                                      bool known_thor) {
   /*
     Input: swapStr is candidate thorchain data
            size is the size of swapStr (<= 256)
@@ -544,6 +544,8 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
     const char* limit = nfields > 3 ? fields[3] : "";
     const char* affiliate =
         (nfields > 4 && fields[4][0] != '\0') ? fields[4] : NULL;
+    if (!known_thor && affiliate && strchr(affiliate, '/'))
+      return THORCHAIN_MEMO_UNPARSED;
     const bool has_fee = (nfields > 5 && fields[5][0] != '\0');
     const char* fee_bps = has_fee ? fields[5] : "unspecified";
     uint16_t parsed_fee_bps = 0;
@@ -640,6 +642,8 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
     const char* pool = (nfields > 2 && fields[2][0] != '\0') ? fields[2] : NULL;
     const char* affiliate =
         (nfields > 3 && fields[3][0] != '\0') ? fields[3] : NULL;
+    if (!known_thor && affiliate && strchr(affiliate, '/'))
+      return THORCHAIN_MEMO_UNPARSED;
     const bool has_fee = (nfields > 4 && fields[4][0] != '\0');
     const char* fee_bps = has_fee ? fields[4] : "unspecified";
     uint16_t parsed_fee_bps = 0;
@@ -721,10 +725,15 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
   }
 }
 
+ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
+                                               size_t size) {
+  return parse_memo(swapStr, size, true);
+}
+
 ThorchainMemoResult thorchain_parseConfirmAnyMemo(const char* memo,
                                                   size_t size) {
   if (!mayachain_memoIsMayaOnly(memo, size)) {
-    return thorchain_parseConfirmMemo(memo, size);
+    return parse_memo(memo, size, false);
   }
   switch (mayachain_parseConfirmMemo(memo, size)) {
     case MAYACHAIN_MEMO_CONFIRMED:
