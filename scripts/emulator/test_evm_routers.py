@@ -315,12 +315,14 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([139], "V2 swapExactTokensForTokens, 2500 USDC for at least 1 WETH (Ethereum)",
                              "v2-swapExactTokensForTokens-1", 1, V2_ROUTER_ETH, 0, data)
         self.check_fields(s, [("Spend", "2500 USDC"), ("Receive at least", "1 WETH"), ("Recipient", WALLET)])
+        self.check_fields(s, [("Token you spend", USDC_ETH), ("Token you receive", WETH_ETH)])
         self.has(s, "2500 USDC")
         data = sel("7ff36ab5") + enc([word(2000 * 10**6), array([aword(WETH_ETH), aword(USDC_ETH)]),
                                       aword(WALLET), word(DEADLINE)])
         s = self.run_program([139], "V2 swapExactETHForTokens, 1 ETH for at least 2000 USDC (Ethereum)",
                              "v2-swapExactETHForTokens-1", 1, V2_ROUTER_ETH, ETH, data)
         self.check_fields(s, [("ETH you spend", "1 ETH"), ("Receive at least", "2000 USDC"), ("Recipient", WALLET)])
+        self.check_fields(s, [("Token you receive", USDC_ETH)])
         self.has(s, "2000 USDC")
 
     # ---- rows 140, 141, 67: V3 SwapRouter / SwapRouter02 ------------------
@@ -332,6 +334,7 @@ class EvmRoutersPrograms(_Base):
                              "v3-exactInputSingle-1", 1, V3_ROUTER, 0, data)
         self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "2000 USDC"), ("Recipient", WALLET),
                               ("Pool fee (hundredths of a bip)", 500)])
+        self.check_fields(s, [("Token you spend", WETH_ETH), ("Token you receive", USDC_ETH)])
         self.has(s, "2000 USDC")
         path = WETH_ETH + (500).to_bytes(3, "big") + USDC_ETH
         params = enc([dyn(path), aword(WALLET), word(DEADLINE), word(10**18), word(2000 * 10**6)])
@@ -354,6 +357,7 @@ class EvmRoutersPrograms(_Base):
                              "r02-exactInputSingle-8453", 8453, ROUTER02_BASE, 0, data)
         self.check_fields(s, [("Spend", raw(ETH, WETH_BASE)), ("Receive at least", raw(2_000_000_000, USDC_BASE)),
                               ("Pool fee (hundredths of a bip)", 500), ("Recipient", WALLET)])
+        self.check_fields(s, [("Token you spend", WETH_BASE), ("Token you receive", USDC_BASE)])
         self.has(s, "unknown token")
         self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
 
@@ -444,6 +448,7 @@ class EvmRoutersPrograms(_Base):
         self.has(s, "via 500")
 
         self.check_fields(s, [("Spend", "1 WETH"), ("Receive at least", "0 USDC"), ("Receive at least", "0.000001 USDC")])
+        self.check_fields(s, [("Token", USDC_ETH)])
         self.has(s, "1 WETH")
         self.has(s, "0.000001 USDC")
         self.check_fee(s, fee_recipient)
@@ -463,6 +468,7 @@ class EvmRoutersPrograms(_Base):
         self.check_fields(s, [("Pool fee (hundredths of a bip)", 500), ("Position NFT goes to", WALLET),
                               ("Deposit up to", raw(10**9, USDC_BASE)), ("Deposit up to", raw(ETH // 2, WETH_BASE)),
                               ("At least", raw(0, USDC_BASE)), ("At least", raw(0, WETH_BASE))])
+        self.check_fields(s, [("Token 0", USDC_BASE), ("Token 1", WETH_BASE)])
         self.has(s, "1000000000\nunknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
         self.has(s, "500000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
         s = self.run_program([143], "NPM collect (Base)", "npm-collect-8453", 8453, NPM_BASE, 0,
@@ -549,6 +555,7 @@ class EvmRoutersPrograms(_Base):
                              "slip-exactInputSingle-8453", 8453, SLIP_ROUTER, 0, SEL["slip-exactInputSingle-8453"] + single)
         self.check_fields(s, [("Spend", raw(ETH, WETH_BASE)), ("Receive at least", raw(2_000_000_000, USDC_BASE)),
                               ("Tick spacing", 100), ("Recipient", WALLET)])
+        self.check_fields(s, [("Token you spend", WETH_BASE), ("Token you receive", USDC_BASE)])
         self.has(s, "Tick spacing")
         self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
 
@@ -615,6 +622,7 @@ class EvmRoutersPrograms(_Base):
                              ALLOWANCE_HOLDER, 0, data)
         self.check_fields(s, [("Spend (pulled from you)", raw(250_000_000, USDC_BASE)), ("ETH sent", "0 Wei"),
                               ("Spender (settler)", settler), ("Call target", settler)])
+        self.check_fields(s, [("Token you spend", USDC_BASE)])
         self.has(s, "Spend")
         self.has(s, "250000000\nunknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
         self.has(s, "0x" + settler.hex())
