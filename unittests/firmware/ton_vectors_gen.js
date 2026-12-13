@@ -23,6 +23,6 @@ for (const amount of [0n, 1000000000n, 18446744073709551615n])
       }
 const cpp = 'static const TonVector TON_VECTORS[] = {\n' + vectors.map(v =>
   `{${JSON.stringify(v.address)}, UINT64_C(${v.amount}), ${v.seqno}, ${v.expiry}, ${v.bounce}, ${JSON.stringify(v.memo)}, ${v.workchain}, ${JSON.stringify(v.hash)}}`
-).join(',\n') + '\n};\n';
+).join(',\n') + ',\n#include "ton_desktop.inc"\n};\n';
 fs.writeFileSync(path.join(root, 'unittests/firmware/ton_vectors.h'), cpp);
 fs.writeFileSync(path.join(root, 'deps/python-keepkey/tests/ton_transfer_vectors.json'), JSON.stringify(vectors, null, 2) + '\n');

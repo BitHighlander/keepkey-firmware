@@ -39,6 +39,8 @@ struct TonVector {
   const char* hash;
 };
 #include "ton_vectors.h"
+static_assert(sizeof(TON_VECTORS) / sizeof(*TON_VECTORS) == 96 + 13,
+              "include both core and Desktop vectors");
 
 TonSignTx request(const TonVector& v) {
   TonSignTx m = TonSignTx_init_default;
