@@ -16,6 +16,7 @@ import json
 import os
 
 import common
+from confirmation_pages import ConfirmationPages
 from keepkeylib import erc7730
 from keepkeylib import messages_ethereum_pb2 as eth
 from keepkeylib import messages_pb2 as proto
@@ -114,6 +115,7 @@ class _Base(Erc7730Harness, common.KeepKeyTest):
 
     # ---- recording -----------------------------------------------------
     def record(self, rows, label, chain, to, value, data, blob, screens, note=""):
+        self.assertTrue(any(t.startswith(("Transaction", "Tx on ")) and b.endswith("paying up to 0.018 %s for gas?" % {137: "POL", 56: "BNB"}.get(chain, "ETH")) for t, b in self._first_pages()), screens)
         if not REPLAY_OUT:
             return
         with open(REPLAY_OUT, "a") as out:
@@ -152,10 +154,12 @@ class EvmRouters(_Base):
             signed_payload=blob, metadata_version=3, key_id=DELEGATE)
         self.assertEqual(resp.classification, 1)
         screens = []
+        self.confirmations = ConfirmationPages()
         orig = self.client.callback_ButtonRequest
 
         def cb(msg):
             screens.append(self.client.debug.read_confirm_text())
+            self.confirmations.add(msg.code, screens[-1])
             self.client.debug.press_yes()
             return proto.ButtonAck()
 
@@ -173,10 +177,25 @@ class EvmRouters(_Base):
             screens.append(("refused", str(e.args)))
         finally:
             self.client.callback_ButtonRequest = orig
-        self.assertIn(t["from"].lower(), "".join(b for title, b in screens if title.startswith("Recipient")).lower().splitlines())
-        self.assertIn({"aero-slipstream-token-to-usdc": "108534727711050962546 units of unverified token", "bsc-v3-swap-211": "322788000000000019 units of unverified token",
-                       "poly-split-route-xfer": "2153411 units of unverified token", "aero-usdc-to-token": "0.0136 USDC", "aero-aero-to-weth-fee": "3.586610672225687974 AERO",
-                       "aero-wrap-swap": "0.015 ETH", "poly-wrap-swap": "158.9 POL", "bsc-wrap-swap": "0.0118 BNB"}[tx_id], "".join(b for title, b in screens if title.startswith("Limits")).split("You receive")[0].splitlines())
+        screens = self._first_pages()
+        spend, receive = {
+            "aero-slipstream-token-to-usdc": ((108534727711050962546, UNKNOWN_TOKEN), "0 USDC"),
+            "aero-usdc-to-token": ("0.0136 USDC", (0, UNKNOWN_TOKEN)),
+            "aero-aero-to-weth-fee": ("3.586610672225687974 AERO", "0.000800117554577176 ETH"),
+            "aero-wrap-swap": ("0.015 ETH", "22.548519 USDC"),
+            "poly-wrap-swap": ("158.9 POL", (1258632040760371577476395, H("dda5fb87343000c85b27bdf5e2a059139528857c"))),
+            "poly-split-route-xfer": ((2153411, H("3c499c542cef5e3811e1192ce70d8cc03d5c3359")),
+                                      (1014000000000000000000, H("7e13b43065380acdec1c2d138c579cbbbafa0731"))),
+            "bsc-wrap-swap": ("0.0118 BNB", (3554754708181435, H("2170ed0880ac9a755fd29b2688956bd959f933f8"))),
+            "bsc-v3-swap-211": ((322788000000000019, H("55d398326f99059ff775485246999027b3197955")),
+                                (170095643916358729, H("40d5cc92015f6de2dbf34714ccfafa54c4c6aaa3"))),
+        }[tx_id]
+        self.check_fields(screens, [("Recipient", "Output goes to\n" + t["from"])])
+        for role, limit, amount in (("spend", " at most" if tx_id == "poly-split-route-xfer" else "", spend), ("receive", " at least", receive)):
+            if isinstance(amount, tuple):
+                self.check_fields(screens, [("Token you " + role, amount[1])])
+                amount = f"{amount[0]} units of unverified token"
+            self.check_fields(screens, [("Limits", f"You {role}{limit}\n{amount}")])
         self.record(rows, label, t["chain"], to, t["value"], data, blob, screens,
                     note="real tx %s on chain %d; %s" % (t["tx"], t["chain"], note))
         return screens
@@ -262,7 +281,7 @@ class EvmRoutersPrograms(_Base):
         screens = list(self.screens)
         self.record(rows, label, chain, to, value, data, envelope, screens, note)
         if inner:
-            self.check_fields(screens, [("Recipient", (2).to_bytes(20, "big")), ("Recipient", WALLET),
+            self.check_fields(self._first_pages(), [("Recipient", (2).to_bytes(20, "big")), ("Recipient", WALLET),
                                         ("Path (token, fee, token, ...)", "via 500")])
         if aword(WALLET) in data:
             self.assertIn("0x" + WALLET.hex(), self.flat(screens).lower())
@@ -472,6 +491,7 @@ class EvmRoutersPrograms(_Base):
                              "aero-swapExactTokensForTokens-8453", 8453, AERO_ROUTER, 0, data)
         self.has(s, "Spend:\n100000000000000000000\nunknown token\n0x940181a94A35A4569E4529A3CDfB74e38FD98631")
         self.check_fields(s, [("Spend", raw(100 * ETH, AERO)), ("Receive at least", raw(0, WETH_BASE)), ("Recipient", WALLET)])
+        self.has(s, "Spend")
         s = self.run_program([147], "Aerodrome addLiquidity, AERO/WETH volatile (Base)", "aero-addLiquidity-8453", 8453,
                              AERO_ROUTER, 0, sel("5a47ddc3") + enc([aword(AERO), aword(WETH_BASE), word(0), word(100 * ETH),
                                                                     word(ETH), word(0), word(0), aword(WALLET), word(DEADLINE)]))
@@ -488,6 +508,7 @@ class EvmRoutersPrograms(_Base):
                              "aero-swapExactETHForTokens-8453", 8453, AERO_ROUTER, 5 * 10**16, data,
                              selector=sel("903638a4"))
         self.check_fields(s, [("ETH you spend", "0.05 ETH"), ("Receive at least", raw(90 * ETH, AERO)), ("Recipient", WALLET)])
+        self.has(s, "0.05 ETH")
         self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
         to_weth = [aword(AERO) + aword(WETH_BASE) + word(0) + aword(factory)]
         data = sel("c6b7f1b6") + enc([word(100 * ETH), word(4 * 10**16), array(to_weth), aword(WALLET),
@@ -497,6 +518,7 @@ class EvmRoutersPrograms(_Base):
                              selector=sel("c6b7f1b6"))
         self.has(s, "Spend:\n100000000000000000000\nunknown token\n0x940181a94A35A4569E4529A3CDfB74e38FD98631")
         self.check_fields(s, [("Spend", raw(100 * ETH, AERO)), ("Receive at least (ETH, wei)", "0.04 ETH"), ("Recipient", WALLET)])
+        self.has(s, "0.04 ETH")
         self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
         data = sel("b7e0d4c0") + enc([aword(AERO), word(0), word(100 * ETH), word(99 * ETH),
                                       word(4 * 10**16), aword(WALLET), word(DEADLINE)])
@@ -521,6 +543,7 @@ class EvmRoutersPrograms(_Base):
                              "slip-exactInputSingle-8453", 8453, SLIP_ROUTER, 0, SEL["slip-exactInputSingle-8453"] + single)
         self.check_fields(s, [("Spend", raw(ETH, WETH_BASE)), ("Receive at least", raw(2_000_000_000, USDC_BASE)),
                               ("Tick spacing", 100), ("Recipient", WALLET)])
+        self.has(s, "Tick spacing")
         self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
 
     # ---- row 150: gauge, row 151: veAERO --------------------------------
@@ -586,6 +609,7 @@ class EvmRoutersPrograms(_Base):
                              ALLOWANCE_HOLDER, 0, data)
         self.check_fields(s, [("Spend (pulled from you)", raw(250_000_000, USDC_BASE)), ("ETH sent", "0 Wei"),
                               ("Spender (settler)", settler), ("Call target", settler)])
+        self.has(s, "Spend")
         self.has(s, "250000000\nunknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
         self.has(s, "0x" + settler.hex())
 
