@@ -2448,7 +2448,10 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
   const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
   const auto program = [&](uint8_t program_flags, uint8_t kind, uint8_t flags) {
     auto p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
-    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    const uint8_t raw = ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
+                        ERC7730_FORMATTER_FLAG_SETTLE_ID;
+    const uint8_t formatter = flags & raw ? 1 : 10;
+    p = replaceTable(p, 6, {formatter, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
     p[6] = program_flags;
     p[7] = kind;
     return p;
@@ -2469,7 +2472,11 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
       // 4 is no role (an item is given when it has no recipient).
       {0, typed, to, ERC7730_CATALOG_BAD_PROGRAM},
       {on, typed, 4, ERC7730_CATALOG_BAD_PROGRAM},
-      {on, typed, to | 4, ERC7730_CATALOG_BAD_PROGRAM},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_ID, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
+                      ERC7730_FORMATTER_FLAG_SETTLE_ID,
+       ERC7730_CATALOG_BAD_PROGRAM},
       {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT,
        ERC7730_CATALOG_BAD_PROGRAM},
       {on, typed, 0x80, ERC7730_CATALOG_BAD_PROGRAM},
