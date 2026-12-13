@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -15,6 +16,14 @@ else:
 
 
 class Shards(unittest.TestCase):
+    def test_only_rehearsals_may_omit_screenshots(self):
+        for flag, missing in [("0", "screenshots"), ("1", "stack06-contracts")]:
+            result = subprocess.run(
+                ["sh", Path(__file__).with_name("validate-integration.sh"), self.parts],
+                env=dict(os.environ, FW_VERSION="7.17.0", KK_FIRMWARE_VARIANT="full",
+                         KK_CI_REHEARSAL=flag), capture_output=True, text=True)
+            self.assertIn("Missing integration evidence for " + missing, result.stderr)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

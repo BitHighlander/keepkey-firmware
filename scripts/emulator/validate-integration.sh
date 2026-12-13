@@ -9,6 +9,7 @@ export REPORT_ROOT
 # Require the independent contract reports after transfer, even for suites
 # that don't have their own entry in the general report catalog.
 for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts; do
+    if [ "$suite" = screenshots ] && [ "${KK_CI_REHEARSAL:-}" = 1 ]; then continue; fi
     case "$KK_FIRMWARE_VARIANT:$suite" in
         bitcoin-only:safe-incident|bitcoin-only:native-contacts) continue ;;
     esac
@@ -47,6 +48,7 @@ python3 ../scripts/generate-test-report.py \
   --fw-version="$FW_VERSION" \
   --validate-junit || CATALOG_RC=$?
 
+if [ "${KK_CI_REHEARSAL:-}" = 1 ]; then exit "$CATALOG_RC"; fi
 echo "=== Phase 2: Generate test report ==="
 REPORT_RC=0
 python3 ../scripts/generate-test-report.py \

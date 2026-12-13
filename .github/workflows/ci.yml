@@ -907,7 +907,7 @@ jobs:
       fail-fast: false
       matrix:
         variant: [full, bitcoin-only]
-        part: [screenshots, contracts, broad-0]
+        part: ${{ fromJSON(vars.KK_CI_REHEARSAL == '1' && '["contracts","broad-0"]' || '["screenshots","contracts","broad-0"]') }}
         include:
           # Bitcoin-only skips most of the broad suite. Keep it on one worker.
           - {variant: full, part: broad-1}
@@ -1012,6 +1012,7 @@ jobs:
 
       - name: Verify complete coverage and validate the product catalog
         env:
+          KK_CI_REHEARSAL: ${{ vars.KK_CI_REHEARSAL }}
           KK_FIRMWARE_VARIANT: ${{ matrix.variant }}
           KK_SHARD_COUNT: ${{ matrix.variant == 'full' && env.FULL_PYTHON_SHARDS || '1' }}
         run: |
@@ -1025,8 +1026,10 @@ jobs:
           dest=test-reports/python-keepkey
           mkdir -p "$dest"
           cp -R parts/contracts/python-keepkey/. "$dest/"
-          cp parts/screenshots/python-keepkey/junit-screenshots.xml "$dest/"
-          mv parts/screenshots/screenshots test-reports/screenshots
+          if [ "$KK_CI_REHEARSAL" != 1 ]; then
+            cp parts/screenshots/python-keepkey/junit-screenshots.xml "$dest/"
+            mv parts/screenshots/screenshots test-reports/screenshots
+          fi
           python3 scripts/emulator/ci_shard.py --parts parts --count "$KK_SHARD_COUNT" \
             --output "$dest/junit.xml"
           FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+')

@@ -97,7 +97,7 @@ RC=0
 # standalone container (including tests collected before common.py is loaded).
 export PYTHONPATH="..${PYTHONPATH:+:$PYTHONPATH}"
 
-if [ "$part" = all ] || [ "$part" = screenshots ]; then
+if [ "${KK_CI_REHEARSAL:-}" != 1 ] && { [ "$part" = all ] || [ "$part" = screenshots ]; }; then
   # Phase 1: Screenshot captures driven by report SECTIONS (single source of truth)
   #
   # Use exact module::method selectors from the report catalog, so unrelated tests
