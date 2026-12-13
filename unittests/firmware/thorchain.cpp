@@ -1294,6 +1294,10 @@ TEST(Thorchain, ConfirmThorTxRejectsOverlongDeclaredMemo) {
   EthereumSignTx msg;
   make_deposit_msg(&msg, avax, data.data(), data.size(), 43114, true);
 
+  msg.has_value = true;
+  msg.value.size = 4;
+  memcpy(msg.value.bytes, "\x3b\x9a\xca\x00", 4);
+  ASSERT_EQ(nullptr, thor_depositRefusal(&msg));
   // Zero screens: the ABI memo bounds are checked before the first confirm(),
   // so budgeting 0 accepts (the sentinel pair alone) asserts the refusal shows
   // NOTHING. An over-budget preload could not tell a clean refusal apart from
