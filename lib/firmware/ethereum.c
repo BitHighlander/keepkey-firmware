@@ -1590,7 +1590,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   const char* what =
       token        ? _("the tokens")
       : is_approve ? _("the approval")
-      : call_title ? (msg->data_initial_chunk.size == 100 ? _("the tokens")
+      : call_title ? (msg->data_initial_chunk.size == 100 ? _("the request")
                                                           : _("the approval"))
                    : _("the request");
   if (!layoutEthereumFee(msg, what, fee_names_to, confirm_body_message,
