@@ -153,7 +153,7 @@ bool zx_confirmZxTransERC20(uint32_t data_total, const EthereumSignTx* msg) {
     return false;
 
   if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Transform ERC20",
-               "Input %s\nOutput %s", inToken, outToken))
+               "Input %s\nMinimum output %s", inToken, outToken))
     return false;
 
   /* The route is executable calldata too. Showing the complete dynamic tail

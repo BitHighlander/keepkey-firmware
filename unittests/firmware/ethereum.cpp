@@ -1481,7 +1481,7 @@ TEST(Ethereum, TransformErc20ShowsLongAmount) {
   auto screens = TransformErc20Review(msg);
   ASSERT_FALSE(screens.empty());
   EXPECT_EQ(screens.front(), "Input 100000000.000000000000000001 TUSD\n"
-                             "Output 0.000001 USDC");
+                             "Minimum output 0.000001 USDC");
   std::memset(msg.data_initial_chunk.bytes + 68, 0xff, 32);
   screens = TransformErc20Review(msg);
   ASSERT_FALSE(screens.empty());
