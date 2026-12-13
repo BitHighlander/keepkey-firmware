@@ -91,9 +91,11 @@ std::string unshown_fields(const std::string& memo,
   std::string why;
   if (memo.find('|') != std::string::npos && is_swap(f[0]) && !maya) {
     // THORChain aggregator outbound memo: the whole memo is paged at once.
-    std::string raw;
-    for (size_t i = 1; i < screens.size(); i++) raw += screens[i];
-    return raw == memo ? "" : "[whole memo]";
+    // It ends the review: nothing may follow its final address.
+    const std::string m = squash(memo);
+    const bool last = all.size() >= m.size() &&
+                      all.compare(all.size() - m.size(), m.size(), m) == 0;
+    return last ? "" : "[whole memo]";
   }
   if (f.size() < 2) return "[missing asset]";
   const size_t dot = f[1].find('.');
