@@ -3945,6 +3945,18 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
         ASSERT_NE(0u, tx_serialize_input_hash(&parent, &prev));
         ASSERT_NE(0u, tx_serialize_output_hash(&parent, &output));
         tx_hash_final(&parent, spend.prev_hash.bytes, true);
+        if (sapling_parent) {
+          // Reversed SHA256d of the independently packed v4 wire transaction:
+          // 0400008085202f8901 + 32 zero bytes + ffffffff0000000000
+          // 0111270000000000001976a914b670bf3271d07183a27cacd438c99a42fcb01e0e88ac
+          // 00000000010e01000000000000000000000000
+          const uint8_t txid[32] = {
+              0xa5, 0xe8, 0xe1, 0x9c, 0x98, 0x9f, 0xe4, 0x5b,
+              0x72, 0x54, 0xc5, 0xbd, 0xe8, 0x99, 0x2e, 0xee,
+              0x05, 0xc6, 0x42, 0xa4, 0x3a, 0x82, 0x25, 0xae,
+              0xdc, 0xeb, 0x7d, 0x34, 0x36, 0x69, 0x3c, 0x21};
+          ASSERT_EQ(0, memcmp(txid, spend.prev_hash.bytes, sizeof(txid)));
+        }
         if (index == 1 && scenario == 1) ++spend.amount;
         if (index == 1 && scenario == 2) ++meta.lock_time;
         if (sapling_parent && scenario == 3) {
