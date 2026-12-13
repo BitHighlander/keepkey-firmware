@@ -572,7 +572,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
     ok = format_item(&settle->given_nft[i], chain_id, line, sizeof(line)) &&
          append(body, body_size, &used, line);
   if (ok && settle->given_nft_more)
-    ok = snprintf(line, sizeof(line), "+ %u more NFT%s",
+    ok = snprintf(line, sizeof(line), "+ %u more NFT item%s",
                   (unsigned)settle->given_nft_more,
                   settle->given_nft_more == 1 ? "" : "s") < (int)sizeof(line) &&
          append(body, body_size, &used, line);
