@@ -767,6 +767,14 @@ TEST(Thorchain, MemoSwapNoChainAssetPair) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
+TEST(Thorchain, SwapSeparatesRefundAddress) {
+  ThorchainMemoResult result;
+  auto pages = memoScreens("=:BTC.BTC:bc1dest/cosmos1refund::kk:30", 5, &result);
+  EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED, result);
+  EXPECT_EQ("Confirm to bc1dest", pages.at(1));
+  EXPECT_EQ("Refund to cosmos1refund", pages.at(2));
+}
+
 // Empty limit field must NOT shift the affiliate into the limit slot: it
 // must still take 4 screens (empty limit + separate affiliate screen).
 // The old strtok tokenizer collapsed the empty field and displayed the

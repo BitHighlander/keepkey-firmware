@@ -536,6 +536,8 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
                  ? THORCHAIN_MEMO_CONFIRMED
                  : THORCHAIN_MEMO_CANCELLED;
     }
+    char* refund = nfields > 2 ? strchr(fields[2], '/') : NULL;
+    if (refund) *refund++ = 0;
     const char* dest = nfields > 2 ? fields[2] : "";
     const char* limit = nfields > 3 ? fields[3] : "";
     const char* affiliate =
@@ -574,6 +576,9 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
                  dest)) {
       return THORCHAIN_MEMO_CANCELLED;
     }
+    if (refund && !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Thorchain swap", "Refund to %s", refund))
+      return THORCHAIN_MEMO_CANCELLED;
     /* A plain decimal limit is an amount of the output asset in THORChain's
      * 1e8 units: show it as one. Anything else (streaming "LIM/INT/QTY",
      * scientific notation, an empty field) is shown verbatim as before. */

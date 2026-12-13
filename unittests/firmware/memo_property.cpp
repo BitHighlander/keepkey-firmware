@@ -110,7 +110,9 @@ std::string unshown_fields(const std::string& memo,
                           "DEXaggregator", "Finaltoken", "Minoutput"};
   size_t next = 0;
   for (size_t i = 2; i < f.size(); i++) {
-    const std::string t = squash(f[i]);
+    std::string t = squash(f[i]);
+    if (swap && !maya && i == 2 && t.find('/') != std::string::npos)
+      t.replace(t.find('/'), 1, "Refundto");
     if (t.empty()) continue;
     std::string label;
     if (withdraw) label = i == 2 ? "" : "Withdrawsingle-sidedas";
@@ -118,6 +120,7 @@ std::string unshown_fields(const std::string& memo,
       label = i > 7 ? ":" : "Additionalmemofield";
     else if (i <= (swap ? 8u : 4u))
       label = (swap ? labels : add)[i - 2];
+    if (swap && !maya && i == 2 && f[i][0] == '/') label = "Destinationfieldempty";
     if (swap && !maya && i == 4 && t.find('/') != std::string::npos)
       label = "bpseachto";
     const auto token = label + t + (label == "Affiliatefee" ? "bps" : "");
