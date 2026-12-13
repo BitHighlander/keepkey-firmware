@@ -193,6 +193,9 @@ self_test() {
   chmod +x "$e/sha256sum"
   ln "$e/sha256sum" "$e/shasum"
   PATH="$e:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "digest failure ignored"
+  cp "$e/firmware.keepkey.v0.0.0.bin" "$e/firmware.keepkey.v0.0.0-bitcoin-only.bin"
+  sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "mixed images accepted"
+  test -s "$e/HASHES.txt" || fail "failed regeneration erased manifest"
   rm -rf "$e"
 
   echo "self-test: ok"
@@ -212,8 +215,9 @@ esac
 [ "${4-$SUFFIX}" = "$SUFFIX" ] || { echo "Variant and suffix disagree" >&2; exit 1; }
 cd "$DIR"
 
-OUT="HASHES${SUFFIX}.txt"
-: > "$OUT"
+DEST="HASHES${SUFFIX}.txt"
+OUT=$(mktemp "$DEST.XXXXXX")
+trap 'rm -f "$OUT"' EXIT
 
 # Signed-ness is read off the artifacts rather than passed in, so the manifest
 # cannot claim a state the bytes do not support.
@@ -349,3 +353,4 @@ if [ "$REQUIRE_SIGNED" -eq 1 ] && [ "$UNSIGNED" -eq 1 ]; then
   echo "ERROR: an application firmware image is missing its 3-of-5 quorum." >&2
   exit 1
 fi
+mv "$OUT" "$DEST"
