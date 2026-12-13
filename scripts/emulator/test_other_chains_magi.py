@@ -126,7 +126,7 @@ class TestMagiVscCall(common.KeepKeyTest):
         raw = "".join(b for t, b in screens
                       if t.startswith("Custom JSON") and not t.startswith("Custom JSON ID")
                       and not t.startswith("Custom JSON Auth"))
-        self.assertEqual(raw, j)
+        self.assertEqual(raw, j.replace("\\", "\\x5C").replace(" ", "\\x20"))
         # a foreign router contract is also raw
         j2 = swap_json("kkplayer", "hive", "btc", "100000", "6096", BTC, None,
                        "100.000", "hive", contract="vsc1" + "A" * 34)
@@ -136,7 +136,7 @@ class TestMagiVscCall(common.KeepKeyTest):
         raw = "".join(b for t, b in screens
                       if t.startswith("Custom JSON") and not t.startswith("Custom JSON ID")
                       and not t.startswith("Custom JSON Auth"))
-        self.assertEqual(raw, j2)
+        self.assertEqual(raw, j2.replace("\\", "\\x5C").replace(" ", "\\x20"))
 
     def test_upper_case_emitter_shape_with_the_largest_referral(self):
         # crosschain-core writes display symbols (HIVE/BTC) and a lower-case
@@ -182,7 +182,7 @@ class TestMagiVscCall(common.KeepKeyTest):
             raw = "".join(b for t, b in screens
                           if t.startswith("Custom JSON") and not t.startswith("Custom JSON ID")
                           and not t.startswith("Custom JSON Auth"))
-            self.assertTrue(raw == j, name)
+            self.assertTrue(raw == j.replace("\\", "\\x5C").replace(" ", "\\x20"), name)
 
     def test_each_decoded_screen_cancels(self):
         j = swap_json("kkplayer", "hive", "btc", "100000", "6096", BTC,
