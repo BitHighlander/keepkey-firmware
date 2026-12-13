@@ -149,8 +149,8 @@ class BuildEntrypoints(unittest.TestCase):
                     git("update-ref", "refs/tags/release", "HEAD")
             result = subprocess.check_output(
                 ["bash", "-c", script.split("git submodule update")[0] +
-                 'git log -1 --format=%s && git rev-parse --abbrev-ref HEAD', "verify", "release"],
-                env=dict(os.environ, KEEPKEY_REPO=tmp, TMPDIR=tmp), text=True)
+                 ': > "$WORK/build.log"; git log -1 --format=%s && git rev-parse --abbrev-ref HEAD', "verify", "release"],
+                env=dict(os.environ, KEEPKEY_REPO=tmp, TMPDIR='.'), cwd=tmp, text=True)
             self.assertEqual(["tag", "HEAD"], result.splitlines()[-2:])
 
     def test_string_prototypes_match_supported_libcs(self):
