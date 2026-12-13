@@ -432,6 +432,17 @@ class ShippedConfig(unittest.TestCase):
                          self.define("include/keepkey/firmware/eip712_stream.h",
                                      "EIP712_MAX_DEPTH") + 1)
 
+    def test_qualified_message_fields(self):
+        from unittest.mock import Mock
+        proto = Mock()
+        for prefix in ("sample.", ".sample."):
+            proto.read_text.return_value = (
+                f"package sample; message A {{ optional {prefix}B b = 1; }} message B {{}}")
+            self.assertEqual(1, proto_nesting([proto]))
+            proto.read_text.return_value = f"package sample; message A {{ optional {prefix}A a = 1; }}"
+            with self.assertRaisesRegex(AssertionError, "recursive message"):
+                proto_nesting([proto])
+
     def test_nanopb_bounds_cover_the_deepest_message(self):
         protos = sorted((ROOT / "deps" / "device-protocol").glob("*.proto"))
         if not protos:
@@ -450,7 +461,8 @@ def proto_nesting(paths):
     for path in paths:
         text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
         text = re.sub(r"//.*", "", text)
-        scope = []
+        package = re.search(r"\bpackage\s+([\w.]+)\s*;", text)
+        scope = [("message", package.group(1))] if package else []
         for tok in re.finditer(
                 r"(message|enum|oneof|extend|service)\s+([\w.]+)\s*\{|\}|"
                 r"([\w.]+)\s+\w+\s*=\s*\d+", text):
@@ -465,6 +477,8 @@ def proto_nesting(paths):
                     tok.group(3))
 
     def resolve(owner, name):
+        if name.startswith("."):
+            return name[1:] if name[1:] in fields else None
         parts = owner.split(".")
         while True:
             candidate = ".".join(parts + [name])
