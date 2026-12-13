@@ -5327,7 +5327,10 @@ ChunkedRun signU04(int yes) {
   fsm_test_clearLastFailure();
   // The emulator answers the last peer it heard. No screen precedes the
   // first EthereumTxRequest, so let it hear this client before init.
-  EXPECT_TRUE(kkconfirm_preload(0, 0));
+  if (!kkconfirm_preload(0, 0)) {
+    ADD_FAILURE() << "client preload";
+    return run;
+  }
   kkconfirm_drain();
   signed_metadata_clear();
   set_advanced_mode_for_test(false);
@@ -5345,7 +5348,10 @@ ChunkedRun signU04(int yes) {
   memcpy(msg.to.bytes, ur_unhex(kU04Router).data(), 20);
   msg.data_length = (uint32_t)data.size();
 
-  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  if (!kkconfirm_preload(yes, 1)) {
+    ADD_FAILURE() << "decision preload";
+    return run;
+  }
   HDNode node = {};
   const uint8_t seed[32] = {1};
   EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
