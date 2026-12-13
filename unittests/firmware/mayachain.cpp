@@ -1017,6 +1017,10 @@ TEST(Mayachain, AnyMemoChecksAllNetworkFields) {
   check("=:BTC.BTC:maya1name", "Thorchain swap");
   check("a:BTC.BTC::maya1aff", "Thorchain add liquidity");
   check("=:MAYA.CACAO:" MAYA_ADDR ":0:thor1:30", "Mayachain swap");
+  // Nor is another chain's address of the same length and beginning.
+  check("=:SOL.SOL:mAyA1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:100000000",
+        "Thorchain swap");
+  check("=:BTC.BTC:maya1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "Thorchain swap");
 #undef MAYA_ADDR
 #undef THOR_ADDR
 }
