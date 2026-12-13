@@ -200,6 +200,10 @@ self_test() {
   PATH="$e:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "digest failure ignored"
   cp "$e/firmware.keepkey.v0.0.0.bin" "$e/firmware.keepkey.v0.0.0-bitcoin-only.bin"
   sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "mixed images accepted"
+  rm "$e/firmware.keepkey.v0.0.0-bitcoin-only.bin"
+  printf KPKY > "$e/firmware.keepkey.v0.0.0.bin"
+  dd if=/dev/zero bs=252 count=1 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
+  sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "empty code accepted"
   test -s "$e/HASHES.txt" || fail "failed regeneration erased manifest"
   rm -rf "$e"
 
@@ -306,6 +310,7 @@ for f in *.bin *.elf; do
   fi
 
   CODELEN=$(le32 "$f" 4)
+  [ "$CODELEN" -gt 0 ] || { echo "Empty code in $f" >&2; exit 1; }
   SIZE=$(wc -c < "$f" | tr -d ' ')
 
   # head -c stops at EOF without complaining, so a truncated image would be
