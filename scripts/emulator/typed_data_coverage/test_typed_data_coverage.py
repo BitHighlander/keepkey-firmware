@@ -137,6 +137,12 @@ class Base(Erc7730Harness, common.KeepKeyTest):
               % (row, name, streamed, certified, walks))
         return pages, streamed, certified, streamed_pages
 
+    def check_uid(self, pages, calldata):
+        args = bytes.fromhex(calldata[10:])
+        start = int.from_bytes(args[:32], "big") + 32
+        self.assertEqual(int.from_bytes(args[start-32:start], "big"), 56)
+        self.assertIn(args[start:start+56].hex(), self._flat(pages))
+
     def _signature(self, tx):
         self.assertIsInstance(tx, eth.EthereumTxRequest)
         self.assertTrue(tx.HasField("signature_v"))
@@ -301,6 +307,7 @@ class TestCowCalldata(Base):
             % ps["safe_tx"], SETTLEMENT, 0, ps["calldata"], d["descriptor"],
             "setPreSignature(bytes orderUid,bool signed)")
         self.assertIn("AUTHORIZE", "\n".join(b for _, b in pages))
+        self.check_uid(pages, ps["calldata"])
 
     def test_row3_settlement_pre_signature_revoke(self):
         d = load("cow-gpv2-settlement.calldata.json")
@@ -312,6 +319,7 @@ class TestCowCalldata(Base):
             "real call: signed word 1 -> 0)", SETTLEMENT, 0, data,
             d["descriptor"], "setPreSignature(bytes orderUid,bool signed)")
         self.assertIn("REVOKE", "\n".join(b for _, b in pages))
+        self.check_uid(pages, data)
 
     def test_row5_ethflow_create_order(self):
         d = load("cow-ethflow.calldata.json")
@@ -619,6 +627,8 @@ class TestCertifiedTier(Base):
         self.assertEqual(len(result.signature), 65)
         self.assertEqual(result.signature, baseline.signature)
         pages = self._first_pages()
+        for uid in doc["message"].get("orderUids", []):
+            self.assertIn(uid.lower(), self._flat(pages))
         if row == 116:
             self.assertIn(doc["message"]["agentAddress"].lower(), self._flat(pages))
         self._record(row, name + " [certified by test root]", pages)
@@ -665,6 +675,8 @@ class TestCertifiedTier(Base):
         result, _, _, _ = self._walk(start, envelope, arguments=data[4:])
         self.assertEqual(self._signature(result), self._signature(baseline))
         pages = self._first_pages()
+        if row in (2, 3):
+            self.check_uid(pages, calldata)
         self._record(row, name + " [certified by test root]", pages)
         titles = [t for t, _ in pages]
         self.assertIn("Verified by KeepKey", titles)
