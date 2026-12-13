@@ -1749,7 +1749,7 @@ jobs:
             echo "firmware_version=${FW_VERSION}"
             echo "commit=${GITHUB_SHA}"
             echo "branch=${GITHUB_REF_NAME}"
-            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            date -u +built_at=%Y-%m-%dT%H:%M:%SZ
           } > release-dylib/VERSION.txt
           cat release-dylib/VERSION.txt
           echo "=== Assets ===" && ls -lh release-dylib/
@@ -1777,10 +1777,10 @@ jobs:
           \`develop\` and \`alpha\`. Not a signed firmware release."
           if ! gh release view emulator-dylib-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create emulator-dylib-latest --repo "$GITHUB_REPOSITORY" \
-              --prerelease --title "Emulator libraries (rolling)" --notes "$NOTES"
-          else
-            gh release edit emulator-dylib-latest --repo "$GITHUB_REPOSITORY" \
-              --notes "$NOTES"
+              --prerelease --title "Emulator libraries (rolling)" --notes "First upload pending"
           fi
           gh release upload emulator-dylib-latest release-dylib/* \
             --repo "$GITHUB_REPOSITORY" --clobber
+          gh release download emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --dir uploaded
+          diff -r release-dylib uploaded
+          gh release edit emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --notes "$NOTES"

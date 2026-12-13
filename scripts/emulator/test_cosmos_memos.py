@@ -61,7 +61,8 @@ class TestCosmosMemos(common.KeepKeyTest):
             address_n=parse_path("m/44'/118'/0'/0/0"), account_number=19637,
             chain_id="cosmoshub-4", fee=5000, gas=200000,
             msgs=[make_send(ATOM_FROM, ATOM_TO, 8675309)], memo=memo, sequence=3)
-        self.assertIn("Send 8.675309 ATOM to\n" + ATOM_TO, "".join(b for _, b in screens))
+        send = "".join(b for t, b in screens if not t)
+        self.assertEqual(send, "Send 8.675309 ATOM to\n" + ATOM_TO)
         return screens, sig
 
     # Row 33: a memo that names a Maya-only chain is shown as Maya.

@@ -56,6 +56,7 @@ git() {
         p = self.root / 'unittests/two/CMakeLists.txt'
         p.write_text('# ' + source_list + '\nset(unused ' + source_list + ')\n')
         with p.open('a') as f:
+            f.write('if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)\nadd_executable(extra same.cc)\nendif()\n')
             f.write('if(NOT KK_EMULATOR OR NOT KK_DEBUG_LINK OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")\n'
                     'add_executable(orphan same.cpp)\nendif()\n')
         self.git('add', '.')

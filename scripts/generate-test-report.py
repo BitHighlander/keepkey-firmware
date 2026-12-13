@@ -400,7 +400,7 @@ def merge_junit(paths, output=None):
         })
     ET.ElementTree(root).write(
         output or MERGED_JUNIT, xml_declaration=True, encoding="unicode")
-    read_junit_cases(output or MERGED_JUNIT)
+    read_junit_cases(output or MERGED_JUNIT, merged=True)
     return cases, inputs
 
 
@@ -599,7 +599,7 @@ def validate_cases(cases):
                      "found %s" % (required, found or "nothing"))
 
 
-def read_junit_cases(path):
+def read_junit_cases(path, merged=False):
     try:
         parsed = ET.parse(path)
     except ET.ParseError as exc:
@@ -608,12 +608,15 @@ def read_junit_cases(path):
     for testcase in parsed.getroot().iter("testcase"):
         name = "%s.%s" % (testcase.get("classname", ""),
                           testcase.get("name", ""))
-        # A second copy could mask a failing one; evidence must be unambiguous.
-        if name in cases:
-            fail("duplicate JUnit testcase %s in %s" % (name, path))
         skipped = testcase.find("skipped")
-        cases[name] = (case_status(testcase),
-                       skipped.get("message", "") if skipped is not None else "")
+        case = (case_status(testcase),
+                skipped.get("message", "") if skipped is not None else "")
+        # A second copy could mask a failing one; evidence must be unambiguous.
+        # Only a merged census may repeat a name (the Zcash sources are built
+        # into more than one native binary), and then with the same result.
+        if name in cases and (not merged or cases[name][0] != case[0]):
+            fail("duplicate JUnit testcase %s in %s" % (name, path))
+        cases[name] = case
     return cases
 
 

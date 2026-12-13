@@ -70,6 +70,9 @@ def load_pubkeys(path=PUBKEYS_H):
     src = path.read_text()
     body = src[src.index("static const uint8_t pubkey"):]
     body = body[: body.index("};")]
+    row = r"\{\s*/\* Public key \d+ \*/\s*(?:0x[\da-fA-F]{2},\s*){64}0x[\da-fA-F]{2}\s*\}"
+    if not re.fullmatch(r"\s*\{\s*" + row + r"(?:,\s*" + row + r"){4}\s*", body.split("=", 1)[1]):
+        raise ValueError("expected five 65-byte public key rows")
     keys, cur = [], []
     for value in re.findall(r"0x([0-9a-fA-F]{2})", body):
         cur.append(int(value, 16))
@@ -169,6 +172,9 @@ def self_test():
     failures = []
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "f.bin"
+        import unittest
+        p.write_text(re.sub(r"0x(?=\w\w[,}])", "0X", PUBKEYS_H.read_text(), count=65))
+        unittest.TestCase().assertRaises(ValueError, load_pubkeys, p)
         from unittest.mock import patch
         with patch(__name__ + ".self_test", return_value=0):
             if main(["verify", "--self-test", str(p)]) == 0:

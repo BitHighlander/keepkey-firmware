@@ -63,19 +63,22 @@ project(preflight_sources LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 function(target_link_libraries)
 endfunction()
-add_subdirectory("${FIRMWARE_ROOT}/unittests" unittests)
+file(COPY "${FIRMWARE_ROOT}/unittests" DESTINATION ".")
+add_subdirectory(unittests)
 ''')
         built = set()
         for btc, full in [('OFF', 'ON'), ('ON', 'OFF')]:
-            subprocess.run(['cmake', '-S', str(project), '-B', str(project / 'build'),
+            subprocess.run(['cmake', '-S', str(project), '-B', str(project),
+                            '-DCMAKE_C_COMPILER=clang', '-DCMAKE_CXX_COMPILER=clang++',
                             '-C', str(Path(__file__).resolve().parents[1] / 'cmake/caches/emulator.cmake'),
                             '-DCMAKE_BUILD_TYPE=Debug', '-G', 'Unix Makefiles', '-DFIRMWARE_ROOT=' + str(root),
                             '-DKK_BITCOIN_ONLY=' + btc, '-DKK_MONERO=' + full,
                             '-DKK_ZCASH_PRIVACY=' + full], check=True, stdout=subprocess.DEVNULL)
-            commands = json.loads((project / 'build/compile_commands.json').read_text())
-            plan = subprocess.check_output(['make', '-n', 'all'], cwd=project / 'build', text=True)
+            commands = json.loads((project / 'compile_commands.json').read_text())
+            plan = subprocess.check_output(['make', '-n', 'all'], cwd=project, text=True)
             built.update(str((Path(c['directory']) / c['file']).resolve()) for c in commands
                          if ' -o ' + c['command'].rsplit(' -o ', 1)[1] + '\n' in plan)
+        built = {p.replace(str(project.resolve()) + os.sep, str(root) + os.sep, 1) for p in built}
     return sorted(str(Path(p).relative_to(root)) for p in expected - built)
 
 

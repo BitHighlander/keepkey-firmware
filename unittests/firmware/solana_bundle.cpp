@@ -484,6 +484,38 @@ std::vector<uint8_t> two_ix_msg(std::vector<uint8_t> second_data = {0xB2}) {
 }
 }  // namespace
 
+TEST(SolanaV4, CertifiedCreateAccountNamesFunderAccountAndOwner) {
+  const auto blob = b_schema();
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  std::vector<uint8_t> create(4);
+  cat(create, le32(1000000000));
+  create.resize(20);
+  create[13] = 2;  // 512 bytes
+  cat(create, key(0x44));
+  for (uint8_t payer : {0, 1}) {
+    auto raw = message({key(0x11), key(0x22), key(0x33), key(kSystem), key(kProg)},
+                       2, {Ix{3, {payer, 2}, create}, Ix{4, {2}, {0xB2}}});
+    raw[0] = 3;  // device, external payer and new account sign
+    auto tx = inspect(raw);
+    uint8_t idx;
+    ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> got;
+    ASSERT_TRUE(solana_buildIntentReview(&msg0, &tx, &s, idx, tx.accounts[0],
+                                         "Test", "abcd1234", true, collect, &got));
+    std::vector<std::string> funding;
+    for (const auto& sc : got)
+      if (sc.title == "New account" || sc.title == "Funded by" ||
+          sc.title == "Funding" || sc.title == "Owned by program")
+        funding.push_back(sc.title + "|" + sc.body);
+    std::vector<std::string> want = {"New account|4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4"};
+    if (payer) want.push_back("Funded by|3JF3sEqM796hk5WFqA6EtmEwJQ9quALszsfJyvXNQKy3");
+    want.push_back(payer ? "Funding|1.000000000 SOL" : "Funding|You pay 1.000000000 SOL");
+    want.push_back("Owned by program|5bV6jUfhDHCQVA1WfKBUnXUsboJgoKgkzkKcxr3joew5");
+    EXPECT_EQ(want, funding);
+  }
+}
+
 TEST(SolanaBundle, TwoDescribedInstructionsAreBothReviewed) {
   const auto payload = bundle({a_schema(), b_schema()});
   ASSERT_TRUE(solana_isSchemaBundle(payload.data(), payload.size()));
@@ -505,7 +537,7 @@ TEST(SolanaBundle, TwoDescribedInstructionsAreBothReviewed) {
   for (const Screen& sc : got) all += sc.title + "|" + sc.body + "\n";
   EXPECT_NE(all.find("Bundle P|Deposit"), std::string::npos) << all;
   EXPECT_NE(all.find("Bundle P|Sync"), std::string::npos) << all;
-  EXPECT_NE(all.find("Units|12500000"), std::string::npos) << all;
+  EXPECT_NE(all.find("Units|12500000\n"), std::string::npos) << all;
   EXPECT_NE(all.find("Custody|3JF3sEqM796hk5WFqA6EtmEwJQ9quALszsfJyvXNQKy3\n"), std::string::npos) << all;
   EXPECT_NE(all.find("Account|4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4\n"), std::string::npos) << all;
   EXPECT_NE(all.find("Network fee up to"), std::string::npos) << all;
@@ -517,6 +549,28 @@ TEST(SolanaBundle, TwoDescribedInstructionsAreBothReviewed) {
   }
   EXPECT_EQ(fees, 1u);
   EXPECT_EQ(prov, 1u);
+}
+
+TEST(SolanaBundle, LimitsFollowInstructionOrder) {
+  const auto spend = schema(4, kProg, {0xA1}, "P", "Deposit",
+      {{SOL_SCHEMA_ARG_U8, "Coin"},
+       {SOL_SCHEMA_ARG_LAMPORTS, "Cost", 0, METADATA_ROLE_SPEND_MAX}}, {"Custody"});
+  const auto receive = schema(4, kProg, {0xB2}, "P", "Redeem",
+      {{SOL_SCHEMA_ARG_LAMPORTS, "Return", 0, METADATA_ROLE_RECEIVE_MIN}}, {"Account"});
+  const auto payload = bundle({receive, spend});
+  const auto raw = two_ix_msg({0xB2, 7, 0, 0, 0, 0, 0, 0, 0});
+  auto tx = inspect(raw);
+  SolanaInstrSchema scratch;
+  SolanaBundleMatch m;
+  ASSERT_TRUE(solana_schemaBundleAppliesCertified(
+      payload.data(), payload.size(), &tx, tx.accounts[0], &scratch, &m));
+  std::vector<Screen> got;
+  ASSERT_TRUE(solana_buildBundleReview(
+      &msg0, &tx, payload.data(), payload.size(), &m, &scratch, tx.accounts[0],
+      "Test", "abcd1234", collect, &got));
+  ASSERT_GE(got.size(), 4u);
+  EXPECT_EQ("Limits|You spend at most\n0.012500000 SOL", got[1].title + "|" + got[1].body);
+  EXPECT_EQ("Limits|You receive at least\n0.000000007 SOL", got[3].title + "|" + got[3].body);
 }
 
 TEST(SolanaBundle, AnInstructionNoEntryDescribesRefusesTheWholeTransaction) {
@@ -578,6 +632,37 @@ TEST(SolanaBundle, NativeInstructionsAreNeverDescribedByAnEntry) {
     if (sc.title == "Limits" && sc.body == "Also sends 0.000000001 SOL to\n"
         "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4") return;
   FAIL() << "Missing native transfer";
+}
+
+TEST(SolanaBundle, TokenAccountRentAndClosure) {
+  const auto payload = bundle({a_schema(), b_schema()});
+  const auto raw = message(
+      {key(0x11), key(0x22), key(0x33), key(0x44), key(kSystem), key(kProg),
+       key(SOL_ATA_PROGRAM), key(SOL_TOKEN_PROGRAM), key(SOL_MEMO_PROGRAM)}, 6,
+      {Ix{6, {0, 2, 0, 3, 4, 7}, {1}}, Ix{5, {1}, a_data(1, 5)},
+       Ix{7, {2, 0, 0}, {9}}, Ix{8, {}, {'o', 'k'}}});
+  auto tx = inspect(raw);
+  SolanaInstrSchema scratch;
+  SolanaBundleMatch m;
+  ASSERT_TRUE(solana_schemaBundleAppliesCertified(
+      payload.data(), payload.size(), &tx, tx.accounts[0], &scratch, &m));
+  std::vector<Screen> got;
+  ASSERT_TRUE(solana_buildBundleReview(
+      &msg0, &tx, payload.data(), payload.size(), &m, &scratch, tx.accounts[0],
+      "Test", "abcd1234", collect, &got));
+  ASSERT_GE(got.size(), 2u);
+  EXPECT_EQ("Limits", got[1].title);
+  EXPECT_EQ("Network fee up to 0.000005000 SOL", got[1].body);
+  std::vector<std::string> effects;
+  for (const auto& sc : got)
+    if (sc.title == "Side effects" || sc.title == "Memo")
+      effects.push_back(sc.title + "|" + sc.body);
+  EXPECT_EQ((std::vector<std::string>{
+      "Side effects|Creates your token account for mint\n"
+      "5bV6jUfhDHCQVA1WfKBUnXUsboJgoKgkzkKcxr3joew5\nYou pay its rent deposit if new",
+      "Side effects|Closes your token account\n"
+      "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4\nall its SOL returns to you",
+      "Memo|ok"}), effects);
 }
 
 TEST(SolanaBundle, BadFramingIsRefused) {

@@ -14,6 +14,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_token_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d, "a"), Path(d, "b")
+            row = 'X(1, "' + r'\xaa' * 20 + '", " A", 6)'
+            a.write_text(row)
+            for other in (' ' + row.replace('6)', '18)'), row + ' junk'):
+                b.write_text(other)
+                self.assertNotEqual(0, subprocess.call(["python3", ROOT / "scripts/dedupe-token-def.py", a, b]))
+
     def test_ci_grep_errors(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         gates = [s.split("\n\n")[0] for s in ci.split("Enforce RNG source invariants\n        run: |")[1:]]
@@ -44,6 +53,10 @@ class BuildEntrypoints(unittest.TestCase):
     def test_manifest_arguments(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "firmware.keepkey.v1.0.0.bin").write_bytes(b"KPKY\1".ljust(257, b"\0"))
+            with tempfile.TemporaryDirectory() as cwd:
+                self.assertNotEqual(0, subprocess.call(
+                    ["sh", ROOT / "scripts/release/hash-manifest.sh", Path(d).name, "1.0.0", "full"],
+                    cwd=cwd, env=dict(os.environ, CDPATH=str(Path(d).parent))))
             for args in (["--self-test", "--require-signed"], [d, "1.0.0", "full", "", "--require-signed"]):
                 with self.subTest(args=args):
                     self.assertNotEqual(0, subprocess.call(["sh", ROOT / "scripts/release/hash-manifest.sh", *args],

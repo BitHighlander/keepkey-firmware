@@ -2467,6 +2467,10 @@ TEST_F(SignedMetadataTest, V4PortalsDecodesSafetyDefiningOuterOrder) {
   EXPECT_EQ(md->args[1].value[0], 0);
   EXPECT_EQ(md->args[1].value[1], 5);
   EXPECT_EQ(memcmp(md->args[1].value + 2, "units", 5), 0);
+  std::vector<uint8_t> minimum(32);
+  put_word_u32(minimum, 0, 658188);
+  ASSERT_EQ(md->args[1].value_len, 7 + minimum.size());
+  EXPECT_EQ(memcmp(md->args[1].value + 7, minimum.data(), minimum.size()), 0);
   EXPECT_STREQ(md->args[2].name, "Recipient");
   EXPECT_EQ(memcmp(md->args[2].value, RECIPIENT, 20), 0);
 }
@@ -2964,15 +2968,21 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   for (const std::string& b : bodies) all += b;
   EXPECT_EQ(std::string::npos, all.find(kLutMark + wsol_acct)) << shown;
   EXPECT_EQ(std::string::npos, all.find(kLutMark + me)) << shown;
-  EXPECT_EQ(22u, titles.size()) << shown;
+  ASSERT_EQ(22u, titles.size()) << shown;
   EXPECT_NE(std::string::npos,
-            shown.find("Send 0.039272743 SOL to " + wsol_acct))
+            shown.find("Instr 4/8|Send 0.039272743 SOL to " + wsol_acct + "?\n"))
       << shown;
   EXPECT_NE(std::string::npos,
             shown.find("Unknown instruction to program "
-                       "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"))
+                       "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4. Cannot verify contents.\n"))
       << shown;
-  EXPECT_NE(std::string::npos, shown.find("send balance to\n" + me)) << shown;
+  EXPECT_NE(std::string::npos, shown.find("Instr 8/8|send balance to\n" + me + "\n")) << shown;
+
+  EXPECT_EQ("Token mint\n" + std::string(kLutMark) + usdc, bodies[13] + bodies[14]);
+  EXPECT_EQ("Fee", titles[18]);
+  EXPECT_EQ("Fee payer\n" + me, bodies[18]);
+  EXPECT_EQ("Fee", titles[19]);
+  EXPECT_EQ("Max priority fee\n0.000002459 SOL", bodies[19]);
 
   /* Control: without the keys only static operands decode. */
   ASSERT_TRUE(kkconfirm_preload(14, 0));
@@ -3057,6 +3067,24 @@ TEST_F(SolanaSchemaSignTest, HostLookupAccountsAreRefusedNotTrusted) {
   const auto screens = kkconfirm_capture_finish();
   ASSERT_EQ(1u, screens.size());
   EXPECT_NE(std::string::npos, screens[0].find("Nobody has checked"));
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(0, kkconfirm_drain());
+
+  ASSERT_TRUE(kkconfirm_preload(6, 1));
+  kkconfirm_capture_start();
+  fsm_test_clearLastFailure();
+  fsm_msgSolanaSignTx(&good);
+  const auto review = kkconfirm_capture_finish();
+  EXPECT_EQ((std::vector<std::string>{"NOT VERIFIED", "Unverified Program",
+             "Unverified Program", "Unverified Program", "Unverified Program",
+             "Unverified Program", "Unverified Data"}), kkconfirm_captured_titles());
+  EXPECT_EQ((std::vector<std::string>{
+      "Nobody has checked what this transaction does. It can take your funds.",
+      "ComputeBudget111111111111111111111111111111",
+      "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "11111111111111111111111111111111",
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "963 bytes"}), review);
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   EXPECT_EQ(0, kkconfirm_drain());
 }

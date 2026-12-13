@@ -1,4 +1,5 @@
 #!/bin/sh
+unset CDPATH
 set -eo pipefail
 
 # Bound every test individually.

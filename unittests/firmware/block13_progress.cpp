@@ -273,6 +273,7 @@ class Block13CoinProgress : public Block13ResetProgress,
   std::string Address(const char* prefix) {
     HDNode node = {};
     if (!storage_getRootNode("secp256k1", true, &node)) return "";
+    if (!hdnode_private_ckd(&node, 1)) return "";
     hdnode_fill_public_key(&node);
     char address[128] = {};
     if (!tendermint_getAddress(&node, prefix, address)) return "";
@@ -347,6 +348,16 @@ class Block13CoinProgress : public Block13ResetProgress,
            GetParam() == ProgressChain::Osmosis ? 2 : 1;
   }
 };
+
+TEST_P(Block13CoinProgress, ChangePinEndsProgress) {
+  Start();
+  ASSERT_TRUE(Active());
+  leave_home();
+  ChangePin msg{};
+  msg.has_remove = msg.remove = true;
+  receiveProgressMessage(MessageType_MessageType_ChangePin, ChangePin_fields, &msg);
+  EXPECT_EQ(AT_HOME, home_get_state());
+}
 
 TEST_P(Block13CoinProgress, AcceptedInitialRequestRenewsDeadline) {
   increment_idle_time(kDeadline - 1);
@@ -467,6 +478,7 @@ TEST_F(Block13ResetProgress, GenericTendermintWireSurfaceRemainsUnmapped) {
 class Block13OsmosisWire : public Block13ResetProgress {
  protected:
   HDNode node = {};
+  const char* recipient = "osmo1rs7fckgznkaxs4sq02pexwjgar43p5wnkx9s92";
   char address[128] = {};
   void SetUp() override {
     Block13ResetProgress::SetUp();
@@ -486,7 +498,7 @@ class Block13OsmosisWire : public Block13ResetProgress {
     OsmosisMsgAck ack = {};
     ack.has_send = true;
     ack.send.has_to_address = ack.send.has_amount = ack.send.has_denom = true;
-    std::strcpy(ack.send.to_address, address);
+    std::strcpy(ack.send.to_address, recipient);
     std::strcpy(ack.send.amount, amount);
     std::strcpy(ack.send.denom, denom);
     return ack;
@@ -500,10 +512,11 @@ class Block13OsmosisWire : public Block13ResetProgress {
 TEST_F(Block13OsmosisWire, SendDisplaysFormattedAmount) {
   Start();
   ASSERT_TRUE(kkconfirm_preload(2, 0));
+  ASSERT_STRNE(address, recipient);
   auto ack = Send("1500000");
   kkconfirm_capture_start();
   Receive(ack);
-  EXPECT_EQ((std::vector<std::string>{"1.500000 OSMO", address}),
+  EXPECT_EQ((std::vector<std::string>{"1.500000 OSMO", recipient}),
             kkconfirm_capture_finish());
   EXPECT_EQ(0, kkconfirm_drain());
 }
@@ -563,12 +576,14 @@ TEST_F(Block13OsmosisWire, NonNativeDenominationsAreNotCappedAtUint64) {
                                "12345678901234567890123456789012"}) {
       SCOPED_TRACE(denom + " " + amount);
       Start();
-      // A wide amount beside a long denomination paginates over several
-      // confirmation screens, so approve generously and assert the outcome:
-      // it reached review and was accepted rather than refused or declined.
-      ASSERT_TRUE(kkconfirm_preload(8, 0));
+      ASSERT_TRUE(kkconfirm_preload(2, 0));
       auto ack = Send(amount, denom.c_str());
+      kkconfirm_capture_start();
       Receive(ack);
+      EXPECT_EQ((std::vector<std::string>{amount + (" " + denom), recipient}),
+                kkconfirm_capture_finish());
+      EXPECT_EQ((std::vector<std::string>{"Send Amount", "Send To"}),
+                kkconfirm_captured_titles());
       EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
       EXPECT_TRUE(osmosis_signingIsInited());
     }
@@ -601,6 +616,80 @@ TEST_F(Block13OsmosisWire, MissingAmountAndInvalidDenomFailBeforeReview) {
     EXPECT_FALSE(osmosis_signingIsInited());
     EXPECT_EQ(2, kkconfirm_drain());
   }
+}
+
+TEST_F(Block13OsmosisWire, RedelegateShowsAmountAndValidators) {
+  Start();
+  OsmosisMsgAck ack = {};
+  ack.has_redelegate = true;
+  auto& msg = ack.redelegate;
+  msg.has_delegator_address = msg.has_denom = msg.has_amount = true;
+  msg.has_validator_src_address = msg.has_validator_dst_address = true;
+  std::strcpy(msg.delegator_address, address);
+  std::strcpy(msg.denom, "uosmo");
+  std::strcpy(msg.amount, "2345678");
+  ASSERT_TRUE(tendermint_getAddress(&node, "osmovaloper", msg.validator_src_address));
+  const char* dst = "osmovaloper1sjllsnramtg3ewxqwwrwjxfgc4n4ef9ua8h4lf";
+  std::strcpy(msg.validator_dst_address, dst);
+  ASSERT_TRUE(kkconfirm_preload(4, 0));
+  kkconfirm_capture_start();
+  Receive(ack);
+  EXPECT_EQ((std::vector<std::string>{"2.345678 OSMO", address, msg.validator_src_address, dst}), kkconfirm_capture_finish());
+  EXPECT_EQ((std::vector<std::string>{"Redelegate", "Delegator Address", "Validator Source Address", "Validator Dest. Address"}), kkconfirm_captured_titles());
+}
+
+TEST_F(Block13OsmosisWire, IbcTransferShowsAmountAndRoute) {
+  Start();
+  OsmosisMsgAck ack = {};
+  ack.has_ibc_transfer = true;
+  auto& msg = ack.ibc_transfer;
+  msg.has_sender = msg.has_receiver = msg.has_amount = msg.has_denom = true;
+  msg.has_source_channel = msg.has_source_port = true;
+  msg.has_revision_height = msg.has_revision_number = true;
+  std::strcpy(msg.sender, address);
+  std::strcpy(msg.receiver, recipient);
+  std::strcpy(msg.amount, "1234567");
+  std::strcpy(msg.denom, "uosmo");
+  std::strcpy(msg.source_channel, "channel-7");
+  std::strcpy(msg.source_port, "transfer");
+  std::strcpy(msg.revision_height, "987654");
+  std::strcpy(msg.revision_number, "3");
+  ASSERT_TRUE(kkconfirm_preload(6, 0));
+  kkconfirm_capture_start();
+  Receive(ack);
+  EXPECT_EQ((std::vector<std::string>{"1.234567 OSMO", recipient, "channel-7",
+             "transfer", "987654", "3"}), kkconfirm_capture_finish());
+  EXPECT_EQ((std::vector<std::string>{"IBC Transfer", "Confirm Dest. Addr",
+             "Confirm Source Channel", "Confirm Source Port", "Confirm Revision Height",
+             "Confirm Revision Number"}), kkconfirm_captured_titles());
+  EXPECT_TRUE(osmosis_signingIsInited());
+}
+
+TEST_F(Block13OsmosisWire, PoolWithdrawalShowsBothMinimaAndShares) {
+  Start();
+  OsmosisMsgAck ack = {};
+  ack.has_lp_remove = true;
+  auto& msg = ack.lp_remove;
+  msg.has_sender = msg.has_pool_id = msg.has_share_in_amount = true;
+  msg.has_denom_out_min_a = msg.has_amount_out_min_a = true;
+  msg.has_denom_out_min_b = msg.has_amount_out_min_b = true;
+  msg.pool_id = 7;
+  std::strcpy(msg.sender, address);
+  std::strcpy(msg.share_in_amount, "33333333333333333333333333333333");
+  std::strcpy(msg.amount_out_min_a, "12345678901234567890123456789012");
+  std::strcpy(msg.amount_out_min_b, "98765432109876543210987654321098");
+  std::strcpy(msg.denom_out_min_a, "uosmo");
+  std::strcpy(msg.denom_out_min_b, "uatom");
+  ASSERT_TRUE(kkconfirm_preload(4, 0));
+  kkconfirm_capture_start();
+  Receive(ack);
+  EXPECT_EQ((std::vector<std::string>{"12345678901234567890123456.789012 OSMO",
+             "98765432109876543210987654321098 uatom", "7",
+             "33333333333333.333333333333333333"}), kkconfirm_capture_finish());
+  EXPECT_EQ((std::vector<std::string>{"Minimum Output A", "Minimum Output B",
+             "Confirm Pool ID", "LP Shares to Redeem"}), kkconfirm_captured_titles());
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_TRUE(osmosis_signingIsInited());
 }
 
 TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {

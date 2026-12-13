@@ -474,6 +474,8 @@ class ShippedConfig(unittest.TestCase):
     def test_qualified_message_fields(self):
         from unittest.mock import Mock
         proto = Mock()
+        proto.read_text.return_value = "message A { optional B/* child */b = 1; } message B {}"
+        self.assertEqual(1, proto_nesting([proto]))
         for prefix in ("sample.", ".sample."):
             proto.read_text.return_value = (
                 f"package sample; message A {{ optional {prefix}B b = 1; }} message B {{}}")
@@ -504,10 +506,12 @@ class ShippedConfig(unittest.TestCase):
 
 def proto_nesting(paths):
     """Longest chain of message-typed fields; recursive messages fail."""
+    # Pinned subset: nested messages and oneofs, simple or qualified field
+    # types with decimal tags. No groups, aggregate options or quoted comment markers.
     fields = {}
     for path in paths:
-        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
-        text = re.sub(r"//.*", "", text)
+        text = re.sub(r"/\*.*?\*/", " ", path.read_text(), flags=re.S)
+        text = re.sub(r"//.*", " ", text)
         if re.search(r"\bmap\s*<", text):
             raise AssertionError("unsupported protobuf map field")
         qualified = r"(?:\.\s*)?\w+(?:\s*\.\s*\w+)*"

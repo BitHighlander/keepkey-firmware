@@ -3962,8 +3962,8 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
       const std::string until =
           squeezed(std::string("3 base units until ") +
                    (zero ? "the end of the block that executes it" : date));
-      ASSERT_GE(said[0].size(), until.size());
-      EXPECT_EQ(said[0].substr(said[0].size() - until.size()), until);
+      EXPECT_EQ(said[0], "Token0x0000000000000000000000000000000000000001"
+                         "Spender0x0000000000000000000000000000000000000002" + until);
     }
   }
 }
@@ -4323,7 +4323,21 @@ TEST(Eip712Stream, SafeTxValueIsShownInTheChainsCoin) {
   // The real one: 0.85 ETH on Base.
   const SafeChainTx& real = kSafeChainTxs.back();
   ASSERT_STREQ(real.doc.id, "base-native-send");
-  EXPECT_EQ(valueScreen(walkDoc(real.doc)), "value\nuint256: 0.85 ETH");
+  const auto send = walkDoc(real.doc);
+  ASSERT_EQ(send.kind, EIP712_REQ_DONE);
+  EXPECT_EQ(squeezedAll({
+                "chainId\nuint256: 8453",
+                "verifyingContract\naddress: 0xA80fA74CcF66EaD317d6c432D1877Fa6b3764146"}),
+            screensTitled(send.titles, send.bodies, "EIP-712 Domain"));
+  EXPECT_EQ(squeezedAll({
+                "to\naddress: 0x957f996D64fD4aB8dC07140aE0fc1ebA281a7808",
+                "value\nuint256: 0.85 ETH", "data\nbytes: 0x", "operation\nuint8: 0",
+                "safeTxGas\nuint256: 0", "baseGas\nuint256: 0", "gasPrice\nuint256: 0",
+                "gasToken\naddress: 0x0000000000000000000000000000000000000000",
+                "refundReceiver\naddress: 0x0000000000000000000000000000000000000000",
+                "nonce\nuint256: 25"}),
+            screensTitled(send.titles, send.bodies, "EIP-712 Message"));
+  EXPECT_EQ(valueScreen(send), "value\nuint256: 0.85 ETH");
   const std::vector<std::tuple<uint32_t, const char*, const char*>> cases = {
       {1, "1500000000000000000", "1.5 ETH"},
       {10, "1500000000000000000", "1.5 ETH"},
