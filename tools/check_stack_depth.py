@@ -136,7 +136,7 @@ class FunctionScan:
         self.entries = {}       # instruction -> (depth, saved SP copies)
         self.flow = {}          # address -> (release, branch, fallthrough)
         self.recheck = self.switch = self.restore = self.changed_copies = False
-        self.pending = {}        # forward branch target -> depth
+        self.pending = {}        # forward target -> incoming states
         self.saved = {}          # register -> depth of the SP copy it holds
 
     def error(self, addr, text, ops):
@@ -145,9 +145,15 @@ class FunctionScan:
 
     def step(self, addr, mnemonic, ops):
         if addr in self.pending:
-            arrive = self.pending.pop(addr)
-            self.depth = arrive if self.dead else max(self.depth, arrive)
-            self.dead = False
+            incoming = self.pending.pop(addr)
+            if not self.dead:
+                incoming.append((self.depth, self.saved))
+            self.depth, self.saved = incoming.pop()
+            # A restore is bounded only if every path tracks its source.
+            for depth, saved in incoming:
+                self.depth = max(self.depth, depth)
+                self.saved = {r: max(d, saved[r]) for r, d in self.saved.items()
+                              if r in saved}
             self.unwind_from = None
         self.dead = False
         self.entries[addr] = self.depth, self.saved.copy()
@@ -251,8 +257,8 @@ class FunctionScan:
             target = int(TARGET.search(ops).group(1), 16)
             self.f.branches.append((self.depth, target))
             if target > addr:
-                self.pending[target] = max(self.pending.get(target, 0),
-                                           self.depth)
+                self.pending.setdefault(target, []).append(
+                    (self.depth, self.saved.copy()))
             elif target >= self.f.addr:
                 # The scan will not revisit this call path. Require its entry
                 # state to be stable, including SP copies if SP is restored.
@@ -504,7 +510,7 @@ class Graph:
             self.stale.append(pattern)
 
     def wire_indirect(self, stored):
-        """Indirect calls reach only functions whose address is stored."""
+        """Charge all configured matches, even for register-built addresses."""
         spec = self.config["indirect"]
         taken = sorted((self.by_addr[a] for a in stored if a in self.by_addr),
                        key=lambda f: f.addr)
@@ -519,7 +525,7 @@ class Graph:
                     + ": wire its targets in the stack-depth config")
             depth = max(d for d, _ in f.indirect)
             for key in keys:
-                for callee in taken:
+                for callee in self.by_addr.values():
                     if matches_any(callee.aliases, spec[key]["targets"]):
                         self.edges[f.name].append((depth, callee.name))
         wired = [p for entry in spec.values() for p in entry["targets"]]

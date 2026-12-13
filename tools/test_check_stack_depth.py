@@ -61,6 +61,25 @@ class FrameScan(unittest.TestCase):
             raise Failure(f.error)
         return f
 
+    def test_forward_branch_preserves_deeper_sp_copy(self):
+        f = self.peak("""
+            1000: sub sp, #76
+            1002: mov r7, sp
+            1004: bne 1008 <f+8>
+            1006: add r7, sp, #64
+            1008: mov sp, r7
+            100a: bl 2000 <g>
+        """)
+        self.assertEqual(f.calls, [(76, 0x2000)])
+
+    def test_forward_branch_skips_sp_copy(self):
+        with self.assertRaisesRegex(Failure, "untracked register"):
+            self.peak("""
+                1000: bne 1004 <f+4>
+                1002: mov r7, sp
+                1004: mov sp, r7
+            """)
+
     def test_backward_branch_deepens_call(self):
         with self.assertRaisesRegex(Failure, "backward branch"):
             self.peak("""
@@ -217,6 +236,11 @@ class CallGraph(unittest.TestCase):
     def test_unwired_indirect_call_fails(self):
         with self.assertRaisesRegex(Failure, "handle_usb_rx makes an indirect call"):
             run(CHAIN, config(flags=GUARD), HANDLERS)
+
+    def test_configured_target_without_a_stored_pointer(self):
+        cfg = config(indirect=DISPATCH, flags=GUARD)
+        self.assertEqual(run(CHAIN, cfg)["thread"],
+                         run(CHAIN, cfg, HANDLERS)["thread"])
 
     def test_stored_function_pointer_must_be_wired(self):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
