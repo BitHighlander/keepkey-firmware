@@ -1440,7 +1440,7 @@ static void MakeTransformErc20Route(EthereumSignTx* msg,
   uint8_t* data = msg->data_initial_chunk.bytes;
   msg->data_initial_chunk.size = ZX_TRANSFORM_ERC20_HEAD_LEN + 6 * 32;
   data[4 + 3 * 32 - 1] = 1;     // input amount
-  data[4 + 4 * 32 - 1] = 1;     // minimum output
+  memcpy(data + 4 + 4 * 32 - 3, "\x12\xd6\x87", 3);  // minimum output
   data[4 + 6 * 32 - 1] = 1;     // transformations[] length
   data[4 + 7 * 32 - 1] = 0x20;  // element offset
   data[4 + 8 * 32 - 1] = 1;     // deployment nonce
@@ -1481,7 +1481,7 @@ TEST(Ethereum, TransformErc20ShowsLongAmount) {
   auto screens = TransformErc20Review(msg);
   ASSERT_FALSE(screens.empty());
   EXPECT_EQ(screens.front(), "Input 100000000.000000000000000001 TUSD\n"
-                             "Minimum output 0.000001 USDC");
+                             "Minimum output 1.234567 USDC");
   std::memset(msg.data_initial_chunk.bytes + 68, 0xff, 32);
   screens = TransformErc20Review(msg);
   ASSERT_FALSE(screens.empty());

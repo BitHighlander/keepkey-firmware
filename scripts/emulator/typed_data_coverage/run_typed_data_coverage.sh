@@ -24,6 +24,7 @@ done
 kill -0 "$E"
 printf PINGPING | nc -u -w2 127.0.0.1 "$PORT" >/dev/null 2>&1 || true
 cd "$P/tests"
+unset KK_TRANSPORT
 KK_UDP_TIMEOUT=${KK_UDP_TIMEOUT:-240} KK_FORCE_UDP=1 \
   KK_TRANSPORT_MAIN=127.0.0.1:$PORT KK_TRANSPORT_DEBUG=127.0.0.1:$((PORT+1)) \
   PYTHONPATH=..:. python -m pytest -p no:warnings -q -rf --tb=short \

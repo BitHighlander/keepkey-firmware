@@ -477,7 +477,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
              i++)
           checked |= msg->token_recipient_owner[i].size == SOL_PUBKEY_SIZE;
         const char* warning =
-            checked ? "Recipient owner does not match signed token account."
+            checked ? "Not the supplied wallet's associated token account."
                     : "Recipient owner not verified.";
         if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Warning",
                      "%s", warning)) {

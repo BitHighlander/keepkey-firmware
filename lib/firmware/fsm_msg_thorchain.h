@@ -325,8 +325,11 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
     // See if we can parse the tx memo. The transaction and deposit memos are
     // distinct signed fields, so both are reviewed when both are present.
     /* strnlen, not sizeof -- see the deposit path above. */
-    ThorchainMemoResult memo_result = thorchain_parseConfirmMemo(
-        sign_tx->memo, strnlen(sign_tx->memo, sizeof(sign_tx->memo)));
+    const size_t len = strnlen(sign_tx->memo, sizeof(sign_tx->memo));
+    const ThorchainMemoResult memo_result =
+        cosmos_single_send(msg->has_send, sign_tx->msg_count)
+            ? thorchain_parseConfirmMemo(sign_tx->memo, len)
+            : THORCHAIN_MEMO_UNPARSED;
     if (memo_result == THORCHAIN_MEMO_CANCELLED) {
       // A memo screen was refused: a refusal to sign, not a parse failure.
       thorchain_signAbort();
@@ -337,8 +340,7 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
     if (memo_result == THORCHAIN_MEMO_UNPARSED) {
       /* Memo not recognizable, ask to confirm it -- length-aware, see above. */
       if (!confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmMemo, _("Memo"),
-                         (const uint8_t*)sign_tx->memo,
-                         strnlen(sign_tx->memo, sizeof(sign_tx->memo)))) {
+                         (const uint8_t*)sign_tx->memo, len)) {
         thorchain_signAbort();
         fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
         layoutHome();
