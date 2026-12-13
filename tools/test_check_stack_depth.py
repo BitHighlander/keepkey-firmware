@@ -481,6 +481,10 @@ class ShippedConfig(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "recursive message"):
                 proto_nesting([proto])
 
+        proto.read_text.return_value = ("package demo; message Node { optional O . Child next = 1; }"
+                                        "message O { message Child { optional .demo.Node n = 1; } }")
+        with self.assertRaisesRegex(AssertionError, "recursive message"):
+            proto_nesting([proto])
         proto.read_text.return_value = "message Node { map<string, Node> children = 1; }"
         with self.assertRaisesRegex(AssertionError, "map"):
             proto_nesting([proto])
@@ -505,11 +509,12 @@ def proto_nesting(paths):
         text = re.sub(r"//.*", "", text)
         if re.search(r"\bmap\s*<", text):
             raise AssertionError("unsupported protobuf map field")
-        package = re.search(r"\bpackage\s+([\w.]+)\s*;", text)
-        scope = [("message", package.group(1))] if package else []
+        qualified = r"(?:\.\s*)?\w+(?:\s*\.\s*\w+)*"
+        package = re.search(r"\bpackage\s+(" + qualified + r")\s*;", text)
+        scope = [("message", re.sub(r"\s", "", package.group(1)))] if package else []
         for tok in re.finditer(
                 r"(message|enum|oneof|extend|service)\s+([\w.]+)\s*\{|\}|"
-                r"([\w.]+)\s+\w+\s*=\s*\d+", text):
+                r"(?:(?:optional|required|repeated)\s+)?(" + qualified + r")\s+\w+\s*=\s*\d+", text):
             if tok.group(1):
                 scope.append((tok.group(1), tok.group(2)))
                 if tok.group(1) == "message":
@@ -518,7 +523,7 @@ def proto_nesting(paths):
                 scope.pop()
             elif scope and scope[-1][0] in ("message", "oneof"):
                 fields[".".join(n for k, n in scope if k == "message")].append(
-                    tok.group(3))
+                    re.sub(r"\s", "", tok.group(3)))
 
     def resolve(owner, name):
         if name.startswith("."):
