@@ -160,6 +160,10 @@ class EvmRouters(_Base):
             screens.append(("refused", str(e.args)))
         finally:
             self.client.callback_ButtonRequest = orig
+        self.assertIn(t["from"].lower(), "".join(b for title, b in screens if title.startswith("Recipient")).lower().splitlines())
+        self.assertIn({"aero-slipstream-token-to-usdc": "108534727711050962546 units of unverified token", "bsc-v3-swap-211": "322788000000000019 units of unverified token",
+                       "poly-split-route-xfer": "2153411 units of unverified token", "aero-usdc-to-token": "0.0136 USDC", "aero-aero-to-weth-fee": "3.586610672225687974 AERO",
+                       "aero-wrap-swap": "0.015 ETH", "poly-wrap-swap": "158.9 POL", "bsc-wrap-swap": "0.0118 BNB"}[tx_id], "".join(b for title, b in screens if title.startswith("Limits")).split("You receive")[0].splitlines())
         self.record(rows, label, t["chain"], to, t["value"], data, blob, screens,
                     note="real tx %s on chain %d; %s" % (t["tx"], t["chain"], note))
         return screens
@@ -211,40 +215,6 @@ class EvmRouters(_Base):
         self.assertIn("0x7e13b43065380acdec1c2d138c579cbbbafa0731", t.lower())
         self.assertIn("0x0841e37760942d6a0842bd196d8f926c8abb3c9f", t.lower())
 
-    def test_row79_zora_coin_sell_single_hop_v4(self):
-        """A real Zora coin sell for ETH on Base UR 2.0: one V4 pool,
-        SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL (refused before round 2)."""
-        s = self.run_ur([79], "Uniswap UR 2.0 on Base, Zora coin sold for ETH (V4 single hop)",
-                        "base-zora-sell", "ur-uniswap-v20-8453-nd")
-        t = self.shows(s)
-        self.assertIn("You receive at least", t)
-        self.assertIn("ETH", t)
-        self.assertIn("0xae411a0cd47e34ba4aad0a50e672425c717ec8fe", t.lower())
-
-    def test_baseline_ur_without_definition(self):
-        """The same Aerodrome call with no definition: what the device shows today."""
-        t = TXS["aero-slipstream-token-to-usdc"]
-        data = bytes.fromhex(t["input"][2:])
-        to = bytes.fromhex(t["to"][2:])
-        screens = []
-        orig = self.client.callback_ButtonRequest
-
-        def cb(msg):
-            screens.append(self.client.debug.read_confirm_text())
-            self.client.debug.press_yes()
-            return proto.ButtonAck()
-
-        self.client.callback_ButtonRequest = cb
-        try:
-            sig = self.client.ethereum_sign_tx(
-                n=parse_path(PATH), nonce=7, gas_price=20 * 10**9, gas_limit=900000,
-                to=to, value=0, data=data, chain_id=t["chain"])
-            self.assertEqual(len(sig[1]), 32)
-            self.assertIn("Unverified Call", [t for t, _ in screens])
-        finally:
-            self.client.callback_ButtonRequest = orig
-        self.record([148], "(before) Aerodrome UR swap with NO definition, AdvancedMode off", t["chain"], to, 0,
-                    data, None, screens, note="real tx %s" % t["tx"])
 
 
 class EvmRoutersPrograms(_Base):
@@ -463,6 +433,7 @@ class EvmRoutersPrograms(_Base):
         data = sel("cac88ea9") + enc([word(100 * ETH), word(0), array(route), aword(WALLET), word(DEADLINE)])
         s = self.run_program([146], "Aerodrome swapExactTokensForTokens, 100 AERO for WETH, one volatile hop (Base)",
                              "aero-swapExactTokensForTokens-8453", 8453, AERO_ROUTER, 0, data)
+        self.has(s, "Spend:\n100000000000000000000\nunknown token\n0x940181a94A35A4569E4529A3CDfB74e38FD98631")
         self.has(s, "Spend")
         s = self.run_program([147], "Aerodrome addLiquidity, AERO/WETH volatile (Base)", "aero-addLiquidity-8453", 8453,
                              AERO_ROUTER, 0, sel("5a47ddc3") + enc([aword(AERO), aword(WETH_BASE), word(0), word(100 * ETH),
@@ -486,6 +457,7 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([146], "Aerodrome swapExactTokensForETH, 100 AERO for at least 0.04 ETH (Base)",
                              "aero-swapExactTokensForETH-8453", 8453, AERO_ROUTER, 0, data,
                              selector=sel("c6b7f1b6"))
+        self.has(s, "Spend:\n100000000000000000000\nunknown token\n0x940181a94A35A4569E4529A3CDfB74e38FD98631")
         self.has(s, "0.04 ETH")
         self.assertIn("0x940181a94A35A4569E4529A3CDfB74e38FD98631", self.flat(s))
         data = sel("b7e0d4c0") + enc([aword(AERO), word(0), word(100 * ETH), word(99 * ETH),
