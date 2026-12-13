@@ -3597,10 +3597,18 @@ TEST_F(SignedMetadataTest, IntentSchemaRelayDepositReviewsWhoWhatWhyLimits) {
   EXPECT_EQ(got[0].body.rfind("Acme (NOT verified by KeepKey) says:\n", 0), 0u);
   got.clear();
   auto wide = *md;
-  strcpy(wide.intent, "{v}{0}{0}{0}{0}{0}{0}{0}");
+  strcpy(wide.intent, "{v}{0}{1}{2}{3}{4}{5}{6}");
+  wide.num_args = 7;
+  std::string page = "0.007988 ETH";
+  for (int i = 0; i < 7; ++i) {
+    wide.args[i] = md->args[0];
+    memset(wide.args[i].value, 0x11 * (i + 1), 20);
+    if (i < 6) page += "0x" + std::string(40, '1' + i);
+  }
   ASSERT_TRUE(signed_metadata_build_intent_review(
       &wide, true, "", "", collect_shown, &got));
-  EXPECT_EQ(got.at(1).body, depositor);
+  EXPECT_EQ(got.at(0).body, page);
+  EXPECT_EQ(got.at(1).body, "0x" + std::string(40, '7'));
 }
 
 /* Body exactly as the ClearSign server serializes the Relay entry (Vault
