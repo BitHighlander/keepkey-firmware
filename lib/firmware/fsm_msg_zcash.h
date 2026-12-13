@@ -519,7 +519,7 @@ static void zcash_send_action_ack(uint32_t next_index) {
   memset(resp_ack, 0, sizeof(ZcashPCZTActionAck));
   resp_ack->has_next_index = true;
   resp_ack->next_index = next_index;
-  msg_write(MessageType_MessageType_ZcashPCZTActionAck, resp_ack);
+  step_reply(MessageType_MessageType_ZcashPCZTActionAck, resp_ack);
 
   /* Trickle the bar while the host builds the slow Orchard proof. */
   uint32_t n = signing_session_arena.zcash.n_actions;
@@ -541,7 +541,7 @@ static void zcash_send_transparent_ack(bool output, uint32_t next_index) {
     resp->has_next_input_index = true;
     resp->next_input_index = next_index;
   }
-  msg_write(MessageType_MessageType_ZcashTransparentAck, resp);
+  step_reply(MessageType_MessageType_ZcashTransparentAck, resp);
 }
 
 static bool zcash_build_transparent_digest_info(
@@ -1894,9 +1894,9 @@ void fsm_msgZcashTransparentInput(const ZcashTransparentInput* msg) {
 
   if (signing_session_arena.zcash.current_transparent_input <
       signing_session_arena.zcash.n_transparent_inputs) {
+    layoutProgress(_("Signing Zcash"), 0);
     zcash_send_transparent_ack(
         false, signing_session_arena.zcash.current_transparent_input);
-    layoutProgress(_("Signing Zcash"), 0);
     return;
   }
 

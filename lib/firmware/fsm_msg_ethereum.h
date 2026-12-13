@@ -155,7 +155,7 @@ static void send_erc7730_definition_request(void) {
                      ? remaining
                      : ERC7730_TRANSPORT_CHUNK_MAX;
   memzero(definition_id, sizeof(definition_id));
-  msg_write(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
+  step_reply(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
 }
 
 /* HDWallet checks for a definition request to detect a dropped preload in
@@ -242,7 +242,7 @@ static void send_erc7730_fetch_request(void) {
                      ? remaining
                      : ERC7730_TRANSPORT_CHUNK_MAX;
   note_workflow_progress();
-  msg_write(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
+  step_reply(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
 }
 
 static void send_erc7730_calldata_request(void) {
@@ -260,7 +260,7 @@ static void send_erc7730_calldata_request(void) {
                           ? remaining
                           : ERC7730_TRANSPORT_CHUNK_MAX;
   note_workflow_progress();
-  msg_write(MessageType_MessageType_EthereumTxRequest, resp);
+  step_reply(MessageType_MessageType_EthereumTxRequest, resp);
 }
 
 static void continue_ethereum_sign_tx(EthereumSignTx* msg) {
@@ -2725,7 +2725,7 @@ static void eip712_emit_request(void) {
       RESP_INIT(EthereumTypedDataStructRequest);
       strlcpy(resp->name, next->struct_name, sizeof(resp->name));
       note_workflow_progress();
-      msg_write(MessageType_MessageType_EthereumTypedDataStructRequest, resp);
+      step_reply(MessageType_MessageType_EthereumTypedDataStructRequest, resp);
       return;
     }
     case EIP712_REQ_VALUE: {
@@ -2736,7 +2736,7 @@ static void eip712_emit_request(void) {
       resp->has_value_offset = next->has_value_offset;
       resp->value_offset = next->value_offset;
       note_workflow_progress();
-      msg_write(MessageType_MessageType_EthereumTypedDataValueRequest, resp);
+      step_reply(MessageType_MessageType_EthereumTypedDataValueRequest, resp);
       return;
     }
     case EIP712_REQ_DONE: {
