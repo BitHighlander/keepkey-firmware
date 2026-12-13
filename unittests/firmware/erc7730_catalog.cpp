@@ -3774,7 +3774,11 @@ TEST_F(EmbeddedTest, ASafeExecShowsTheSignedValueWhateverTheDefinitionSays) {
   const EmbeddedRun run = signEmbedded(catalog, "safe_exec_b_no_value", tx);
   ASSERT_EQ(run.code, (FailureType)0) << dump(run);
   EXPECT_TRUE(run.signature);
-  EXPECT_NE(dump(run).find("Value "), std::string::npos) << dump(run);
+  const auto pages = screens(run);
+  EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const auto& page) {
+    return page.first == "Signer field" &&
+           page.second.find("Value 1.765246451935994706 ETH\n") != std::string::npos;
+  })) << dump(run);
 }
 
 // G13: a Safe calling itself (tx 0x5e3b4323...: the Safe executes
