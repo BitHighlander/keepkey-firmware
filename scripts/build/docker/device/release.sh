@@ -1,7 +1,7 @@
 #!/bin/bash -e
 unset CDPATH
 
-KEEPKEY_FIRMWARE=$(here=$(dirname "$0") && cd "$here/../../../.." && pwd -P) || exit 1
+KEEPKEY_FIRMWARE=$(here=$(dirname "$0") && cd -P "$here/../../../.." && pwd -P) || exit 1
 cd "$KEEPKEY_FIRMWARE"
 
 IMAGETAG=kktech/firmware@sha256:7438e53933d47d53157ed6d96d864cb208597e62dce26235ace09d1063427fa2
