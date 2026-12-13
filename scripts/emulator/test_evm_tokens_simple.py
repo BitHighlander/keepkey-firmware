@@ -294,10 +294,11 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
         # 0xBc65ad17c5C0a2A4D159fa5a503f4992c7B545FE), reached by the
         # any-address 4626 entries: raw units, addresses whole.
         vault = bytes.fromhex("bc65ad17c5c0a2a4d159fa5a503f4992c7b545fe")
+        owner = bytes.fromhex("12" * 20)
         cases = (("6e553f65", [word(2500 * 10**6), aword(WALLET)], "deposit"),
                  ("94bf804d", [word(2400 * 10**6), aword(WALLET)], "mint"),
-                 ("b460af94", [word(1000 * 10**6), aword(WALLET), aword(WALLET)], "withdraw"),
-                 ("ba087652", [word(2400 * 10**6), aword(WALLET), aword(WALLET)], "redeem"))
+                 ("b460af94", [word(1000 * 10**6), aword(WALLET), aword(owner)], "withdraw"),
+                 ("ba087652", [word(2400 * 10**6), aword(WALLET), aword(owner)], "redeem"))
         for selector, args, name in cases:
             data = sel(selector) + b"".join(args)
             s = self.run_program([109, 110], "ERC-4626 any-address %s on an unnamed vault (Ethereum)" % name,
@@ -308,6 +309,10 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
             for field in ("(raw units)", str(int.from_bytes(args[0], "big")),
                           vault.hex(), WALLET.hex()):
                 self.assertIn(field, text)
+            if name in ("withdraw", "redeem"):
+                fields = [b.lower().splitlines()[:2] for _, b in s]
+                self.assertIn(["assets go to:", "0x" + WALLET.hex()], fields)
+                self.assertIn(["shares burned from:", "0x" + owner.hex()], fields)
 
     def test_row84_clanker_deploytoken(self):
         data = bytes.fromhex(open(os.path.join(
