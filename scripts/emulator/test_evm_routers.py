@@ -278,7 +278,9 @@ class EvmRoutersPrograms(_Base):
         self.assertTrue(result.HasField("signature_r"))
         screens = list(self.screens)
         self.record(rows, label, chain, to, value, data, envelope, screens, note)
-        return screens
+        if aword(WALLET) in data:
+            self.assertIn("0x" + WALLET.hex(), self.flat(screens).lower())
+        return self._first_pages()
 
     def flat(self, screens):
         """Every screen's text joined: a long value pages across screens."""
@@ -406,6 +408,9 @@ class EvmRoutersPrograms(_Base):
                              "r02-multicall-deadline-1", 1, r02, 0, self.multicall([swap, unwrap_fee]),
                              inner=inner)
         self.assertTrue(any(t == "Inner action" for t, _ in s), self.shows(s))
+        self.has(s, "2500 USDC")
+        self.has(s, "1 ETH")
+        self.check_fee(s, fee_recipient)
         path2 = WETH_ETH + (500).to_bytes(3, "big") + USDC_ETH
         swap2 = sel("b858183f") + word(32) + enc([dyn(path2), aword(H("0000000000000000000000000000000000000002")),
                                                    word(10**18), word(0)])
@@ -414,6 +419,14 @@ class EvmRoutersPrograms(_Base):
                              inner=inner)
         self.assertTrue(any("Fee goes to" in b for _, b in s), self.shows(s))
         self.has(s, "via 500")
+
+        self.has(s, "1 WETH")
+        self.has(s, "0.000001 USDC")
+        self.check_fee(s, fee_recipient)
+
+    def check_fee(self, screens, recipient):
+        self.assertIn(("Inner field", "Fee (hundredths of a percent):\n25"), screens)
+        self.assertIn(("Inner field", "Fee goes to:\n0x" + recipient.hex()), screens)
 
     # ---- rows 142, 143: NonfungiblePositionManager -------------------------
     def test_rows142_143_position_manager(self):
