@@ -788,7 +788,7 @@ jobs:
           cd test-reports/firmware-unit
           test "$(cat status)" = 0
           suites=(firmware board crypto)
-          if [ "${{ matrix.variant }}" = full ]; then suites+=(zcash-display pallas-ct); fi
+          if [ "${{ matrix.variant }}" = full ]; then suites+=(zcash-display pallas-ct zcash-crypto); fi
           for suite in "${suites[@]}"; do
             test -s "$suite.xml" || { echo "::error::Missing $suite.xml"; exit 1; }
           done

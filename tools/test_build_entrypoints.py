@@ -56,6 +56,8 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertIn("add_dependencies(xunit zcash-crypto-unit)", cmake)
         self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/zcash-crypto-unit", cmake)
         self.assertIn("unittests/zcash-crypto.xml", cmake)
+        self.assertRegex((ROOT / ".github/workflows/ci.yml").read_text(),
+                         r"full .*suites\+=\([^)]*\bzcash-crypto\b")
 
     def test_cbor_fuzzer_compiles(self):
         subprocess.run(["c++", "-std=c++11", "-fsyntax-only", "-Iinclude",
