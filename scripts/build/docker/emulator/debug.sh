@@ -20,4 +20,4 @@ docker run -t \
       make all && \
       { result=0; make xunit || result=\$?; } && \
       cp -r /root/build /root/keepkey-firmware/build && \
-      chown -R --reference=/root/keepkey-firmware /root/keepkey-firmware/build && exit \$result"
+      chown -R \`stat -c \"%u:%g\" /root/keepkey-firmware\` /root/keepkey-firmware/build && exit \$result"

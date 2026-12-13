@@ -251,6 +251,8 @@ self_test() {
   sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "empty code accepted"
   printf '\001' | dd of="$app.bin" bs=1 seek=4 conv=notrunc 2>/dev/null
   sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "truncated code accepted"
+  printf xx >> "$app.bin"
+  sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "padded image accepted"
   test -s "$e/HASHES.txt" || fail "failed regeneration erased manifest"
   rm -rf "$e"
 
@@ -370,9 +372,9 @@ for f in "${artifacts[@]}"; do
   # head -c stops at EOF without complaining, so a truncated image would be
   # hashed over fewer bytes than its own descriptor claims and published as if
   # it were whole.
-  if [ "$SIZE" -lt $((256 + CODELEN)) ]; then
+  if [ "$SIZE" -ne $((256 + CODELEN)) ]; then
     echo "ERROR: '$f' is ${SIZE} bytes but its descriptor claims 256+${CODELEN}" >&2
-    echo "       = $((256 + CODELEN)). Truncated image; refusing to hash it." >&2
+    echo "       = $((256 + CODELEN)). Truncated or padded image; refusing to hash it." >&2
     exit 1
   fi
 
