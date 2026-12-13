@@ -1758,6 +1758,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A rerun of an older run must not roll the libraries back.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::$GITHUB_REF_NAME is at $head; not publishing $GITHUB_SHA"
+            exit 0
+          fi
           # Idempotent: create the rolling tag on first use, then replace
           # its assets in place. The notes are rewritten on every publish
           # because they name the branch and commit of the libs now attached.

@@ -662,17 +662,25 @@ bool tron_parseEnvelope(const uint8_t* raw, size_t len, uint64_t* expiration,
   const uint8_t *c, *any, *v, *o;
   uint64_t type;
   if (pb_find(raw, len, TRON_RAW_EXPIRATION, 0, &at) != 1 ||
-      !pb_read_varint(raw, len, &at, expiration) ||
+      !pb_read_varint(raw, len, &at, expiration) || *expiration > INT64_MAX ||
       pb_find(raw, len, TRON_RAW_CONTRACT, 2, &at) != 1 ||
       !pb_read_bytes(raw, len, &at, &c, &cl) ||
-      pb_find(c, cl, TRON_CONTRACT_TYPE, 0, &at) != 1 ||
-      !pb_read_varint(c, cl, &at, &type) ||
       pb_find(c, cl, TRON_CONTRACT_PARAMETER, 2, &at) != 1 ||
       !pb_read_bytes(c, cl, &at, &any, &al) ||
       pb_find(any, al, TRON_ANY_VALUE, 2, &at) != 1 ||
       !pb_read_bytes(any, al, &at, &v, &vl)) {
     return false;
   }
+  const int found = pb_find(c, cl, TRON_CONTRACT_TYPE, 0, &at);
+  if (!found) {
+    static const char name[] = "/protocol.AccountCreateContract";
+    if (pb_find(any, al, TRON_ANY_TYPE_URL, 2, &at) != 1 ||
+        !pb_read_bytes(any, al, &at, &o, &ol) || ol < strlen(name) ||
+        memcmp(o + ol - strlen(name), name, strlen(name)))
+      return false;
+    type = 0;
+  } else if (found < 0 || !pb_read_varint(c, cl, &at, &type))
+    return false;
   const uint64_t bit = type < 64 ? 1ULL << type : 0;
   const uint32_t owner_field = (bit & TRON_OWNER_FIELD2_TYPES)   ? 2
                                : (bit & TRON_OWNER_FIELD1_TYPES) ? 1

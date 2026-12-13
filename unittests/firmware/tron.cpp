@@ -162,11 +162,13 @@ std::vector<uint8_t> triggerContractValue(const std::vector<uint8_t>& owner,
 std::vector<uint8_t> contractMsg(uint64_t type, const char* type_url,
                                  const std::vector<uint8_t>& value) {
   std::vector<uint8_t> any;
+  if (!type) type_url = "type.googleapis.com/protocol.AccountCreateContract";
   putStringField(any, 1, type_url);
   putBytesField(any, 2, value);
 
   std::vector<uint8_t> c;
   putVarintField(c, 1, type);
+  if (!type) c.clear();  // proto3 omits the default enum.
   putBytesField(c, 2, any);
   return c;
 }
@@ -1490,6 +1492,11 @@ TEST(Tron, EnvelopeOwnerFieldByContractType) {
       ASSERT_TRUE(ok);
       const auto& want = field2.count(type) ? a2 : a1;
       EXPECT_EQ(want, std::vector<uint8_t>(owner, owner + sizeof(owner)));
+      std::vector<uint8_t> negative;
+      putVarintField(negative, 8, UINT64_MAX);
+      putBytesField(negative, 11, contractMsg(type, "x", v));
+      EXPECT_FALSE(tron_parseEnvelope(negative.data(), negative.size(),
+                                      &expiration, owner, &permission_id));
     } else {
       EXPECT_FALSE(ok);
     }

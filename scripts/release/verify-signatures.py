@@ -106,7 +106,7 @@ def verify_image(path, keys):
         ]
 
     codelen = int.from_bytes(blob[OFF_CODELEN:OFF_CODELEN + 4], "little")
-    if codelen == 0 or META_LEN + codelen > len(blob):
+    if codelen == 0 or META_LEN + codelen != len(blob):
         return False, [f"  codelen {codelen} does not fit a {len(blob)}-byte file"]
     out.append(f"  codelen   {codelen} bytes")
 
