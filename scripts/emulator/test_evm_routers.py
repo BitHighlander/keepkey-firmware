@@ -126,6 +126,14 @@ class _Base(Erc7730Harness, common.KeepKeyTest):
             for i, (title, body) in enumerate(screens, 1):
                 out.write("Screen %d, title `%s`:\n\n```\n%s\n```\n\n" % (i, title, body))
 
+    def check_fields(self, screens, pairs):
+        self.assertTrue(screens)
+        for label, value in pairs:
+            if isinstance(value, bytes):
+                value = "0x" + value.hex()
+            self.assertTrue(any((title == label or b.startswith(label + ":\n")) and
+                                ("\n" + str(value).lower() + "\n") in ("\n" + b.lower() + "\n")
+                                for title, b in screens), (label, value, screens))
     def shows(self, screens):
         return "\n".join("%s|%s" % s for s in screens)
 
@@ -488,17 +496,15 @@ class EvmRoutersPrograms(_Base):
     def test_row150_gauge_per_address(self):
         s = self.run_program([150], "gauge deposit(uint256) on the WETH/USDC gauge (Base)", "gauge-deposit-8453-519bbd1d", 8453,
                              GAUGE, 0, sel("b6b55f25") + word(5 * ETH))
-        self.has(s, "raw units")
-        self.has(s, str(5 * ETH))
+        self.check_fields(s, [("LP tokens (raw units)", 5 * ETH)])
         s = self.run_program([150], "gauge getReward(account) (Base)", "gauge-getReward-8453-519bbd1d", 8453, GAUGE, 0,
                              sel("c00007b0") + aword(WALLET))
-        self.has(s, "Rewards for")
+        self.check_fields(s, [("Rewards for", WALLET)])
 
     def test_row151_veaero(self):
         s = self.run_program([151], "veAERO createLock, 1000 AERO for 4 years (Base)", "veaero-createLock-8453", 8453,
                              VEAERO, 0, sel("b52c05fe") + word(1000 * ETH) + word(4 * 365 * 86400))
-        self.has(s, "AERO to lock")
-        self.has(s, str(1000 * ETH))
+        self.check_fields(s, [("AERO to lock (raw units, 18 decimals)", 1000 * ETH)])
 
     def test_row151_veaero_vote_and_claims(self):
         """Voter and RewardsDistributor (addresses read from VotingEscrow on
@@ -513,32 +519,32 @@ class EvmRoutersPrograms(_Base):
                              "veaero-vote-8453", 8453, voter, 0,
                              sel("7ac09bf7") + enc([word(lock), array([aword(p) for p in pools]),
                                                     array([word(7000), word(3000)])]))
-        self.has(s, "Weight (per vote)")
-        self.assertIn("0xcdac0d6c6c59727a65f871236188350531885c43", self.flat(s).lower())
-        self.assertIn("0x7f670f78b17dec44d5ef68a48740b6f8849cc2e6", self.flat(s).lower())
+        self.check_fields(s, [("Lock (NFT id)", lock)])
+        for i, pool in enumerate(pools):
+            self.check_fields([(t, b) for t, b in s if t == f"Signer field {i+1} of 2"],
+                              [("Pool (per vote)", pool), ("Weight (per vote)", (7000, 3000)[i])])
         for sig, id_, label in (("310bd74b", "veaero-reset-8453", "reset"), ("32145f90", "veaero-poke-8453", "poke")):
             s = self.run_program([151], "Aerodrome Voter %s, lock 21497 (Base)" % label, id_, 8453, voter, 0,
                                  sel(sig) + word(lock))
-            self.has(s, "21497")
+            self.check_fields(s, [("Lock (NFT id)", lock)])
         toks = ("d", word(2) + enc([array([aword(WETH_BASE), aword(USDC_BASE)]), array([aword(AERO)])]))
         for sig, id_, contracts in (("7715ee75", "veaero-claimBribes-8453", bribes),
                                     ("666256aa", "veaero-claimFees-8453", fees)):
             s = self.run_program([151], "Aerodrome Voter %s, lock 21497, two reward contracts (Base)" % id_.split("-")[1],
                                  id_, 8453, voter, 0,
                                  sel(sig) + enc([array([aword(c) for c in contracts]), toks, word(lock)]))
-            self.has(s, "21497")
-            for c in contracts:
-                self.assertIn(c.hex(), self.flat(s).lower())
+            role = "Bribe contract" if contracts == bribes else "Fee contract"
+            self.check_fields(s, [("Lock (NFT id)", lock)] + [(role, c) for c in contracts])
         s = self.run_program([151], "Aerodrome Voter claimRewards, two gauges (Base)", "veaero-claimRewards-8453", 8453,
                              voter, 0, sel("f9f031df") + enc([array([aword(g) for g in gauges])]))
-        self.assertIn("0x519bbd1dd8c6a94c46080e24f316c14ee758c025", self.flat(s).lower())
+        self.check_fields(s, [("Gauge", g) for g in gauges])
         s = self.run_program([151], "Aerodrome RewardsDistributor claim, lock 21497 (Base)", "veaero-rebase-claim-8453",
                              8453, dist, 0, sel("379607f5") + word(lock))
-        self.has(s, "21497")
+        self.check_fields(s, [("Lock (NFT id)", lock)])
         s = self.run_program([151], "Aerodrome RewardsDistributor claimMany, locks 21497 and 21498 (Base)",
                              "veaero-rebase-claimMany-8453", 8453, dist, 0,
                              sel("925489a8") + enc([array([word(lock), word(lock + 1)])]))
-        self.has(s, "21498")
+        self.check_fields(s, [("Lock (NFT id)", lock), ("Lock (NFT id)", lock + 1)])
 
     # ---- rows 18, 80: 0x AllowanceHolder ---------------------------------
     def test_rows18_80_zerox_exec(self):
