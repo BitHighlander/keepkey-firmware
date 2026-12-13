@@ -490,7 +490,8 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   for (size_t i = 0; i < settle->given_count; i++)
     memcpy(remaining[i], settle->given[i].amount, 32);
   for (size_t i = 0; i < settle->received_count; i++) {
-    if (net_of_given(settle, chain_id, remaining, &settle->received[i],
+    if (!settle->given_unread &&
+        net_of_given(settle, chain_id, remaining, &settle->received[i],
                      &net[net_count])) {
       uint8_t floor[32];
       if (coin_floor(&net[net_count], chain_id, floor)) {
@@ -507,7 +508,9 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   }
   Erc7730SettleVerdict base = ERC7730_SETTLE_CALM;
   const char* receipt = NULL;
-  if (net_count == 0 && !settle->unlisted) {
+  if (settle->given_unread) {
+    base = ERC7730_SETTLE_GIVEN_UNREAD;
+  } else if (net_count == 0 && !settle->unlisted) {
     base = ERC7730_SETTLE_NOTHING;
     receipt = settle->received_any
                   ? "This wallet gets back no more than it gives."
@@ -586,7 +589,8 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   if (ok && settle->unlisted)
     ok = append(body, body_size, &used, "+ items not listed here");
   if (ok && net_count == 0 && !settle->unlisted)
-    ok = append(body, body_size, &used, "Nothing");
+    ok = append(body, body_size, &used,
+                settle->given_unread ? "Net unknown" : "Nothing");
 
   *verdict = settle->coin_as_nft           ? ERC7730_SETTLE_COIN_AS_NFT
              : settle->nft_placeholder     ? ERC7730_SETTLE_NFT_PLACEHOLDER

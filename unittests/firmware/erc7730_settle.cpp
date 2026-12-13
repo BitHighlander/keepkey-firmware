@@ -803,7 +803,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
     EXPECT_TRUE(order.settle.given_unread);
     EXPECT_EQ(order.pay(1, kWeth, "2000000000000000000", true)
                   .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
-              screen({unread}, "+ items not listed here", "2 WETH"));
+              screen({unread}, "+ items not listed here", "Net unknown"));
   }
   {
     // A type and no amount.
@@ -845,7 +845,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
                 .pay(1, kWeth, "2000000000000000000", true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
             screen({unread}, "1 Wei\n1 USDC\n+ items not listed here",
-                   "1.999999999999999999 WETH"));
+                   "Net unknown"));
   // Control: a bundle of NFTs and one coin, all read and listed; the same
   // payment nets to nothing.
   Order()
