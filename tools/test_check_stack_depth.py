@@ -52,6 +52,19 @@ def run(text, cfg, stored=(), available=100000, dynamic=None):
 
 
 class FrameScan(unittest.TestCase):
+    def test_incomplete_disassembly(self):
+        for line in (" 1000:    bl 2000 <g>", "", " 1000:\tbl"):
+            with self.subTest(line=line), self.assertRaises(Failure):
+                parse_disassembly(["1000 <f>:", line], {4096: ["f"]})
+
+        with self.assertRaises(Failure):
+            parse_disassembly(["1000 <f>:", " 1000:\tnop"], {4096: ["f"]}, required={4096, 4098})
+
+    def test_duplicate_frames(self):
+        from check_stack_depth import cross_check_frames
+        f = self.sequence("bx lr")
+        self.assertEqual(1, cross_check_frames({f.addr: f}, [(0, "f", "")] * 3)[0])
+
     def peak(self, body, dynamic=None):
         text = "1000 <f>:\n" + body
         by_addr = parse_disassembly(disasm(text), functions(text),
@@ -443,6 +456,10 @@ class ShippedConfig(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "recursive message"):
                 proto_nesting([proto])
 
+        proto.read_text.return_value = "message Node { map<string, Node> children = 1; }"
+        with self.assertRaisesRegex(AssertionError, "map"):
+            proto_nesting([proto])
+
     def test_nanopb_bounds_cover_the_deepest_message(self):
         protos = sorted((ROOT / "deps" / "device-protocol").glob("*.proto"))
         if not protos:
@@ -461,6 +478,8 @@ def proto_nesting(paths):
     for path in paths:
         text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
         text = re.sub(r"//.*", "", text)
+        if re.search(r"\bmap\s*<", text):
+            raise AssertionError("unsupported protobuf map field")
         package = re.search(r"\bpackage\s+([\w.]+)\s*;", text)
         scope = [("message", package.group(1))] if package else []
         for tok in re.finditer(

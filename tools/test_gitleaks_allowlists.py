@@ -55,6 +55,7 @@ class GitleaksAllowlists(unittest.TestCase):
                 path = source / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(contents)
+            shutil.copy(config.with_name(".gitleaksignore"), source)
             report = root / "report.json"
             result = subprocess.run([
                 "gitleaks", "detect", "--no-git", "--source", ".",
@@ -99,14 +100,14 @@ class GitleaksAllowlists(unittest.TestCase):
         header = ('  {"token_transfer", "' + token + '",\n'
                   '  {"api_key", "' + credential + '",\n')
         actual = self.scan({
-            "scripts/erc7730/gen_embedded_vectors.py": script,
+            "scripts/erc7730/gen_embedded_vectors.py": "\n" * 30 + script,
             "unittests/firmware/erc7730_embedded_vectors.h": header,
             "outside.py": script,
         })
         self.assertEqual(actual, [
             ("outside.py", 1, "generic-api-key"),
             ("outside.py", 2, "generic-api-key"),
-            ("scripts/erc7730/gen_embedded_vectors.py", 2, "generic-api-key"),
+            ("scripts/erc7730/gen_embedded_vectors.py", 32, "generic-api-key"),
             ("unittests/firmware/erc7730_embedded_vectors.h", 2, "generic-api-key"),
         ])
 

@@ -383,8 +383,8 @@ TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsAreWarned) {
   auto screens = kkconfirm_capture_finish();
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   ASSERT_EQ(2u, screens.size());
-  EXPECT_EQ(0u, screens[0].find("Token contract T")) << screens[0];
-  EXPECT_EQ(0u, screens[1].find("Send 42 base units to T")) << screens[1];
+  EXPECT_EQ("Token contract TEdvoHEatmDKvTh3o9vBRB9Vdtbhn4QFhy", screens[0]);
+  EXPECT_EQ("Send 42 base units to TD5gsCwxykWsLN9aPrq2TAfNjByuZKYp4E?", screens[1]);
   EXPECT_EQ(0, kkconfirm_drain());
   EXPECT_TRUE(fsm_test_derivedNodeIsZero());
 
@@ -1088,12 +1088,12 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
          "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 to spend ALL your USDD?"},
         {"TRON", "Energy fee limit 100 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve",
-       {{"TRC-20 Approve", "Token contract TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9"},
-        {"TRC-20 Approve",
+       {{"Approve", "Token contract TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9"},
+        {"Approve",
          "Allow TDH4dhmVQQNc1ZNudJwWzBcs2h6ahhWrpp amount or token ID: 57066?"},
         {"TRON", "Energy fee limit 200 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve_unlimited",
-       {{"TRC-20 Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
+       {{"Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
         {"UNLIMITED approval",
          "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 to spend ALL your tokens?"},
         {"TRON", "Energy fee limit 150 TRX\nBandwidth fees are extra"}}},
@@ -1300,7 +1300,7 @@ TEST(Tron, BlindSignShowsAccountAndExpiryAndKeepsPermissionsToOwnAccount) {
     const std::string body = joined(screens);
     EXPECT_EQ(0u, body.find("Sign " + std::to_string(mine.size()) +
                             "-byte TRON transaction?\nFrom: " +
-                            tronB58(f.owner) + "\nExpires: 20"))
+                            tronB58(f.owner) + "\nExpires: 2026-10-29 22:51 UTC"))
         << body;
     EXPECT_EQ(body.size() - 4, body.rfind(" UTC")) << body;
     (void)kkconfirm_drain();

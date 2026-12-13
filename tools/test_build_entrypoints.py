@@ -14,6 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_manifest_arguments(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "firmware.keepkey.v1.bin").write_bytes(b"KPKY\1".ljust(257, b"\0"))
+            for args in (["--self-test", "--require-signed"], [d, "1", "full", "", "--require-signed"]):
+                with self.subTest(args=args):
+                    self.assertNotEqual(0, subprocess.call(["sh", ROOT / "scripts/release/hash-manifest.sh", *args],
+                                                          stdout=subprocess.DEVNULL))
+
     def test_monero_handler_rejected(self):
         handlers = {*identity.REQUIRED_BITCOIN_SYMBOLS, b"fsm_msgMoneroTxInit"}
         with patch.object(identity, "functions", return_value=handlers), \
@@ -45,10 +53,22 @@ class BuildEntrypoints(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "non-loop"):
                 verify_full(code + f"400 <ct_point_select>:\n400:\t00\t{branch}\t404\n402:\t00\tbl\t<__stack_chk_fail>")
 
-    def test_cosmos_memo_integration(self):
+    def test_integration_evidence(self):
         scripts = ROOT / "scripts/emulator"
         self.assertIn("test_cosmos_memos.py", (scripts / "python-keepkey-tests.sh").read_text())
         self.assertIn("cosmos-memos", (scripts / "validate-integration.sh").read_text())
+
+        import re, runpy
+        report = runpy.run_path(str(ROOT / "scripts/generate-test-report.py"))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "junit-cosmos-memos.xml")
+            names = re.findall(r"def (test_\w+)", (scripts / "test_cosmos_memos.py").read_text())
+            path.write_text("<testsuite>" + "".join(f'<testcase classname="test_cosmos_memos.TestCosmosMemos" name="{n}"><skipped/></testcase>' for n in names) + "</testsuite>")
+            with self.assertRaises(RuntimeError):
+                report["require_cosmos"](path)
+
+            case = report["ET"].fromstring('<testcase status="notrun" result="suppressed"/>')
+            self.assertEqual("skip", report["case_status"](case))
 
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
@@ -82,6 +102,11 @@ class BuildEntrypoints(unittest.TestCase):
                 script[script.index("payload_hash()"):script.index("BUILT_FULL=")] +
                 'hash=$(payload_hash file)'], env=dict(os.environ, WORK=tmp))
             self.assertEqual(result.returncode, 17)
+            Path(tmp, "image").write_bytes(b"KPKY\1".ljust(257, b"\0"))
+            check = script[script.index("check_image()"):script.index("WORK=")] + "check_image image"
+            for tool in ("head", "od"):
+                stub = f'{tool}() {{ command {tool} "$@"; return 7; }}\n'
+                self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + check], cwd=tmp))
 
     def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
         script = (ROOT / "scripts/build/verify-repro.sh").read_text()

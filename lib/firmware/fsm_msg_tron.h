@@ -139,6 +139,7 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
   const bool approve = p->type == TRON_TX_TRC20_APPROVE;
   const char* title = approve ? "TRC-20 Approve" : "TRC-20 Transfer";
   if (!tron_addressFromBytes(p->to, to_str, sizeof(to_str))) return false;
+  if (approve && !token) title = "Approve";
   if (!token) { /* name the contract, amounts in base units */
     char contract_str[TRON_ADDRESS_MAX_LEN];
     if (!tron_addressFromBytes(p->contract, contract_str,

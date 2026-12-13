@@ -141,6 +141,11 @@ class EvmTokensSimple(common.KeepKeyTest):
     def texts(self, screens):
         return ["%s|%s" % s for s in screens]
 
+    def check_payment(self, screens, amount, address):
+        text = "".join(b for _, b in screens)
+        self.assertRegex(text, r"(?<![\d.])" + re.escape(amount) + r"(?!\d)")
+        self.assertIn("0x" + address.hex(), text.lower())
+
     def assertShows(self, screens, title, body):
         self.assertIn((title, body), screens, "\n".join(self.texts(screens)))
 
@@ -217,27 +222,32 @@ class EvmTokensSimple(common.KeepKeyTest):
             self.assertSays(s, "Deposit " + under,
                             "Deposit 2500 %s into %s, shares go to %s" % (under, share, WALLET_CS))
             s = self.flat(n + "-redeem", 0,
-                          [word(2400 * ETH), aword(WALLET), aword(WALLET)],
+                          [word(2400 * ETH), aword(WALLET), aword(PERMIT2)],
                           "%s redeem(2400 %s, receiver, owner)" % (name, share))
             self.assertSays(s, "Redeem " + share,
                             "Redeem 2400 %s for %s, sent to %s" % (share, under, WALLET_CS))
+            self.assertShows(s, "owner", PERMIT2_CS)
             s = self.flat(n + "-withdraw", 0,
-                          [word(1000 * ETH), aword(WALLET), aword(WALLET)],
+                          [word(1000 * ETH), aword(WALLET), aword(PERMIT2)],
                           "%s withdraw(1000 %s, receiver, owner)" % (name, under))
             self.assertSays(s, "Withdraw " + under,
                             "Withdraw 1000 %s from %s, sent to %s" % (under, share, WALLET_CS))
+            self.assertShows(s, "owner", PERMIT2_CS)
 
     def test_row113_susdai_request_redeem(self):
         s = self.flat("susdai-request-redeem", 0,
-                      [word(750 * ETH), aword(WALLET), aword(WALLET)],
+                      [word(750 * ETH), aword(WALLET), aword(PERMIT2)],
                       "sUSDai requestRedeem(750 sUSDai, controller, owner)")
         self.assertShows(s, "sUSDai request",
                          "Request redemption of 750 sUSDai; USDai is claimed later")
+        self.assertShows(s, "controller", WALLET_CS)
+        self.assertShows(s, "owner", PERMIT2_CS)
 
     # ---- the same calls with no definition, for contrast ---------------
     def test_baseline_without_definition(self):
         screens = self.run_tx([11], "Lido submit without definition", 1, STETH,
                               ETH, sel("a1903eab") + aword(WALLET))
+        self.check_payment(screens, "1 ETH", STETH)
         self.assertIn("Unverified Call", [t for t, _ in screens])
 
 
@@ -276,9 +286,11 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
             s = self.run_program([71, 78, 138], "Permit2.approve(%s, Universal Router, 25 USDC, exp 2030-01-01) chain %d" % (symbol, chain),
                                  "permit2-approve-%d" % chain, chain, PERMIT2, 0,
                                  data)
+            self.assertIn("spender:\n0x" + UR.hex(), [b.lower() for _, b in s])
             if chain == 1:  # USDC is in the firmware token table
                 self.assertTrue(any("25 USDC" in b for _, b in s), s)
             else:  # Base USDC is not: raw units plus the token address
+                self.assertIn(token.hex(), "".join(b for _, b in s).lower())
                 self.assertTrue(any("25000000\nunknown token" in b for _, b in s), s)
 
     def test_row20_propass_mint_with_voucher(self):
@@ -287,7 +299,7 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
                 word(65) + bytes(range(1, 66)) + bytes(31))
         s = self.run_program([20], "Pro Pass mintWithVoucher(to, deadline 2030-01-01, 65-byte signature)",
                              "propass-mintwithvoucher", 8453, PRO_PASS, 0, data)
-        self.assertTrue(any("Pass goes to" in b for _, b in s), s)
+        self.assertTrue(any("Pass goes to:\n" + WALLET_CS in b for _, b in s), s)
 
     def test_rows109_110_any_address_vaults(self):
         # A vault no per-vault definition names (Spark sUSDC, Ethereum
@@ -321,6 +333,9 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
                              "clanker-deploytoken-8453", 8453,
                              bytes.fromhex("E85A59c628F7d27878ACeB4bf3b35733630083a9"),
                              10**16, data)
+        text = "".join(b for _, b in s).lower()
+        for field in ("0.01 eth", WALLET.hex(), data[4+45*32+12:4+46*32].hex(), data[4+61*32+12:4+62*32].hex()):
+            self.assertIn(field, text)
         # A space inside a signer string is shown as \x20 by design.
         self.assertTrue(any("Example\\x20Coin" in b for _, b in s), s)
 
@@ -361,33 +376,39 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
                 ([64, 74], "Uniswap SwapRouter02", SWAP_ROUTER02)):
             s = self.run_tx(rows, "approve 25000 USDC to %s (Ethereum)" % label,
                             1, USDC_ETH, 0, APPROVE + aword(spender) + word(25000 * 10**6))
-            self.assertTrue(any("25000 USDC" in b for _, b in s), s)
+            self.check_payment(s, "25000 USDC", spender)
         # LI.FI also resets the allowance first.
         s = self.run_tx([23], "approve(0) reset to the LI.FI Diamond", 1, USDC_ETH, 0,
                         APPROVE + aword(LIFI_DIAMOND) + word(0))
+        self.assertTrue(any("withdraw USDC?" in b for _, b in s))
+        self.check_payment(s, "Remove ability", LIFI_DIAMOND)
 
     def test_row128_unlimited_approve(self):
         s = self.run_tx([128], "approve MAX_UINT256 USDC to AllowanceHolder (Ethereum)",
                         1, USDC_ETH, 0, APPROVE + aword(ALLOWANCE_HOLDER) + word(MAXU))
+        self.check_payment(s, "full USDC balance", ALLOWANCE_HOLDER)
         self.assertTrue(any("unlimited" in (t + b).lower() for t, b in s), s)
 
     def test_rows_native_and_burn_and_batch_sends(self):
         s = self.run_tx([75], "native fee transfer 0.0005 ETH, no data", 1, WALLET, 5 * 10**14, b"")
-        self.assertTrue(any("0.0005 ETH" in b for _, b in s), s)
+        self.check_payment(s, "0.0005 ETH", WALLET)
         s = self.run_tx([123], "native EVM send 1.25 ETH, no data", 1, WALLET, 125 * 10**16, b"")
+        self.check_payment(s, "1.25 ETH", WALLET)
         s = self.run_tx([76], "burn: transfer 100 USDC to 0x000000000000000000000000000000000000dEaD", 1, USDC_ETH, 0,
                         TRANSFER + aword(DEAD) + word(100 * 10**6))
-        self.assertTrue(any("100 USDC" in b for _, b in s), s)
+        self.check_payment(s, "100 USDC", DEAD)
         for i, amount in enumerate((10, 25, 40), 1):
             s = self.run_tx([77], "batch send / airdrop, transfer %d of 3: %d USDC" % (i, amount),
                             1, USDC_ETH, 0, TRANSFER + aword(WALLET) + word(amount * 10**6))
-            self.assertTrue(any("%d USDC" % amount in b for _, b in s), s)
+            self.check_payment(s, "%d USDC" % amount, WALLET)
         s = self.run_tx([122], "Hyperliquid bridge deposit: plain USDC transfer to Bridge2 (Arbitrum), signed entry",
                         42161, USDC_ARB, 0, TRANSFER + aword(HL_BRIDGE) + word(20 * 10**6),
                         "prod-arb-usdc-transfer")
         self.assertSays(s, "Token transfer", "Send 20 USDC to 0x2Df1c51E09aECF9cacB7bc98cB1742757f163dF7")
         s = self.run_tx([122], "Hyperliquid bridge deposit, same call with no definition (Arbitrum USDC is not in the firmware table)",
                         42161, USDC_ARB, 0, TRANSFER + aword(HL_BRIDGE) + word(20 * 10**6))
+        self.assertIn(USDC_ARB.hex(), "".join(b for _, b in s).lower())
+        self.check_payment(s, "20000000 base units", HL_BRIDGE)
 
     def test_rows_catalogued_token_transfer_and_approve(self):
         s = self.run_tx([124], "transfer 12.5 USDC on Base (signed entry)", 8453, USDC_BASE, 0,
@@ -402,14 +423,20 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
         s = self.run_tx([126], "approve 500 USDC to the 0x AllowanceHolder on Base (signed entry)", 8453,
                         USDC_BASE, 0, APPROVE + aword(ALLOWANCE_HOLDER) + word(500 * 10**6),
                         "prod-base-usdc-approve")
+        self.check_payment(s, "500 USDC", ALLOWANCE_HOLDER)
         s = self.run_tx([128], "approve MAX_UINT256 on Base USDC (signed entry)", 8453, USDC_BASE, 0,
                         APPROVE + aword(ALLOWANCE_HOLDER) + word(MAXU), "prod-base-usdc-approve")
+        self.check_payment(s, "UNLIMITED USDC", ALLOWANCE_HOLDER)
         s = self.run_tx([108], "approve 2500 USDS to the sUSDS vault (signed entry)", 1, USDS, 0,
                         APPROVE + aword(SUSDS) + word(2500 * ETH), "prod-usds-approve")
+        self.check_payment(s, "2500 USDS", SUSDS)
         s = self.run_tx([114], "transfer 100 sUSDS vault shares (signed entry)", 1, SUSDS, 0,
                         TRANSFER + aword(WALLET) + word(100 * ETH), "prod-susds-transfer")
+        self.check_payment(s, "100 sUSDS", WALLET)
         s = self.run_tx([70], "approve ZORA 1000 to Permit2 on Base, no definition", 8453, ZORA_TOKEN, 0,
                         APPROVE + aword(PERMIT2) + word(1000 * ETH))
+        self.assertIn(ZORA_TOKEN.hex(), "".join(b for _, b in s).lower())
+        self.check_payment(s, "1000000000000000000000", PERMIT2)
         # The same call with the ZORA approve entry the issuer already signed
         # (batch 3a-B, served): symbol, decimals, the spender whole.
         s = self.run_tx([70], "approve ZORA 1000 to Permit2 on Base (signed entry)", 8453, ZORA_TOKEN, 0,
@@ -459,6 +486,7 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
                 (8453, AERO_NPM, "aerodrome-slipstream-npm-approve-8453", "Aerodrome Slipstream position NFT")):
             s = self.run_tx([152], "%s approve(spender, id 987654), drafted entry" % label, chain, npm, 0,
                             sel("095ea7b3") + aword(SWAP_ROUTER02) + word(987654), id_)
+            self.assertTrue(any("Spender:\n" + ROUTER02_CS in b for _, b in s), s)
             self.assertTrue(any("987654" in b and "Position ID" in (t + b) for t, b in s), s)
 
     def test_row21_swapspro_access_personal_sign(self):
@@ -477,7 +505,7 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
             self.client.callback_ButtonRequest = orig
         self.record([21], "personal_sign of the SwapsPro access challenge (%d bytes)" % len(SWAPS_CHALLENGE),
                     1, None, 0, SWAPS_CHALLENGE.encode(), None, screens)
-        self.assertTrue(screens)
+        self.assertIn(WALLET.hex(), "".join(b for _, b in screens).lower())
 
     def test_row152_nft_calls(self):
         token_id = 987654

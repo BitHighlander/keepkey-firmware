@@ -25,19 +25,26 @@ cd "$(dirname "$0")/../../deps/python-keepkey/tests"
 MERGED="$REPORT_ROOT/junit-merged.xml"
 python3 - <<'PY'
 import glob, os, xml.etree.ElementTree as ET
+import runpy
+report = runpy.run_path("../../../scripts/generate-test-report.py")
 os.chdir(os.environ["REPORT_ROOT"])
+if os.environ["KK_FIRMWARE_VARIANT"] == "full":
+    report["require_cosmos"]("python-keepkey/junit-cosmos-memos.xml")
 files = [f for f in sorted(glob.glob("python-keepkey/junit*.xml"))
-         if not os.path.basename(f).startswith("junit-stack")]
-native = sorted(glob.glob("firmware-unit/*.xml"))
+         if not os.path.basename(f).startswith(("junit-stack", "junit-screenshots"))]
+native = report["require_native_junit"](".", ".", os.environ["KK_FIRMWARE_VARIANT"])
 if not native or not files:
     raise SystemExit("Missing native or Python XML")
 root = ET.Element("testsuites")
 for f in files + native:
     suites = list(ET.parse(f).iter("testsuite"))
     if not suites:
-        raise SystemExit("No testsuite in " + f)
+        raise SystemExit("No testsuite in " + str(f))
     root.extend(suites)
+for case in root.iter("testcase"):
+    report["case_status"](case)
 ET.ElementTree(root).write("junit-merged.xml", xml_declaration=True, encoding="unicode")
+report["read_junit_cases"]("junit-merged.xml")
 print("Merged %d Python + %d native JUnit files" % (len(files), len(native)))
 PY
 

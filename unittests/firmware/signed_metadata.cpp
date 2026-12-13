@@ -3597,10 +3597,18 @@ TEST_F(SignedMetadataTest, IntentSchemaRelayDepositReviewsWhoWhatWhyLimits) {
   EXPECT_EQ(got[0].body.rfind("Acme (NOT verified by KeepKey) says:\n", 0), 0u);
   got.clear();
   auto wide = *md;
-  strcpy(wide.intent, "{v}{0}{0}{0}{0}{0}{0}{0}");
+  strcpy(wide.intent, "{v}{0}{1}{2}{3}{4}{5}{6}");
+  wide.num_args = 7;
+  std::string page = "0.007988 ETH";
+  for (int i = 0; i < 7; ++i) {
+    wide.args[i] = md->args[0];
+    memset(wide.args[i].value, 0x11 * (i + 1), 20);
+    if (i < 6) page += "0x" + std::string(40, '1' + i);
+  }
   ASSERT_TRUE(signed_metadata_build_intent_review(
       &wide, true, "", "", collect_shown, &got));
-  EXPECT_EQ(got.at(1).body, depositor);
+  EXPECT_EQ(got.at(0).body, page);
+  EXPECT_EQ(got.at(1).body, "0x" + std::string(40, '7'));
 }
 
 /* Body exactly as the ClearSign server serializes the Relay entry (Vault
@@ -4823,6 +4831,12 @@ TEST_F(TokenIdentityTest, TokenIdentityNamesPathAndUniswapTokens) {
   ASSERT_GE(got.size(), 3u);
   EXPECT_EQ(got[2].body, "You receive at least\n1.5 USDC");
   for (const auto& s : got) EXPECT_NE(s.title, "Token you receive");
+  md.ur.exact_in = false;
+  got.clear();
+  ASSERT_TRUE(signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(0).body, "Swap at most 0.000000000000000001 ETH for 1.5 USDC");
+  EXPECT_EQ(got.at(2).body, "You receive\n1.5 USDC");
+  md.ur.minimum_out = true;
   md.chain_id = 10;
   got.clear();
   ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",

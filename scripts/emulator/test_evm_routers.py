@@ -278,7 +278,9 @@ class EvmRoutersPrograms(_Base):
         self.assertTrue(result.HasField("signature_r"))
         screens = list(self.screens)
         self.record(rows, label, chain, to, value, data, envelope, screens, note)
-        return screens
+        if aword(WALLET) in data:
+            self.assertIn("0x" + WALLET.hex(), self.flat(screens).lower())
+        return self._first_pages()
 
     def flat(self, screens):
         """Every screen's text joined: a long value pages across screens."""
@@ -340,6 +342,7 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([140, 67], "SwapRouter02 exactInputSingle, 1 WETH for at least 2000 raw USDC (Base)",
                              "r02-exactInputSingle-8453", 8453, ROUTER02_BASE, 0, data)
         self.has(s, "unknown token")
+        self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
 
     def test_rows140_67_multi_hop_and_exact_output_paths(self):
         """Every hop of a packed path, and exact output (path written output first)."""
@@ -370,6 +373,7 @@ class EvmRoutersPrograms(_Base):
                              "slip-exactInput-8453", 8453, SLIP_ROUTER, 0,
                              SEL["slip-exactInput-8453"] + word(32) + params)
         t = self.flat(s)
+        self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
         self.assertIn("via 100", t)
         self.assertIn("0x4200000000000000000000000000000000000006", t)
         self.assertIn("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", t)
@@ -406,6 +410,9 @@ class EvmRoutersPrograms(_Base):
                              "r02-multicall-deadline-1", 1, r02, 0, self.multicall([swap, unwrap_fee]),
                              inner=inner)
         self.assertTrue(any(t == "Inner action" for t, _ in s), self.shows(s))
+        self.has(s, "2500 USDC")
+        self.has(s, "1 ETH")
+        self.check_fee(s, fee_recipient)
         path2 = WETH_ETH + (500).to_bytes(3, "big") + USDC_ETH
         swap2 = sel("b858183f") + word(32) + enc([dyn(path2), aword(H("0000000000000000000000000000000000000002")),
                                                    word(10**18), word(0)])
@@ -415,6 +422,14 @@ class EvmRoutersPrograms(_Base):
         self.assertTrue(any("Fee goes to" in b for _, b in s), self.shows(s))
         self.has(s, "via 500")
 
+        self.has(s, "1 WETH")
+        self.has(s, "0.000001 USDC")
+        self.check_fee(s, fee_recipient)
+
+    def check_fee(self, screens, recipient):
+        self.assertIn(("Inner field", "Fee (hundredths of a percent):\n25"), screens)
+        self.assertIn(("Inner field", "Fee goes to:\n0x" + recipient.hex()), screens)
+
     # ---- rows 142, 143: NonfungiblePositionManager -------------------------
     def test_rows142_143_position_manager(self):
         mint = enc([aword(USDC_BASE), aword(WETH_BASE), word(500), word(2**256 - 887270),
@@ -423,15 +438,23 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([142], "NPM mint, USDC/WETH 0.05% pool (Base)", "npm-mint-8453", 8453, NPM_BASE, 0,
                              sel("88316456") + mint)
         self.has(s, "Token 0")
+        self.has(s, "1000000000\nunknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
+        self.has(s, "500000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
         s = self.run_program([143], "NPM collect (Base)", "npm-collect-8453", 8453, NPM_BASE, 0,
                              sel("fc6f7865") + enc([word(1234567), aword(WALLET), word(2**128 - 1), word(2**128 - 1)]))
         self.has(s, "Tokens go to")
+        self.assertIn("tokens go to:\n0x" + WALLET.hex(), self.shows(s).lower())
+        for i in (0, 1):
+            self.has(s, f"Up to token {i} (raw units):\n{2**128 - 1}")
         s = self.run_program([143], "NPM decreaseLiquidity (Base)", "npm-decreaseLiquidity-8453", 8453, NPM_BASE, 0,
                              sel("0c49ccbe") + enc([word(1234567), word(10**12), word(0), word(0), word(DEADLINE)]))
         self.has(s, "Liquidity to remove")
+        self.has(s, "1000000000000")
+        self.has(s, "1234567")
         s = self.run_program([143], "NPM burn (Base)", "npm-burn-8453", 8453, NPM_BASE, 0,
                              sel("42966c68") + word(1234567))
         self.has(s, "Position")
+        self.has(s, "1234567")
 
     # ---- rows 146, 147: Aerodrome classic router -------------------------
     def test_rows146_147_aerodrome_router(self):
@@ -487,12 +510,14 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([149], "Slipstream exactInputSingle, 1 WETH for USDC, tick spacing 100 (Base)",
                              "slip-exactInputSingle-8453", 8453, SLIP_ROUTER, 0, SEL["slip-exactInputSingle-8453"] + single)
         self.has(s, "Tick spacing")
+        self.has(s, "1000000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
 
     # ---- row 150: gauge, row 151: veAERO --------------------------------
     def test_row150_gauge_per_address(self):
         s = self.run_program([150], "gauge deposit(uint256) on the WETH/USDC gauge (Base)", "gauge-deposit-8453-519bbd1d", 8453,
                              GAUGE, 0, sel("b6b55f25") + word(5 * ETH))
         self.has(s, "raw units")
+        self.has(s, str(5 * ETH))
         s = self.run_program([150], "gauge getReward(account) (Base)", "gauge-getReward-8453-519bbd1d", 8453, GAUGE, 0,
                              sel("c00007b0") + aword(WALLET))
         self.has(s, "Rewards for")
@@ -501,6 +526,7 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([151], "veAERO createLock, 1000 AERO for 4 years (Base)", "veaero-createLock-8453", 8453,
                              VEAERO, 0, sel("b52c05fe") + word(1000 * ETH) + word(4 * 365 * 86400))
         self.has(s, "AERO to lock")
+        self.has(s, str(1000 * ETH))
 
     def test_row151_veaero_vote_and_claims(self):
         """Voter and RewardsDistributor (addresses read from VotingEscrow on
@@ -550,6 +576,8 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([18, 80], "0x AllowanceHolder exec, spend 250 raw USDC (Base)", "zerox-exec-8453", 8453,
                              ALLOWANCE_HOLDER, 0, data)
         self.has(s, "Spend")
+        self.has(s, "250000000\nunknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
+        self.has(s, "0x" + settler.hex())
 
 
 def array_of_bytes(items):

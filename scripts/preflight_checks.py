@@ -71,7 +71,9 @@ add_subdirectory("${FIRMWARE_ROOT}/unittests" unittests)
                             '-DKK_BITCOIN_ONLY=' + btc, '-DKK_MONERO=' + full,
                             '-DKK_ZCASH_PRIVACY=' + full], check=True, stdout=subprocess.DEVNULL)
             commands = json.loads((project / 'build/compile_commands.json').read_text())
-            built.update(str((Path(c['directory']) / c['file']).resolve()) for c in commands)
+            plan = subprocess.check_output(['make', '-n', 'all'], cwd=project / 'build', text=True)
+            built.update(str((Path(c['directory']) / c['file']).resolve()) for c in commands
+                         if ' -o ' + c['command'].rsplit(' -o ', 1)[1] + '\n' in plan)
     return sorted(str(Path(p).relative_to(root)) for p in expected - built)
 
 

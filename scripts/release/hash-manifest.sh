@@ -23,7 +23,8 @@
 #   0x04  4  codelen (LE)      0x09  1  sig_index2     0x80  64  signature 2
 #                              0x0A  1  sig_index3     0xC0  64  signature 3
 #                              0x0B  1  sig_flag
-set -eu
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+set -euo pipefail
 
 digest() {
   if command -v sha256sum >/dev/null; then sum=$(sha256sum) || return 1
@@ -48,12 +49,13 @@ le32() {
     awk 'NR == 1 {print $1 + $2 * 256 + $3 * 65536 + $4 * 16777216}'
 }
 u8() { od -v -An -tu1 -j"$2" -N1 "$1" | awk 'NR == 1 {print $1}'; }
-is_kpky() { [ "$(od -v -An -c -N4 "$1" | tr -d ' \n')" = "KPKY" ]; }
+is_kpky() { magic=$(od -v -An -c -N4 "$1" | tr -d ' \n') || exit 1; [ "$magic" = KPKY ]; }
 
 # True if the 64-byte signature slot $2 (0..2) of file $1 is not all zeroes.
 sig_present() {
   _off=$((64 + $2 * 64))
-  [ -n "$(od -v -An -tx1 -j"$_off" -N64 "$1" | tr -d ' \n' | tr -d '0')" ]
+  sig=$(od -v -An -tx1 -j"$_off" -N64 "$1" | tr -d ' \n' | tr -d '0') || exit 1
+  [ -n "$sig" ]
 }
 
 # A 3-of-5 quorum: three signer slots, each in the valid range 1..5, all
@@ -71,14 +73,13 @@ sig_present() {
 # cryptographic check; do not describe this structural check as proof the
 # release is correctly signed.
 has_quorum() {
-  _i1=$(u8 "$1" 8); _i2=$(u8 "$1" 9); _i3=$(u8 "$1" 10)
+  _i1=$(u8 "$1" 8) && _i2=$(u8 "$1" 9) && _i3=$(u8 "$1" 10) || exit 1
   for _i in "$_i1" "$_i2" "$_i3"; do
     [ "$_i" -ge 1 ] && [ "$_i" -le 5 ] || return 1
   done
   [ "$_i1" -ne "$_i2" ] && [ "$_i1" -ne "$_i3" ] && [ "$_i2" -ne "$_i3" ] || return 1
   sig_present "$1" 0 && sig_present "$1" 1 && sig_present "$1" 2
 }
-signer_slots() { printf '%s,%s,%s' "$(u8 "$1" 8)" "$(u8 "$1" 9)" "$(u8 "$1" 10)"; }
 
 # Every 7.16 build embeds a ClearSign root; the ALPHA root below is alpha-only.
 # Production gets its own root from a new ceremony after the 7.15 re-release.
@@ -86,7 +87,10 @@ signer_slots() { printf '%s,%s,%s' "$(u8 "$1" 8)" "$(u8 "$1" 9)" "$(u8 "$1" 10)"
 # workflow -- so the signing-path manifest refuses it too.
 ALPHA_CLEARSIGN_ROOT_HEX=02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7
 has_alpha_clearsign_root() {
-  od -v -An -tx1 "$1" | tr -d ' \n' | grep -q "$ALPHA_CLEARSIGN_ROOT_HEX"
+  hex=$(od -v -An -tx1 "$1" | tr -d ' \n') || exit 1
+  grep "$ALPHA_CLEARSIGN_ROOT_HEX" <<< "$hex" >/dev/null && return 0
+  [ "$?" -eq 1 ] || exit 1
+  return 1
 }
 
 
@@ -163,6 +167,10 @@ self_test() {
   sh "$0" --require-signed "$e" 0.0.0 full "" >/dev/null 2>&1 && {
     rm -rf "$e"; fail "signed image carrying the alpha ClearSign root was published"
   }
+  printf '#!/bin/sh\nexit 7\n' > "$d/grep"
+  chmod +x "$d/grep"
+  PATH="$d:$PATH" sh "$0" --require-signed "$e" 0.0.0 full >/dev/null && fail "grep failure ignored"
+  rm "$d/grep"
   # The same image without those bytes passes, so the refusal is the root, not the shape.
   printf 'KPKY\100\000\000\000' > "$e/firmware.keepkey.v0.0.0.bin"
   dd if=/dev/zero bs=1 count=248 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
@@ -194,7 +202,7 @@ self_test() {
   fi
   printf '#!/bin/sh\nexit 7\n' > "$e/sha256sum"
   chmod +x "$e/sha256sum"
-  for cmd in head tail; do
+  for cmd in head tail wc od awk tr; do
     ln "$e/sha256sum" "$d/$cmd"
     PATH="$d:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "$cmd failure ignored"
     rm "$d/$cmd"
@@ -213,11 +221,13 @@ self_test() {
   echo "self-test: ok"
 }
 
-[ "${1:-}" = "--self-test" ] && { self_test; exit 0; }
+[ "$#" -eq 1 ] && [ "$1" = "--self-test" ] && { self_test; exit 0; }
 
 REQUIRE_SIGNED=0
 if [ "${1:-}" = "--require-signed" ]; then REQUIRE_SIGNED=1; shift; fi
 
+[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || exit 2
+for arg in "$@"; do case "$arg" in --*) exit 2;; esac; done
 DIR=$1; VERSION=$2; VARIANT=$3
 case "$VARIANT" in
   full) SUFFIX= ;;
@@ -315,6 +325,7 @@ for f in *.bin *.elf; do
   CODELEN=$(le32 "$f" 4)
   [ "$CODELEN" -gt 0 ] || { echo "Empty code in $f" >&2; exit 1; }
   SIZE=$(wc -c < "$f" | tr -d ' ')
+  [[ "$SIZE" =~ ^[0-9]+$ ]] || exit 1
 
   # head -c stops at EOF without complaining, so a truncated image would be
   # hashed over fewer bytes than its own descriptor claims and published as if
@@ -331,7 +342,7 @@ for f in *.bin *.elf; do
   PAYLOAD=$(digest < "$PART")
 
   if has_quorum "$f"; then
-    STATE="signed, signer slots $(signer_slots "$f")"
+    STATE="signed, signer slots ${_i1},${_i2},${_i3}"
   else
     STATE="UNSIGNED"
   fi

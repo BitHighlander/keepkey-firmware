@@ -618,9 +618,9 @@ TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {
       msg.has_denom_in_max_b = msg.has_amount_in_max_b = true;
       msg.pool_id = 1;
       std::strcpy(msg.sender, address);
-      std::strcpy(msg.share_out_amount, wide);
+      std::strcpy(msg.share_out_amount, "33333333333333333333333333333333");
       std::strcpy(msg.amount_in_max_a, wide);
-      std::strcpy(msg.amount_in_max_b, wide);
+      std::strcpy(msg.amount_in_max_b, minimum);
       std::strcpy(msg.denom_in_max_a, "uosmo");
       std::strcpy(msg.denom_in_max_b, "uatom");
     } else {
@@ -640,7 +640,11 @@ TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {
     kkconfirm_capture_start();
     Receive(ack);
     const auto pages = kkconfirm_capture_finish();
-    if (!pool)
+    if (pool)
+      EXPECT_EQ((std::vector<std::string>{"12345678901234567890123456.789012 OSMO",
+                "98765432109876543210987654321098 uatom", "1",
+                "33333333333333.333333333333333333"}), pages);
+    else
       EXPECT_EQ((std::vector<std::string>{wide + (" " + in), minimum + (" " + out), "1"}),
                 pages);
     EXPECT_EQ(0, kkconfirm_drain());

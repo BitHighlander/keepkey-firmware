@@ -1,4 +1,5 @@
 extern "C" {
+#include "keepkey/board/messages.h"
 #include "keepkey/board/keepkey_button.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
@@ -480,6 +481,11 @@ TEST_F(MoneroSession, ValidatedKeyImageStepDefersLockUntilProgressStalls) {
   increment_idle_time(delay / 2);
   EXPECT_TRUE(auto_lock_if_due());
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  msg_reject_unexpected_tiny();
+  EXPECT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  fsm_msgMoneroKeyImageSyncStep(&step);
+  EXPECT_TRUE(msg_take_tiny_rejection());
+  EXPECT_TRUE(signing_session_is_zero());
   layoutHomeForced();
   reset_idle_time();
 }
