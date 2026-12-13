@@ -809,7 +809,9 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
     entropy_audit_approved_remaining = 0;
   }
   auto_lock_if_due();
+  const bool signing = !setup_isArmed() && fsm_workflowInProgress();
   if (!fsm_dispatchGate(msg_id)) return false;
+  if (signing && !fsm_workflowInProgress()) layoutHome();
   auto_lock_if_due();
 #if !BITCOIN_ONLY
   local_replays = 2;

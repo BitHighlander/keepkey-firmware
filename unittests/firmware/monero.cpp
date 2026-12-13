@@ -410,8 +410,10 @@ TEST_F(MoneroSession, DispatchGateKeepsOnlyStatusRequestsAndOwnSteps) {
 
   /* Any other top-level request ends it too, before its handler runs. */
   ASSERT_TRUE(monero_key_image_begin(cases[0]->key_seed, &init));
+  leave_home();
   EXPECT_TRUE(
-      keepkey_before_message_dispatch(MessageType_MessageType_GetAddress));
+      keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  EXPECT_EQ(AT_HOME, home_get_state());
   EXPECT_FALSE(monero_key_image_active());
   EXPECT_TRUE(signing_session_is_zero());
 }
@@ -530,7 +532,9 @@ TEST(SigningSession, ZcashActivityPredicateDoesNotModifyTheArena) {
   EXPECT_TRUE(zcash_signing_is_active());
   EXPECT_TRUE(fsm_workflowInProgress());
   EXPECT_EQ(0, memcmp(&before, &signing_session_arena, sizeof(before)));
-  fsm_abort_signing_workflows();
+  leave_home();
+  ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  EXPECT_EQ(AT_HOME, home_get_state());
 }
 
 #endif

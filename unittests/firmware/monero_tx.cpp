@@ -6,6 +6,7 @@ extern "C" {
 #include "keepkey/board/messages.h"
 #include "keepkey/board/timer.h"
 #include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/monero.h"
 #include "keepkey/firmware/monero_tx.h"
 #include "keepkey/firmware/signing_session.h"
@@ -2147,7 +2148,9 @@ TEST_F(MoneroTx, DispatchGateKeepsOnlyOwnStepsAndStatusRequests) {
   for (MessageType other : others) {
     Flow g(simple_plan());
     ASSERT_EQ(MONERO_TX_OK, g.begin());
+    leave_home();
     EXPECT_TRUE(keepkey_before_message_dispatch(other)) << other;
+    EXPECT_EQ(AT_HOME, home_get_state()) << other;
     EXPECT_FALSE(monero_tx_active()) << other;
     EXPECT_TRUE(signing_session_is_zero()) << other;
   }

@@ -348,6 +348,16 @@ class Block13CoinProgress : public Block13ResetProgress,
   }
 };
 
+TEST_P(Block13CoinProgress, ChangePinEndsProgress) {
+  Start();
+  ASSERT_TRUE(Active());
+  leave_home();
+  ChangePin msg{};
+  msg.has_remove = msg.remove = true;
+  receiveProgressMessage(MessageType_MessageType_ChangePin, ChangePin_fields, &msg);
+  EXPECT_EQ(AT_HOME, home_get_state());
+}
+
 TEST_P(Block13CoinProgress, AcceptedInitialRequestRenewsDeadline) {
   increment_idle_time(kDeadline - 1);
   Start();

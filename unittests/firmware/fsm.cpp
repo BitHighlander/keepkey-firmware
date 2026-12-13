@@ -2599,7 +2599,9 @@ TEST(Fsm, TypedDataContinuationAndSessionBoundariesAreExplicit) {
     ASSERT_TRUE(eip712_stream_begin(&start, false));
     EXPECT_TRUE(keepkey_before_message_dispatch(
         MessageType_MessageType_EthereumTypedDataStructAck));
+    leave_home();
     EXPECT_TRUE(keepkey_before_message_dispatch(boundary));
+    EXPECT_EQ(AT_HOME, home_get_state());
     EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
   }
   auto* workflow = erc7730_workflow_state();
@@ -2609,7 +2611,9 @@ TEST(Fsm, TypedDataContinuationAndSessionBoundariesAreExplicit) {
   workflow->phase = ERC7730_WORKFLOW_CALLDATA;
   EXPECT_TRUE(
       keepkey_before_message_dispatch(MessageType_MessageType_EthereumTxAck));
-  fsm_abort_workflows();
+  leave_home();
+  ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  EXPECT_EQ(AT_HOME, home_get_state());
   EXPECT_FALSE(keepkey_before_message_dispatch(
       MessageType_MessageType_EthereumClearSignDefinitionChunk));
 }
