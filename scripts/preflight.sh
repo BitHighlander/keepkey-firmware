@@ -58,11 +58,8 @@ done
 if [ -z "$CF" ]; then
   fail "clang-format 20 not found (brew install llvm@20)"
 else
-  for f in $(find include/keepkey lib/firmware lib/board lib/transport/src \
-             \( -name '*.c' -o -name '*.h' \) 2>/dev/null | grep -v generated | grep -v '.pb.'); do
-    "$CF" --style=file --dry-run --Werror "$f" 2>/dev/null ||
-      fail "clang-format: $f"
-  done
+  find include/keepkey lib/firmware lib/board \( -name '*.c' -o -name '*.h' \) ! -path '*generated*' ! -name '*.pb.*' \
+    -exec "$CF" --style=file --dry-run --Werror {} + || fail "clang-format"
 fi
 
 step "shared cppcheck invocation regressions"

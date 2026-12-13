@@ -9,3 +9,9 @@ failed=0
 git() { return 128; }
 eval "$(sed -n '/^step "duplicate/,/^step "every unit/p' scripts/preflight.sh)"
 test "$failed" = 1
+
+failed=0
+CF=false
+find() { return 1; }
+eval "$(sed -n '/^if \[ -z "\$CF"/,/^fi$/p' scripts/preflight.sh)"
+test "$failed" = 1
