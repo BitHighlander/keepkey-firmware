@@ -102,6 +102,11 @@ class BuildEntrypoints(unittest.TestCase):
                 script[script.index("payload_hash()"):script.index("BUILT_FULL=")] +
                 'hash=$(payload_hash file)'], env=dict(os.environ, WORK=tmp))
             self.assertEqual(result.returncode, 17)
+            Path(tmp, "image").write_bytes(b"KPKY\1".ljust(257, b"\0"))
+            check = script[script.index("check_image()"):script.index("WORK=")] + "check_image image"
+            for tool in ("head", "od"):
+                stub = f'{tool}() {{ command {tool} "$@"; return 7; }}\n'
+                self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + check], cwd=tmp))
 
     def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
         script = (ROOT / "scripts/build/verify-repro.sh").read_text()

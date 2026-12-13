@@ -41,7 +41,7 @@ if [ $# -gt 0 ]; then
     echo "error: --local requires a path to an existing signed binary" >&2
     exit 2
   fi
-  LOCAL_BIN="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+  case "$2" in /*) LOCAL_BIN=$2;; *) LOCAL_BIN=$PWD/$2;; esac
   shift 2
   if [ $# -gt 0 ]; then
     echo "error: unrecognized trailing argument '$1'" >&2
@@ -60,14 +60,16 @@ sha256() {
 }
 
 check_image() {
-  if [ "$(head -c 4 "$1")" != "KPKY" ]; then
+  magic=$(head -c 4 "$1")
+  if [ "$magic" != "KPKY" ]; then
     echo "error: $1 does not start with KPKY magic — not a firmware image?" >&2
     exit 1
   fi
   local size declared
   size=$(wc -c < "$1")
   (( size > 256 )) || { echo "error: truncated image $1" >&2; exit 1; }
-  set -- "$1" $(od -An -tu1 -j4 -N4 "$1")
+  bytes=$(od -An -tu1 -j4 -N4 "$1")
+  set -- "$1" $bytes
   declared=$(( $2 + ($3 << 8) + ($4 << 16) + ($5 << 24) ))
   if (( declared == 0 || declared + 256 != size )); then
     echo "error: $1 has an invalid KPKY payload length" >&2
