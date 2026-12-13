@@ -1730,14 +1730,17 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
   if (u->exact_in) {
     snprintf(body, sizeof(body), "Swap %s for at least %s", in, out);
   } else {
-    snprintf(body, sizeof(body), "Swap at most %s for %s", in, out);
+    snprintf(body, sizeof(body), "Swap at most %s for %s%s", in,
+             u->minimum_out ? "at least " : "", out);
   }
   if (!emit(ctx, md->title, body, NULL, 0)) return false;
   snprintf(body, sizeof(body), "%s\n%s",
            u->exact_in ? "You spend" : "You spend at most", in);
   if (!emit(ctx, "Limits", body, NULL, 0)) return false;
-  snprintf(body, sizeof(body), "%s\n%s",
-           u->exact_in ? "You receive at least" : "You receive", out);
+  snprintf(
+      body, sizeof(body), "%s\n%s",
+      (u->exact_in || u->minimum_out) ? "You receive at least" : "You receive",
+      out);
   if (!emit(ctx, "Limits", body, NULL, 0)) return false;
   /* Tokens the device cannot name: the whole address, never shortened. */
   {

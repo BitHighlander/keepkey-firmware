@@ -4821,9 +4821,9 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
   ASSERT_TRUE(signed_metadata_build_ur_review(
       signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
   const std::vector<std::pair<std::string, std::string>> want = {
-      {"Uniswap", "Swap at most 0.591976099483018075 ETH for 1500 USDT"},
+      {"Uniswap", "Swap at most 0.591976099483018075 ETH for at least 1500 USDT"},
       {"Limits", "You spend at most\n0.591976099483018075 ETH"},
-      {"Limits", "You receive\n1500 USDT"},
+      {"Limits", "You receive at least\n1500 USDT"},
       {"Fee", "3.75 USDT to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c"},
       {"Contract", "execute\n0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD"},
       {"KeepKey ClearSign",
