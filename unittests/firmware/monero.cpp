@@ -504,6 +504,12 @@ TEST_F(MoneroSession, DispatchExpiresAnIdleKeyImageSession) {
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_TRUE(signing_session_is_zero());
   EXPECT_EQ(AT_HOME, home_get_state());
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  leave_home();
+  advance_monero_test_clock(120001);
+  toggle_screensaver();
+  EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  EXPECT_EQ(AT_HOME, home_get_state());
 }
 
 TEST(SigningSession, UnpublishedReservationIsExclusiveAndCanBeWiped) {
