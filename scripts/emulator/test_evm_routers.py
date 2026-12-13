@@ -57,6 +57,10 @@ ETH = 10**18
 DEADLINE = 1893456000  # 2030-01-01
 
 
+def raw(amount, token):
+    return f"{amount}\nunknown token\n0x{token.hex()}"
+
+
 def word(n):
     return int(n).to_bytes(32, "big")
 
@@ -134,6 +138,7 @@ class _Base(Erc7730Harness, common.KeepKeyTest):
             self.assertTrue(any((title == label or b.startswith(label + ":\n")) and
                                 ("\n" + str(value).lower() + "\n") in ("\n" + b.lower() + "\n")
                                 for title, b in screens), (label, value, screens))
+
     def shows(self, screens):
         return "\n".join("%s|%s" % s for s in screens)
 
@@ -415,23 +420,26 @@ class EvmRoutersPrograms(_Base):
                     aword(WALLET), word(DEADLINE)])
         s = self.run_program([142], "NPM mint, USDC/WETH 0.05% pool (Base)", "npm-mint-8453", 8453, NPM_BASE, 0,
                              sel("88316456") + mint)
-        self.has(s, "Token 0")
+        self.check_fields(s, [("Pool fee (hundredths of a bip)", 500), ("Position NFT goes to", WALLET),
+                              ("Deposit up to", raw(10**9, USDC_BASE)), ("Deposit up to", raw(ETH // 2, WETH_BASE)),
+                              ("At least", raw(0, USDC_BASE)), ("At least", raw(0, WETH_BASE))])
         self.has(s, "1000000000\nunknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
         self.has(s, "500000000000000000\nunknown token\n0x4200000000000000000000000000000000000006")
         s = self.run_program([143], "NPM collect (Base)", "npm-collect-8453", 8453, NPM_BASE, 0,
                              sel("fc6f7865") + enc([word(1234567), aword(WALLET), word(2**128 - 1), word(2**128 - 1)]))
-        self.has(s, "Tokens go to")
+        self.check_fields(s, [("Tokens go to", WALLET), ("Position (NFT id)", 1234567)])
         self.assertIn("tokens go to:\n0x" + WALLET.hex(), self.shows(s).lower())
         for i in (0, 1):
-            self.has(s, f"Up to token {i} (raw units):\n{2**128 - 1}")
+            self.check_fields(s, [(f"Up to token {i} (raw units)", 2**128 - 1)])
         s = self.run_program([143], "NPM decreaseLiquidity (Base)", "npm-decreaseLiquidity-8453", 8453, NPM_BASE, 0,
                              sel("0c49ccbe") + enc([word(1234567), word(10**12), word(0), word(0), word(DEADLINE)]))
-        self.has(s, "Liquidity to remove")
+        self.check_fields(s, [("Position (NFT id)", 1234567), ("Liquidity to remove", 10**12),
+                              ("At least token 0 (raw units)", 0), ("At least token 1 (raw units)", 0)])
         self.has(s, "1000000000000")
         self.has(s, "1234567")
         s = self.run_program([143], "NPM burn (Base)", "npm-burn-8453", 8453, NPM_BASE, 0,
                              sel("42966c68") + word(1234567))
-        self.has(s, "Position")
+        self.check_fields(s, [("Position (NFT id)", 1234567)])
         self.has(s, "1234567")
 
     # ---- rows 146, 147: Aerodrome classic router -------------------------
@@ -446,7 +454,8 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([147], "Aerodrome addLiquidity, AERO/WETH volatile (Base)", "aero-addLiquidity-8453", 8453,
                              AERO_ROUTER, 0, sel("5a47ddc3") + enc([aword(AERO), aword(WETH_BASE), word(0), word(100 * ETH),
                                                                     word(ETH), word(0), word(0), aword(WALLET), word(DEADLINE)]))
-        self.has(s, "Token A")
+        self.check_fields(s, [("Deposit up to", raw(100 * ETH, AERO)), ("Deposit up to", raw(ETH, WETH_BASE)),
+                              ("At least", raw(0, AERO)), ("At least", raw(0, WETH_BASE)), ("LP tokens go to", WALLET)])
 
     def test_rows146_147_aerodrome_eth_variants_and_liquidity(self):
         """The ETH-in / ETH-out swaps, addLiquidityETH and removeLiquidity
@@ -473,15 +482,15 @@ class EvmRoutersPrograms(_Base):
         s = self.run_program([147], "Aerodrome addLiquidityETH, 100 AERO + 0.05 ETH, volatile pool (Base)",
                              "aero-addLiquidityETH-8453", 8453, AERO_ROUTER, 5 * 10**16, data,
                              selector=sel("b7e0d4c0"))
-        self.has(s, "0.05 ETH")
-        self.has(s, "LP tokens go to")
+        self.check_fields(s, [("Deposit up to", raw(100 * ETH, AERO)), ("At least", raw(99 * ETH, AERO)),
+                              ("ETH you deposit", "0.05 ETH"), ("At least ETH (wei)", "0.04 ETH"), ("LP tokens go to", WALLET)])
         data = sel("0dede6c4") + enc([aword(AERO), aword(WETH_BASE), word(0), word(3 * 10**18),
                                       word(10 * ETH), word(10**16), aword(WALLET), word(DEADLINE)])
         s = self.run_program([147], "Aerodrome removeLiquidity, AERO/WETH volatile (Base)",
                              "aero-removeLiquidity-8453", 8453, AERO_ROUTER, 0, data,
                              selector=sel("0dede6c4"))
-        self.has(s, "LP tokens to burn")
-        self.has(s, "Tokens go to")
+        self.check_fields(s, [("LP tokens to burn (raw units)", 3 * ETH), ("Tokens go to", WALLET),
+                              ("At least", raw(10 * ETH, AERO)), ("At least", raw(10**16, WETH_BASE))])
 
     # ---- row 149: Slipstream ----------------------------------------------
     def test_row149_slipstream(self):
