@@ -38,6 +38,10 @@ class StackUsageRecords(unittest.TestCase):
             self.parse("example.c:4:2:sign\t128\tstatic\n"),
         )
 
+    def test_bad_size(self):
+        with self.assertRaisesRegex(SystemExit, "invalid"):
+            self.parse("a.c:1:1:f\t32\tstatic\nb.c:2:1:g\t?\tdynamic")
+
     def test_dynamic_frame_cannot_pass_the_gate(self):
         with self.assertRaisesRegex(SystemExit, "dynamic stack frame"):
             self.parse("example.c:4:2:sign\t128\tdynamic\n")

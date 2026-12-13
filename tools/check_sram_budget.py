@@ -85,13 +85,10 @@ def largest_frames(su_tar_path, top_n=15, lto_map=None):
             count_before = len(target)
             for line in data.splitlines():
                 parts = line.rsplit("\t", 2)
-                if len(parts) != 3:
-                    continue
+                if len(parts) != 3 or not parts[1].isdecimal() or not parts[2].strip():
+                    sys.exit(f"ERROR: invalid stack record in {member.name}: {line}")
                 loc, size, qual = parts
-                try:
-                    target.append((int(size), loc, qual, member.name))
-                except ValueError:
-                    continue
+                target.append((int(size), loc, qual, member.name))
             if len(target) > count_before:
                 missing.discard(path)
     if missing:
