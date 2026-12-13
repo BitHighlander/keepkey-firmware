@@ -2131,15 +2131,14 @@ TEST(Solana, Token2022TransferCheckedExtraAccountsAreOpaque) {
 
 /* TransferCheckedWithFee: 26, 1, amount(8), decimals(1), fee(8). The fee is
  * parsed so the confirmation can show it. */
+static const uint8_t kCheckedFee[19] = {
+    SOL_TOKEN_TRANSFER_FEE_IX, SOL_TOKEN_TRANSFER_CHECKED_WITH_FEE,
+    0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, 6, 0x10, 0x27};
+
 TEST(Solana, Token2022TransferCheckedWithFeeIsVerifiedWithFee) {
-  const uint8_t d[19] = {SOL_TOKEN_TRANSFER_FEE_IX,
-                         SOL_TOKEN_TRANSFER_CHECKED_WITH_FEE,
-                         0x40, 0x42, 0x0F, 0, 0, 0, 0, 0,
-                         6,
-                         0x10, 0x27, 0, 0, 0, 0, 0, 0};
   uint8_t raw[512];
   size_t pos =
-      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, d, sizeof(d));
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, kCheckedFee, sizeof(kCheckedFee));
   SolanaParsedTx tx;
   ASSERT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
   const SolanaParsedInstruction& pi = tx.instructions[0];
@@ -5997,6 +5996,7 @@ TEST(Solana, IntentOverflowMarksAddressSlotsWithDuplicateLabels) {
 void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
 void kkconfirm_capture_start();
 std::vector<std::string> kkconfirm_capture_finish();
+std::vector<std::string> kkconfirm_captured_titles();
 
 namespace {
 const char* const blind =
@@ -6501,6 +6501,21 @@ TEST_F(SolanaNativeReview, CloseAccountNamesTokenProgramAndBalanceDestination) {
              final_confirm});
     }
   }
+}
+
+TEST_F(SolanaNativeReview, Token2022CheckedTransferShowsSignedFee) {
+  uint8_t raw[512];
+  const size_t size = build_single_instr_tx(
+      raw, SOL_TOKEN_2022_PROGRAM, 4, kCheckedFee, sizeof(kCheckedFee));
+  check({raw, raw + size}, SOL_TX_REVIEW_VERIFIED,
+        {"Transfer from Token-2022 account\n" + payer,
+         "Token mint\n" + sol_b58(raw + 36),
+         "Transfer fee 0.01 tokens\ndeducted from amount sent",
+         "Token-2022: fees may reduce receipt or token code may run. "
+         "The sending account is debited at most the amount shown.",
+         "Send 1 tokens to " + sol_b58(raw + 68) + "?", final_confirm});
+  EXPECT_EQ((std::vector<std::string>{"Instr 1/1", "Instr 1/1", "Instr 1/1",
+             "Instr 1/1", "Instr 1/1", "Solana"}), kkconfirm_captured_titles());
 }
 
 TEST_F(SolanaNativeReview, Token2022MainnetTransfer) {
