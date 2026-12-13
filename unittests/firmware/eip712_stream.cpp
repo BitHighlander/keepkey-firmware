@@ -3123,12 +3123,26 @@ TEST(Eip712Stream, MultiSendDirtySpenderIsRefused) {
 }
 
 TEST(Eip712Stream, ApprovalSelectorInOrdinaryBytesSignsAsHex) {
-  const Bytes data = fromHex("095ea7b3");
-  const LongRun r = signLong(data, false);
-  ASSERT_EQ(r.kind, EIP712_REQ_DONE) << r.error;
-  EXPECT_EQ(r.message_hash, expectedLongHash(data, false));
-  EXPECT_EQ(std::count(r.bodies.begin(), r.bodies.end(),
-                       "data\nbytes: 0x095ea7b3"), 1);
+  auto check = [](const Bytes& data) {
+    const LongRun r = signLong(data, false);
+    ASSERT_EQ(r.kind, EIP712_REQ_DONE) << r.error;
+    EXPECT_EQ(r.message_hash, expectedLongHash(data, false));
+    unsigned parts;
+    std::string shown = joinParts(r, "bytes", &parts);
+    if (!parts) for (const auto& body : r.bodies) shown += body;
+    EXPECT_NE(shown.find(hexText(data)), std::string::npos);
+  };
+  for (auto id : {"095ea7b3", "39509351", "d73dd623", "a22cb465", "87517c45"}) {
+    Bytes data = fromHex(id);
+    check(data);
+    data.resize(data[0] == 0x87 ? 132 : 68, data[0] == 0xa2 ? 0 : 0xff);
+    data.back() = 2;
+    check(data);
+    data.resize(1025);
+    check(data);
+  }
+  check(fromHex("8d80ff0a"));
+  check(multiSendCall(packedCall(kDai, approveCall(1, 0xff))));
 }
 
 // Tokens built before Solidity 0.5 zero-pad a cut-short approval, so it is
