@@ -1318,10 +1318,7 @@ static bool checkreturn pb_dec_bytes(pb_istream_t *stream,
     bdest = *(pb_bytes_array_t **)dest;
 #endif
   } else {
-    /* data_size is sizeof(PB_BYTES_ARRAY_T(N)), including trailing alignment
-     * padding. bytes_capacity is the schema's exact N; without this separate
-     * bound every odd N accepted one extra byte. Keep the alloc_size check as
-     * a second memory-safety invariant. */
+    /* Keep schema capacity separate from aligned repeated-field stride. */
     if (size > field->bytes_capacity || alloc_size > field->data_size)
       PB_RETURN_ERROR(stream, "bytes overflow");
     bdest = (pb_bytes_array_t *)dest;

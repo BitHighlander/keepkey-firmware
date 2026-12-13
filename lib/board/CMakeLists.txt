@@ -82,7 +82,8 @@ if(NOT KK_BUILD_BOOTLOADER_TOOLS)
         VERBATIM)
     target_sources(kkboard PRIVATE ${hold_data})
     target_include_directories(kkboard PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-    target_compile_definitions(kkboard PRIVATE KK_PACKED_CONFIRMING=1)
+    target_compile_definitions(kkboard PRIVATE KK_PACKED_CONFIRMING=1
+                                               KK_STACK_DECOYS=1)
 endif()
 
 add_library(kkboard.keepkey

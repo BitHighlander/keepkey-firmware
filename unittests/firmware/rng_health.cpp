@@ -1,7 +1,7 @@
 extern "C" {
-#include "keepkey/firmware/pin_sm.h"
 #include "keepkey/rand/rng.h"
 #include "keepkey/rand/rng_health.h"
+#include "keepkey/firmware/pin_sm.h"
 #include "trezor/crypto/rand.h"
 }
 
@@ -44,7 +44,8 @@ std::vector<uint8_t> pseudo(size_t len, uint32_t seed = 1) {
 // A test-only reset restores the initial verdict regardless of test order.
 //
 // The RngBootGate fixture below checks draw size and mid-sample faults. The
-// initial `!rng_source_live() -> RNG_FAILED` arm still needs a dead-source seam.
+// initial `!rng_source_live() -> RNG_FAILED` arm still needs a dead-source
+// seam.
 TEST(RngHealth, BootGateRunsOnAFreshVerdict) {
   rng_health_reset_for_test();
   EXPECT_TRUE(rng_health_check())
@@ -220,25 +221,6 @@ TEST(RngHealth, CheckedDrawRejectsNull) {
   EXPECT_FALSE(random_buffer_checked(nullptr, 32));
 }
 
-TEST(RngHealth, CheckedPermutationPreservesEverySymbol) {
-  rng_health_force_verdict(true);
-  char value[] = "123456789";
-  ASSERT_TRUE(random_permute_char_checked(value, sizeof(value) - 1));
-
-  std::sort(value, value + sizeof(value) - 1);
-  EXPECT_EQ(0, memcmp(value, "123456789", sizeof(value) - 1));
-}
-
-TEST(RngHealth, CheckedPermutationFailsClosedAndWipes) {
-  rng_health_force_verdict(false);
-  char value[] = "123456789";
-  EXPECT_FALSE(random_permute_char_checked(value, sizeof(value) - 1));
-
-  const char zeros[sizeof(value) - 1] = {0};
-  EXPECT_EQ(0, memcmp(value, zeros, sizeof(zeros)));
-  rng_health_force_verdict(true);
-}
-
 TEST(RngHealth, TransientHardwareFaultRemainsLatched) {
   rng_test_power_on_reset();
   rng_health_force_verdict(true);
@@ -272,6 +254,25 @@ TEST(RngHealth, PersistentHardwareFaultLatchesBeforeReset) {
 
   // Leave the process in a fresh-boot state for later tests.
   rng_test_power_on_reset();
+  rng_health_force_verdict(true);
+}
+
+TEST(RngHealth, CheckedPermutationPreservesEverySymbol) {
+  rng_health_force_verdict(true);
+  char value[] = "123456789";
+  ASSERT_TRUE(random_permute_char_checked(value, sizeof(value) - 1));
+
+  std::sort(value, value + sizeof(value) - 1);
+  EXPECT_EQ(0, memcmp(value, "123456789", sizeof(value) - 1));
+}
+
+TEST(RngHealth, CheckedPermutationFailsClosedAndWipes) {
+  rng_health_force_verdict(false);
+  char value[] = "123456789";
+  EXPECT_FALSE(random_permute_char_checked(value, sizeof(value) - 1));
+
+  const char zeros[sizeof(value) - 1] = {0};
+  EXPECT_EQ(0, memcmp(value, zeros, sizeof(zeros)));
   rng_health_force_verdict(true);
 }
 

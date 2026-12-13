@@ -22,7 +22,7 @@ bool keepkey_before_message_dispatch(MessageType msg_id);
 #include <vector>
 
 /* The fixtures in monero_core_vectors.h come from pinned Monero Core
- * arithmetic (tools/monero-feasibility/reference.py) over the published
+ * arithmetic over the published
  * "abandon ... about" and "alcohol woman ..." mnemonics: key_seed is the
  * SLIP-10 node key at m/44'/128'/account'. */
 

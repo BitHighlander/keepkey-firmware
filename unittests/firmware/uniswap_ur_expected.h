@@ -1,13 +1,12 @@
-// Plans and reviews of every D-021 sample call, every vector (the V4 calls
-// to other routers too) and mutated V4 calls, as the independent Python
-// model reads them (scripts/uniswap/gen_ur_vectors.py expect). One line per
-// call:
+// Plans and reviews of every D-021 sample call, every vector, and 2,048
+// mutated V4 calls, as the independent Python model reads them
+// (scripts/uniswap/gen_ur_vectors.py expect). One line per call:
 //   key [base-tx n off:byte...] D 0
 //   key [...] D 1 n {kind tin tout rcpt amount limit payer expiration}*n
 //     H nh hook* S 0
 //   key [...] D 1 ... S 1 exact_in in_eth out_eth tin tout amount_in
 //     amount_out rcpt rcpt_is_sender has_permit ptoken pamount pexp
-//     has_fee bips fee_amount fee_rcpt
+//     has_fee bips fee_rcpt
 #include <cstdint>
 #include <fstream>
 #include <map>
@@ -45,8 +44,8 @@ inline const std::vector<Expect>& all() {
       for (size_t i = 0; i < n; i++) {
         in >> t;
         const size_t c = t.find(':');
-        e.edits.push_back({std::stoul(t.substr(0, c)),
-                           (uint8_t)std::stoul(t.substr(c + 1))});
+        e.edits.push_back(
+            {std::stoul(t.substr(0, c)), (uint8_t)std::stoul(t.substr(c + 1))});
       }
     }
     in >> t >> t;  // D x

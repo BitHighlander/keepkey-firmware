@@ -120,7 +120,7 @@ if(${KK_MONERO})
     message(FATAL_ERROR "Python 3 is required to generate the Monero fixtures")
   endif()
   set(monero_reference_json
-      "${CMAKE_SOURCE_DIR}/tools/monero-feasibility/evidence/2026-11-04-interoperability/host.json")
+      "${CMAKE_CURRENT_SOURCE_DIR}/monero_reference.json")
   set(monero_vectors_h "${CMAKE_CURRENT_BINARY_DIR}/generated/monero_core_vectors.h")
   add_custom_command(
       OUTPUT "${monero_vectors_h}"

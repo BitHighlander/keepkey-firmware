@@ -58,8 +58,7 @@ PAYMENT_ID = '0123456789abcdef'
 # emulator wallet's spend secret is used, to record each input's one-time
 # secret in the fixtures: with it the daemon-less tests can hand their
 # transactions to Monero Core.
-REFERENCE = HERE.parent / 'monero-feasibility' / 'evidence' / \
-    '2026-11-04-interoperability' / 'host.json'
+REFERENCE = HERE.parent.parent / 'unittests' / 'firmware' / 'monero_reference.json'
 
 
 class Rpc:
