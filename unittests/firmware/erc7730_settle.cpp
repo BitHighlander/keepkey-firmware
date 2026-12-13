@@ -560,7 +560,7 @@ const char* kLdo = "5a98fcbea516cf06857215779fd812ca3bef1b32";
 const char* kBaseUsdc = "833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const char* kEns = "57f1887a8bf19b14fc0df6fd9b2acc9af147ea85";
 const char* kGivesUnknown =
-    "This wallet gives a token the device does not know: if it is an ERC-721 "
+    "Token given is not on the device's built-in list. If it is an ERC-721 "
     "collection, Seaport moves the NFT whose ID is the amount.";
 const char* kLargeId =
     "An NFT ID is 2^64 or more: if its contract is a token, Seaport moves "
