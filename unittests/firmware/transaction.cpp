@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 extern "C" {
@@ -13,6 +14,8 @@ extern "C" {
 
 bool kkconfirm_preload(int nYes, int nNo);
 int kkconfirm_drain(void);
+void kkconfirm_capture_start(void);
+std::vector<std::string> kkconfirm_capture_finish(void);
 
 TEST(Transaction, TaprootInputWeightIncludesWitness) {
   CoinInfo coin = {};
@@ -238,10 +241,12 @@ TEST(Transaction, IdenticalOutputsWithinOneTransactionKeepInputHistory) {
   }
 }
 
-TEST(Transaction, UnsupportedOmniDisclosesTheCompleteRawPayload) {
-  std::vector<uint8_t> payload(220, 0x00);
+static void ExpectRawOmni(size_t size) {
+  std::vector<uint8_t> payload(size);
   memcpy(payload.data(), "omni", 4);
-  payload[7] = 1;  // unsupported transaction type, not Simple Send (type 0)
+  payload[7] = size == 20 ? 1 : 0;  // Unsupported type or oversized Simple Send.
+  payload[11] = 31;                  // Known property so a misdecode shows USDT.
+  for (size_t i = 12; i < size; ++i) payload[i] = uint8_t(i);
 
   size_t pages = 0;
   size_t offset = 0;
@@ -253,11 +258,22 @@ TEST(Transaction, UnsupportedOmniDisclosesTheCompleteRawPayload) {
     offset += take;
     pages++;
   }
-  ASSERT_GT(pages, 1u)
-      << "fixture must distinguish raw pagination from one generic warning";
+  if (size > 20) ASSERT_GT(pages, 1u);
 
   ASSERT_TRUE(kkconfirm_preload(static_cast<int>(pages), 0));
+  kkconfirm_capture_start();
   EXPECT_TRUE(confirm_omni(ButtonRequestType_ButtonRequest_ConfirmOutput,
                            "Confirm OMNI", payload.data(), payload.size()));
   EXPECT_EQ(0, kkconfirm_drain());
+  std::string shown;
+  for (const auto& page : kkconfirm_capture_finish()) shown += page;
+  std::vector<char> expected(4 * size + 1);
+  ASSERT_TRUE(confirm_bytes_escape(payload.data(), size, expected.data(),
+                                   expected.size()));
+  EXPECT_EQ(shown, expected.data());
+}
+
+TEST(Transaction, UnsupportedOmniDisclosesTheCompleteRawPayload) {
+  ExpectRawOmni(20);
+  ExpectRawOmni(220);
 }
