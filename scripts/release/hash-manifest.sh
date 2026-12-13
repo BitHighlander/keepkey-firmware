@@ -186,6 +186,9 @@ self_test() {
   grep -q 'THESE ARE THE UNSIGNED BUILD ARTIFACTS' "$e/HASHES.txt" || {
     rm -rf "$e"; fail "unsigned application mislabeled"
   }
+  if sh "$0" "$e" 0.0.0 bitcoin-only >/dev/null 2>&1; then
+    fail "full image labeled bitcoin-only"
+  fi
   printf '#!/bin/sh\nexit 7\n' > "$e/sha256sum"
   chmod +x "$e/sha256sum"
   ln "$e/sha256sum" "$e/shasum"
@@ -200,7 +203,13 @@ self_test() {
 REQUIRE_SIGNED=0
 if [ "${1:-}" = "--require-signed" ]; then REQUIRE_SIGNED=1; shift; fi
 
-DIR=$1; VERSION=$2; VARIANT=$3; SUFFIX=${4:-}
+DIR=$1; VERSION=$2; VARIANT=$3
+case "$VARIANT" in
+  full) SUFFIX= ;;
+  bitcoin-only) SUFFIX=-bitcoin-only ;;
+  *) echo "Unknown variant: $VARIANT" >&2; exit 1 ;;
+esac
+[ "${4-$SUFFIX}" = "$SUFFIX" ] || { echo "Variant and suffix disagree" >&2; exit 1; }
 cd "$DIR"
 
 OUT="HASHES${SUFFIX}.txt"
