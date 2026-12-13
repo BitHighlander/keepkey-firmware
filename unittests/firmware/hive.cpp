@@ -1590,6 +1590,19 @@ TEST_F(HiveScreens, TopLevelCommentSaysCreateOrEdit) {
   EXPECT_EQ("Create or edit post by @alice?", body("Post"));
 }
 
+TEST_F(HiveScreens, PayoutBeneficiariesShowTheirShares) {
+  approve(12, [&] {
+    sign_ops(wrap_ops({comment_op("alice", "my-post"),
+                       comment_options_op("alice", "my-post",
+                                          {{"aaron", 1000}, {"zoe", 500}})}),
+             HIVE_ROLE_POSTING, 0);
+  });
+  ASSERT_EQ(2, count("Payout Beneficiary"));
+  EXPECT_EQ("1/2: @aaron\ngets 10.00%", body("Payout Beneficiary"));
+  EXPECT_EQ("Payout Beneficiary", titles.at(9));
+  EXPECT_EQ("2/2: @zoe\ngets 5.00%", screens.at(9));
+}
+
 // F9-6: savings with to != from pays another account. A warning names the
 // full recipient; a transfer within one's own savings gets no warning.
 TEST_F(HiveScreens, SavingsToAnotherAccountIsWarned) {
