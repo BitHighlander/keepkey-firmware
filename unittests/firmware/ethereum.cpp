@@ -1471,6 +1471,18 @@ static std::vector<std::string> TransformErc20Review(const EthereumSignTx& msg) 
   return screens;
 }
 
+TEST(Ethereum, TransformErc20ShowsLongAmount) {
+  EthereumSignTx msg;
+  MakeTransformErc20Route(&msg, 0x41);
+  const uint8_t amount[] = {0x52, 0xb7, 0xd2, 0xdc, 0xc8, 0xc, 0xd2, 0xe4, 0x0, 0x0, 0x1};
+  std::memcpy(msg.data_initial_chunk.bytes + 100 - sizeof(amount), amount,
+              sizeof(amount));
+  auto screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_NE(screens.front().find("100000000.000000000000000001 TUSD"),
+            std::string::npos);
+}
+
 TEST(Ethereum, TransformErc20RoutesDifferingOnlyInTransformDataReviewApart) {
   EthereumSignTx first, second;
   MakeTransformErc20Route(&first, 0x41);

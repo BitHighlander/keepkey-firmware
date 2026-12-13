@@ -132,9 +132,8 @@ bool zx_confirmZxTransERC20(uint32_t data_total, const EthereumSignTx* msg) {
       !zx_isZxTransformERC20(msg) || !resolveBothTokens(msg, &in, &out))
     return false;
 
-  char constr1[40], constr2[40];
   bignum256 inAmount, outAmount;
-  char inToken[32], outToken[32];
+  char inToken[96], outToken[96];
 
   // Get amount data
   bn_from_bytes(msg->data_initial_chunk.bytes + 4 + 2 * 32, 32, &inAmount);
@@ -145,11 +144,9 @@ bool zx_confirmZxTransERC20(uint32_t data_total, const EthereumSignTx* msg) {
       !ethereumFormatAmount(&outAmount, out, msg->chain_id, outToken,
                             sizeof(outToken)))
     return false;
-  snprintf(constr1, 32, "%s", inToken);
-  snprintf(constr2, 32, "%s", outToken);
 
   if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Transform ERC20",
-               "Input %s\nOutput %s", constr1, constr2))
+               "Input %s\nOutput %s", inToken, outToken))
     return false;
 
   /* The route is executable calldata too. Showing the complete dynamic tail
