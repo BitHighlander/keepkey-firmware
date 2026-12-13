@@ -484,6 +484,38 @@ std::vector<uint8_t> two_ix_msg(std::vector<uint8_t> second_data = {0xB2}) {
 }
 }  // namespace
 
+TEST(SolanaV4, CertifiedCreateAccountNamesFunderAccountAndOwner) {
+  const auto blob = b_schema();
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  std::vector<uint8_t> create(4);
+  cat(create, le32(1000000000));
+  create.resize(20);
+  create[13] = 2;  // 512 bytes
+  cat(create, key(0x44));
+  for (uint8_t payer : {0, 1}) {
+    auto raw = message({key(0x11), key(0x22), key(0x33), key(kSystem), key(kProg)},
+                       2, {Ix{3, {payer, 2}, create}, Ix{4, {2}, {0xB2}}});
+    raw[0] = 3;  // device, external payer and new account sign
+    auto tx = inspect(raw);
+    uint8_t idx;
+    ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> got;
+    ASSERT_TRUE(solana_buildIntentReview(&msg0, &tx, &s, idx, tx.accounts[0],
+                                         "Test", "abcd1234", true, collect, &got));
+    std::vector<std::string> funding;
+    for (const auto& sc : got)
+      if (sc.title == "New account" || sc.title == "Funded by" ||
+          sc.title == "Funding" || sc.title == "Owned by program")
+        funding.push_back(sc.title + "|" + sc.body);
+    std::vector<std::string> want = {"New account|4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4"};
+    if (payer) want.push_back("Funded by|3JF3sEqM796hk5WFqA6EtmEwJQ9quALszsfJyvXNQKy3");
+    want.push_back(payer ? "Funding|1.000000000 SOL" : "Funding|You pay 1.000000000 SOL");
+    want.push_back("Owned by program|5bV6jUfhDHCQVA1WfKBUnXUsboJgoKgkzkKcxr3joew5");
+    EXPECT_EQ(want, funding);
+  }
+}
+
 TEST(SolanaBundle, TwoDescribedInstructionsAreBothReviewed) {
   const auto payload = bundle({a_schema(), b_schema()});
   ASSERT_TRUE(solana_isSchemaBundle(payload.data(), payload.size()));
