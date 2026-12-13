@@ -21,6 +21,7 @@ bool keepkey_before_message_dispatch(MessageType msg_id);
 #include "gtest/gtest.h"
 #include "test_board.h"
 #include "generated/monero_core_vectors.h"
+#include "monero_tx_fixture.h"
 #include "monero_tx_vectors.h"
 
 #include <algorithm>
@@ -823,6 +824,13 @@ TEST_F(MoneroTx, SendToOwnAddressWithLockIsRefused) {
     EXPECT_TRUE(signing_session_is_zero());
     EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   }
+}
+
+TEST(MoneroFixtures, RejectPartialVerification) {
+  EXPECT_FALSE(complete_vectors(1, 0, 0));
+  EXPECT_FALSE(complete_vectors(14, 5, 7));
+  EXPECT_FALSE(complete_vectors(14, 6, 6));
+  EXPECT_TRUE(complete_vectors(14, 6, 7));
 }
 
 TEST_F(MoneroTx, EveryVectorWasVerifiedByMoneroCore) {

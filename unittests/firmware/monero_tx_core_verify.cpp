@@ -42,6 +42,7 @@
 #include "ringct/rctOps.h"
 #include "ringct/rctSigs.h"
 #include "version.h"
+#include "monero_tx_fixture.h"
 
 static std::vector<unsigned char> buf;
 static size_t pos = 0;
@@ -335,7 +336,7 @@ int main(int argc, char **argv) {
          "disagreements=%d\n",
          core.c_str(), records, accepted, accepted_addresses, rejected,
          disagree);
-  if (disagree || !accepted) return 1;
+  if (disagree || !complete_vectors(accepted, accepted_addresses, rejected)) return 1;
 
   FILE *out = fopen(argv[2], "w");
   if (!out) return 2;
