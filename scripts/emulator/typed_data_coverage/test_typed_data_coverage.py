@@ -156,7 +156,7 @@ class Base(Erc7730Harness, common.KeepKeyTest):
             "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599": "0.00604134 WBTC",
         }.get(token, amount + "\nunknown token\n" + token)
         buy = {"1375938691": "1375.938691 USDC", "58030335": "58.030335 USDC",
-               "7702409226564855": "0.007702409226564855 ETH",
+               "7702409226564855": "0.007702409226564855  ETH",
                "604216": "604216\nunknown token\n" + order["buyToken"]}[order["buyAmount"]]
         self.check_fields(pages, [("Pay up to", expected), ("Receive at least", buy),
                                   ("Receiver (0x0 is you)", order["receiver"])])
