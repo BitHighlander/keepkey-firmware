@@ -30,6 +30,8 @@ void fsm_msgTendermintMsgAck(const TendermintMsgAck* msg);
 
 extern "C" void keepkey_user_activity(void);  // lib/firmware/home_sm.c
 void kk_test_board_init(void);
+void kkconfirm_capture_start(void);
+std::vector<std::string> kkconfirm_capture_finish(void);
 bool kkconfirm_preload(int nYes, int nNo);
 int kkconfirm_drain(void);
 std::thread kkconfirm_answerPinMatrix(const std::string& pin);
@@ -494,6 +496,17 @@ class Block13OsmosisWire : public Block13ResetProgress {
   }
 };
 
+TEST_F(Block13OsmosisWire, SendDisplaysFormattedAmount) {
+  Start();
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  auto ack = Send("1500000");
+  kkconfirm_capture_start();
+  Receive(ack);
+  EXPECT_EQ((std::vector<std::string>{"1.500000 OSMO", address}),
+            kkconfirm_capture_finish());
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
 TEST_F(Block13OsmosisWire, SendAcceptsCanonicalUint64BoundaryAndZero) {
   for (const char* amount : {"0", "1", "18446744073709551614", "18446744073709551615"}) {
     SCOPED_TRACE(amount);
@@ -590,7 +603,9 @@ TEST_F(Block13OsmosisWire, MissingAmountAndInvalidDenomFailBeforeReview) {
 }
 
 TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {
-  constexpr char wide[] = "18446744073709551616";
+  constexpr char wide[] = "12345678901234567890123456789012";
+  const std::string in = "ibc/" + std::string(64, '1');
+  const std::string out = "ibc/" + std::string(64, '2');
   for (bool pool : {false, true}) {
     Start();
     OsmosisMsgAck ack = {};
@@ -615,13 +630,18 @@ TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {
       msg.has_token_in_amount = msg.has_token_out_min_amount = true;
       msg.pool_id = 1;
       std::strcpy(msg.sender, address);
-      std::strcpy(msg.token_in_denom, "uosmo");
-      std::strcpy(msg.token_out_denom, "uatom");
+      std::strcpy(msg.token_in_denom, in.c_str());
+      std::strcpy(msg.token_out_denom, out.c_str());
       std::strcpy(msg.token_in_amount, wide);
       std::strcpy(msg.token_out_min_amount, wide);
     }
     ASSERT_TRUE(kkconfirm_preload(pool ? 4 : 3, 0));
+    kkconfirm_capture_start();
     Receive(ack);
+    const auto pages = kkconfirm_capture_finish();
+    if (!pool)
+      EXPECT_EQ((std::vector<std::string>{wide + (" " + in), wide + (" " + out), "1"}),
+                pages);
     EXPECT_EQ(0, kkconfirm_drain());
     EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
     EXPECT_TRUE(osmosis_signingIsInited());

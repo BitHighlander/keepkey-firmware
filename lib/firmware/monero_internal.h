@@ -50,7 +50,7 @@ typedef enum {
 } MoneroAddressKind;
 
 /* base58 address for the network: 95 characters, 106 when integrated, NUL
- * terminated. capacity must exceed that. Clears `address` on failure. */
+ * terminated. Only a sufficiently large buffer is cleared on failure. */
 bool monero_encode_address(uint32_t network, MoneroAddressKind kind,
                            const uint8_t keys[64], const uint8_t* payment_id,
                            char* address, size_t capacity);

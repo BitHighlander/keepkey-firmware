@@ -19,7 +19,6 @@ extern "C" {
 #include <vector>
 
 bool kkconfirm_preload(int, int);
-bool kkconfirm_preload_no_sentinel(int, int);
 int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
@@ -39,6 +38,8 @@ struct TonVector {
   const char* hash;
 };
 #include "ton_vectors.h"
+static_assert(sizeof(TON_VECTORS) / sizeof(*TON_VECTORS) == 96 + 13,
+              "include both core and Desktop vectors");
 
 TonSignTx request(const TonVector& v) {
   TonSignTx m = TonSignTx_init_default;
@@ -222,10 +223,10 @@ class TonSignTxHandler : public ::testing::Test {
   std::vector<std::string> titles, bodies;
 
   void SetUp() override {
-    ASSERT_TRUE(kkconfirm_preload(0, 0));
-    ASSERT_EQ(0, kkconfirm_drain());
     previous = emulator_flash_base;
     emulator_flash_base = flash.data();
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
     storage_init();
     LoadDevice load = {};
     load.has_mnemonic = true;
@@ -249,7 +250,10 @@ class TonSignTxHandler : public ::testing::Test {
     m->address_n[1] = 0x80000000 | 607;
     m->address_n[2] = 0x80000000;
     bool got = false;
-    EXPECT_TRUE(kkconfirm_preload_no_sentinel(30, 0));
+    if (!kkconfirm_preload(30, 0)) {
+      ADD_FAILURE() << "TON preload";
+      return false;
+    }
     kk_test_set_message_hook([&](MessageType type, const void* msg) {
       if (type == MessageType_MessageType_TonSignedTx) {
         memcpy(out, msg, sizeof(*out));

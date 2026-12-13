@@ -43,31 +43,35 @@ def unbuilt_tests(root):
         cwd=root).decode().split('\0')
     expected = {str((root / p).resolve()) for p in tracked
                 if Path(p).suffix.lower() in {'.c', '.cc', '.cpp', '.cxx'}}
-    # Owned by hive-release-review; all other tracked suites must be reachable.
-    expected.discard(str(root / 'unittests/firmware/hive.cpp'))
+    # The dylib lifecycle target lives in top-level CMake. Monero generators
+    # and Core verifiers are standalone host programs.
+    expected.difference_update(str(root / 'unittests' / name) for name in (
+        'emulator/lifecycle.cpp', 'firmware/monero_core_verify.cpp',
+        'firmware/monero_tx_core_verify.cpp', 'firmware/monero_vectors_gen.c'))
     with tempfile.TemporaryDirectory(prefix='kk-preflight-cmake-') as tmp:
         project = Path(tmp)
         # Preserve repository-root paths used by the actual test definitions.
-        for name in ('lib', 'include', 'deps'):
+        for name in ('lib', 'include', 'deps', 'fuzzer'):
             if (root / name).exists():
                 (project / name).symlink_to(root / name, target_is_directory=True)
-        # Configure the real test CMake tree with full features. No dependencies
+        # Configure the real test CMake tree for both variants. No dependencies
         # are linked or firmware compiled: only translation-unit membership is
         # checked. Actual set/list/if/add_subdirectory semantics are retained.
         (project / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.16)
 project(preflight_sources LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-set(KK_BITCOIN_ONLY OFF)
-set(KK_ZCASH_PRIVACY ON)
 function(target_link_libraries)
 endfunction()
 add_subdirectory("${FIRMWARE_ROOT}/unittests" unittests)
 ''')
-        subprocess.run(['cmake', '-S', str(project), '-B', str(project / 'build'),
-                        '-G', 'Unix Makefiles', '-DFIRMWARE_ROOT=' + str(root)],
-                       check=True, stdout=subprocess.DEVNULL)
-        commands = json.loads((project / 'build/compile_commands.json').read_text())
-        built = {str((Path(c['directory']) / c['file']).resolve()) for c in commands}
+        built = set()
+        for btc, full in [('OFF', 'ON'), ('ON', 'OFF')]:
+            subprocess.run(['cmake', '-S', str(project), '-B', str(project / 'build'),
+                            '-G', 'Unix Makefiles', '-DFIRMWARE_ROOT=' + str(root),
+                            '-DKK_BITCOIN_ONLY=' + btc, '-DKK_MONERO=' + full,
+                            '-DKK_ZCASH_PRIVACY=' + full], check=True, stdout=subprocess.DEVNULL)
+            commands = json.loads((project / 'build/compile_commands.json').read_text())
+            built.update(str((Path(c['directory']) / c['file']).resolve()) for c in commands)
     return sorted(str(Path(p).relative_to(root)) for p in expected - built)
 
 

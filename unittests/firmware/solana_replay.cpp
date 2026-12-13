@@ -1,6 +1,6 @@
 // Dumps the certified review of real transactions, produced by the same
 // firmware functions the device runs (solana_buildIntentReview /
-// solana_buildBundleReview). Skipped unless KK_SOL_REPLAY_IN is set.
+// solana_buildBundleReview). Set KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT to run.
 //
 // Input, one case per line, tab separated:
 //   C name msg_hex signer_index payload_hex cert_hex root_pub_hex
@@ -74,9 +74,13 @@ bool emit(void* ctx, const char* title, const char* body, const uint8_t* bytes,
 TEST(SolanaReplay, DumpCertifiedReviews) {
   const char* in = getenv("KK_SOL_REPLAY_IN");
   const char* out = getenv("KK_SOL_REPLAY_OUT");
-  if (!in || !out) return; /* not a replay run */
+  if (!in && !out) {
+    printf("Skipping replay without KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT\n");
+    return;
+  }
+  ASSERT_TRUE(in && out);
   std::ifstream f(in);
-  std::ofstream o(out);
+  ASSERT_TRUE(f) << in;
   std::string line;
   std::map<std::string, std::vector<std::vector<std::string>>> tokens;
   std::vector<std::vector<std::string>> cases;
@@ -89,7 +93,10 @@ TEST(SolanaReplay, DumpCertifiedReviews) {
     if (cols[0] == "T") tokens[cols[1]].push_back(cols);
     if (cols[0] == "C") cases.push_back(cols);
   }
+  ASSERT_TRUE(f.eof() && !f.bad()) << in;
   ASSERT_FALSE(cases.empty());
+  std::ofstream o(out);
+  ASSERT_TRUE(o) << out;
   for (const auto& c : cases) {
     const std::string name = c[1];
     const auto raw = unhex(c[2]);
@@ -97,6 +104,9 @@ TEST(SolanaReplay, DumpCertifiedReviews) {
     const auto payload = unhex(c[4]);
     const auto cert = unhex(c[5]);
     const auto root = unhex(c[6]);
+    struct ResetRoot {
+      ~ResetRoot() { clearsign_root_set_test_root(nullptr); }
+    } reset;
     clearsign_root_set_test_root(root.data());
 
     static SolanaParsedTx tx;
@@ -162,6 +172,7 @@ TEST(SolanaReplay, DumpCertifiedReviews) {
       }
     }
     o << name << "\treview\t" << ok << "\t\n";
-    clearsign_root_set_test_root(nullptr);
   }
+  o.close();
+  ASSERT_TRUE(o) << out;
 }

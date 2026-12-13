@@ -506,8 +506,8 @@ TEST(SolanaBundle, TwoDescribedInstructionsAreBothReviewed) {
   EXPECT_NE(all.find("Bundle P|Deposit"), std::string::npos) << all;
   EXPECT_NE(all.find("Bundle P|Sync"), std::string::npos) << all;
   EXPECT_NE(all.find("Units|12500000"), std::string::npos) << all;
-  EXPECT_NE(all.find("Custody|"), std::string::npos) << all;
-  EXPECT_NE(all.find("Account|"), std::string::npos) << all;
+  EXPECT_NE(all.find("Custody|3JF3sEqM796hk5WFqA6EtmEwJQ9quALszsfJyvXNQKy3\n"), std::string::npos) << all;
+  EXPECT_NE(all.find("Account|4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4\n"), std::string::npos) << all;
   EXPECT_NE(all.find("Network fee up to"), std::string::npos) << all;
   // One fee screen and one provenance screen, not one per instruction.
   size_t fees = 0, prov = 0;

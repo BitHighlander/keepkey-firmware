@@ -814,7 +814,7 @@ def realworld(path, ns='urr'):
     rows = {}
     for it in json.load(open(path)):
         raw, h = it['raw_input'].lower(), it['hash'].lower()
-        if raw.startswith(('0x3593564c', '0x24856bc3')) and h not in have:
+        if raw.startswith(('0x3593564c', '0x24856bc3')) and (ns != 'urr' or h not in have):
             rows[(int(it['chain']), int(it['router'], 16), h)] = (it['status'] == 'ok', int(it['value']), raw)
     p = print
     if ns == 'urr':

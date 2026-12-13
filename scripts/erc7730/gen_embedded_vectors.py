@@ -12,7 +12,9 @@ The Safe formats are copied from the official registry
 common-Safe.json and common-SafeProxyFactory.json). The others are
 KeepKey-authored test descriptors.
 
-Usage: scripts/erc7730/gen_embedded_vectors.py > unittests/firmware/erc7730_embedded_vectors.h
+Usage:
+  h=unittests/firmware/erc7730_embedded_vectors.h
+  python3 scripts/erc7730/gen_embedded_vectors.py > "$h.tmp" && mv "$h.tmp" "$h"
 """
 
 import json
@@ -160,8 +162,7 @@ PROGRAMS = [
     ("safe_factory", safe(CREATE_PROXY), CREATE_PROXY, FACTORY),
     ("safe_setup", safe(SETUP), SETUP, SAFE_L2),
     # Safe{Wallet}'s 1.4.1 creation: setup() at the Safe singleton, whose
-    # module call DELEGATECALLs SafeToL2Setup.setupToL2 (certified here only
-    # to show the device refuses it anyway).
+    # module call uses the certified SafeToL2Setup.setupToL2.
     ("safe_setup_141", safe(SETUP), SETUP, SAFE_141),
     ("safe_to_l2_setup", one(SETUP_TO_L2, "Use L2 singleton", [
         {"path": "l2Singleton", "label": "L2 singleton",
@@ -169,7 +170,7 @@ PROGRAMS = [
     # G13: execTransaction at each Safe (exact address), and the token.
     ("safe_exec_a", safe(EXEC), EXEC, SAFE_A),
     ("safe_exec_b", safe(EXEC), EXEC, SAFE_B),
-    # The same format without amountPath: the value moved is not shown.
+    # The same format without amountPath: the signed value still appears.
     ("safe_exec_b_no_value", without_amount(safe(EXEC)), EXEC, SAFE_B),
     # A Safe calling itself: the inner definition is bound to the same
     # address as the outer one (the transaction's `to`).

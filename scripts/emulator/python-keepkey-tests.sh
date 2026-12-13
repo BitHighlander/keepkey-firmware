@@ -97,7 +97,7 @@ RC=0
 # standalone container (including tests collected before common.py is loaded).
 export PYTHONPATH="..${PYTHONPATH:+:$PYTHONPATH}"
 
-if [ "$part" = all ] || [ "$part" = screenshots ]; then
+if [ "${KK_CI_REHEARSAL:-}" != 1 ] && { [ "$part" = all ] || [ "$part" = screenshots ]; }; then
   # Phase 1: Screenshot captures driven by report SECTIONS (single source of truth)
   #
   # Use exact module::method selectors from the report catalog, so unrelated tests
@@ -187,6 +187,9 @@ fi
 
 if [ "$part" = all ] || [ "$part" = contracts ]; then
   if [ "$KK_FIRMWARE_VARIANT" = "full" ]; then
+    PYTHONPATH=/kkemu/deps/python-keepkey:/kkemu/deps/python-keepkey/tests \
+    pytest -v /kkemu/scripts/emulator/test_cosmos_memos.py \
+      --junitxml=/kkemu/test-reports/python-keepkey/junit-cosmos-memos.xml || RC=1
     echo "=== Safe ClearSign incident regressions (isolated test root) ==="
     python3 /kkemu/scripts/emulator/test_safe_clearsign.py \
       --emulator "$KK_EMULATOR_BIN" \

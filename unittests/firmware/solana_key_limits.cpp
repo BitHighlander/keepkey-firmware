@@ -71,6 +71,7 @@ Bytes host_keys(size_t n) {
 
 }  // namespace
 
+static_assert(SOL_MAX_ACCOUNTS == 64, "review boundary changed");
 // SOL_MAX_ACCOUNTS static keys are all loaded and reviewable, the last one
 // included; one more and only the signers are loaded, as a blind sign.
 TEST(SolanaKeyLimits, SixtyFourStaticKeysVerifySixtyFiveAreOpaque) {

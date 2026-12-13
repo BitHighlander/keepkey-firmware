@@ -1047,8 +1047,7 @@ TEST(Tron, RealTransactionsParseAsTronGridDecodesThem) {
 // Each real approve, stake, unstake and vote clear-signs on its own screens,
 // with every value spelled out (expected text computed from TronGrid's decode,
 // not by the firmware), and signs sha256(raw_data) with the account's key.
-// TRC-20 calls to a contract outside the trusted table keep needing
-// AdvancedMode, and then name the contract first.
+// Unlisted approvals name the token contract first, even with AdvancedMode off.
 TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
   ASSERT_TRUE(kkconfirm_preload(0, 0));
   ASSERT_EQ(0, kkconfirm_drain());

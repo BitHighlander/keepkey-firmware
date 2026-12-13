@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include "keepkey/board/timer.h"
+#include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/monero.h"
 #include "keepkey/firmware/monero_tx.h"
 #include "keepkey/firmware/signing_session.h"
@@ -74,8 +75,10 @@ void monero_session_expire(void) {
   if ((signing_session_owner() == SIGNING_SESSION_MONERO_KEY_IMAGE &&
        !monero_key_image_active()) ||
       (signing_session_owner() == SIGNING_SESSION_MONERO_TX &&
-       !monero_tx_active()))
+       !monero_tx_active())) {
     monero_session_abort();
+    if (home_get_state() == AWAY_FROM_HOME) layoutHome();
+  }
 }
 
 bool monero_key_image_begin(const uint8_t node_key[32],

@@ -6,12 +6,50 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+from tools import check_bitcoin_only_identity as identity
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_monero_handler_rejected(self):
+        handlers = {*identity.REQUIRED_BITCOIN_SYMBOLS, b"fsm_msgMoneroTxInit"}
+        with patch.object(identity, "functions", return_value=handlers), \
+             patch.object(Path, "read_bytes", return_value=b"KeepKeyBTC\0"), \
+             patch("sys.argv", "check --artifact a --elf e --variant bitcoin-only".split()):
+            with self.assertRaisesRegex(SystemExit, "fsm_msgMonero"):
+                identity.main()
+
+    def test_vault_payload_markers(self):
+        for data, variant in [(b"KPKYKeepKeyBTC\0".ljust(256), "bitcoin-only"),
+                              (b"KeepKeyBTCX", "full"), (b"EmulatorBTC", "full")]:
+            with patch.object(Path, "read_bytes", return_value=data), \
+                 patch.object(identity, "functions", return_value=identity.REQUIRED_BITCOIN_SYMBOLS), \
+                 patch("sys.argv", ["check", "--artifact", "a", "--elf", "e", "--variant", variant]), \
+                 self.assertRaisesRegex(SystemExit, "artifact"):
+                identity.main()
+
+    def test_lint_without_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertNotEqual(0, subprocess.call(
+                ["make", "-f", ROOT / "Makefile", "lint", "CLANG_FORMAT=true"], cwd=tmp))
+
+    def test_pallas_forward_branch(self):
+        from tools.check_pallas_ct_disassembly import verify_full
+        loop = "".join(f"{i}:\t00\tbl\t<{fn}>\n" for i, fn in enumerate(
+            ("ct_point_double", "ct_point_add_internal", "ct_point_select"))) + "4:\t00\tbne\t0\n"
+        code = "".join(f"0 <pallas_ct_point_mult{suffix}>:\n{loop}" for suffix in ("", "_progress"))
+        for branch in ("bhs.n", "blo", "beq"):
+            with self.assertRaisesRegex(ValueError, "non-loop"):
+                verify_full(code + f"400 <ct_point_select>:\n400:\t00\t{branch}\t404\n402:\t00\tbl\t<__stack_chk_fail>")
+
+    def test_cosmos_memo_integration(self):
+        scripts = ROOT / "scripts/emulator"
+        self.assertIn("test_cosmos_memos.py", (scripts / "python-keepkey-tests.sh").read_text())
+        self.assertIn("cosmos-memos", (scripts / "validate-integration.sh").read_text())
+
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)
@@ -23,6 +61,8 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertIn("add_dependencies(xunit zcash-crypto-unit)", cmake)
         self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/zcash-crypto-unit", cmake)
         self.assertIn("unittests/zcash-crypto.xml", cmake)
+        self.assertRegex((ROOT / ".github/workflows/ci.yml").read_text(),
+                         r"full .*suites\+=\([^)]*\bzcash-crypto\b")
 
     def test_cbor_fuzzer_compiles(self):
         subprocess.run(["c++", "-std=c++11", "-fsyntax-only", "-Iinclude",
@@ -34,6 +74,14 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertNotIn("target_link_libraries(kkemulator_dylib", tools)
         self.assertNotIn("target_link_options(kkemulator_dylib", tools + lib)
         self.assertIn("target_link_libraries(kkemulator_dylib ${FIRMWARE_LIBS})", lib)
+
+    def test_payload_extraction_failure(self):
+        script = (ROOT / "scripts/build/verify-repro.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["bash", "-c", 'tail(){ return 17; }; sha256(){ :; }; ' +
+                script[script.index("payload_hash()"):script.index("BUILT_FULL=")] +
+                'hash=$(payload_hash file)'], env=dict(os.environ, WORK=tmp))
+            self.assertEqual(result.returncode, 17)
 
     def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
         script = (ROOT / "scripts/build/verify-repro.sh").read_text()

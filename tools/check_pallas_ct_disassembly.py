@@ -14,6 +14,7 @@ CONDITIONAL_BRANCHES = {
     "bne",
     "bcs",
     "bcc",
+    "blo", "bhs",
     "bmi",
     "bpl",
     "bvs",
@@ -88,6 +89,7 @@ def verify_full(disassembly):
             next_instruction is not None
             and next_instruction[1] == "bl"
             and "<__stack_chk_fail>" in next_instruction[2]
+            and branch_target(operands) == next_instruction[0] + 4
         ):
             continue
         non_canary_branches.append((address, mnemonic, branch_target(operands)))
@@ -143,6 +145,7 @@ def verify_full(disassembly):
             next_instruction is not None
             and next_instruction[1] == "bl"
             and "<__stack_chk_fail>" in next_instruction[2]
+            and branch_target(operands) == next_instruction[0] + 4
         ):
             continue
         progress_branches.append(
@@ -212,6 +215,7 @@ def verify_full(disassembly):
                 next_instruction is not None
                 and next_instruction[1] == "bl"
                 and "<__stack_chk_fail>" in next_instruction[2]
+                and branch_target(operands) == next_instruction[0] + 4
             ):
                 continue
             ct_target = branch_target(operands)

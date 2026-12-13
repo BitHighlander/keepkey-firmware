@@ -14,8 +14,7 @@ Real data: CoW orders, settlement and EthFlow calldata are public Ethereum
 mainnet records (fixtures/real-data.json). The device signs with the "abandon"
 test mnemonic, so the order owner is not this wallet.
 
-Run through run_typed_data_coverage.sh, which links this file into
-python-keepkey's tests directory.
+Run through run_typed_data_coverage.sh.
 """
 
 import copy
@@ -138,6 +137,12 @@ class Base(Erc7730Harness, common.KeepKeyTest):
               % (row, name, streamed, certified, walks))
         return pages, streamed, certified, streamed_pages
 
+    def _signature(self, tx):
+        self.assertIsInstance(tx, eth.EthereumTxRequest)
+        self.assertTrue(tx.HasField("signature_v"))
+        self.assertEqual((len(tx.signature_r), len(tx.signature_s)), (32, 32))
+        return tx.signature_v, tx.signature_r, tx.signature_s
+
     # ---- calldata ----
     def _calldata(self, row, name, to, value, calldata, descriptor, signature,
                   chain=1):
@@ -155,8 +160,6 @@ class Base(Erc7730Harness, common.KeepKeyTest):
                 data_initial_chunk=selector)
 
         baseline, _, _, _ = self._walk(start(), arguments=arguments)
-        self.assertIsInstance(baseline, eth.EthereumTxRequest)
-        self.assertTrue(baseline.HasField("signature_r"))
         program = erc7730_compiler.compile_calldata(
             descriptor, signature, chain, to_bytes,
             capabilities=EXTENDED_CAPABILITIES)
@@ -165,9 +168,7 @@ class Base(Erc7730Harness, common.KeepKeyTest):
         result, buttons, _, _ = self._walk(start(), envelope,
                                            arguments=arguments)
         self.assertGreater(self.definition_requests, 0)
-        self.assertIsInstance(result, eth.EthereumTxRequest)
-        self.assertEqual((result.signature_r, result.signature_s),
-                         (baseline.signature_r, baseline.signature_s))
+        self.assertEqual(self._signature(result), self._signature(baseline))
         pages = self._first_pages()
         self._record(row, name, pages)
         print("ROW %s %s: %d screens" % (row, name, buttons))
@@ -263,6 +264,7 @@ class TestCowTypedData(Base):
             1, "CoW OrderCancellations of two real orders", doc,
             d["descriptor"])
         for uid in uids:
+            self.assertIn(uid.lower(), self._flat(streamed_pages))
             self.assertIn(uid.lower(), self._flat(pages),
                           "full uid must be on screen: " + uid)
         # Streaming also shows the whole uid: the definition adds the label
@@ -581,6 +583,8 @@ class TestCertifiedTier(Base):
                                      self.DELEGATE_KEY)
 
     def _certified_typed(self, row, name, doc, descriptor):
+        baseline, _, _, _ = self._walk(self._start(doc), doc=doc)
+        self.assertIsInstance(baseline, eth.EthereumTypedDataSignature)
         chain = doc["domain"]["chainId"]
         program = erc7730_compiler.compile_eip712(
             descriptor, doc, capabilities=EXTENDED_CAPABILITIES)
@@ -590,6 +594,8 @@ class TestCertifiedTier(Base):
         self._drop_setup_screenshots()
         result, _, _, _ = self._walk(self._start(doc), envelope, doc)
         self.assertIsInstance(result, eth.EthereumTypedDataSignature)
+        self.assertEqual(len(result.signature), 65)
+        self.assertEqual(result.signature, baseline.signature)
         pages = self._first_pages()
         self._record(row, name + " [certified by test root]", pages)
         titles = [t for t, _ in pages]
@@ -619,9 +625,6 @@ class TestCertifiedTier(Base):
             descriptor, signature, 1, to_bytes,
             capabilities=EXTENDED_CAPABILITIES)
         envelope = self._certified_envelope(program, 1)
-        erc7730.preload(self.client, erc7730.Definition(
-            envelope, program[7], 1, program[18:38], program[38:42]))
-        self._drop_setup_screenshots()
         data = bytes.fromhex(calldata[2:])
         start = eth.EthereumSignTx(
             address_n=PATH, nonce=b"", gas_price=b"\x01",
@@ -629,8 +632,14 @@ class TestCertifiedTier(Base):
             value=value.to_bytes((value.bit_length() + 7) // 8, "big")
             if value else b"", chain_id=1, data_length=len(data),
             data_initial_chunk=data[:4])
+        plain = copy.deepcopy(start)
+        plain.data_initial_chunk = data[:132]
+        baseline, _, _, _ = self._walk(plain, arguments=data[132:])
+        erc7730.preload(self.client, erc7730.Definition(
+            envelope, program[7], 1, program[18:38], program[38:42]))
+        self._drop_setup_screenshots()
         result, _, _, _ = self._walk(start, envelope, arguments=data[4:])
-        self.assertIsInstance(result, eth.EthereumTxRequest)
+        self.assertEqual(self._signature(result), self._signature(baseline))
         pages = self._first_pages()
         self._record(row, name + " [certified by test root]", pages)
         titles = [t for t, _ in pages]

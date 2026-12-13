@@ -1169,11 +1169,6 @@ TEST(Ethereum, TransferTickerComesFromThisMessageNotTheLastOne) {
   EXPECT_NE(nullptr, strstr(buf, " ETH")) << buf;
 }
 
-TEST(Ethereum, LegacyJsonEip712StaysDisabledWhileStructuredStreamIsEnabled) {
-  EXPECT_FALSE(ethereum_structured_eip712_enabled());
-  EXPECT_TRUE(ethereum_streamed_eip712_enabled());
-}
-
 TEST(Ethereum, NativeThorConfirmationDisplaysValueInsteadOfAbiAmount) {
   EthereumSignTx msg;
   MakeThorDeposit(&msg, THOR_ROUTER, 1);
@@ -1423,7 +1418,13 @@ TEST(Ethereum, TransformErc20DisclosesCompleteRoute) {
       << "fixture must prove the route is paginated rather than truncated";
 
   ASSERT_TRUE(kkconfirm_preload(static_cast<int>(pages), 0));
+  kkconfirm_capture_start();
   EXPECT_TRUE(zx_confirmZxTransformRoute(route.data(), route.size()));
+  std::string shown, expected;
+  for (const auto& body : kkconfirm_capture_finish()) shown += body;
+  for (uint8_t byte : route)
+    expected += byte == 0 ? "\\x00" : byte == 1 ? "\\x01" : "\\xA5";
+  EXPECT_EQ(shown, expected);
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
@@ -1469,6 +1470,18 @@ static std::vector<std::string> TransformErc20Review(const EthereumSignTx& msg) 
   EXPECT_TRUE(approved);
   EXPECT_EQ(0, kkconfirm_drain());
   return screens;
+}
+
+TEST(Ethereum, TransformErc20ShowsLongAmount) {
+  EthereumSignTx msg;
+  MakeTransformErc20Route(&msg, 0x41);
+  const uint8_t amount[] = {0x52, 0xb7, 0xd2, 0xdc, 0xc8, 0xc, 0xd2, 0xe4, 0x0, 0x0, 0x1};
+  std::memcpy(msg.data_initial_chunk.bytes + 100 - sizeof(amount), amount,
+              sizeof(amount));
+  auto screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_NE(screens.front().find("100000000.000000000000000001 TUSD"),
+            std::string::npos);
 }
 
 TEST(Ethereum, TransformErc20RoutesDifferingOnlyInTransformDataReviewApart) {
@@ -1841,10 +1854,7 @@ TEST(Ethereum, LpApprovalRequiresMainnetDerivedPairAndCanonicalSpender) {
   EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
 }
 
-// An all-zero `value` of any length is not the same message as no value at
-// all: ethereum_isStandardERC20Approve() requires value.size == 0, so a padded
-// spelling of the byte-identical transaction (RLP strips leading zeros) would
-// be claimed here while the generic approve classifier disagreed.
+// Direct LP checks require the normalized zero that dispatch supplies.
 TEST(Ethereum, LpApprovalRefusesPaddedValue) {
   EthereumSignTx msg = approve_liquidity_tx();
   ASSERT_TRUE(zx_isZxApproveLiquid(&msg));

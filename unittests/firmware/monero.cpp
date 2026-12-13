@@ -488,12 +488,14 @@ TEST_F(MoneroSession, DispatchExpiresAnIdleKeyImageSession) {
   const auto& c = monero_core_cases[0];
   auto init = init_request({transfer(c, true)});
   ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  leave_home();
   advance_monero_test_clock(120001);
   keepkey_user_activity();
   EXPECT_EQ(SIGNING_SESSION_MONERO_KEY_IMAGE, signing_session_owner());
   EXPECT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_GetFeatures));
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_TRUE(signing_session_is_zero());
+  EXPECT_EQ(AT_HOME, home_get_state());
 }
 
 TEST(SigningSession, UnpublishedReservationIsExclusiveAndCanBeWiped) {

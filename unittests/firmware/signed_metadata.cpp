@@ -60,6 +60,7 @@ void setup(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_captured_titles(void);
+std::vector<uint16_t> kkconfirm_readResponseIds(void);
 bool kkconfirm_readResponse(uint16_t expected, const pb_field_t* fields,
                             void* response);
 
@@ -5326,7 +5327,10 @@ ChunkedRun signU04(int yes) {
   fsm_test_clearLastFailure();
   // The emulator answers the last peer it heard. No screen precedes the
   // first EthereumTxRequest, so let it hear this client before init.
-  EXPECT_TRUE(kkconfirm_preload(0, 0));
+  if (!kkconfirm_preload(0, 0)) {
+    ADD_FAILURE() << "client preload";
+    return run;
+  }
   kkconfirm_drain();
   signed_metadata_clear();
   set_advanced_mode_for_test(false);
@@ -5344,7 +5348,10 @@ ChunkedRun signU04(int yes) {
   memcpy(msg.to.bytes, ur_unhex(kU04Router).data(), 20);
   msg.data_length = (uint32_t)data.size();
 
-  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  if (!kkconfirm_preload(yes, 1)) {
+    ADD_FAILURE() << "decision preload";
+    return run;
+  }
   HDNode node = {};
   const uint8_t seed[32] = {1};
   EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
@@ -5373,6 +5380,10 @@ ChunkedRun signU04(int yes) {
         kkconfirm_readResponse(MessageType_MessageType_EthereumTxRequest,
                                EthereumTxRequest_fields, &done) &&
         done.has_signature_r && done.has_signature_s;
+  } else {
+    const auto ids = kkconfirm_readResponseIds();
+    run.signed_ = std::count(ids.begin(), ids.end(),
+                             MessageType_MessageType_EthereumTxRequest) != 0;
   }
   kkconfirm_drain();
   ethereum_signing_abort();

@@ -227,6 +227,9 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         resp = self.client.call(solana_messages.SolanaSignTx(
             address_n=parse_path("m/44'/501'/0'/0'"), raw_tx=raw_tx))
         self.assertEqual(len(resp.signature), 64)
+        text = "".join(b for _, b in self.screens).replace("\n", "")
+        self.assertIn(SOL_DEPOSIT_B58, text)
+        self.assertIn("1.000000000 SOL", text)
         self.log("42 Solana SystemProgram transfer, 1 SOL")
 
     # ---- Round 2: rows 40, 44 and the swaps.pro batches (57, 62) ------------

@@ -70,7 +70,7 @@ TEST(Transaction, MultisigCompilersRejectUnsatisfiableQuorums) {
     multisig.has_m = test.has_m;
     multisig.m = test.m;
     multisig.pubkeys_count = test.n;
-    EXPECT_FALSE(multisig_quorum_is_valid(&multisig));
+    EXPECT_FALSE(transaction_multisig_quorum_is_valid(&multisig));
     EXPECT_EQ(0u, compile_script_multisig(nullptr, &multisig, output));
     EXPECT_EQ(0u, compile_script_multisig_hash(nullptr, &multisig, hash));
   }
@@ -85,6 +85,8 @@ TEST(Transaction, AbortedReviewDoesNotReplacePaymentHistory) {
   txin_dgst_addto(key, 1);
   txin_dgst_final();
   txin_dgst_commit();
+  txin_dgst_addto(key, 1);
+  txin_dgst_final();
   EXPECT_FALSE(txin_dgst_compare(key));
   txin_dgst_save(key, false);
   txin_dgst_commit();

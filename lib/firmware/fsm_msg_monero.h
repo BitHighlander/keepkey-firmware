@@ -368,8 +368,7 @@ static bool monero_tx_confirm(const MoneroTxReview* review) {
       if (!confirm(
               ButtonRequestType_ButtonRequest_ConfirmOutput,
               monero_tx_title(review->network, _("Monero zero-amount output"),
-                              _("Monero TESTNET zero-amount output"),
-                              _("Monero STAGENET zero-amount output")),
+                              _(MONERO_TESTNET_ZERO), _(MONERO_STAGENET_ZERO)),
               _("Zero-amount output: %s to %s\n%s"), amount,
               out->is_subaddress ? _("subaddress") : _("standard address"),
               out->address))

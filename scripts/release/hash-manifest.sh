@@ -25,8 +25,15 @@
 #                              0x0B  1  sig_flag
 set -eu
 
-sha256() { { command -v sha256sum >/dev/null && sha256sum; } || shasum -a 256; }
-digest() { sha256 | awk '{print $1}'; }
+digest() {
+  if command -v sha256sum >/dev/null; then sum=$(sha256sum) || return 1
+  else sum=$(shasum -a 256) || return 1
+  fi
+  sum=${sum%% *}
+  [ "${#sum}" -eq 64 ] || return 1
+  case "$sum" in *[!0-9a-fA-F]*) return 1;; esac
+  echo "$sum"
+}
 
 # EVERY od CALL PASSES -v. Without it od collapses repeated identical lines to
 # a single '*', so 192 zero bytes render as one line of zeros plus '*' -- and
@@ -179,6 +186,16 @@ self_test() {
   grep -q 'THESE ARE THE UNSIGNED BUILD ARTIFACTS' "$e/HASHES.txt" || {
     rm -rf "$e"; fail "unsigned application mislabeled"
   }
+  if sh "$0" "$e" 0.0.0 bitcoin-only >/dev/null 2>&1; then
+    fail "full image labeled bitcoin-only"
+  fi
+  printf '#!/bin/sh\nexit 7\n' > "$e/sha256sum"
+  chmod +x "$e/sha256sum"
+  ln "$e/sha256sum" "$e/shasum"
+  PATH="$e:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "digest failure ignored"
+  cp "$e/firmware.keepkey.v0.0.0.bin" "$e/firmware.keepkey.v0.0.0-bitcoin-only.bin"
+  sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "mixed images accepted"
+  test -s "$e/HASHES.txt" || fail "failed regeneration erased manifest"
   rm -rf "$e"
 
   echo "self-test: ok"
@@ -189,11 +206,18 @@ self_test() {
 REQUIRE_SIGNED=0
 if [ "${1:-}" = "--require-signed" ]; then REQUIRE_SIGNED=1; shift; fi
 
-DIR=$1; VERSION=$2; VARIANT=$3; SUFFIX=${4:-}
+DIR=$1; VERSION=$2; VARIANT=$3
+case "$VARIANT" in
+  full) SUFFIX= ;;
+  bitcoin-only) SUFFIX=-bitcoin-only ;;
+  *) echo "Unknown variant: $VARIANT" >&2; exit 1 ;;
+esac
+[ "${4-$SUFFIX}" = "$SUFFIX" ] || { echo "Variant and suffix disagree" >&2; exit 1; }
 cd "$DIR"
 
-OUT="HASHES${SUFFIX}.txt"
-: > "$OUT"
+DEST="HASHES${SUFFIX}.txt"
+OUT=$(mktemp "$DEST.XXXXXX")
+trap 'rm -f "$OUT"' EXIT
 
 # Signed-ness is read off the artifacts rather than passed in, so the manifest
 # cannot claim a state the bytes do not support.
@@ -329,3 +353,4 @@ if [ "$REQUIRE_SIGNED" -eq 1 ] && [ "$UNSIGNED" -eq 1 ]; then
   echo "ERROR: an application firmware image is missing its 3-of-5 quorum." >&2
   exit 1
 fi
+mv "$OUT" "$DEST"

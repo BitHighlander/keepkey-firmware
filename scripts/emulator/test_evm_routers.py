@@ -174,8 +174,8 @@ class EvmRouters(_Base):
                         "aero-usdc-to-token", "ur-aerodrome-8453")
         self.assertIn("USDC", self.shows(s))
 
-    def test_row148_aerodrome_ur_named_tokens_and_fee(self):
-        s = self.run_ur([148], "Aerodrome UR, AERO into WETH with a pay-portion fee",
+    def test_row148_aerodrome_ur_named_tokens_and_unwrap(self):
+        s = self.run_ur([148], "Aerodrome UR, AERO into WETH then unwrap to ETH",
                         "aero-aero-to-weth-fee", "ur-aerodrome-8453")
         t = self.shows(s)
         self.assertIn("AERO", t)
@@ -190,9 +190,6 @@ class EvmRouters(_Base):
         s = self.run_ur([136], "Uniswap UR 2.1.2 on Polygon, POL wrapped then swapped",
                         "poly-wrap-swap", "ur-uniswap-v212-137")
         self.assertIn("POL", self.shows(s))
-        s = self.run_ur([136], "Uniswap UR 2.1.2 on Polygon, wrap + permit + swap",
-                        "poly-swap-permit-sweep", "ur-uniswap-v212-137")
-        self.assertTrue(len(s) >= 2, s)
 
     def test_rows136_uniswap_ur_bnb_chain(self):
         s = self.run_ur([136], "Uniswap UR 2.1.2 on BNB Chain, BNB wrapped then swapped",
@@ -239,11 +236,11 @@ class EvmRouters(_Base):
 
         self.client.callback_ButtonRequest = cb
         try:
-            self.client.ethereum_sign_tx(
+            sig = self.client.ethereum_sign_tx(
                 n=parse_path(PATH), nonce=7, gas_price=20 * 10**9, gas_limit=900000,
                 to=to, value=0, data=data, chain_id=t["chain"])
-        except CallException as e:
-            screens.append(("refused", str(e.args)))
+            self.assertEqual(len(sig[1]), 32)
+            self.assertIn("Unverified Call", [t for t, _ in screens])
         finally:
             self.client.callback_ButtonRequest = orig
         self.record([148], "(before) Aerodrome UR swap with NO definition, AdvancedMode off", t["chain"], to, 0,

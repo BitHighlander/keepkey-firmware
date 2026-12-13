@@ -49,13 +49,16 @@ static int usbd_ep_read_packet(usbd_device *d, int ep, void *p, int n) {
   memset(p, 0xa5, n);
   return read_result;
 }
-static void observe(const void *p, size_t n) {
+static void observe(const void *p, size_t n, int endpoint) {
+  assert(endpoint == expected_endpoint);
   assert(n == 64);
   for (size_t i = 0; i < n; i++) assert(((const uint8_t *)p)[i] == 0xa5);
   calls++;
 }
-static void (*user_rx_callback)(const void *, size_t) = observe;
-static void (*user_debug_rx_callback)(const void *, size_t) = observe;
+static void main_read(const void *p, size_t n) { observe(p, n, 1); }
+static void debug_read(const void *p, size_t n) { observe(p, n, 2); }
+static void (*user_rx_callback)(const void *, size_t) = main_read;
+static void (*user_debug_rx_callback)(const void *, size_t) = debug_read;
 '''
         harness += bodies + r'''
 int main(void) {

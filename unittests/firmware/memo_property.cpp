@@ -12,29 +12,13 @@ extern "C" {
 #include <vector>
 
 bool kkconfirm_preload(int nYes, int nNo);
-bool kkconfirm_preload_no_sentinel(int nYes, int nNo);
 int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 
-/* Property: when thorchain_parseConfirmAnyMemo() returns CONFIRMED, every
- * field of the memo was on a screen. The memos are seeds of real shapes
- * (THORChain and Maya swaps, liquidity, aggregator swaps, full addresses)
- * mutated at random. The oracle is written from the memo grammar, not from the
- * parsers: field 1 is CHAIN.ASSET (both halves shown), a swap limit may be
- * rendered as an amount in 1e8 units, a withdrawal's basis points as a
- * percentage, and every other non-empty field must appear verbatim. One fixed
- * batch of accepted screens per memo replaces the per-memo drain wait, which
- * kept the earlier UDP rig at ~0.2 s per memo. */
+// Check each nonempty field against its label across page breaks. Swap
+// limits can be scaled by 1e8 and withdrawal basis points shown as a percent.
 namespace {
-
-std::string flat(const std::vector<std::string>& screens) {
-  std::string out;
-  for (const auto& s : screens)
-    for (char c : s)
-      if (c != ' ' && c != '\n') out += c;
-  return out;
-}
 
 std::string squash(const std::string& s) {
   std::string out;
@@ -95,39 +79,52 @@ bool is_withdraw(const std::string& op) {
 // Every field the memo carries, checked against what the screens showed.
 std::string unshown_fields(const std::string& memo,
                            const std::vector<std::string>& screens) {
-  const std::string all = flat(screens);
+  std::string all;
+  for (const auto& page : screens) all += squash(page);
   const auto f = split(memo);
+  const bool maya = mayachain_memoIsMayaOnly(memo.data(), memo.size());
   std::string why;
-  if (memo.find('|') != std::string::npos && is_swap(f[0]) &&
-      !mayachain_memoIsMayaOnly(memo.data(), memo.size())) {
+  if (memo.find('|') != std::string::npos && is_swap(f[0]) && !maya) {
     // THORChain aggregator outbound memo: the whole memo is paged at once.
     if (all.find(squash(memo)) == std::string::npos) why += "[whole memo]";
     return why;
   }
-  if (f.size() > 1) {
-    const size_t dot = f[1].find('.');
-    const std::string chain = f[1].substr(0, dot);
-    const std::string asset =
-        dot == std::string::npos ? "" : f[1].substr(dot + 1);
-    if (all.find(squash(chain)) == std::string::npos)
-      why += "[chain " + chain + "]";
-    if (all.find(squash(asset)) == std::string::npos)
-      why += "[asset " + asset + "]";
-  }
+  if (f.size() < 2) return "[missing asset]";
+  const size_t dot = f[1].find('.');
+  if (all.find("asset" + squash(f[1].substr(dot + 1)) + "onchain" +
+               squash(f[1].substr(0, dot))) == std::string::npos)
+    why += "[asset and chain]";
+  const bool swap = is_swap(f[0]), withdraw = is_withdraw(f[0]);
+  const char* add[] = {"Confirmto", "bpsto", "Affiliatefee"};
+  const char* labels[] = {"Confirmto", "Confirmlimit", "bpsto", "Affiliatefee",
+                          "DEXaggregator", "Finaltoken", "Minoutput"};
+  size_t next = 0;
   for (size_t i = 2; i < f.size(); i++) {
     const std::string t = squash(f[i]);
-    if (t.empty() || all.find(t) != std::string::npos) continue;
+    if (t.empty()) continue;
+    std::string label;
+    if (withdraw) label = i == 2 ? "" : "Withdrawsingle-sidedas";
+    else if (maya && i >= (swap ? 6u : 3u))
+      label = i > 7 ? ":" : "Additionalmemofield";
+    else if (i <= (swap ? 8u : 4u))
+      label = (swap ? labels : add)[i - 2];
+    const auto pos = all.find(label + t, label == "Additionalmemofield" ? next : 0);
+    if (!label.empty() && pos != std::string::npos) {
+      next = pos + label.size() + t.size();
+      continue;
+    }
     uint64_t v = 0, shown = 0;
-    if (is_swap(f[0]) && i == 3 && canonical_uint(f[3], &v)) {
+    if (swap && i == 3 && canonical_uint(f[3], &v)) {
       if (v == 0 && all.find("Nominimumoutput(limit0)") != std::string::npos)
         continue;
       if (v != 0 && shown_limit(screens, &shown) && shown == v) continue;
     }
-    if (is_withdraw(f[0]) && i == 2 && canonical_uint(f[2], &v) && v <= 10000) {
+    if (withdraw && i == 2 && canonical_uint(f[2], &v) && v <= 10000) {
       char pct[16];
       snprintf(pct, sizeof(pct), "%u.%02u%%", (unsigned)(v / 100),
                (unsigned)(v % 100));
-      if (all.find(pct) != std::string::npos) continue;
+      if (all.find(std::string("Confirmwithdraw") + pct) != std::string::npos)
+        continue;
     }
     why += "[" + f[i] + "]";
   }
@@ -136,12 +133,10 @@ std::string unshown_fields(const std::string& memo,
 
 ThorchainMemoResult run(const std::string& memo,
                         std::vector<std::string>* screens) {
-  /* No rejection sentinel: under load the previous memo's unused decisions
-   * can reach the queue after the next preload drained it, and a late
-   * sentinel then cancelled a valid memo. Only accepts are ever queued, so
-   * a late one is harmless. ponytail: a memo needing over 60 screens would
-   * block; real memos need far fewer. */
-  EXPECT_TRUE(kkconfirm_preload_no_sentinel(60, 0));
+  if (!kkconfirm_preload(60, 0)) {
+    ADD_FAILURE() << "memo preload";
+    return THORCHAIN_MEMO_CANCELLED;
+  }
   kkconfirm_capture_start();
   ThorchainMemoResult r =
       thorchain_parseConfirmAnyMemo(memo.data(), memo.size());
@@ -150,6 +145,17 @@ ThorchainMemoResult run(const std::string& memo,
 }
 
 }  // namespace
+
+TEST(MemoProperty, MissingLimitOrChainCannotMatchAnotherField) {
+  const std::string memo = "=:ETH.ETH:0xdest:0:kk:30";
+  std::vector<std::string> pages = {"Confirm swap asset ETH on chain ETH",
+      "Confirm to 0xdest", "Affiliate fee 30 bps to kk"};
+  EXPECT_NE("", unshown_fields(memo, pages));
+  pages.insert(pages.begin() + 2, "No minimum output (limit 0)");
+  EXPECT_EQ("", unshown_fields(memo, pages));
+  pages[0] = "Confirm swap asset ETH";
+  EXPECT_NE("", unshown_fields(memo, pages));
+}
 
 TEST(MemoProperty, OracleAcceptsKnownGoodScreens) {
   std::vector<std::string> screens;

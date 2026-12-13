@@ -16,12 +16,17 @@ python3 -B scripts/preflight_checks.py whitespace ||
 step "submodules pinned and clean"
 # Local qualification must run the pinned dependencies CI runs. A dirty or
 # moved submodule makes a local pass describe a tree CI never builds.
-if git submodule status | grep -q '^[-+U]'; then
-  git submodule status | grep '^[-+U]'
+if ! pins=$(git submodule status); then
+  fail "cannot inspect submodule pins"
+elif printf '%s\n' "$pins" | grep '^[-+U]'; then
   fail "submodule not at its pinned commit (or not initialised)"
 fi
-for path in $(git config --file .gitmodules --get-regexp path | awk '{print $2}'); do
-  if [ -e "$path/.git" ] && [ -n "$(git -C "$path" status --porcelain)" ]; then
+paths=$(git config --file .gitmodules --get-regexp path) || fail "cannot list submodules"
+for path in $(printf '%s\n' "$paths" | awk '{print $2}'); do
+  [ -e "$path/.git" ] || continue
+  if ! changes=$(git -C "$path" status --porcelain); then
+    fail "cannot inspect submodule $path"
+  elif [ -n "$changes" ]; then
     fail "submodule $path has uncommitted changes"
   fi
 done

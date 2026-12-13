@@ -1,4 +1,6 @@
 extern "C" {
+#include "keepkey/board/font.h"
+#include "keepkey/board/layout.h"
 #include "keepkey/board/keepkey_button.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/board/messages.h"
@@ -19,6 +21,7 @@ bool keepkey_before_message_dispatch(MessageType msg_id);
 #include "gtest/gtest.h"
 #include "test_board.h"
 #include "generated/monero_core_vectors.h"
+#include "monero_tx_fixture.h"
 #include "monero_tx_vectors.h"
 
 #include <algorithm>
@@ -526,8 +529,8 @@ void write_record(const Flow& f, const std::string& name, const Bytes& tx,
   append(r, f.plan.pid_view_secret, 32);
   FILE* out = fopen(path, "ab");
   ASSERT_NE(nullptr, out);
-  ASSERT_EQ(r.size(), fwrite(r.data(), 1, r.size(), out));
-  fclose(out);
+  EXPECT_EQ(r.size(), fwrite(r.data(), 1, r.size(), out));
+  ASSERT_TRUE(finish_fixture(out));
 }
 
 /* The transaction must be, byte for byte, one Monero Core verified. */
@@ -569,8 +572,8 @@ void expect_core_address(const std::string& name, uint32_t network,
     append(r, shown.is_integrated ? payment_id : none, 8);
     FILE* out = fopen(path, "ab");
     ASSERT_NE(nullptr, out);
-    ASSERT_EQ(r.size(), fwrite(r.data(), 1, r.size(), out));
-    fclose(out);
+    EXPECT_EQ(r.size(), fwrite(r.data(), 1, r.size(), out));
+    ASSERT_TRUE(finish_fixture(out));
     return;
   }
   for (size_t i = 0; i < MONERO_TX_ADDRESS_VECTOR_COUNT; ++i) {
@@ -821,6 +824,20 @@ TEST_F(MoneroTx, SendToOwnAddressWithLockIsRefused) {
     EXPECT_TRUE(signing_session_is_zero());
     EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   }
+}
+
+TEST(MoneroFixtures, RejectWriteError) {
+  FILE* out = fopen(__FILE__, "r");
+  ASSERT_NE(nullptr, out);
+  ASSERT_EQ(EOF, fputc('x', out));
+  EXPECT_FALSE(finish_fixture(out));
+}
+
+TEST(MoneroFixtures, RejectPartialVerification) {
+  EXPECT_FALSE(complete_vectors(1, 0, 0));
+  EXPECT_FALSE(complete_vectors(14, 5, 7));
+  EXPECT_FALSE(complete_vectors(14, 6, 6));
+  EXPECT_TRUE(complete_vectors(14, 6, 7));
 }
 
 TEST_F(MoneroTx, EveryVectorWasVerifiedByMoneroCore) {
@@ -1599,9 +1616,7 @@ TEST_F(MoneroTx, SignInputAcceptsOnlyTheStateItIssued) {
     EXPECT_FALSE(ack.has_clsag_enc);
   }
 
-  /* A decoy swapped after the vini: the ring signature is over the ring the
-   * host supplies, so this only yields a transaction the network rejects;
-   * a swapped real commitment is refused outright. */
+  /* A swapped real commitment is refused after the vini. */
   {
     Flow f(two_input_plan());
     ASSERT_EQ(MONERO_TX_OK, f.to_signing());
@@ -2403,6 +2418,15 @@ TEST_F(MoneroTxHandlers, ReviewThenSignTheCoreVerifiedTransaction) {
   EXPECT_TRUE(found);
   expect_wiped();
   EXPECT_EQ(0, kkconfirm_drain() + 2); /* no confirmation left over */
+}
+
+TEST(MoneroTxDisplay, PagedZeroOutputTitleFits) {
+  for (std::string title : {MONERO_TESTNET_ZERO,
+                            MONERO_STAGENET_ZERO}) {
+    title += " 1/2";
+    for (char& c : title) c = (char)toupper((unsigned char)c);
+    EXPECT_LE(calc_str_width(get_title_font(), title.c_str()), TITLE_WIDTH);
+  }
 }
 
 TEST_F(MoneroTxHandlers, SweepReviewShowsBothFullAddressesAndZeroAmountLabel) {

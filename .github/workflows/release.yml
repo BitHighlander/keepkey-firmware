@@ -217,7 +217,7 @@ jobs:
               manifest_hashes[variant] = digest(arm_manifest)
               if manifest_hashes[variant] != evidence['manifest_sha256']:
                   raise SystemExit('%s ARM manifest hash mismatch' % variant)
-              # CI's manifest also lists the link map, size report and
+              # CI's manifest also lists the link map and
               # stack-usage archive. Every listed file must be present and
               # byte-identical; the firmware image set (.bin/.elf) must equal
               # the audited one exactly, with nothing extra alongside it.
@@ -474,8 +474,7 @@ jobs:
     permissions:
       contents: write
       # Reading the CI run's artifacts (the emulator libraries) needs
-      # actions:read. The top-level block grants contents only, and a
-      # declared block zeroes every scope it omits.
+      # actions:read in this job-specific permissions block.
       actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -569,8 +568,8 @@ jobs:
           \`presign-test-report.pdf\` and \`presign-evidence-manifest.json\` are
           the test report and evidence manifest of CI run
           ${{ needs.validate.outputs.ci_run_id }}, bound by hash to the exact
-          firmware binaries attached here (both products verified in the
-          validate job before anything was packaged).
+          unsigned firmware binaries for both products. The payload hash
+          remains valid after signing.
 
           ### Emulator
           The same firmware built as a host shared library, for running this

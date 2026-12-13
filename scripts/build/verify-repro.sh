@@ -114,7 +114,7 @@ check_image "$BUILT_BIN"
 check_image "$OFFICIAL_BIN"
 
 payload_hash() {
-  tail -c +257 "$1" >"$WORK/.payload.tmp"
+  tail -c +257 "$1" >"$WORK/.payload.tmp" || return
   sha256 "$WORK/.payload.tmp"
 }
 

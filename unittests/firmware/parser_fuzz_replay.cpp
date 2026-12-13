@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
@@ -59,9 +58,19 @@ std::vector<Bytes> load_corpus(const std::string& parser) {
   std::sort(names.begin(), names.end());
   std::vector<Bytes> corpus;
   for (const std::string& n : names) {
-    std::ifstream f(dir + "/" + n, std::ios::binary);
-    corpus.emplace_back(std::istreambuf_iterator<char>(f),
-                        std::istreambuf_iterator<char>());
+    const auto path = dir + "/" + n;
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = f.tellg();
+    if (size <= 0) {
+      ADD_FAILURE() << path;
+      return {};
+    }
+    Bytes seed(size);
+    if (!f.seekg(0).read(reinterpret_cast<char*>(seed.data()), size)) {
+      ADD_FAILURE() << path;
+      return {};
+    }
+    corpus.push_back(std::move(seed));
   }
   return corpus;
 }
@@ -183,15 +192,23 @@ Bytes mutate(Bytes in, Rng& rng, const std::vector<Bytes>& corpus) {
 }
 
 struct ParserFuzz : ::testing::Test {
+  const int signals[3] = {SIGABRT, SIGSEGV, SIGBUS};
+  struct sigaction saved[3];
+  int installed = 0;
   void SetUp() override {
-    signal(SIGABRT, report_and_die);
-    signal(SIGSEGV, report_and_die);
-    signal(SIGBUS, report_and_die);
+    struct sigaction action = {};
+    action.sa_handler = report_and_die;
+    sigemptyset(&action.sa_mask);
+    for (int sig : signals) {
+      ASSERT_EQ(0, sigaction(sig, &action, &saved[installed]));
+      ++installed;
+    }
   }
   void TearDown() override {
-    signal(SIGABRT, SIG_DFL);
-    signal(SIGSEGV, SIG_DFL);
-    signal(SIGBUS, SIG_DFL);
+    while (installed) {
+      --installed;
+      EXPECT_EQ(0, sigaction(signals[installed], &saved[installed], nullptr));
+    }
   }
 };
 

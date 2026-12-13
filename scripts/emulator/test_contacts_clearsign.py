@@ -15,6 +15,16 @@ import time
 import xml.etree.ElementTree as ET
 
 
+def check_cases(cases, tests, minimum, allow_skips):
+    ids = {(c.get("classname", ""), c.get("name", "")) for c in cases}
+    modules = {part for cls, _ in ids for part in cls.split(".")}
+    if (len(ids) != len(cases) or len(ids) < minimum or
+            any(not cls or not name for cls, name in ids) or
+            any(Path(t.split("::")[0]).stem not in modules for t in tests) or
+            (not allow_skips and any(c.find("skipped") is not None for c in cases))):
+        raise RuntimeError("Contact evidence is missing, duplicated or skipped")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emulator", required=True, type=Path)
@@ -66,8 +76,7 @@ def main():
                     "--junitxml=" + str(report)] + args.tests, cwd=pyk / "tests", env=env,
                     check=True, timeout=args.timeout)
                 cases = list(ET.parse(report).iter("testcase"))
-                if len(cases) < args.minimum_cases or (not args.allow_skips and any(c.find("skipped") is not None for c in cases)):
-                    raise RuntimeError("Contact regression evidence is missing or skipped")
+                check_cases(cases, args.tests, args.minimum_cases, args.allow_skips)
             finally:
                 process.terminate()
                 try:

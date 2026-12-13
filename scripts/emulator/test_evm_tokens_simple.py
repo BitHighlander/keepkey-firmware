@@ -16,7 +16,6 @@ import re
 
 import common
 from keepkeylib import messages_pb2 as proto
-from keepkeylib.client import CallException
 from keepkeylib.signed_metadata import (
     ARG_FORMAT_ADDRESS, ARG_FORMAT_AMOUNT, ARG_FORMAT_TOKEN_AMOUNT,
     serialize_schema_metadata, sign_metadata, test_signer_compressed_pubkey)
@@ -128,7 +127,8 @@ class EvmTokensSimple(common.KeepKeyTest):
             return
         with open(REPLAY_OUT, "a") as out:
             out.write("### Rows %s: %s\n\n" % (rows, label))
-            out.write("- chain %d, to `0x%s`, value %d wei, calldata %d B%s\n" % (
+            out.write("- personal message, %d B\n" % len(data) if to is None else
+                      "- chain %d, to `0x%s`, value %d wei, calldata %d B%s\n" % (
                 chain, to.hex(), value, len(data),
                 ", selector `0x%s`" % data[:4].hex() if data else ""))
             out.write("- definition: %s\n\n" % (
@@ -236,14 +236,9 @@ class EvmTokensSimple(common.KeepKeyTest):
 
     # ---- the same calls with no definition, for contrast ---------------
     def test_baseline_without_definition(self):
-        d = VALUE_ROLE["lido-submit"]
-        try:
-            self.run_tx("11 (before)", "Lido submit with NO definition, AdvancedMode off",
-                        1, STETH, ETH, sel("a1903eab") + aword(WALLET))
-        except CallException as e:
-            if REPLAY_OUT:
-                open(REPLAY_OUT, "a").write(
-                    "### Rows 11 (before): Lido submit, no definition, AdvancedMode off\n\nrefused: `%s`\n\n" % (e.args,))
+        screens = self.run_tx([11], "Lido submit without definition", 1, STETH,
+                              ETH, sel("a1903eab") + aword(WALLET))
+        self.assertIn("Unverified Call", [t for t, _ in screens])
 
 
 class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
@@ -265,7 +260,8 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
         result, buttons, passes, _ = self._walk(start, envelope, arguments=data[4:])
         self.assertIsInstance(result, eth.EthereumTxRequest)
         self.assertTrue(result.HasField("signature_r"))
-        self.assertGreaterEqual(self.definition_requests, 0)
+        # Even cache hits send the first request to the host.
+        self.assertGreater(self.definition_requests, 0 if len(envelope) <= 1152 else 1)
         screens = list(self.screens)
         self.record(rows, label, chain, to, value, data, envelope, screens)
         return screens
@@ -308,7 +304,10 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
                                  "erc4626-%s-1" % selector, 1, vault, 0, data,
                                  contract=bytes(20), selector=sel(selector))
             self.assertTrue(any(t == "Contract action" for t, _ in s), s)
-            self.assertTrue(any("(raw units)" in b for _, b in s), s)
+            text = "".join(b for _, b in s).lower()
+            for field in ("(raw units)", str(int.from_bytes(args[0], "big")),
+                          vault.hex(), WALLET.hex()):
+                self.assertIn(field, text)
 
     def test_row84_clanker_deploytoken(self):
         data = bytes.fromhex(open(os.path.join(
@@ -422,8 +421,15 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
         nameless = bytes.fromhex("1111111111111111111111111111111111111111")
         s = self.run_tx([125], "transfer of a token in no table, raw units", 8453, nameless, 0,
                         TRANSFER + aword(WALLET) + word(1234 * ETH + 5678))
+        self.check_unknown(s, nameless, WALLET)
         s = self.run_tx([127], "approve of a token in no table, raw units", 8453, nameless, 0,
                         APPROVE + aword(PERMIT2) + word(1234 * ETH + 5678))
+        self.check_unknown(s, nameless, PERMIT2)
+
+    def check_unknown(self, screens, token, counterparty):
+        text = "".join(b for _, b in screens).lower()
+        for field in (str(1234 * ETH + 5678), token.hex(), counterparty.hex()):
+            self.assertIn(field, text)
 
     def test_rows125_127_drafted_token_entries(self):
         # Two of the 38 drafted token pairs, certified under the TEST root.
@@ -465,7 +471,7 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
         finally:
             self.client.callback_ButtonRequest = orig
         self.record([21], "personal_sign of the SwapsPro access challenge (%d bytes)" % len(SWAPS_CHALLENGE),
-                    1, bytes(20), 0, SWAPS_CHALLENGE.encode(), None, screens)
+                    1, None, 0, SWAPS_CHALLENGE.encode(), None, screens)
         self.assertTrue(screens)
 
     def test_row152_nft_calls(self):
