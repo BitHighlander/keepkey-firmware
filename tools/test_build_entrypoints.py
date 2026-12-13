@@ -35,6 +35,14 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertNotIn("target_link_options(kkemulator_dylib", tools + lib)
         self.assertIn("target_link_libraries(kkemulator_dylib ${FIRMWARE_LIBS})", lib)
 
+    def test_payload_extraction_failure(self):
+        script = (ROOT / "scripts/build/verify-repro.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["bash", "-c", 'tail(){ return 17; }; sha256(){ :; }; ' +
+                script[script.index("payload_hash()"):script.index("BUILT_FULL=")] +
+                'hash=$(payload_hash file)'], env=dict(os.environ, WORK=tmp))
+            self.assertEqual(result.returncode, 17)
+
     def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
         script = (ROOT / "scripts/build/verify-repro.sh").read_text()
         with tempfile.TemporaryDirectory() as tmp:
