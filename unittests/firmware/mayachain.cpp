@@ -1001,15 +1001,24 @@ TEST(Mayachain, AnyMemoChecksAllNetworkFields) {
     for (const auto& t : titles) EXPECT_EQ(title ? title : "", t) << m;
   };
   check("-:BTC.BTC:10000:MAYA.CACAO", "Mayachain withdraw liquidity");
-  check("+:BTC.BTC:maya1dest", "Mayachain add liquidity");
-  check("a:BTC.BTC::maya1aff", "Mayachain add liquidity");
-  for (auto m : {"=:BTC.BTC:maya1dest", "s:BTC.BTC:x/maya1refund",
-                 "=:BTC.BTC:::maya1aff", "=:BTC.BTC:::::maya1agg",
-                 "SWAP:BTC.BTC:::::agg:arb.ARB", "=:BTC.BTC::::::maya1token"})
+#define MAYA_ADDR "maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm"
+#define THOR_ADDR "thor18vhdczjut44gpsy804crfhnd5nq003nzf5s36n"
+  check("+:BTC.BTC:" MAYA_ADDR, "Mayachain add liquidity");
+  check("a:BTC.BTC::" MAYA_ADDR, "Mayachain add liquidity");
+  for (auto m : {"=:BTC.BTC:" MAYA_ADDR, "s:BTC.BTC:x/" MAYA_ADDR,
+                 "=:BTC.BTC:::" MAYA_ADDR, "=:BTC.BTC:::::" MAYA_ADDR,
+                 "SWAP:BTC.BTC:::::agg:arb.ARB", "=:BTC.BTC::::::" MAYA_ADDR})
     check(m, "Mayachain swap");
-  check("=:THOR.RUNE:x/maya1refund", nullptr);
+  check("=:THOR.RUNE:x/" MAYA_ADDR, nullptr);
   check("wd:MAYA.CACAO:1:THOR.RUNE", nullptr);
-  check("ADD:BTC.BTC:thor1dest:maya1aff", nullptr);
+  check("ADD:BTC.BTC:" THOR_ADDR ":" MAYA_ADDR, nullptr);
+  // A name may begin like an address; only a whole address is evidence.
+  check("=:GAIA.ATOM:cosmos1dest:0:maya1:30", "Thorchain swap");
+  check("=:BTC.BTC:maya1name", "Thorchain swap");
+  check("a:BTC.BTC::maya1aff", "Thorchain add liquidity");
+  check("=:MAYA.CACAO:" MAYA_ADDR ":0:thor1:30", "Mayachain swap");
+#undef MAYA_ADDR
+#undef THOR_ADDR
 }
 
 TEST(Mayachain, AnyMemoKeepsRefusalAndUnparsedDistinct) {

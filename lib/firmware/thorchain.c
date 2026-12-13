@@ -744,8 +744,12 @@ ThorchainMemoResult thorchain_parseConfirmAnyMemo(const char* memo,
       maya |= mayachain_memoIsMayaOnly(memo + i, size - i);
       thor |= !strncasecmp(p, "THOR.", 5);
     }
-    if (swap ? f == 2 || f == 4 || f == 6 || f == 7
-             : add && (f == 2 || f == 3)) {
+    /* A name may begin like an address: only a whole one, 43 characters on
+     * either network and longer than any name, is evidence. */
+    size_t n = 0;
+    while (i + 1 + n < size && !strchr(":/|", p[n])) n++;
+    if (n == 43 && (swap ? f == 2 || f == 4 || f == 6 || f == 7
+                         : add && (f == 2 || f == 3))) {
       maya |= !strncasecmp(p, "maya1", 5);
       thor |= !strncasecmp(p, "thor1", 5);
     }
