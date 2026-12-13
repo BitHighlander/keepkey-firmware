@@ -85,6 +85,8 @@ TEST(Transaction, AbortedReviewDoesNotReplacePaymentHistory) {
   txin_dgst_addto(key, 1);
   txin_dgst_final();
   txin_dgst_commit();
+  txin_dgst_addto(key, 1);
+  txin_dgst_final();
   EXPECT_FALSE(txin_dgst_compare(key));
   txin_dgst_save(key, false);
   txin_dgst_commit();
