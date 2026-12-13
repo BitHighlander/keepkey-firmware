@@ -407,6 +407,32 @@ TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsAreWarned) {
   EXPECT_TRUE(fsm_test_derivedNodeIsZero());
 }
 
+TEST(Tron, UnverifiedCallShowsOnlyNonnegativeValues) {
+  TronSignFixture f;
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  for (int bad : {0, 3, 5, 6, 18}) {
+    auto v = triggerContractValue(f.owner, tronAddr(0x33), {1, 2, 3, 4});
+    putVarintField(v, 3, bad == 3 ? UINT64_MAX : 2000000);
+    putVarintField(v, 5, bad == 5 ? UINT64_MAX : 73);
+    putVarintField(v, 6, bad == 6 ? UINT64_MAX : 1000001);
+    auto tx = f.request(rawTx(contractMsg(31, TRIGGER_URL, v), nullptr,
+                              bad == 18 ? UINT64_MAX : 5000000));
+    ASSERT_TRUE(kkconfirm_preload(bad ? 1 : 4, 1));
+    kkconfirm_capture_start();
+    fsm_msgTronSignTx(&tx);
+    auto pages = kkconfirm_capture_finish();
+    EXPECT_EQ(0, kkconfirm_drain());
+    if (bad) {
+      EXPECT_EQ("Destination and amount unknown", pages.at(1)) << bad;
+      continue;
+    }
+    EXPECT_EQ("Contract TEdvoHEatmDKvTh3o9vBRB9Vdtbhn4QFhy", pages.at(1));
+    EXPECT_EQ("Selector 0x01020304\nData 4 bytes\nValue 2 TRX\n", pages.at(2));
+    EXPECT_EQ("Energy limit 5 TRX\nBandwidth fees extra", pages.at(3));
+    EXPECT_EQ("Also sends 73 base units of TRC-10 token 1000001", pages.at(4));
+  }
+}
+
 // fee_limit caps smart-contract energy only. The screen must say so, and never
 // present it as a cap on a native transfer's fee.
 TEST(Tron, FeeLimitIsShownAsAnEnergyLimit) {
