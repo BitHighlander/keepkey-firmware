@@ -4280,7 +4280,7 @@ TEST_F(CertifiedMetadataTest,
   EXPECT_FALSE(signed_metadata_ur_pending());
 }
 
-/* D-021: a real split-route call past the old 1,472-byte buffer, which the
+/* D-021: a real V4 call past the old 1,472-byte buffer, which the
  * device refused for its length. Streamed in SignTx's chunks it is reviewed
  * like any other. */
 TEST_F(CertifiedMetadataTest, UniswapCallPastTheOldBufferIsReviewed) {
@@ -4293,6 +4293,7 @@ TEST_F(CertifiedMetadataTest, UniswapCallPastTheOldBufferIsReviewed) {
   for (const auto& c : urs::calls()) {
     if (c.calldata.size() > 1472 &&
         ur_decode(c.calldata.data(), c.calldata.size(), router.data(), &plan) &&
+        plan.n && plan.steps[plan.n - 1].kind == UR_V4_TAKE_PORTION &&
         ur_summarize(&plan, router.data(), zero, &want)) {
       call = &c;
       break;
@@ -4333,6 +4334,7 @@ TEST_F(CertifiedMetadataTest, UniswapCallPastTheOldBufferIsReviewed) {
                                               collect_shown, &got));
   ASSERT_FALSE(got.empty());
   EXPECT_EQ(got[0].title, "Uniswap");
+  EXPECT_EQ(0u, got.at(5).body.find("1.60% of one leg's output to\n"));
 }
 
 /* D-019/D-021: real UR 2.1.2 V4 swaps on Base, a plain one and one through a
@@ -4460,7 +4462,7 @@ TEST_F(CertifiedMetadataTest,
              "Output goes to\n0x141D9959cAe3853b035000490C03991eB70Fc4aC\n"
              "NOT this wallet"},
             {"Fee",
-             "0.25% of the output to\n"
+             "0.25% of router balance to\n"
              "0x000000fee13a103A10D593b9AE06b3e05F2E7E1c"},
             {"Contract", "execute\n0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af"},
             {"KeepKey ClearSign",

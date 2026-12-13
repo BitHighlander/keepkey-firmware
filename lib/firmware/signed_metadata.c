@@ -1127,7 +1127,12 @@ static bool decoder_matches(SignedMetadata* md) {
      * one entry covers every pair the router can swap. */
     ok = true;
   }
+  /* Retain only the fee action needed to distinguish the two bases. */
+  UrKind basis = UR_PAY_PORTION;
+  for (size_t i = 0; ok && i < plan->n; i++)
+    if (plan->steps[i].kind == UR_V4_TAKE_PORTION) basis = UR_V4_TAKE_PORTION;
   memzero(plan, sizeof(*plan));
+  if (ok && md->ur.fee_bips) plan->steps[plan->n++].kind = basis;
   memzero(&ur_stream, sizeof(ur_stream));
   if (!ok) memset(&md->ur, 0, sizeof(md->ur));
   /* ETH in is stated on the Limits screen; any other value was refused. */
@@ -1822,8 +1827,11 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
       }
       snprintf(body, sizeof(body), "%s to\n%s", amt, fee_to);
     } else {
-      snprintf(body, sizeof(body), "%u.%02u%% of the output to\n%s",
+      snprintf(body, sizeof(body), "%u.%02u%% of %s to\n%s",
                (unsigned)(u->fee_bips / 100), (unsigned)(u->fee_bips % 100),
+               md->ur_plan.steps[0].kind == UR_V4_TAKE_PORTION
+                   ? "one leg's output"
+                   : "router balance",
                fee_to);
     }
     if (!emit(ctx, "Fee", body, NULL, 0)) return false;
