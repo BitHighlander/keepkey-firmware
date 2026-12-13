@@ -733,6 +733,8 @@ static void make_credential(const uint8_t* request, size_t request_length,
     /* Never split a UTF-8 character: the name is re-emitted as CBOR text. */
     while (copy < value.length && copy > 0 && (value.data[copy] & 0xc0) == 0x80)
       --copy;
+    /* A name with an embedded NUL would be kept, and later shown, cut. */
+    if (memchr(value.data, 0, copy)) copy = 0;
     memcpy(user_name, value.data, copy);
     user_name[copy] = 0;
   }

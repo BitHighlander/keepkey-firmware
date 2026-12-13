@@ -1019,7 +1019,8 @@ uint8_t explicit_sign_in(const char* rp, const PasskeyCredential& credential) {
 std::vector<uint8_t> registration_request(const char* rp,
                                            const uint8_t token[32],
                                            const char* name = nullptr,
-                                           uint8_t user = 1) {
+                                           uint8_t user = 1,
+                                           size_t name_length = 0) {
   uint8_t request[256] = {CTAP2_CMD_MAKE_CREDENTIAL};
   uint8_t client_hash[32] = {}, auth[32];
   hmac_sha256(token, 32, client_hash, sizeof(client_hash), auth);
@@ -1038,7 +1039,7 @@ std::vector<uint8_t> registration_request(const char* rp,
   cbor_encode_bytes(&e, &user, 1);
   if (name) {
     cbor_encode_text(&e, "name", 4);
-    cbor_encode_text(&e, name, strlen(name));
+    cbor_encode_text(&e, name, name_length ? name_length : strlen(name));
   }
   cbor_encode_uint(&e, 4);
   cbor_encode_array(&e, 1);
@@ -1429,6 +1430,21 @@ TEST_F(U2FWait, LegacyPinTokenBindsToItsFirstRpAndExpires) {
   EXPECT_EQ(CTAP2_ERR_PIN_AUTH_INVALID,
             refused_before_prompt(registration_request("example.org", token))
                 .at(0));
+}
+
+// A name with an embedded NUL would be kept, and shown on deletion, cut short.
+TEST_F(U2FWait, NameWithAnEmbeddedNulIsNotKept) {
+  ctap2_init();
+  uint8_t token[32] = {};
+  pin_exchange(3, "1234", 0, CTAP2_OK, token);
+  pin_exchange(5, "1234", 0, CTAP2_OK, token);
+  hold_for_ctap();
+  ASSERT_EQ(CTAP2_OK, ctap_call(registration_request("example.com", token,
+                                                     "alice\0.work", 1, 11))
+                          .at(0));
+  PasskeyCredential slot;
+  ASSERT_TRUE(storage_getPasskeySlot(0, &slot));
+  EXPECT_STREQ("", slot.user_name);
 }
 
 // Audit v9 F9-8: re-registering a site's account replaced it silently.
