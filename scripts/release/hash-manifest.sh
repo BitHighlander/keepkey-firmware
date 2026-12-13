@@ -184,6 +184,25 @@ self_test() {
   sh "$0" --require-signed "$e" 0.0.0 full "" >/dev/null 2>&1 || {
     rm -rf "$e"; fail "signed image without the alpha root was refused"
   }
+  app="$e/firmware.keepkey.v0.0.0"
+  mv "$app.bin" "$app-bitcoin-only.bin"
+  sh "$0" --require-signed "$e" 0.0.0 bitcoin-only >/dev/null 2>&1 && fail "missing BTC marker accepted"
+  printf KeepKeyBTC | dd of="$app-bitcoin-only.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
+  sh "$0" --require-signed "$e" 0.0.0 bitcoin-only >/dev/null || fail "BTC marker refused"
+  echo invalid > "$app-bitcoin-only.elf"
+  sh "$0" --require-signed "$e" 0.0.0 bitcoin-only >/dev/null 2>&1 && fail "invalid BTC ELF accepted"
+  rm "$app-bitcoin-only.elf"
+  mv "$app-bitcoin-only.bin" "$app.bin"
+  for marker in KeepKeyBTC EmulatorBTC; do
+    printf %s "$marker" | dd of="$app.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
+    sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "$marker accepted as full"
+  done
+  printf KeepKeyFull | dd of="$app.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
+  for extra in bootloader.bin other.elf; do
+    echo extra > "$e/$extra"
+    sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "$extra accepted"
+    rm "$e/$extra"
+  done
   cp "$d/unsigned.elf" "$e/firmware.keepkey.v0.0.0-bitcoin-only.elf"
   sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "unsigned application in .elf accepted"
   rm "$e/firmware.keepkey.v0.0.0-bitcoin-only.elf"
@@ -228,6 +247,8 @@ self_test() {
   printf KPKY > "$e/firmware.keepkey.v0.0.0.bin"
   dd if=/dev/zero bs=252 count=1 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
   sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "empty code accepted"
+  printf '\001' | dd of="$app.bin" bs=1 seek=4 conv=notrunc 2>/dev/null
+  sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "truncated code accepted"
   test -s "$e/HASHES.txt" || fail "failed regeneration erased manifest"
   rm -rf "$e"
 
@@ -251,6 +272,7 @@ esac
 [ "${4-$SUFFIX}" = "$SUFFIX" ] || { echo "Variant and suffix disagree" >&2; exit 1; }
 [ -n "$DIR" ] && [ -d "$DIR" ] || exit 2
 case "$DIR" in /*) ;; *) DIR=./$DIR ;; esac
+CHECKER=$(cd "$(dirname "$0")" && pwd -P)/../../tools/check_bitcoin_only_identity.py
 cd -P -- "$DIR" && DIR=$(pwd -P) || exit 2
 
 DEST="HASHES${SUFFIX}.txt"
@@ -325,6 +347,10 @@ for f in "${artifacts[@]}"; do
   WHOLE=$(digest < "$f")
 
   if ! is_kpky "$f"; then
+    if [ "$REQUIRE_SIGNED" -eq 1 ]; then
+      [ "$f" = "${EXPECTED_APP%.bin}.elf" ] || { echo "Unexpected artifact: $f" >&2; exit 1; }
+      [ "$VARIANT" = full ] || python3 "$CHECKER" --artifact "$EXPECTED_APP" --elf "$f" --variant "$VARIANT" >&2
+    fi
     # No KPKY descriptor: a bootloader image or a build product. The
     # device-image and payload framings below simply do not apply to it, and
     # applying them is how 'tail -c +257' ended up recommended for
@@ -356,6 +382,11 @@ for f in "${artifacts[@]}"; do
   head -c $((256 + CODELEN)) "$f" > "$PART"
   DEVICE=$(digest < "$PART")
   tail -c +257 "$f" > "$PART"
+  if [ "$REQUIRE_SIGNED" -eq 1 ]; then
+    product=bitcoin-only
+    LC_ALL=C grep -aE 'KeepKeyBTC|EmulatorBTC' "$PART" >/dev/null || { [ "$?" -eq 1 ] || exit 1; product=full; }
+    [ "$product" = "$VARIANT" ] || { echo "Payload identifies as $product: $f" >&2; exit 1; }
+  fi
   PAYLOAD=$(digest < "$PART")
 
   if has_quorum "$f"; then
