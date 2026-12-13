@@ -7,6 +7,7 @@ extern "C" {
 #include "keepkey/firmware/signing_session.h"
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/zcash.h"
+#include "keepkey/rand/rng_health.h"
 #include "monero_probe.h"
 #include "monero_session_probe.h"
 #include "keepkey/board/timer.h"
@@ -483,6 +484,11 @@ TEST_F(MoneroSession, ValidatedKeyImageStepDefersLockUntilProgressStalls) {
   increment_idle_time(delay / 2);
   EXPECT_TRUE(auto_lock_if_due());
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  rng_health_force_verdict(false);
+  fsm_msgMoneroKeyImageSyncStep(&step);
+  rng_health_force_verdict(true);
+  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
   msg_reject_unexpected_tiny();
   EXPECT_TRUE(monero_key_image_begin(c.key_seed, &init));
   fsm_msgMoneroKeyImageSyncStep(&step);
