@@ -20,6 +20,23 @@ class PreflightChecks(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.PIPE)
 
+    def test_submodule_status_errors(self):
+        script = Path(__file__).with_name("preflight.sh").read_text()
+        check = script[script.index('step "submodules'):script.index('step "duplicate')]
+        (self.root / "probe/.git").mkdir(parents=True)
+        for failure in ("submodule", "-C"):
+            stub = """failed=0
+step() { :; }
+fail() { failed=1; }
+git() {
+  if [ "$1" = config ]; then echo "submodule.probe.path probe"; return; fi
+  [ "$1" != "$0" ]
+}
+"""
+            result = subprocess.run(["sh", "-c", stub + check + 'exit "$failed"', failure],
+                                    cwd=self.root)
+            self.assertEqual(1, result.returncode, failure)
+
     def test_repository_sources(self):
         self.assertEqual([], unbuilt_tests(Path(__file__).resolve().parents[1]))
 
