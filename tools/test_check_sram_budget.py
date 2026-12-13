@@ -99,6 +99,7 @@ class StackUsageRecords(unittest.TestCase):
             ),
             "lib/firmware/ctap2.c.su": b"ctap2.c:3:1:make_credential\t9000\tdynamic\n",
             # Code that LTO did not re-emit is still charged.
+            "other.su": b"/other/u2f.c:56:1:u2fhid_read\t14000\tstatic\n",
             "lib/board/startup.c.su": b"startup.c:1:1:reset_handler\t96\tstatic\n",
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -111,8 +112,8 @@ class StackUsageRecords(unittest.TestCase):
                     info.size = len(data)
                     tar.addfile(info, io.BytesIO(data))
             frames = largest_frames(archive, top_n=None, lto_map=link_map)
-        self.assertEqual([size for size, _, _ in frames], [320, 256, 96, 64])
-        self.assertEqual(passkey_dispatch_frames(frames), 2 * 64 + 320)
+        self.assertEqual([size for size, _, _ in frames], [14000, 320, 256, 96, 64])
+        self.assertEqual(passkey_dispatch_frames(frames), 2 * (14000 + 64) + 320)
 
 
 if __name__ == "__main__":

@@ -59,9 +59,9 @@ def lto_reports(link_map):
 
 
 def frame_key(location):
-    """(source file, function) without GCC clone suffixes like .constprop.0."""
-    source, _, name = location.partition(":")
-    return source, name.rsplit(":", 1)[-1].split(".", 1)[0]
+    """Keep the definition location, ignoring GCC clone suffixes."""
+    source, _, name = location.rpartition(":")
+    return source, name.split(".", 1)[0]
 
 
 def largest_frames(su_tar_path, top_n=15, lto_map=None):
@@ -89,7 +89,7 @@ def largest_frames(su_tar_path, top_n=15, lto_map=None):
                     continue
                 loc, size, qual = parts
                 try:
-                    target.append((int(size), loc.split("/")[-1], qual, member.name))
+                    target.append((int(size), loc, qual, member.name))
                 except ValueError:
                     continue
             if len(target) > count_before:
@@ -106,7 +106,7 @@ def largest_frames(su_tar_path, top_n=15, lto_map=None):
         if "dynamic" in qualifiers and "bounded" not in qualifiers:
             sys.exit(f"ERROR: unbounded dynamic stack frame in "
                      f"{report}: {loc} ({qual})")
-    frames = [frame[:3] for frame in frames]
+    frames = [(size, loc.rsplit("/", 1)[-1], qual) for size, loc, qual, _ in frames]
     frames.sort(reverse=True)
     return frames[:top_n]
 
