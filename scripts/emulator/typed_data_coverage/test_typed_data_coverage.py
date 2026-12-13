@@ -14,8 +14,7 @@ Real data: CoW orders, settlement and EthFlow calldata are public Ethereum
 mainnet records (fixtures/real-data.json). The device signs with the "abandon"
 test mnemonic, so the order owner is not this wallet.
 
-Run through run_typed_data_coverage.sh, which links this file into
-python-keepkey's tests directory.
+Run through run_typed_data_coverage.sh.
 """
 
 import copy
