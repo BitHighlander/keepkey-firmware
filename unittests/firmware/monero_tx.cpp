@@ -1616,9 +1616,7 @@ TEST_F(MoneroTx, SignInputAcceptsOnlyTheStateItIssued) {
     EXPECT_FALSE(ack.has_clsag_enc);
   }
 
-  /* A decoy swapped after the vini: the ring signature is over the ring the
-   * host supplies, so this only yields a transaction the network rejects;
-   * a swapped real commitment is refused outright. */
+  /* A swapped real commitment is refused after the vini. */
   {
     Flow f(two_input_plan());
     ASSERT_EQ(MONERO_TX_OK, f.to_signing());
