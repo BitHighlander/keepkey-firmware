@@ -164,6 +164,9 @@ class ContractEvidence(unittest.TestCase):
                 self.paths.append(path)
 
     def test_complete_variant_contracts_pass(self):
+        source = Path(__file__).with_name("emulator") / "test_stack10_regressions.py"
+        self.assertCountEqual([case.split(".")[-1] for case in report._STACK10_EVM],
+                              re.findall(r"^    def (test_\w+)\(", source.read_text(), re.M))
         evidence = report.validate_contract_junit(self.root)
         self.assertEqual(len(self.paths), len(evidence))
         self.assertEqual({"full", "bitcoin-only"},
