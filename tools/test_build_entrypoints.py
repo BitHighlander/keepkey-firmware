@@ -14,6 +14,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_ci_grep_errors(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        gates = [s.split("\n\n")[0] for s in ci.split("Enforce RNG source invariants\n        run: |")[1:]]
+        self.assertEqual(2, len(gates))
+        for gate in gates + [ci.split("# Count issues by severity")[1].split("\n\n")[0]]:
+            for pattern in (("=0", "random") if gate in gates else ("-c",)):
+                stub = f'grep() {{ case "$*" in *{pattern}*) return 2;; esac; command grep "$@"; }}'
+                with self.subTest(pattern=pattern):
+                    self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+
     def test_windows_import_gate(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = ci.split("> win-objdump.txt")[1].split("\n\n")[0]

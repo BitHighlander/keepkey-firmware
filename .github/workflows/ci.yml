@@ -233,11 +233,11 @@ jobs:
           sh scripts/cppcheck.sh cppcheck_report.txt || CPPCHECK_RC=$?
 
           # Count issues by severity
-          ERRORS=$(grep -c '\berror:' cppcheck_report.txt 2>/dev/null || true)
-          WARNINGS=$(grep -c '\bwarning:' cppcheck_report.txt 2>/dev/null || true)
-          STYLE=$(grep -c '\bstyle:' cppcheck_report.txt 2>/dev/null || true)
-          PERF=$(grep -c '\bperformance:' cppcheck_report.txt 2>/dev/null || true)
-          PORT=$(grep -c '\bportability:' cppcheck_report.txt 2>/dev/null || true)
+          ERRORS=$(grep -c '\berror:' cppcheck_report.txt || test "$?" = 1)
+          WARNINGS=$(grep -c '\bwarning:' cppcheck_report.txt || test "$?" = 1)
+          STYLE=$(grep -c '\bstyle:' cppcheck_report.txt || test "$?" = 1)
+          PERF=$(grep -c '\bperformance:' cppcheck_report.txt || test "$?" = 1)
+          PORT=$(grep -c '\bportability:' cppcheck_report.txt || test "$?" = 1)
           : "${ERRORS:=0}" "${WARNINGS:=0}" "${STYLE:=0}" "${PERF:=0}" "${PORT:=0}"
           TOTAL=$((ERRORS + WARNINGS + STYLE + PERF + PORT))
 
@@ -326,9 +326,10 @@ jobs:
 
       - name: Enforce RNG source invariants
         run: |
-          if grep -q 'RAND_PLATFORM_INDEPENDENT=0' CMakeLists.txt; then
+          if grep 'RAND_PLATFORM_INDEPENDENT=0' CMakeLists.txt; then
             echo "::error::RAND_PLATFORM_INDEPENDENT is a definedness switch, not a value toggle"
             exit 1
+          else test "$?" = 1
           fi
           grep -q 'add_definitions(-DRAND_PLATFORM_INDEPENDENT)' CMakeLists.txt
           grep -q '#ifndef RAND_PLATFORM_INDEPENDENT' lib/rand/rng.c
@@ -336,6 +337,7 @@ jobs:
           if grep -En 'return[[:space:]]+random\(\)' lib/rand/rng.c; then
             echo "::error::Emulator cryptography must not use libc random()"
             exit 1
+          else test "$?" = 1
           fi
 
   # ═══════════════════════════════════════════════════════════
@@ -390,9 +392,10 @@ jobs:
             UBSAN_OPTIONS=halt_on_error=1 ./tests/test_pallas_ct
       - name: Enforce RNG source invariants
         run: |
-          if grep -q 'RAND_PLATFORM_INDEPENDENT=0' CMakeLists.txt; then
+          if grep 'RAND_PLATFORM_INDEPENDENT=0' CMakeLists.txt; then
             echo "::error::RAND_PLATFORM_INDEPENDENT is a definedness switch, not a value toggle"
             exit 1
+          else test "$?" = 1
           fi
           grep -q 'add_definitions(-DRAND_PLATFORM_INDEPENDENT)' CMakeLists.txt
           grep -q '#ifndef RAND_PLATFORM_INDEPENDENT' lib/rand/rng.c
@@ -400,6 +403,7 @@ jobs:
           if grep -En 'return[[:space:]]+random\(\)' lib/rand/rng.c; then
             echo "::error::Emulator cryptography must not use libc random()"
             exit 1
+          else test "$?" = 1
           fi
 
   # ═══════════════════════════════════════════════════════════
