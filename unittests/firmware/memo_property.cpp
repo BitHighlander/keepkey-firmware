@@ -99,10 +99,12 @@ std::string unshown_fields(const std::string& memo,
   }
   if (f.size() < 2) return "[missing asset]";
   const size_t dot = f[1].find('.');
-  if (all.find("asset" + squash(f[1].substr(dot + 1)) + "onchain" +
-               squash(f[1].substr(0, dot))) == std::string::npos)
-    why += "[asset and chain]";
   const bool swap = is_swap(f[0]), withdraw = is_withdraw(f[0]);
+  const auto asset = "asset" + squash(f[1].substr(dot + 1)) + "onchain" +
+                     squash(f[1].substr(0, dot)) + (swap || withdraw ? "" : "pool");
+  const auto pos = all.find(asset);
+  if (pos == std::string::npos || !ends.count(pos + asset.size()))
+    why += "[asset and chain]";
   const char* add[] = {"Confirmto", "bpsto", "Affiliatefee"};
   const char* labels[] = {"Confirmto", "Confirmlimit", "bpsto", "Affiliatefee",
                           "DEXaggregator", "Finaltoken", "Minoutput"};
@@ -169,6 +171,8 @@ TEST(MemoProperty, MissingLimitOrChainCannotMatchAnotherField) {
   const std::string outbound = memo + "|0xfinal";
   EXPECT_EQ("", unshown_fields(outbound, {pages[0], memo, "|0xfinal"}));
   EXPECT_NE("", unshown_fields(outbound, {pages[0], outbound + "0"}));
+  EXPECT_NE("", unshown_fields("-:BTC.BTC:5000",
+      {"Confirm withdraw 50.00% of asset BTC on chain BTCX"}));
   pages[0] = "Confirm swap asset ETH";
   EXPECT_NE("", unshown_fields(memo, pages));
 }
