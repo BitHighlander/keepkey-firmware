@@ -32,6 +32,7 @@ extern "C" {
 #include "keepkey/firmware/reset.h"
 #include "keepkey/firmware/txin_check.h"
 #include "keepkey/firmware/signing.h"
+#include "keepkey/firmware/signing_session.h"
 #include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
 #include "keepkey/firmware/signed_metadata.h"
@@ -2625,6 +2626,15 @@ TEST(Fsm, TypedDataStreamRefusesMetadataAndSignerLoads) {
   fsm_init();
   for (auto load : {MessageType_MessageType_EthereumTxMetadata,
                     MessageType_MessageType_LoadClearsignSigner}) {
+#if MONERO_SIGNING
+    for (auto owner : {SIGNING_SESSION_MONERO_TX, SIGNING_SESSION_MONERO_KEY_IMAGE}) {
+      ASSERT_NE(nullptr, signing_session_claim(owner));
+      ASSERT_TRUE(fsm_workflowInProgress());
+      EXPECT_FALSE(keepkey_before_message_dispatch(load));
+      EXPECT_EQ(FailureType_Failure_UnexpectedMessage, fsm_test_lastFailureCode());
+      EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+    }
+#endif
     EthereumSignTypedData start{};
     std::strcpy(start.primary_type, "Mail");
     ASSERT_TRUE(eip712_stream_begin(&start, false));
