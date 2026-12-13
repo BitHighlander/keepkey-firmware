@@ -1132,12 +1132,23 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
   }
   if (!ethereum_allowanceAmountIsUnlimited(value + 36) || !warning_shown())
     return EIP712_LEAF_OK;
-  if (to)
+  if (to && to != e712.multisend.to)
     return ethereum_confirmUnlimitedApproval(cid, value + 16, to, true)
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   char spender[43] = "0x";
   ethereum_address_checksum(value + 16, spender + 2, false, cid);
+  if (to) { /* A CALL to MultiSendCallOnly spends the batch contract's funds. */
+    char address[43] = "0x";
+    const TokenType* token = tokenByChainAddress(cid, to);
+    if (token == UnknownToken)
+      ethereum_address_checksum(to, address + 2, false, cid);
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                   "UNLIMITED approval", "Allow %s to spend ALL %s", spender,
+                   token == UnknownToken ? address : token->ticker + 1)
+               ? EIP712_LEAF_OK
+               : EIP712_LEAF_CANCELLED;
+  }
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "UNLIMITED approval", "Allow %s to spend ALL %s tokens of %s",
                  spender, in_safe_tx() ? "the Safe's" : "your",
