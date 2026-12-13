@@ -297,21 +297,31 @@ class EmulatorPinMatrix : public EmulatorLifecycle {
   void drainFrames() {
     while (kkemu_pop_frame(last_frame)) frames++;
   }
-  // Lit pixels in a digit cell beyond the dithered cell background.
-  static int digitPixels(const uint8_t* frame, int row, int col) {
-    int extra = 0;
-    for (int y = 5 + row * 19; y < 5 + row * 19 + 18; ++y)
-      for (int x = 195 + col * 19; x < 195 + col * 19 + 18; ++x) {
-        bool lit = (frame[x + (y / 8) * 256] >> (y % 8)) & 1;
-        extra += lit - display_mono_pixel_is_lit(0x11, x, y);
-      }
-    return extra;
-  }
   static bool gridDrawn(const uint8_t* frame) {
-    for (int row = 0; row < 3; ++row)
-      for (int col = 0; col < 3; ++col)
-        if (digitPixels(frame, row, col) < 20) return false;
-    return true;
+    // Final 8x12 glyphs for 1 through 9, low bit at the left.
+    static const uint8_t digits[9][12] = {
+        {28, 30, 30, 24, 24, 24, 24, 24, 24, 24, 24, 24},
+        {63, 127, 192, 192, 192, 124, 62, 3, 3, 3, 255, 255},
+        {63, 127, 192, 192, 192, 126, 126, 192, 192, 192, 127, 63},
+        {120, 120, 108, 108, 102, 102, 99, 255, 255, 96, 96, 96},
+        {255, 255, 3, 3, 3, 63, 126, 192, 192, 192, 127, 62},
+        {60, 126, 3, 3, 3, 63, 127, 195, 195, 195, 126, 60},
+        {255, 255, 192, 192, 96, 96, 48, 48, 24, 24, 12, 12},
+        {60, 126, 195, 195, 195, 126, 126, 195, 195, 195, 126, 60},
+        {60, 126, 195, 195, 195, 254, 252, 192, 192, 192, 126, 60}};
+    unsigned seen = 0;
+    for (int cell = 0; cell < 9; ++cell) {
+      unsigned matches = 0x1ff;
+      for (int i = 0; i < 96; ++i) {
+        int x = 200 + cell % 3 * 19 + i % 8, y = 8 + cell / 3 * 19 + i / 8;
+        if (display_mono_pixel_is_lit(0x11, x, y)) continue;
+        bool lit = (frame[x + (y / 8) * 256] >> (y % 8)) & 1;
+        for (int d = 0; d < 9; ++d)
+          if (lit != ((digits[d][i / 8] >> (i % 8)) & 1)) matches &= ~(1u << d);
+      }
+      seen |= matches;
+    }
+    return seen == 0x1ff;
   }
   // The scramble animation lasts PIN_MAX_ANIMATION_MS (1 s).
   ::testing::AssertionResult gridDrawnWithin(std::chrono::milliseconds limit) {
@@ -330,6 +340,8 @@ class EmulatorPinMatrix : public EmulatorLifecycle {
 };
 
 TEST_F(EmulatorPinMatrix, CurrentPinPromptDrawsDigitGrid) {
+  memset(last_frame, 0xff, sizeof(last_frame));
+  EXPECT_FALSE(gridDrawn(last_frame));
   storage_setPin("1234");
   session_clear(true);
   send(1, {0x18, 1});  // Ping {pin_protection: true}
