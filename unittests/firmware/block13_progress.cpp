@@ -576,12 +576,14 @@ TEST_F(Block13OsmosisWire, NonNativeDenominationsAreNotCappedAtUint64) {
                                "12345678901234567890123456789012"}) {
       SCOPED_TRACE(denom + " " + amount);
       Start();
-      // A wide amount beside a long denomination paginates over several
-      // confirmation screens, so approve generously and assert the outcome:
-      // it reached review and was accepted rather than refused or declined.
-      ASSERT_TRUE(kkconfirm_preload(8, 0));
+      ASSERT_TRUE(kkconfirm_preload(2, 0));
       auto ack = Send(amount, denom.c_str());
+      kkconfirm_capture_start();
       Receive(ack);
+      EXPECT_EQ((std::vector<std::string>{amount + (" " + denom), recipient}),
+                kkconfirm_capture_finish());
+      EXPECT_EQ((std::vector<std::string>{"Send Amount", "Send To"}),
+                kkconfirm_captured_titles());
       EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
       EXPECT_TRUE(osmosis_signingIsInited());
     }
