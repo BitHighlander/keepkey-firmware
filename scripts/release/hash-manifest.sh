@@ -25,8 +25,15 @@
 #                              0x0B  1  sig_flag
 set -eu
 
-sha256() { { command -v sha256sum >/dev/null && sha256sum; } || shasum -a 256; }
-digest() { sha256 | awk '{print $1}'; }
+digest() {
+  if command -v sha256sum >/dev/null; then sum=$(sha256sum) || return 1
+  else sum=$(shasum -a 256) || return 1
+  fi
+  sum=${sum%% *}
+  [ "${#sum}" -eq 64 ] || return 1
+  case "$sum" in *[!0-9a-fA-F]*) return 1;; esac
+  echo "$sum"
+}
 
 # EVERY od CALL PASSES -v. Without it od collapses repeated identical lines to
 # a single '*', so 192 zero bytes render as one line of zeros plus '*' -- and
@@ -179,6 +186,10 @@ self_test() {
   grep -q 'THESE ARE THE UNSIGNED BUILD ARTIFACTS' "$e/HASHES.txt" || {
     rm -rf "$e"; fail "unsigned application mislabeled"
   }
+  printf '#!/bin/sh\nexit 7\n' > "$e/sha256sum"
+  chmod +x "$e/sha256sum"
+  ln "$e/sha256sum" "$e/shasum"
+  PATH="$e:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "digest failure ignored"
   rm -rf "$e"
 
   echo "self-test: ok"
