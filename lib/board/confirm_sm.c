@@ -441,7 +441,9 @@ static size_t page_word_break(const char* body, size_t cut, uint16_t body_width,
   size_t start = cut;
   while (start > 0 && body[start - 1] != ' ' && body[start - 1] != '\n')
     start--;
-  if (start < 2 || body[start - 1] != ' ') return cut;
+  size_t before = start;
+  while (before && body[before - 1] == ' ') before--;
+  if (!before || body[before - 1] == '\n') return cut;
   size_t n = 0;
   while (body[start + n] && body[start + n] != ' ' && body[start + n] != '\n')
     n++;

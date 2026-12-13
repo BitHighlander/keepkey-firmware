@@ -558,6 +558,12 @@ TEST_F(BodyFits, ALineOpeningTokenKeepsItsLabelLineOnItsPage) {
   // before, but never start on one without the mark.
   const std::string mark = "[from lookup table, not verified by KeepKey]\n";
   const std::string mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const std::string label = "Token mint\nKey\n  ";
+  const auto split = PageLikeTheDevice(label + mint, /*allow_split=*/true);
+  ASSERT_EQ(2u, split.size());
+  EXPECT_GT(split.front().size(), label.size());
+  EXPECT_EQ(JoinPages(split), label + mint);
+
   for (size_t filler = 0; filler < 12; filler++) {
     std::string body = "Token mint\n";
     for (size_t i = 0; i < filler; i++) body += "ab ";
