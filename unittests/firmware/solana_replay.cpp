@@ -104,6 +104,9 @@ TEST(SolanaReplay, DumpCertifiedReviews) {
     const auto payload = unhex(c[4]);
     const auto cert = unhex(c[5]);
     const auto root = unhex(c[6]);
+    struct ResetRoot {
+      ~ResetRoot() { clearsign_root_set_test_root(nullptr); }
+    } reset;
     clearsign_root_set_test_root(root.data());
 
     static SolanaParsedTx tx;
@@ -169,7 +172,6 @@ TEST(SolanaReplay, DumpCertifiedReviews) {
       }
     }
     o << name << "\treview\t" << ok << "\t\n";
-    clearsign_root_set_test_root(nullptr);
   }
   o.close();
   ASSERT_TRUE(o) << out;
