@@ -699,7 +699,8 @@ static bool pb_optional_varint(const uint8_t* buf, size_t len, uint32_t want,
   size_t at = 0;
   *out = 0;
   const int found = pb_find(buf, len, want, 0, &at);
-  return found == 0 || (found == 1 && pb_read_varint(buf, len, &at, out));
+  return found == 0 || (found == 1 && pb_read_varint(buf, len, &at, out) &&
+                        *out <= INT64_MAX);
 }
 
 bool tron_parseUnverifiedCall(const uint8_t* raw, size_t len,
