@@ -752,7 +752,7 @@ TEST(Ethereum, ThorchainRealDepositsShowTheMinimumReceived) {
     const char* router;
     const char* data;
     const char* value;
-    const char* limit_screen;  // NULL: no "Receive at least" screen expected
+    const char* limit_screen;  // NULL: no "Swap limit" screen expected
     const char* memo_title;
   } cases[] = {
       // ETH -> BTC, native deposit. 6074 sats.
@@ -768,7 +768,7 @@ TEST(Ethereum, ThorchainRealDepositsShowTheMinimumReceived) {
        "6379707176326d3930777a397276686d6d72636e70646a733a363037343a6b65"
        "65703a3330000000000000000000000000000000000000000000000000000000"
        "00000000",
-       "09acae705fa800", "Receive at least 0.00006074 BTC.BTC",
+       "09acae705fa800", "Swap limit 0.00006074 BTC.BTC",
        "Thorchain swap"},
       // ETH -> USDT; the asset carries its contract, the screen drops it.
       {"2f7453f4f210492f4cf103ea6faf34ef8880eb527ff8702347c9ccaec5d98e9a",
@@ -784,7 +784,7 @@ TEST(Ethereum, ThorchainRealDepositsShowTheMinimumReceived) {
        "3632326363343463353562353363614632393965436564636364414232396143"
        "393841383a3239383636303035373538303a6b6565703a333000000000000000"
        "00000000",
-       "1828bd8f7fc0a000", "Receive at least 2986.6005758 ETH.USDT",
+       "1828bd8f7fc0a000", "Swap limit 2986.6005758 ETH.USDT",
        "Thorchain swap"},
       // USDT token deposit (value 0) -> ETH on Base.
       {"25bd372e518e39a1f14103a6c6e186322c60f24d8a6ddc393d0845b50ca78dab",
@@ -799,7 +799,7 @@ TEST(Ethereum, ThorchainRealDepositsShowTheMinimumReceived) {
        "313731623332664431323541346564463065394132416433653a333334373639"
        "35313a6b6b3a3330000000000000000000000000000000000000000000000000"
        "00000000",
-       "", "Receive at least 0.33476951 BASE.ETH", "Thorchain swap"},
+       "", "Swap limit 0.33476951 BASE.ETH", "Thorchain swap"},
       // ETH -> CACAO through the Maya router: empty limit, Maya's screens.
       {"28eb32ce031e092041a35591310ce61eb77a25bae74d567dcbf56c2eddbbaf43",
        MAYA_ROUTER,
@@ -850,7 +850,7 @@ TEST(Ethereum, ThorchainRealDepositsShowTheMinimumReceived) {
     }
     for (const auto& screen : screens) {
       if (!c.limit_screen) {
-        EXPECT_EQ(std::string::npos, screen.find("Receive at least"))
+        EXPECT_EQ(std::string::npos, screen.find("Swap limit"))
             << c.txid << " " << screen;
       }
       EXPECT_EQ(std::string::npos, screen.find("Confirm limit")) << screen;
