@@ -181,7 +181,7 @@ const char* monero_tx_result_text(MoneroTxResult result) {
     case MONERO_TX_ERR_NOT_OWNED:
       return "Cannot verify Monero input ownership";
     case MONERO_TX_ERR_COMMITMENT:
-      return "Monero input amount does not match its commitment";
+      return "Monero amount and mask do not match commitment";
     case MONERO_TX_ERR_MAC:
       return "Monero signing state was changed or replayed";
     case MONERO_TX_ERR_ORDER:
