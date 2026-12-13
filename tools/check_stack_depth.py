@@ -560,7 +560,8 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None, required=None):
                 current = scan = None
             continue
         insn = INSN.match(line)
-        if scan and not insn and line.strip() and not line.startswith("Disassembly of section "):
+        # objdump prints "..." for the zero padding it skips between functions.
+        if scan and not insn and line.strip() not in ("", "...") and not line.startswith("Disassembly of section "):
             raise Failure(f"{current.name}: unparsed line {line!r}")
         if insn and scan and required is not None and not insn[2].startswith("."):
             required.discard(int(insn[1], 16))

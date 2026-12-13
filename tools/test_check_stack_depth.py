@@ -59,6 +59,7 @@ class FrameScan(unittest.TestCase):
 
         with self.assertRaises(Failure):
             parse_disassembly(["1000 <f>:", " 1000:\tnop"], {4096: ["f"]}, required={4096, 4098})
+        parse_disassembly(["1000 <f>:", " 1000:\tnop", "\t..."], {4096: ["f"]})
 
     def test_duplicate_frames(self):
         from check_stack_depth import cross_check_frames
