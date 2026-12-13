@@ -613,7 +613,7 @@ jobs:
         run: |
           docker run --rm \
             -v ${{ github.workspace }}:/root/keepkey-firmware:z \
-            "${RESOLVED_BASE}" /bin/bash -eo pipefail -c "\
+            "${RESOLVED_BASE}" /bin/sh -ec "\
               mkdir /root/build; cd /root/build; \
               cmake -C /root/keepkey-firmware/cmake/caches/device.cmake /root/keepkey-firmware \
                 ${{ matrix.cmake_flags }} \
@@ -629,7 +629,8 @@ jobs:
               if command -v arm-none-eabi-size >/dev/null 2>&1; then \
                 arm-none-eabi-size -A bin/firmware.keepkey.elf > /root/keepkey-firmware/bin/firmware.keepkey.size.txt; \
               fi; \
-              find . -name '*.su' -print0 | tar czf /root/keepkey-firmware/bin/stack-usage.tgz --null -T -; \
+              find . -name '*.su' -print0 > /tmp/su.list; \
+              tar czf /root/keepkey-firmware/bin/stack-usage.tgz --null -T /tmp/su.list; \
               arm-none-eabi-objdump -d --no-show-raw-insn bin/firmware.keepkey.elf > /root/keepkey-firmware/bin/firmware.keepkey.dis; \
               chmod -R a+rw /root/keepkey-firmware/bin"
 
