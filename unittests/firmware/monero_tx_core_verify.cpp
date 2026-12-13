@@ -366,6 +366,5 @@ int main(int argc, char **argv) {
           "#define MONERO_TX_ADDRESS_VECTOR_COUNT %d\n\n#endif\n",
           core.c_str(), rejected, core.c_str(), rejected, rows.c_str(),
           accepted, address_rows.c_str(), accepted_addresses);
-  fclose(out);
-  return 0;
+  return finish_fixture(out) ? 0 : 2;
 }

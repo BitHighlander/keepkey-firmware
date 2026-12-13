@@ -529,8 +529,8 @@ void write_record(const Flow& f, const std::string& name, const Bytes& tx,
   append(r, f.plan.pid_view_secret, 32);
   FILE* out = fopen(path, "ab");
   ASSERT_NE(nullptr, out);
-  ASSERT_EQ(r.size(), fwrite(r.data(), 1, r.size(), out));
-  fclose(out);
+  EXPECT_EQ(r.size(), fwrite(r.data(), 1, r.size(), out));
+  ASSERT_TRUE(finish_fixture(out));
 }
 
 /* The transaction must be, byte for byte, one Monero Core verified. */
@@ -572,8 +572,8 @@ void expect_core_address(const std::string& name, uint32_t network,
     append(r, shown.is_integrated ? payment_id : none, 8);
     FILE* out = fopen(path, "ab");
     ASSERT_NE(nullptr, out);
-    ASSERT_EQ(r.size(), fwrite(r.data(), 1, r.size(), out));
-    fclose(out);
+    EXPECT_EQ(r.size(), fwrite(r.data(), 1, r.size(), out));
+    ASSERT_TRUE(finish_fixture(out));
     return;
   }
   for (size_t i = 0; i < MONERO_TX_ADDRESS_VECTOR_COUNT; ++i) {
@@ -824,6 +824,13 @@ TEST_F(MoneroTx, SendToOwnAddressWithLockIsRefused) {
     EXPECT_TRUE(signing_session_is_zero());
     EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   }
+}
+
+TEST(MoneroFixtures, RejectWriteError) {
+  FILE* out = fopen(__FILE__, "r");
+  ASSERT_NE(nullptr, out);
+  ASSERT_EQ(EOF, fputc('x', out));
+  EXPECT_FALSE(finish_fixture(out));
 }
 
 TEST(MoneroFixtures, RejectPartialVerification) {
