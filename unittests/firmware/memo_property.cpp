@@ -118,6 +118,8 @@ std::string unshown_fields(const std::string& memo,
       label = i > 7 ? ":" : "Additionalmemofield";
     else if (i <= (swap ? 8u : 4u))
       label = (swap ? labels : add)[i - 2];
+    if (swap && !maya && i == 4 && t.find('/') != std::string::npos)
+      label = "bpseachto";
     const auto token = label + t + (label == "Affiliatefee" ? "bps" : "");
     const auto pos = all.find(token, maya && i >= (swap ? 6u : 3u) ? next : 0);
     if (!label.empty() && pos != std::string::npos &&

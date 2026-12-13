@@ -788,6 +788,8 @@ TEST(Thorchain, MemoSwapEmptyLimitDoesNotShift) {
   ASSERT_EQ(4u, shown.size());
   EXPECT_EQ("Limit field empty", shown[2]);
   EXPECT_EQ("Affiliate fee 10 bps to t", shown[3]);
+  shown = memoScreens("=:BTC.BTC:dest::t1/t2/t3/t4/t5:10", 4, &result);
+  EXPECT_EQ("Affiliate fee 10 bps each to t1/t2/t3/t4/t5", shown.at(3));
 }
 
 // v7.16.0's savers case: "+:BTC/BTC::t:10" leaves the paired address empty

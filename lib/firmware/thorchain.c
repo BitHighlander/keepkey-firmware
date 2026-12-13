@@ -599,7 +599,8 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
      * actually signed; skipping the screen discloses nothing. */
     if (affiliate != NULL || has_fee) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Thorchain swap", "Affiliate fee %s bps to %s", fee_bps,
+                   "Thorchain swap", "Affiliate fee %s bps%s to %s", fee_bps,
+                   affiliate && strchr(affiliate, '/') ? " each" : "",
                    affiliate ? affiliate : "(none given)")) {
         return THORCHAIN_MEMO_CANCELLED;
       }
