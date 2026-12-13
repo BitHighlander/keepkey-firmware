@@ -141,7 +141,12 @@ bool zx_confirmZxTransERC20(uint32_t data_total, const EthereumSignTx* msg) {
   bn_from_bytes(msg->data_initial_chunk.bytes + 4 + 3 * 32, 32, &outAmount);
 
   if (memcmp(input, MAX_ALLOWANCE, 32) == 0) {
-    snprintf(inToken, sizeof(inToken), "full spendable balance%s", in->ticker);
+    // Native MAX means msg.value, already checked to be zero.
+    if (in == EthTestToken)
+      strlcpy(inToken, "0 ETH", sizeof(inToken));
+    else
+      snprintf(inToken, sizeof(inToken), "full spendable balance%s",
+               in->ticker);
   } else {
     bn_from_bytes(input, 32, &inAmount);
     if (!ethereumFormatAmount(&inAmount, in, msg->chain_id, inToken,

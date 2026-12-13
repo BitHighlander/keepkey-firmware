@@ -316,7 +316,7 @@ class TestOtherChainsReplays(common.KeepKeyTest):
         text = "".join(b for _, b in self.screens)
         self.assertIn("0.05 TON", text)
         self.assertIn(TON_DEPOSIT["to_address"], text.replace("\n", ""))
-        self.assertIn(TON_DEPOSIT["memo"], text)
+        self.assertIn(TON_DEPOSIT["memo"].replace("\\", "\\x5C").replace(" ", "\\x20"), text)
 
     def _hive_transfer(self, to, amount, memo):
         return (_varint(2) + _string("kkplayer") + _string(to) +

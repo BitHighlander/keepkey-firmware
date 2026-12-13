@@ -1002,7 +1002,7 @@ TEST(Thorchain, MemoAddShowsAffiliateAndFee) {
                   3, &result);
   EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED, result);
   ASSERT_EQ(3u, shown.size());
-  EXPECT_EQ("Confirm to thor18vhdczjut44gpsy804crfhnd5nq003nz0nf20v",
+  EXPECT_EQ("Paired address thor18vhdczjut44gpsy804crfhnd5nq003nz0nf20v",
             shown[1]);
   EXPECT_EQ("Affiliate fee 50 bps to affil", shown[2]);
 }

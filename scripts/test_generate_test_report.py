@@ -107,8 +107,12 @@ class ReleaseControlGaps(unittest.TestCase):
         self.assertEqual([], report.release_capability_gaps(
             "7.17.0", "bitcoin-only", missing))
 
-    def test_717_requires_typed_controls(self):
-        for cap in ("erc7730-typed-iteration", "erc7730-typed-settlement"):
+    def test_717_requires_advertised_controls(self):
+        header = (report.ROOT / "lib/firmware/fsm_msg_common.h").read_text()
+        full = {name.lower().replace("_", "-") for name in
+                re.findall(r"Features_Capability_CAPABILITY_(\w+)", header)}
+        self.assertEqual(full, report.RELEASE_CAPABILITIES["7.17.0"]["full"])
+        for cap in full - report.RELEASE_CAPABILITIES["7.17.0"]["bitcoin-only"]:
             with self.subTest(cap=cap):
                 case = dict(passed("T.test_x"), status="skip",
                             skip_reason=report.CAPABILITY_SKIP_PREFIX + cap)

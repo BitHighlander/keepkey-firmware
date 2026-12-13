@@ -1097,6 +1097,13 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
     char expires[40];
     const char* until = "the end of the block that executes it";
     uint64_t timestamp = be_u64(value + 126, 6);
+    if (!to || memcmp(to, EIP712_PERMIT2_ADDRESS, 20))
+      return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                     unlimited ? "UNLIMITED approve" : "approve",
+                     "%s\n%s\n%s, %llu", token, spender, amount,
+                     (unsigned long long)timestamp)
+                 ? EIP712_LEAF_OK
+                 : EIP712_LEAF_CANCELLED;
     if (timestamp) {
       eip712_format_utc(timestamp, expires, sizeof(expires));
       until = expires;
@@ -1117,9 +1124,9 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
     ethereum_address_checksum(value + 16, operator_address + 2, false, cid);
     if (to) ethereum_address_checksum(to, collection + 2, false, cid);
     return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Operator approval", "%s %s for ALL items in %s%s",
+                   "Operator approval", "%s %s\nsetApprovalForAll %s",
                    value[67] ? "Authorize" : "Remove", operator_address,
-                   to ? "collection " : "this collection", to ? collection : "")
+                   to ? collection : "this contract")
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   }
@@ -2939,7 +2946,11 @@ static bool chunk_absorb(const Eip712FieldType* field, const uint8_t* bytes,
 static bool review_leaf_approval(const Eip712FieldType* field,
                                  const uint8_t* value, uint16_t len) {
   if (field->data_type != EthereumTypedDataStructAck_EthereumDataType_BYTES ||
-      field->has_size || !embedded_approval_size(value, len))
+      field->has_size)
+    return true;
+  const uint8_t size = embedded_approval_size(value, len);
+  if (!size ||
+      (len < size && (!in_safe_tx() || strcmp(e712.pending_name, "data"))))
     return true;
   const Eip712LeafResult result =
       review_embedded_approval(value, len, safe_tx_to());
