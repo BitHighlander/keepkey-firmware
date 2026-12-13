@@ -225,6 +225,12 @@ class FunctionScan:
                 for r in reg_list(ops):
                     self.saved.pop(r, None)
 
+        if cond:
+            # Skipped, the instruction leaves each copy as it was; taken, a
+            # return leaves the function. Keep the deeper copy, or none.
+            old = self.entries[addr][1]
+            self.saved = old.copy() if exits else {
+                r: max(d, old[r]) for r, d in self.saved.items() if r in old}
         if release is not None:
             if cond:
                 # A conditional return leaves the fall-through depth alone.
