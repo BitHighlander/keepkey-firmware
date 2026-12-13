@@ -141,6 +141,14 @@ class EvmTokensSimple(common.KeepKeyTest):
     def texts(self, screens):
         return ["%s|%s" % s for s in screens]
 
+    def check_fields(self, screens, pairs):
+        self.assertTrue(screens)
+        for label, value in pairs:
+            if isinstance(value, bytes):
+                value = "0x" + value.hex()
+            pattern = r"(?<![\w.])" + re.escape(value) + r"(?![\w.])"
+            self.assertTrue(any(re.search(pattern, b, re.I) for t, b in screens
+                                if t == label or b.startswith(label + ":\n")), (label, value, screens))
     def check_payment(self, screens, amount, address):
         text = "".join(b for _, b in screens)
         self.assertRegex(text, r"(?<![\d.])" + re.escape(amount) + r"(?!\d)")
@@ -333,9 +341,17 @@ class EvmTokensSimplePrograms(Erc7730Harness, EvmTokensSimple):
                              "clanker-deploytoken-8453", 8453,
                              bytes.fromhex("E85A59c628F7d27878ACeB4bf3b35733630083a9"),
                              10**16, data)
-        text = "".join(b for _, b in s).lower()
-        for field in ("0.01 eth", WALLET.hex(), data[4+45*32+12:4+46*32].hex(), data[4+61*32+12:4+62*32].hex()):
-            self.assertIn(field, text)
+        def address(index):
+            return data[16+32*index:36+32*index]
+        for label, index in (("Token admin", 6), ("Pool hook", 26), ("Paired token", 27),
+                             ("Liquidity locker", 32), ("MEV module", 56), ("Extension", 61)):
+            self.check_fields(s, [(label, address(index))])
+        for i in range(2):
+            pages = [(t, b) for t, b in s if t == f"Signer field {i+1} of 2"]
+            self.check_fields(pages, [("Fee admin", address(41+i)), ("Fee recipient", address(44+i)),
+                                      ("Fee share (bps)", ("9000", "1000")[i])])
+        self.check_fields(s, [("Position share (bps)", "10000"), ("Extension ETH (wei)", "10000000000000000"),
+                              ("ETH sent", "0.01 ETH")])
         # A space inside a signer string is shown as \x20 by design.
         self.assertTrue(any("Example\\x20Coin" in b for _, b in s), s)
 
