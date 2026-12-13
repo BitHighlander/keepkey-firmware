@@ -20,6 +20,7 @@ extern "C" {
 
 #include "gtest/gtest.h"
 #include "test_board.h"
+#include <algorithm>
 #include <cstring>
 #include <set>
 #include <string>
@@ -1094,8 +1095,10 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
         {"TRON", "Energy fee limit 200 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve_unlimited",
        {{"Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
-        {"UNLIMITED approval",
-         "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 to spend ALL your tokens?"},
+        {"Approve 1/2",
+         "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 amount or token ID: "},
+        {"Approve 2/2", "115792089237316195423570985008687907853269984665640564"
+                        "039457584007913129639935?"},
         {"TRON", "Energy fee limit 150 TRX\nBandwidth fees are extra"}}},
       {"freeze_energy", {{"TRON Stake", "Stake 13 TRX for ENERGY?"}}},
       {"freeze_bandwidth",
@@ -1166,6 +1169,17 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
     EXPECT_EQ(0, memcmp(hash + 12, f.owner.data() + 1, 20));
     EXPECT_TRUE(fsm_test_derivedNodeIsZero());
   }
+  auto raw = withOwner(vec("unlisted_contract_approve_unlimited"), f.owner);
+  auto id = std::search_n(raw.begin(), raw.end(), 32, 0xff);
+  ASSERT_NE(id, raw.end());
+  std::fill_n(id, 32, 0);
+  auto tx = f.request(raw);
+  ASSERT_TRUE(kkconfirm_preload(1, 1));
+  kkconfirm_capture_start();
+  fsm_msgTronSignTx(&tx);
+  EXPECT_NE(std::string::npos,
+            kkconfirm_capture_finish().at(1).find("amount or token ID: 0?"));
+  EXPECT_EQ(0, kkconfirm_drain());
 }
 
 // A multisig Permission_id still leaves the device unable to say whose
