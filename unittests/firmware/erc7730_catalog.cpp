@@ -3573,6 +3573,8 @@ TEST_F(EmbeddedTest, SafeCreationShowsItsOwnersAndThreshold) {
   EXPECT_TRUE(hasScreen(run, "Inner field 2 of 2",
                         "Signer:\n0x3Ef438C34cE51A697a24247fe033C4562C94F0Fd"));
   EXPECT_TRUE(hasScreen(run, "Inner field", "Threshold:\n1"));
+  EXPECT_TRUE(hasScreen(run, "Inner field", "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
+  EXPECT_TRUE(hasScreen(run, "Inner field", "Payment receiver:\n0x0000000000000000000000000000000000000000"));
   EXPECT_TRUE(hasScreen(
       run, "Inner field",
       "Module:\nTo 0x0000000000000000000000000000000000000000\nNo data"));
@@ -3612,6 +3614,8 @@ TEST_F(EmbeddedTest, SafeCreationWithSafeToL2SetupSigns) {
       "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"))
       << dump(run);
   EXPECT_FALSE(run.shows("full authority")) << dump(run);
+  EXPECT_TRUE(hasScreen(run, "Inner field", "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
+  EXPECT_TRUE(hasScreen(run, "Inner field", "Payment receiver:\n0x5afe7A11E7000000000000000000000000000000"));
   EXPECT_FALSE(run.shows("Use L2 singleton"));
   EXPECT_EQ(run.depths, std::vector<uint32_t>{1});
 }
