@@ -70,7 +70,9 @@ TEST(UniswapV3Path, TokensTheFirmwareDoesNotListAreNamedOnlyByAddress) {
             "via 100\n"
             "unknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
   /* The table is per chain: Ethereum's WETH address on Base is unknown. */
-  EXPECT_EQ(format(path({WETH, "0001f4", USDC}), 8453).rfind("unknown", 0), 0u);
+  EXPECT_EQ(format(path({WETH, "0001f4", USDC}), 8453),
+            "unknown token\n0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2\nvia 500\n"
+            "unknown token\n0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
 }
 
 TEST(UniswapV3Path, SlipstreamTickSpacingIsASignedInt24) {
@@ -114,8 +116,10 @@ TEST(UniswapV3Path, LongestCapturedPathFitsTheFieldBuffer) {
                         "000064", BASE_USDC, "000064", BASE_WETH});
   ASSERT_EQ(p.size(), 112u);
   const std::string s = format(p, 8453, 513);
-  EXPECT_NE(s, "<refused>");
-  EXPECT_EQ(s.find("..."), std::string::npos);
+  const std::string weth = "unknown token\n0x4200000000000000000000000000000000000006";
+  const std::string usdc = "unknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+  const auto pair = "\nvia 100\n" + usdc + "\nvia 100\n" + weth;
+  ASSERT_EQ(weth + pair + pair, s);
   /* Too small a buffer refuses rather than cutting a line. */
   EXPECT_EQ(format(p, 8453, s.size()), "<refused>");
   EXPECT_EQ(format(p, 8453, s.size() + 1), s);
