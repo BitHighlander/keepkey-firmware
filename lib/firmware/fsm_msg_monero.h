@@ -216,8 +216,14 @@ void fsm_msgMoneroKeyImageExportInit(
   if (!monero_check_request(msg->address_n, msg->address_n_count,
                             msg->has_network_type, msg->network_type))
     return;
+  bool valid = msg->subs_count <= 4;
+  for (pb_size_t i = 0; valid && i < msg->subs_count; ++i) {
+    const MoneroSubAddressIndicesList* list = &msg->subs[i];
+    valid = list->has_account && list->minor_indices_count &&
+            list->minor_indices_count <= 8;
+  }
   if (!msg->has_num || !msg->num || msg->num > MONERO_KEY_IMAGE_MAX_OUTPUTS ||
-      !msg->has_hash || msg->hash.size != 32) {
+      !msg->has_hash || msg->hash.size != 32 || !valid) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Invalid key-image sync request"));
     layoutHome();
