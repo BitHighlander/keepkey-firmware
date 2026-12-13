@@ -87,7 +87,10 @@ has_quorum() {
 # workflow -- so the signing-path manifest refuses it too.
 ALPHA_CLEARSIGN_ROOT_HEX=02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7
 has_alpha_clearsign_root() {
-  od -v -An -tx1 "$1" | tr -d ' \n' | grep -q "$ALPHA_CLEARSIGN_ROOT_HEX"
+  hex=$(od -v -An -tx1 "$1" | tr -d ' \n') || exit 1
+  grep "$ALPHA_CLEARSIGN_ROOT_HEX" <<< "$hex" >/dev/null && return 0
+  [ "$?" -eq 1 ] || exit 1
+  return 1
 }
 
 
@@ -164,6 +167,10 @@ self_test() {
   sh "$0" --require-signed "$e" 0.0.0 full "" >/dev/null 2>&1 && {
     rm -rf "$e"; fail "signed image carrying the alpha ClearSign root was published"
   }
+  printf '#!/bin/sh\nexit 7\n' > "$d/grep"
+  chmod +x "$d/grep"
+  PATH="$d:$PATH" sh "$0" --require-signed "$e" 0.0.0 full >/dev/null && fail "grep failure ignored"
+  rm "$d/grep"
   # The same image without those bytes passes, so the refusal is the root, not the shape.
   printf 'KPKY\100\000\000\000' > "$e/firmware.keepkey.v0.0.0.bin"
   dd if=/dev/zero bs=1 count=248 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
