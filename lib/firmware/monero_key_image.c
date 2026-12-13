@@ -269,6 +269,7 @@ bool monero_key_image_step(const MoneroKeyImageSyncStepRequest* request,
                            MoneroKeyImageSyncStepAck* response,
                            uint32_t* permil) {
   KeyImageSession* s = monero_key_image_active() ? session() : NULL;
+  if (permil) *permil = UINT32_MAX - 1; /* Batch rejected before export. */
   if (!s || !request || !response || !request->tdis_count ||
       request->tdis_count > 4 || request->tdis_count > s->count - s->processed)
     goto failure;

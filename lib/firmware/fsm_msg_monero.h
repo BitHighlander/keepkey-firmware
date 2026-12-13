@@ -268,6 +268,9 @@ void fsm_msgMoneroKeyImageSyncStep(const MoneroKeyImageSyncStepRequest* msg) {
   if (!monero_key_image_step(msg, resp, &permil)) {
     if (permil == UINT32_MAX)
       fsm_sendFailure(FailureType_Failure_Other, _("Cannot export key image"));
+    else if (permil == UINT32_MAX - 1)
+      fsm_sendFailure(FailureType_Failure_SyntaxError,
+                      _("Invalid key-image batch count"));
     else
       fsm_sendFailure(FailureType_Failure_SyntaxError,
                       _("Invalid or unowned key-image output"));
