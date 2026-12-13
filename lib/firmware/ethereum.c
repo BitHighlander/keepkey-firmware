@@ -1076,9 +1076,7 @@ static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
   const uint8_t* data = msg->data_initial_chunk.bytes;
   for (size_t i = 0; i < sizeof(exec) / sizeof(exec[0]); i++) {
     if (memcmp(data, exec[i], 4) != 0) continue;
-    if (msg->data_initial_chunk.size >= 132 &&
-        memcmp(data + 100, zero, 32) == 0)
-      return true;
+    if (memcmp(data + 100, zero, 32) == 0) return true;
     return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
                    "Runs other code as your Safe. It can take everything the "
                    "Safe holds.");
@@ -1107,9 +1105,11 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
          confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
                  "To %s", to) &&
          confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
-                 "Selector %s\nData %lu bytes\nValue %s", selector,
-                 (unsigned long)data_total, value) &&
-         (msg->data_initial_chunk.size < 4 ||
+                 "%s%s\nData %lu bytes\nValue %s",
+                 msg->to.size ? "Selector " : "Init code",
+                 msg->to.size ? selector : "", (unsigned long)data_total,
+                 value) &&
+         (msg->to.size != 20 || msg->data_initial_chunk.size < 132 ||
           ethereum_confirmDelegatecall(msg));
 }
 

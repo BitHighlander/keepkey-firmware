@@ -3766,6 +3766,15 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
       0u,
       lastBody(shown, "Transaction").find("Send the request from your wallet"))
       << ::testing::PrintToString(shown.bodies);
+  for (bool call : {false, true}) {
+    for (int n : {13, 132}) {
+      auto msg = unlistedCall("\x6a\x76\x12\x02", n);
+      msg.has_to = call;
+      shown = signApproval(&msg, 20);
+      EXPECT_EQ(call && n == 132, !lastBody(shown, "DELEGATECALL").empty());
+      EXPECT_EQ(!call, lastBody(shown, "Unverified Call").find("Init code") == 0);
+    }
+  }
 }
 
 // A refusal of the request's shape is not the user declining it.
