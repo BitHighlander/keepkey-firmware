@@ -180,6 +180,9 @@ self_test() {
   printf 'KPKY\004\000\000\000' > "$e/firmware.keepkey.v0.0.0.bin"
   dd if=/dev/zero bs=1 count=248 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
   printf 'code' >> "$e/firmware.keepkey.v0.0.0.bin"
+  mkdir "$e/HASHES.txt"
+  sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "directory destination accepted"
+  rmdir "$e/HASHES.txt"
   sh "$0" "$e" 0.0.0 full "" >/dev/null || {
     rm -rf "$e"; fail "unsigned application refused"
   }
@@ -366,4 +369,5 @@ if [ "$REQUIRE_SIGNED" -eq 1 ] && [ "$UNSIGNED" -eq 1 ]; then
   echo "ERROR: an application firmware image is missing its 3-of-5 quorum." >&2
   exit 1
 fi
+[ ! -d "$DEST" ] || { echo "$DEST is a directory" >&2; exit 1; }
 mv "$OUT" "$DEST"
