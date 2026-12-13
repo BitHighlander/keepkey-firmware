@@ -2651,15 +2651,15 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   const std::string memo =
       "=:ETH.ETH:0x4E9B2CA2A1Bb8e5c1C5A0bdf0fA7F5F3dDeadBeE";
 
-  /* Legacy message: [payer, program, memo program]; ix0 = schema match
-   * (one-byte discriminator, no args), ix1 = Memo. */
-  std::vector<uint8_t> raw = {1, 0, 2, 3};
+  /* Payer, program, memo program and deposit account. */
+  std::vector<uint8_t> raw = {1, 0, 3, 4};
   raw.insert(raw.end(), node.public_key + 1, node.public_key + 33);
   raw.insert(raw.end(), program, program + 32);
   raw.insert(raw.end(), SOL_MEMO_PROGRAM, SOL_MEMO_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0x51);
   raw.insert(raw.end(), 32, 0xBB); /* recent blockhash */
   raw.push_back(2);
-  raw.insert(raw.end(), {1, 0, 1, 0x0d});
+  raw.insert(raw.end(), {1, 1, 3, 2, 0x0d, 42});
   raw.insert(raw.end(), {2, 0, (uint8_t)memo.size()});
   raw.insert(raw.end(), memo.begin(), memo.end());
 
@@ -2667,7 +2667,9 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   payload.insert(payload.end(), {'K', 'K', 'S', 'O', 'L', 'S', 'C', '1', 1});
   payload.insert(payload.end(), program, program + 32);
   payload.insert(payload.end(), {1, 0x0d, 5, 'R', 'e', 'l', 'a', 'y', 7, 'd',
-                                 'e', 'p', 'o', 's', 'i', 't', 0, 0});
+                                 'e', 'p', 'o', 's', 'i', 't', 1,
+                                 SOL_SCHEMA_ARG_U8, 5, 'U', 'n', 'i', 't', 's',
+                                 1, 0, 5, 'V', 'a', 'u', 'l', 't'});
   uint8_t digest[32];
   sha256_Raw(payload.data(), payload.size(), digest);
   uint8_t sig[64];
@@ -2689,8 +2691,7 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   msg.has_schema_signer_key_id = true;
   msg.schema_signer_key_id = TEST_KEY_ID;
 
-  /* Schema signer, instruction, memo, blind-sign warning, final confirm. */
-  ASSERT_TRUE(kkconfirm_preload(5, 0));
+  ASSERT_TRUE(kkconfirm_preload(7, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&msg);
@@ -2709,9 +2710,12 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   EXPECT_EQ(std::string("'") + TEST_ALIAS + "' (" + fp +
                 ") describes this tx. NOT verified by KeepKey.",
             bodies[0]);
-  std::string shown;
-  for (const std::string& b : bodies) shown += b;
-  EXPECT_NE(std::string::npos, shown.find(memo)) << shown;
+  EXPECT_EQ((std::vector<std::string>{"Identity", "Relay", "Units", "Vault",
+                                      "Solana Memo", "Blind Sign", "Solana"}), titles);
+  EXPECT_EQ("deposit", bodies.at(1));
+  EXPECT_EQ("42", bodies.at(2));
+  EXPECT_EQ("6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G", bodies.at(3));
+  EXPECT_EQ(memo, bodies.at(4));
 }
 
 TEST_F(SolanaSchemaSignTest, FeaturesReportLutAttestation) {

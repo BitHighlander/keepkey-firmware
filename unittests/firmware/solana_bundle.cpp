@@ -4,6 +4,7 @@ extern "C" {
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/solana.h"
 #include "trezor/crypto/base58.h"
+#include "trezor/crypto/sha2.h"
 }
 #include "gtest/gtest.h"
 
@@ -376,11 +377,13 @@ TEST(SolanaV4, TailIsShownAsLengthAndFullDigest) {
   ASSERT_TRUE(solana_buildIntentReview(&msg0, &tx, &s, idx, tx.accounts[0],
                                        "Test", "abcd1234", true, collect,
                                        &got));
+  uint8_t hash[32];
+  sha256_Raw(data.data() + 2, 40, hash);
   bool length = false, digest = false;
   for (const Screen& sc : got) {
     if (sc.title == "Parameters" && sc.body == "40 bytes, not decoded")
       length = true;
-    if (sc.title == "SHA-256" && sc.paged && sc.body.size() == 32)
+    if (sc.title == "SHA-256" && sc.paged && sc.body == std::string((const char*)hash, 32))
       digest = true;
   }
   EXPECT_TRUE(length);
@@ -421,7 +424,7 @@ TEST(SolanaV4, FixedOpaqueAndSignedOffsetsMatchToken2022Shape) {
                                        &got));
   bool cipher = false, offset = false, credits = false;
   for (const Screen& sc : got) {
-    if (sc.title == "Zero balance" && sc.paged && sc.body.size() == 36)
+    if (sc.title == "Zero balance" && sc.paged && sc.body == std::string((const char*)data.data() + 2, 36))
       cipher = true;
     if (sc.title == "Proof offset" && sc.body == "-1") offset = true;
     if (sc.title == "Max credits" && sc.body == "131072") credits = true;

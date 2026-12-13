@@ -518,6 +518,8 @@ TEST_F(Block13OsmosisWire, SendDisplaysFormattedAmount) {
   Receive(ack);
   EXPECT_EQ((std::vector<std::string>{"1.500000 OSMO", recipient}),
             kkconfirm_capture_finish());
+  EXPECT_EQ((std::vector<std::string>{"Send Amount", "Send To"}),
+            kkconfirm_captured_titles());
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
