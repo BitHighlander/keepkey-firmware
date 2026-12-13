@@ -167,7 +167,7 @@ const char* monero_tx_result_text(MoneroTxResult result) {
     case MONERO_TX_ERR_PAYMENT_ID:
       return "Monero payment ID must be 8 bytes for one integrated address";
     case MONERO_TX_ERR_INTEGRATED:
-      return "Monero: only one integrated destination is supported";
+      return "Monero: only one integrated address and no other paid recipient";
     case MONERO_TX_ERR_POINT:
       return "Invalid Monero public key or commitment";
     case MONERO_TX_ERR_SCALAR:
@@ -484,7 +484,7 @@ static MoneroTxResult plan_build(const bignum256modm spend,
     memcpy(plan->pid_view, paid_to->view_public_key.bytes, 32);
   else if (paid == 0 && t->has_change_dts)
     memcpy(plan->pid_view, plan->own + 32, 32);
-  if (t->has_payment_id && !plan->has_pid_view) return MONERO_TX_ERR_PAYMENT_ID;
+  if (t->has_payment_id && !plan->has_pid_view) return MONERO_TX_ERR_INTEGRATED;
 
   /* T: the device's canonical encoding of what is reviewed. */
   static const char domain[16] = "KKXMR-init-v1";

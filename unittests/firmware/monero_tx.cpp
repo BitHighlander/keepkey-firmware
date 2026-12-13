@@ -1130,6 +1130,11 @@ TEST_F(MoneroTx, InitRefusesWhatSevenSeventeenDoesNotSign) {
     MoneroTxResult expected;
     std::function<void(MoneroTxInitRequest&)> change;
   };
+  Flow split(sweep_plan(2));
+  --split.plan.init.tsx_data.outputs[0].amount;
+  ++split.plan.init.tsx_data.outputs[1].amount;
+  EXPECT_STREQ("Monero: only one integrated address and no other paid recipient",
+               monero_tx_result_text(split.begin()));
   const Recipient third = other_address(0, 2);
   const std::vector<Case> cases = {
       {MONERO_TX_ERR_OUTPUT_COUNT,
