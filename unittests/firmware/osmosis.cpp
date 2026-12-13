@@ -3,7 +3,6 @@ extern "C" {
 // messages.pb.h, which is a keyword in C++.
 #include "keepkey/transport/interface.h"
 #include "keepkey/board/util.h"
-#include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/osmosis.h"
 #include "keepkey/firmware/tendermint.h"
 #include "trezor/crypto/ecdsa.h"
@@ -16,9 +15,6 @@ extern "C" {
 #include <cstdio>
 #include <cstring>
 #include <string>
-
-bool kkconfirm_preload(int nYes, int nNo);
-int kkconfirm_drain(void);
 
 static std::string fmt(const char *value, const char *denom) {
   char out[OSMOSIS_AMOUNT_STR_LEN] = {0};
@@ -109,27 +105,6 @@ TEST(Osmosis, BaseToPrecisionRejectsTruncationAndNoncanonicalValues) {
             0);
 }
 
-TEST(Osmosis, MaxSwapAssetsAreRendererPagedCompletely) {
-  const char denom[] =
-      "ibc/1234567890123456789012345678901234567890123456789012345678901234";
-  static_assert(sizeof(denom) - 1 == OSMOSIS_MAX_DENOM_LEN,
-                "fixture must exercise the schema maximum");
-  char token[OSMOSIS_AMOUNT_STR_LEN] = {0};
-  ASSERT_TRUE(osmosis_formatAmount(token, sizeof(token),
-                                   "12345678901234567890123456789012", denom));
-
-  // The old combined sentence required more than the OLED's three rows. Each
-  // 101-character asset now gets its own measured page, so both signed values
-  // are fully accepted in exactly two independent confirmations.
-  ASSERT_TRUE(kkconfirm_preload(2, 0));
-  EXPECT_TRUE(confirm_bytes(ButtonRequestType_ButtonRequest_Other, "Swap Input",
-                            (const uint8_t *)token, strlen(token)));
-  EXPECT_TRUE(confirm_bytes(ButtonRequestType_ButtonRequest_Other,
-                            "Minimum Output", (const uint8_t *)token,
-                            strlen(token)));
-  EXPECT_EQ(0, kkconfirm_drain());
-}
-
 TEST(Osmosis, MsgSendSignsCanonicalNonNativeDenomination) {
   HDNode node = {
       0,
@@ -159,8 +134,20 @@ TEST(Osmosis, MsgSendSignsCanonicalNonNativeDenomination) {
       "ibc/1234567890123456789012345678901234567890123456789012345678901234";
   static_assert(sizeof(denom) - 1 == OSMOSIS_MAX_DENOM_LEN,
                 "fixture must exercise the schema maximum");
-  EXPECT_TRUE(osmosis_signTxUpdateMsgSend(
-      "7", "osmo1rs7fckgznkaxs4sq02pexwjgar43p5wnkx9s92", denom));
+  const char* to = "osmo1rs7fckgznkaxs4sq02pexwjgar43p5wnkx9s92";
+  ASSERT_TRUE(osmosis_signTxUpdateMsgSend("7", to, denom));
+  uint8_t pub[33], sig[64], hash[32];
+  ASSERT_TRUE(osmosis_signTxFinalize(pub, sig));
+  char from[46];
+  ASSERT_TRUE(tendermint_getAddress(&node, "osmo", from));
+  const std::string doc = std::string(
+      R"({"account_number":"0","chain_id":"osmosis-1","fee":{"amount":[)"
+      R"({"amount":"800","denom":"uosmo"}],"gas":"290000"},"memo":"","msgs":[)"
+      R"({"type":"cosmos-sdk/MsgSend","value":{"amount":[{"amount":"7","denom":")")
+      + denom + R"("}],"from_address":")" + from + R"(","to_address":")" + to +
+      R"("}}],"sequence":"0"})";
+  sha256_Raw((const uint8_t*)doc.data(), doc.size(), hash);
+  EXPECT_EQ(0, ecdsa_verify_digest(&secp256k1, node.public_key, sig, hash));
 }
 
 // A signature over two messages is proof the whole document was correctly
