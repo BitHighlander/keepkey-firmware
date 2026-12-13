@@ -4033,6 +4033,11 @@ TEST_F(CertifiedMetadataTest,
   EXPECT_EQ(got[1].body,
             "You spend\n366279323182464682886 units of "
             "unverified token");
+  EXPECT_EQ(got[4].title, "Token allowed");
+  EXPECT_EQ(got[4].body, got[3].body);
+  EXPECT_EQ(got[5].title, "Allowance");
+  EXPECT_EQ(got[5].body, "This router may spend up to UNLIMITED units of "
+                         "unverified token until 2026-11-02 UTC");
   EXPECT_EQ(got[3].title, "Token you spend");
   EXPECT_EQ(
       got[3].body,
