@@ -438,7 +438,7 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     field (e.g. the affiliate) into an earlier display slot.
   */
 
-  char* fields[8] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+  char* fields[9] = {0};
   /* Memos are documented/accepted up to 256 bytes; memoBuf reserves one
    * extra byte so a full 256-byte memo still leaves a guaranteed NUL
    * terminator, instead of the copy silently dropping its last byte. */
@@ -493,8 +493,9 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
   // Split on ':', keeping empty fields
   nfields = 0;
   fields[nfields++] = memoBuf;
-  for (i = 0; memoBuf[i] != '\0' && nfields < 8; i++) {
+  for (i = 0; memoBuf[i] != '\0'; i++) {
     if (memoBuf[i] == ':') {
+      if (nfields == 9) return MAYACHAIN_MEMO_UNPARSED;
       memoBuf[i] = '\0';
       fields[nfields++] = &memoBuf[i + 1];
     }
@@ -523,8 +524,12 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
      * memo text. "self" can be a MAYAName, not the sender, and "none" is not
      * a numeric limit. Giving an omitted or empty field that literal spelling
      * made distinct signed memos look identical. */
+    if (memchr(swapStr, '|', size)) return MAYACHAIN_MEMO_UNPARSED;
+    char* refund = nfields > 2 ? strchr(fields[2], '/') : NULL;
+    if (refund) *refund++ = 0;
     const char* affiliate =
         (nfields > 4 && fields[4][0] != '\0') ? fields[4] : NULL;
+    if (affiliate && strchr(affiliate, '/')) return MAYACHAIN_MEMO_UNPARSED;
     const bool has_fee = nfields > 5 && fields[5][0] != '\0';
     const char* fee_bps = has_fee ? fields[5] : "unspecified";
     uint16_t parsed_fee_bps = 0;
@@ -545,6 +550,9 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
                  nfields > 2 ? fields[2] : "")) {
       return MAYACHAIN_MEMO_CANCELLED;
     }
+    if (refund && !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Mayachain swap", "Refund to %s", refund))
+      return MAYACHAIN_MEMO_CANCELLED;
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "Mayachain swap", "%s%s",
                  nfields <= 3           ? "Limit field omitted"
@@ -564,11 +572,12 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     /* Everything after the fee - DEX-aggregator routing - is executed by
        MAYAChain and is hashed by strlen() in signTxUpdateMsgDeposit(), so a
        suffix such as ":aggregator:token" would be signed unseen. Page each
-       remaining field rather than sign it unseen. The split stops at 8 fields,
-       so the last one carries any remainder verbatim. */
+       remaining field rather than sign it unseen. */
+    static const char* const labels[] = {"DEX aggregator", "Final token",
+                                         "Raw DEX min"};
     for (size_t field = 6; field < nfields; field++) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Mayachain swap", "Additional memo field\n%s",
+                   "Mayachain swap", "%s %s", labels[field - 6],
                    fields[field][0] ? fields[field] : "(empty)")) {
         return MAYACHAIN_MEMO_CANCELLED;
       }
@@ -579,7 +588,10 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
   // Check for add liquidity
   else if (strcmp(fields[0], "ADD") == 0 || strcmp(fields[0], "a") == 0 ||
            strcmp(fields[0], "+") == 0) {
-    // add liquidity pool address (optional)
+    uint16_t bps;
+    if (nfields > 5 || (nfields > 3 && strchr(fields[3], '/')) ||
+        (fields[4] && *fields[4] && !mayachain_parse_bps(fields[4], &bps)))
+      return MAYACHAIN_MEMO_UNPARSED;
     const char* pool = (nfields > 2 && fields[2][0] != '\0') ? fields[2] : NULL;
 
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
@@ -595,10 +607,11 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     }
     /* ADD:POOL:PAIREDADDR:AFFILIATE:FEE - the affiliate and its fee are
        optional but router-executed, so neither may be hidden. */
-    for (size_t field = 3; field < nfields; field++) {
+    if (nfields > 3 && (*fields[3] || (fields[4] && *fields[4]))) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Mayachain add liquidity", "Additional memo field\n%s",
-                   fields[field][0] ? fields[field] : "(empty)")) {
+                   "Mayachain add liquidity", "Affiliate fee %s bps to %s",
+                   fields[4] && *fields[4] ? fields[4] : "unspecified",
+                   *fields[3] ? fields[3] : "(none given)")) {
         return MAYACHAIN_MEMO_CANCELLED;
       }
     }

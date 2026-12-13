@@ -1099,6 +1099,8 @@ TEST_F(MoneroTx, ChangeIsWhatTheDeviceDerivesNeverWhatTheHostDeclares) {
   p = simple_plan();
   p.init.tsx_data.change_dts.amount += 1;
   EXPECT_EQ(MONERO_TX_ERR_CHANGE, monero_tx_review(key, &p.init, &review));
+  EXPECT_STREQ("Invalid Monero change address or amount",
+               monero_tx_result_text(MONERO_TX_ERR_CHANGE));
 
   /* No output pays the wallet: nothing can be change. */
   p = simple_plan();
@@ -2524,6 +2526,15 @@ TEST_F(MoneroTxHandlers, RefusalsAreClearFailuresBeforeAnyScreen) {
   Flow f(plan);
   ASSERT_TRUE(kkconfirm_preload(0, 0));
   kkconfirm_capture_start();
+  MoneroKeyImageExportInitRequest sync = {};
+  sync.has_num = sync.has_hash = sync.subs[0].has_account = true;
+  sync.num = sync.subs_count = 1;
+  sync.hash.size = 32;
+  sync.address_n_count = plan.init.address_n_count;
+  memcpy(sync.address_n, plan.init.address_n, sizeof(sync.address_n));
+  fsm_msgMoneroKeyImageExportInit(&sync);
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  fsm_test_clearLastFailure();
   EXPECT_FALSE(reply(MessageType_MessageType_MoneroTxInitAck, &f.init_ack,
                      [&] { fsm_msgMoneroTxInit(&f.plan.init); }));
   EXPECT_TRUE(kkconfirm_capture_finish().empty());

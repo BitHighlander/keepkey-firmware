@@ -97,7 +97,7 @@ class TestMagiVscCall(common.KeepKeyTest):
         self.log("HBD to HIVE, on-chain shape (destination_chain)", screens)
         titles = [t for t, _ in screens]
         self.assertEqual(titles[:2], ["Custom JSON Auth", "Custom JSON ID"])
-        self.assertEqual(screens[2], ("Magi Swap", "Sell 10.000 HBD\nfrom @kkplayer"))
+        self.assertEqual(screens[2], ("Magi Swap", "Sell 10.000 HBD\nfrom @kkplayer\nRC limit 1400"))
         self.assertEqual(screens[3], ("Magi Minimum", "Receive at least\n276.198 HIVE\non HIVE"))
         self.assertEqual("".join(b for t, b in screens if t.startswith("Magi Recipient")),
                          "hive:kkplayer")
@@ -110,7 +110,7 @@ class TestMagiVscCall(common.KeepKeyTest):
         resp, screens = self.walk(custom_json_tx("kkplayer", "vsc.call", j))
         self.assertIsInstance(resp, hive.HiveSignedOperations)
         self.log("HIVE to BTC with referral", screens)
-        self.assertEqual(screens[2], ("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer"))
+        self.assertEqual(screens[2], ("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer\nRC limit 1400"))
         self.assertEqual(screens[3], ("Magi Minimum", "Receive at least\n0.00006096 BTC"))
         self.assertEqual("".join(b for t, b in screens if t.startswith("Magi Recipient")), BTC)
         self.assertEqual(screens[-2], ("Magi Referral", "Referral fee 100 bps\nto hive:sopadevs"))
@@ -147,7 +147,7 @@ class TestMagiVscCall(common.KeepKeyTest):
         resp, screens = self.walk(custom_json_tx("kkplayer", "vsc.call", j))
         self.assertIsInstance(resp, hive.HiveSignedOperations)
         self.log("HIVE to BTC, upper-case assets, referral 10000 bps", screens)
-        self.assertEqual(screens[2], ("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer"))
+        self.assertEqual(screens[2], ("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer\nRC limit 1400"))
         self.assertEqual(screens[3], ("Magi Minimum", "Receive at least\n0.00006096 BTC"))
         self.assertEqual("".join(b for t, b in screens if t.startswith("Magi Recipient")), BTC)
         self.assertEqual(screens[-2], ("Magi Referral", "Referral fee 10000 bps\nto sopadevs"))
@@ -191,7 +191,7 @@ class TestMagiVscCall(common.KeepKeyTest):
         tx = custom_json_tx("kkplayer", "vsc.call", j)
         resp, screens = self.walk(tx)
         self.assertIsInstance(resp, hive.HiveSignedOperations)
-        self.assertIn(("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer"), screens)
+        self.assertIn(("Magi Swap", "Sell 100.000 HIVE\nfrom @kkplayer\nRC limit 1400"), screens)
         self.assertIn(("Magi Minimum", "Receive at least\n0.00006096 BTC"), screens)
         self.assertEqual("".join(b for t, b in screens if t.startswith("Magi Recipient")), BTC)
         for i in range(len(screens)):

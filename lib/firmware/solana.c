@@ -1784,7 +1784,7 @@ const char* solana_knownMessageWarning(const uint8_t* msg, size_t len) {
   if (msg && len >= sizeof(kConfBal) - 1 &&
       memcmp(msg, kConfBal, sizeof(kConfBal) - 1) == 0) {
     return "Private-balance key. Anyone holding this signature can read all "
-           "your private balances. Never share it.";
+           "balances under this key. Never share it.";
   }
   return NULL;
 }

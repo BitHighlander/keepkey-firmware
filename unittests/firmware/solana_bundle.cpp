@@ -707,8 +707,8 @@ TEST(SolanaMessage, ConfidentialKeyMessageIsNamedByPrefix) {
   ASSERT_NE(warn(base), nullptr);
   EXPECT_STREQ(warn(base),
                "Private-balance key. Anyone holding this signature can read "
-               "all your private balances. Never share it.");
-  EXPECT_NE(warn(base + "seed-1"), nullptr);
+               "all balances under this key. Never share it.");
+  EXPECT_STREQ(warn(base + "seed-1"), warn(base));
   EXPECT_NE(warn(base + std::string("\x00\xff\x01", 3)), nullptr);
   EXPECT_EQ(warn("solana-conf-bal/v2"), nullptr);
   EXPECT_EQ(warn("solana-conf-bal/v"), nullptr);
