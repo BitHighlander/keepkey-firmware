@@ -346,7 +346,7 @@ TEST(Ethereum, TokenCallRevokeBoolAndUnlimitedIncrease) {
   msg.data_initial_chunk.bytes[67] = 0;
   ASSERT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
   EXPECT_STREQ("Revoke approval", title);
-  EXPECT_NE(std::string::npos, std::string(out).find("Remove 0x2424"));
+  EXPECT_NE(std::string::npos, std::string(out).find("Remove collection-wide approval for 0x2424"));
   msg.data_initial_chunk.bytes[67] = 2;  // not a bool
   EXPECT_FALSE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
   msg.data_initial_chunk.bytes[67] = 1;

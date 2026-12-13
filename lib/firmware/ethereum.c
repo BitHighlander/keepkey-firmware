@@ -370,8 +370,8 @@ bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
     written = snprintf(buf, buflen,
                        data[67] ? "Contract %s\nAllow %s to move ALL your NFTs "
                                   "and tokens in it?"
-                                : "Contract %s\nRemove %s's access to all your "
-                                  "tokens in it?",
+                                : "Contract %s\nRemove collection-wide "
+                                  "approval for %s?",
                        contract, first);
   } else {
     bignum256 number;
