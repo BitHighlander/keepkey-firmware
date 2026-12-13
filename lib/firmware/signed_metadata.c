@@ -1627,6 +1627,7 @@ void signed_metadata_tokens_clear(void) {
 
 /* The chain's own coin as this review or the ordinary one names it. */
 static bool names_native_coin(uint32_t chain_id, const char* symbol) {
+  if (strcasecmp(symbol, "Wei") == 0) return true;
   char text[40];
   bignum256 one_gwei;
   bn_read_uint32(1000000000u, &one_gwei);
