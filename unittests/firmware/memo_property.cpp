@@ -8,6 +8,7 @@ extern "C" {
 #include <cstdint>
 #include <cstdio>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -80,7 +81,11 @@ bool is_withdraw(const std::string& op) {
 std::string unshown_fields(const std::string& memo,
                            const std::vector<std::string>& screens) {
   std::string all;
-  for (const auto& page : screens) all += squash(page);
+  std::set<size_t> ends;
+  for (const auto& page : screens) {
+    all += squash(page);
+    ends.insert(all.size());
+  }
   const auto f = split(memo);
   const bool maya = mayachain_memoIsMayaOnly(memo.data(), memo.size());
   std::string why;
@@ -108,8 +113,11 @@ std::string unshown_fields(const std::string& memo,
       label = i > 7 ? ":" : "Additionalmemofield";
     else if (i <= (swap ? 8u : 4u))
       label = (swap ? labels : add)[i - 2];
-    const auto pos = all.find(label + t, label == "Additionalmemofield" ? next : 0);
-    if (!label.empty() && pos != std::string::npos) {
+    const auto token = label + t + (label == "Affiliatefee" ? "bps" : "");
+    const auto pos = all.find(token, maya && i >= (swap ? 6u : 3u) ? next : 0);
+    if (!label.empty() && pos != std::string::npos &&
+        (label == "Affiliatefee" || ends.count(pos + token.size()) ||
+         (maya && i >= 7 && all[pos + token.size()] == ':'))) {
       next = pos + label.size() + t.size();
       continue;
     }
@@ -153,6 +161,8 @@ TEST(MemoProperty, MissingLimitOrChainCannotMatchAnotherField) {
   EXPECT_NE("", unshown_fields(memo, pages));
   pages.insert(pages.begin() + 2, "No minimum output (limit 0)");
   EXPECT_EQ("", unshown_fields(memo, pages));
+  for (auto bad : {"Affiliate fee 30 bps to kk2", "Affiliate fee 300 bps to kk"})
+    EXPECT_NE("", unshown_fields(memo, {pages[0], pages[1], pages[2], bad}));
   pages[0] = "Confirm swap asset ETH";
   EXPECT_NE("", unshown_fields(memo, pages));
 }
