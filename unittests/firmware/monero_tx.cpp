@@ -1805,6 +1805,9 @@ TEST_F(MoneroTx, EveryStepIsRefusedOutsideItsExactPlace) {
           << "stage " << stage << " call " << c;
     }
   }
+  Flow complete(simple_plan());
+  advance(complete, OUTS);
+  EXPECT_ENDED(MONERO_TX_ERR_REQUEST, monero_tx_all_out_set(nullptr));
   /* With no session at all every continuation is refused. */
   for (int c = SET_INPUT; c <= FINAL; ++c) {
     Flow f(simple_plan());

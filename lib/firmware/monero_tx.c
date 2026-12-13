@@ -1133,7 +1133,7 @@ MoneroTxResult monero_tx_all_out_set(MoneroTxAllOutSetAck* ack) {
   TxSession* s = session_in(STEP_OUTPUT, &result);
   if (ack) memzero(ack, sizeof(*ack));
   if (!s) goto fail;
-  result = MONERO_TX_ERR_STEP;
+  result = ack ? MONERO_TX_ERR_STEP : MONERO_TX_ERR_REQUEST;
   if (!ack || s->out_pos != MONERO_TX_OUTPUTS) goto fail;
   /* No signature exists yet: the fee the user approved must be exactly
    * what the inputs leave after the outputs. */
