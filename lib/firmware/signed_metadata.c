@@ -1464,9 +1464,14 @@ static bool intent_fill(void* ctx, bool placeholder, bool value, uint8_t index,
                  : !value && is_address_format(md->args[index].format) ? 42
                                                                        : 90;
   if (f->used + width >= f->len) {
+#ifdef EMULATOR
+    ReviewEmit emit = p->emit;
+#else
+    ReviewEmit emit = signed_metadata_review_emit;
+#endif
     if (!(p->certified
-              ? p->emit(p->ctx, md->title, f->out, NULL, 0)
-              : intent_emit_unverified(p->emit, p->ctx, p->alias, f->out)))
+              ? emit(p->ctx, md->title, f->out, NULL, 0)
+              : intent_emit_unverified(emit, p->ctx, p->alias, f->out)))
       return false;
     f->used = 0;
   }
