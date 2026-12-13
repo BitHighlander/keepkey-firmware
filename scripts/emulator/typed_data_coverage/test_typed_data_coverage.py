@@ -265,6 +265,7 @@ class TestCowTypedData(Base):
             1, "CoW OrderCancellations of two real orders", doc,
             d["descriptor"])
         for uid in uids:
+            self.assertIn(uid.lower(), self._flat(streamed_pages))
             self.assertIn(uid.lower(), self._flat(pages),
                           "full uid must be on screen: " + uid)
         # Streaming also shows the whole uid: the definition adds the label
