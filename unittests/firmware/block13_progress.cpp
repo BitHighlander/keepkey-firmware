@@ -616,6 +616,33 @@ TEST_F(Block13OsmosisWire, MissingAmountAndInvalidDenomFailBeforeReview) {
   }
 }
 
+TEST_F(Block13OsmosisWire, PoolWithdrawalShowsBothMinimaAndShares) {
+  Start();
+  OsmosisMsgAck ack = {};
+  ack.has_lp_remove = true;
+  auto& msg = ack.lp_remove;
+  msg.has_sender = msg.has_pool_id = msg.has_share_in_amount = true;
+  msg.has_denom_out_min_a = msg.has_amount_out_min_a = true;
+  msg.has_denom_out_min_b = msg.has_amount_out_min_b = true;
+  msg.pool_id = 7;
+  std::strcpy(msg.sender, address);
+  std::strcpy(msg.share_in_amount, "33333333333333333333333333333333");
+  std::strcpy(msg.amount_out_min_a, "12345678901234567890123456789012");
+  std::strcpy(msg.amount_out_min_b, "98765432109876543210987654321098");
+  std::strcpy(msg.denom_out_min_a, "uosmo");
+  std::strcpy(msg.denom_out_min_b, "uatom");
+  ASSERT_TRUE(kkconfirm_preload(4, 0));
+  kkconfirm_capture_start();
+  Receive(ack);
+  EXPECT_EQ((std::vector<std::string>{"12345678901234567890123456.789012 OSMO",
+             "98765432109876543210987654321098 uatom", "7",
+             "33333333333333.333333333333333333"}), kkconfirm_capture_finish());
+  EXPECT_EQ((std::vector<std::string>{"Minimum Output A", "Minimum Output B",
+             "Confirm Pool ID", "LP Shares to Redeem"}), kkconfirm_captured_titles());
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_TRUE(osmosis_signingIsInited());
+}
+
 TEST_F(Block13OsmosisWire, SwapAndPoolAmountsRemainWiderThanUint64) {
   constexpr char wide[] = "12345678901234567890123456789012";
   constexpr char minimum[] = "98765432109876543210987654321098";
