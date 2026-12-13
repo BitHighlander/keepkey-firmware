@@ -194,11 +194,14 @@ class EvmRouters(_Base):
                                 (170095643916358729, H("40d5cc92015f6de2dbf34714ccfafa54c4c6aaa3"))),
         }[tx_id]
         self.check_fields(screens, [("Recipient", "Output goes to\n" + t["from"])])
-        for role, limit, amount in (("spend", " at most" if tx_id == "poly-split-route-xfer" else "", spend), ("receive", " at least", receive)):
+        # The output goes to the replayed sender, not this wallet, so the device
+        # says "Output", never "You receive".
+        for role, token, amount in (("You spend" + (" at most" if tx_id == "poly-split-route-xfer" else ""), "Token you spend", spend),
+                                    ("Output at least", "Output token", receive)):
             if isinstance(amount, tuple):
-                self.check_fields(screens, [("Token you " + role, amount[1])])
+                self.check_fields(screens, [(token, amount[1])])
                 amount = f"{amount[0]} units of unverified token"
-            self.check_fields(screens, [("Limits", f"You {role}{limit}\n{amount}")])
+            self.check_fields(screens, [("Limits", f"{role}\n{amount}")])
         self.record(rows, label, t["chain"], to, t["value"], data, blob, screens,
                     note="real tx %s on chain %d; %s" % (t["tx"], t["chain"], note))
         return screens
