@@ -111,6 +111,7 @@ self_test() {
   printf 'KPKY\004\000\000\000' > "$d/f.bin"
   dd if=/dev/zero bs=1 count=248 >> "$d/f.bin" 2>/dev/null
   printf 'code' >> "$d/f.bin"
+  cp "$d/f.bin" "$d/unsigned.elf"
   is_kpky "$d/f.bin" || fail "magic not detected"
   [ "$(le32 "$d/f.bin" 4)" = "4" ] || fail "codelen misread"
   has_quorum "$d/f.bin" && fail "unsigned image claimed quorum"
@@ -183,6 +184,9 @@ self_test() {
   sh "$0" --require-signed "$e" 0.0.0 full "" >/dev/null 2>&1 || {
     rm -rf "$e"; fail "signed image without the alpha root was refused"
   }
+  cp "$d/unsigned.elf" "$e/firmware.keepkey.v0.0.0-bitcoin-only.elf"
+  sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "unsigned application in .elf accepted"
+  rm "$e/firmware.keepkey.v0.0.0-bitcoin-only.elf"
   script=$PWD/$0
   [[ $0 = /* ]] && script=$0
   mkdir "$e/-P"
@@ -268,7 +272,8 @@ PART=$(mktemp "$DEST.XXXXXX")
 EXPECTED_APP="firmware.keepkey.v${VERSION}${SUFFIX}.bin"
 UNSIGNED=0
 APPS=0
-for f in *.bin; do
+artifacts=(*.bin *.elf)
+for f in "${artifacts[@]}"; do
   [ -f "$f" ] || continue
   is_kpky "$f" || continue
   if [ "$f" != "$EXPECTED_APP" ]; then
@@ -315,7 +320,7 @@ fi
   echo ""
 } >> "$OUT"
 
-for f in *.bin *.elf; do
+for f in "${artifacts[@]}"; do
   [ -f "$f" ] || continue
   WHOLE=$(digest < "$f")
 
