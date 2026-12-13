@@ -30,6 +30,8 @@ void fsm_msgTendermintMsgAck(const TendermintMsgAck* msg);
 
 extern "C" void keepkey_user_activity(void);  // lib/firmware/home_sm.c
 void kk_test_board_init(void);
+void kkconfirm_capture_start(void);
+std::vector<std::string> kkconfirm_capture_finish(void);
 bool kkconfirm_preload(int nYes, int nNo);
 int kkconfirm_drain(void);
 std::thread kkconfirm_answerPinMatrix(const std::string& pin);
@@ -493,6 +495,17 @@ class Block13OsmosisWire : public Block13ResetProgress {
                            OsmosisMsgAck_fields, &ack);
   }
 };
+
+TEST_F(Block13OsmosisWire, SendDisplaysFormattedAmount) {
+  Start();
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  auto ack = Send("1500000");
+  kkconfirm_capture_start();
+  Receive(ack);
+  EXPECT_EQ((std::vector<std::string>{"1.500000 OSMO", address}),
+            kkconfirm_capture_finish());
+  EXPECT_EQ(0, kkconfirm_drain());
+}
 
 TEST_F(Block13OsmosisWire, SendAcceptsCanonicalUint64BoundaryAndZero) {
   for (const char* amount : {"0", "1", "18446744073709551614", "18446744073709551615"}) {

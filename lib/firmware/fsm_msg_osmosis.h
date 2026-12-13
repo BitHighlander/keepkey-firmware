@@ -208,9 +208,8 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
     // A single wrapped "Send ... to ..." body could hide the destination.
     if (!contact_book_confirm_chain("cosmos", sign_tx->chain_id,
                                     msg->send.to_address) ||
-        !confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                       "Send Amount", (const uint8_t*)amount_str,
-                       strlen(amount_str)) ||
+        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Send Amount",
+                 "%s", amount_str) ||
         !confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput, "Send To",
                        (const uint8_t*)msg->send.to_address,
                        strlen(msg->send.to_address))) {
@@ -270,8 +269,8 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
       return;
     }
 
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other, "Confirm Amount",
-                       (const uint8_t*)amount_str, strlen(amount_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Confirm Amount", "%s",
+                 amount_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -329,8 +328,8 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
       return;
     }
 
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other, "Confirm Amount",
-                       (const uint8_t*)amount_str, strlen(amount_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Confirm Amount", "%s",
+                 amount_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -394,18 +393,16 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
     }
 
     /** Confirm transaction parameters on-screen */
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other, "Max Deposit A",
-                       (const uint8_t*)amount_in_max_a_str,
-                       strlen(amount_in_max_a_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Max Deposit A", "%s",
+                 amount_in_max_a_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
       return;
     }
 
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other, "Max Deposit B",
-                       (const uint8_t*)amount_in_max_b_str,
-                       strlen(amount_in_max_b_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Max Deposit B", "%s",
+                 amount_in_max_b_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -491,18 +488,16 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
     }
 
     /** Confirm transaction parameters on-screen */
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other,
-                       "Minimum Output A", (const uint8_t*)amount_out_min_a_str,
-                       strlen(amount_out_min_a_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Minimum Output A",
+                 "%s", amount_out_min_a_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
       return;
     }
 
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other,
-                       "Minimum Output B", (const uint8_t*)amount_out_min_b_str,
-                       strlen(amount_out_min_b_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Minimum Output B",
+                 "%s", amount_out_min_b_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -574,8 +569,8 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
     }
 
     /** Confirm transaction parameters on-screen */
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other, "Redelegate",
-                       (const uint8_t*)amount_str, strlen(amount_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Redelegate", "%s",
+                 amount_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -697,11 +692,10 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
 
     // Each signed asset is paged independently so neither the input denom nor
     // the minimum output can fall below the OLED's three visible body rows.
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other, "Swap Input",
-                       (const uint8_t*)token_in_str, strlen(token_in_str)) ||
-        !confirm_bytes(ButtonRequestType_ButtonRequest_Other, "Minimum Output",
-                       (const uint8_t*)token_out_min_str,
-                       strlen(token_out_min_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "Swap Input", "%s",
+                 token_in_str) ||
+        !confirm(ButtonRequestType_ButtonRequest_Other, "Minimum Output", "%s",
+                 token_out_min_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -767,8 +761,8 @@ void fsm_msgOsmosisMsgAck(const OsmosisMsgAck* msg) {
     }
 
     /** Confirm transaction parameters on-screen */
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other, "IBC Transfer",
-                       (const uint8_t*)amount_str, strlen(amount_str))) {
+    if (!confirm(ButtonRequestType_ButtonRequest_Other, "IBC Transfer", "%s",
+                 amount_str)) {
       osmosis_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
