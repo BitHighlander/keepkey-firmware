@@ -52,7 +52,7 @@ def unbuilt_tests(root):
     with tempfile.TemporaryDirectory(prefix='kk-preflight-cmake-') as tmp:
         project = Path(tmp)
         # Preserve repository-root paths used by the actual test definitions.
-        for name in ('lib', 'include', 'deps', 'fuzzer'):
+        for name in ('lib', 'include', 'deps', 'fuzzer', 'tools'):
             if (root / name).exists():
                 (project / name).symlink_to(root / name, target_is_directory=True)
         # Configure the real test CMake tree for both variants. No dependencies
