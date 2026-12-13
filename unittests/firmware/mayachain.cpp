@@ -988,6 +988,30 @@ TEST(Mayachain, AnyMemoShowsMayaTitleOnlyForMayaOnlyChains) {
   for (const auto& t : titles) EXPECT_EQ("Thorchain swap", t);
 }
 
+TEST(Mayachain, AnyMemoChecksAllNetworkFields) {
+  auto check = [](const char* m, const char* title) {
+    ASSERT_TRUE(kkconfirm_preload(10, 0));
+    kkconfirm_capture_start();
+    EXPECT_EQ(title ? THORCHAIN_MEMO_CONFIRMED : THORCHAIN_MEMO_UNPARSED,
+              thorchain_parseConfirmAnyMemo(m, strlen(m))) << m;
+    const auto titles = kkconfirm_captured_titles();
+    kkconfirm_capture_finish();
+    kkconfirm_drain();
+    EXPECT_EQ(!title, titles.empty()) << m;
+    for (const auto& t : titles) EXPECT_EQ(title ? title : "", t) << m;
+  };
+  check("-:BTC.BTC:10000:MAYA.CACAO", "Mayachain withdraw liquidity");
+  check("+:BTC.BTC:maya1dest", "Mayachain add liquidity");
+  check("a:BTC.BTC::maya1aff", "Mayachain add liquidity");
+  for (auto m : {"=:BTC.BTC:maya1dest", "s:BTC.BTC:x/maya1refund",
+                 "=:BTC.BTC:::maya1aff", "=:BTC.BTC:::::maya1agg",
+                 "SWAP:BTC.BTC:::::agg:arb.ARB", "=:BTC.BTC::::::maya1token"})
+    check(m, "Mayachain swap");
+  check("=:THOR.RUNE:x/maya1refund", nullptr);
+  check("wd:MAYA.CACAO:1:THOR.RUNE", nullptr);
+  check("ADD:BTC.BTC:thor1dest:maya1aff", nullptr);
+}
+
 TEST(Mayachain, AnyMemoKeepsRefusalAndUnparsedDistinct) {
   const char* maya = "=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm";
   // A refused screen is a refusal, not a parse failure.
