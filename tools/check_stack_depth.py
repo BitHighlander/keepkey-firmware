@@ -133,6 +133,9 @@ class FunctionScan:
         self.depth = 0
         self.dead = False        # the previous instruction never falls through
         self.unwind_from = None  # depth before the releases since the last push
+        self.entries = {}       # instruction -> (depth, saved SP copies)
+        self.flow = {}          # address -> (release, branch, fallthrough)
+        self.recheck = self.switch = self.restore = self.changed_copies = False
         self.pending = {}        # forward branch target -> depth
         self.saved = {}          # register -> depth of the SP copy it holds
 
@@ -147,10 +150,12 @@ class FunctionScan:
             self.dead = False
             self.unwind_from = None
         self.dead = False
+        self.entries[addr] = self.depth, self.saved.copy()
         base, cond = split_mnemonic(mnemonic)
         first = ops.split(",", 1)[0].strip()
         release = None           # bytes SP moves up (negative: allocation)
         exits = False
+        target = None
 
         if base in ("push", "pop"):
             regs = reg_list(ops)
@@ -176,6 +181,7 @@ class FunctionScan:
             release = int(m.group(1)) * (1 if base.startswith("add") else -1)
         elif base == "mov" and first == "sp":
             src = ops.split(",", 1)[1].strip()
+            self.restore = True
             if src in self.saved:
                 release = self.depth - self.saved[src]
             elif self.dynamic is not None:
@@ -247,17 +253,61 @@ class FunctionScan:
             if target > addr:
                 self.pending[target] = max(self.pending.get(target, 0),
                                            self.depth)
+            elif target >= self.f.addr:
+                # The scan will not revisit this call path. Require its entry
+                # state to be stable, including SP copies if SP is restored.
+                entry = self.entries.get(target)
+                if entry is None:
+                    self.error(addr, "unknown backward branch target", ops)
+                if self.depth > entry[0]:
+                    self.recheck = True
+                if self.saved != entry[1]:
+                    self.changed_copies = True
             if base == "b" and not cond:
                 self.leave()
         elif base in ("tbb", "tbh") or (base == "ldr" and first == "pc"):
             if base == "ldr" and not re.fullmatch(
                     r"pc, \[(?:r\d+|ip), r\d+, lsl #2\]", ops):
                 self.error(addr, "unhandled load to PC", ops)
+            self.switch = True
             # Switch table: every case starts at the current depth.
             self.unwind_from = None
             self.dead = True
         elif first == "pc":
             self.error(addr, "unhandled write to PC", f"{mnemonic} {ops}")
+
+        self.flow[addr] = release or 0, target, not self.dead
+
+    def finish(self):
+        if self.restore and self.changed_copies and not self.f.error:
+            self.f.error = f"{self.f.name}: ambiguous backward branch SP copies"
+        if not self.recheck or self.f.error:
+            return
+        # A block after a return may have inherited an inflated frame (e.g.
+        # newlib strchr). Prove the linear bounds from entry using constant
+        # SP deltas and direct edges only. Never guess switch or restore state.
+        if not self.switch and not self.restore:
+            last = max(self.flow)
+            following = dict(zip(self.flow, list(self.flow)[1:]))
+            pending = [(self.f.addr, 0)]
+            seen = {}
+            while pending:
+                addr, depth = pending.pop()
+                if addr not in self.flow or not 0 <= depth <= self.entries[addr][0]:
+                    break
+                if addr in seen:
+                    if seen[addr] != depth:
+                        break
+                    continue
+                seen[addr] = depth
+                release, target, falls = self.flow[addr]
+                if target is not None and self.f.addr <= target <= last:
+                    pending.append((target, depth - release))
+                if falls and addr in following:
+                    pending.append((following[addr], depth - release))
+            else:
+                return
+        self.f.error = f"{self.f.name}: unproven backward branch depth"
 
     def leave(self):
         if self.unwind_from is not None:
@@ -341,6 +391,8 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None):
         header = HEADER.match(line)
         if header:
             addr = int(header.group(1), 16)
+            if scan and (addr in funcs or addr in called or addr in objects):
+                scan.finish()
             if addr in funcs or addr in called:
                 names = sorted(funcs.get(addr, [header.group(2)]))
                 name = header.group(2) if header.group(2) in names else names[0]
@@ -361,6 +413,8 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None):
         except Failure as exc:
             # Only fatal if a chain reaches it (handler-mode code does not).
             current.error = str(exc)
+    if scan:
+        scan.finish()
     if not by_addr:
         raise Failure("no functions found in the disassembly")
     # Static functions can share a name; keep every key unique.

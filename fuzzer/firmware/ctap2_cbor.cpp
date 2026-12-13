@@ -1,3 +1,5 @@
+#include <initializer_list>
+
 extern "C" {
 #include "keepkey/firmware/ctap2/cbor.h"
 }
