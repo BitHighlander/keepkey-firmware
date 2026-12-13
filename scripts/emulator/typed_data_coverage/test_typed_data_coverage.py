@@ -583,6 +583,8 @@ class TestCertifiedTier(Base):
                                      self.DELEGATE_KEY)
 
     def _certified_typed(self, row, name, doc, descriptor):
+        baseline, _, _, _ = self._walk(self._start(doc), doc=doc)
+        self.assertIsInstance(baseline, eth.EthereumTypedDataSignature)
         chain = doc["domain"]["chainId"]
         program = erc7730_compiler.compile_eip712(
             descriptor, doc, capabilities=EXTENDED_CAPABILITIES)
@@ -592,6 +594,8 @@ class TestCertifiedTier(Base):
         self._drop_setup_screenshots()
         result, _, _, _ = self._walk(self._start(doc), envelope, doc)
         self.assertIsInstance(result, eth.EthereumTypedDataSignature)
+        self.assertEqual(len(result.signature), 65)
+        self.assertEqual(result.signature, baseline.signature)
         pages = self._first_pages()
         self._record(row, name + " [certified by test root]", pages)
         titles = [t for t, _ in pages]
@@ -621,9 +625,6 @@ class TestCertifiedTier(Base):
             descriptor, signature, 1, to_bytes,
             capabilities=EXTENDED_CAPABILITIES)
         envelope = self._certified_envelope(program, 1)
-        erc7730.preload(self.client, erc7730.Definition(
-            envelope, program[7], 1, program[18:38], program[38:42]))
-        self._drop_setup_screenshots()
         data = bytes.fromhex(calldata[2:])
         start = eth.EthereumSignTx(
             address_n=PATH, nonce=b"", gas_price=b"\x01",
@@ -631,8 +632,14 @@ class TestCertifiedTier(Base):
             value=value.to_bytes((value.bit_length() + 7) // 8, "big")
             if value else b"", chain_id=1, data_length=len(data),
             data_initial_chunk=data[:4])
+        plain = copy.deepcopy(start)
+        plain.data_initial_chunk = data[:132]
+        baseline, _, _, _ = self._walk(plain, arguments=data[132:])
+        erc7730.preload(self.client, erc7730.Definition(
+            envelope, program[7], 1, program[18:38], program[38:42]))
+        self._drop_setup_screenshots()
         result, _, _, _ = self._walk(start, envelope, arguments=data[4:])
-        self.assertIsInstance(result, eth.EthereumTxRequest)
+        self.assertEqual(self._signature(result), self._signature(baseline))
         pages = self._first_pages()
         self._record(row, name + " [certified by test root]", pages)
         titles = [t for t, _ in pages]
