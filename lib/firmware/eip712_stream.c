@@ -2946,7 +2946,11 @@ static bool chunk_absorb(const Eip712FieldType* field, const uint8_t* bytes,
 static bool review_leaf_approval(const Eip712FieldType* field,
                                  const uint8_t* value, uint16_t len) {
   if (field->data_type != EthereumTypedDataStructAck_EthereumDataType_BYTES ||
-      field->has_size || !embedded_approval_size(value, len))
+      field->has_size)
+    return true;
+  const uint8_t size = embedded_approval_size(value, len);
+  if (!size ||
+      (len < size && (!in_safe_tx() || strcmp(e712.pending_name, "data"))))
     return true;
   const Eip712LeafResult result =
       review_embedded_approval(value, len, safe_tx_to());

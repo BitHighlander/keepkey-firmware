@@ -3123,6 +3123,15 @@ TEST(Eip712Stream, MultiSendDirtySpenderIsRefused) {
   }
 }
 
+TEST(Eip712Stream, ApprovalSelectorInOrdinaryBytesSignsAsHex) {
+  const Bytes data = fromHex("095ea7b3");
+  const LongRun r = signLong(data, false);
+  ASSERT_EQ(r.kind, EIP712_REQ_DONE) << r.error;
+  EXPECT_EQ(r.message_hash, expectedLongHash(data, false));
+  EXPECT_EQ(std::count(r.bodies.begin(), r.bodies.end(),
+                       "data\nbytes: 0x095ea7b3"), 1);
+}
+
 // Tokens built before Solidity 0.5 zero-pad a cut-short approval, so it is
 // refused, not shown as plain bytes: as the SafeTx data and as a batched call.
 TEST(Eip712Stream, TruncatedApprovalIsRefused) {
