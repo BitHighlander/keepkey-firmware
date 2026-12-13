@@ -46,8 +46,13 @@ int memcmp_s(const void* lhs, const void* rhs, size_t len) {
 
   /* The decoys are needed only for this comparison. Keep them on the stack:
    * a permanent 2040-byte allocation exhausts the ARM runtime SRAM reserve,
-   * while the linker enforces 16 KiB for the transient call stack. */
-  uint8_t decoys[DECOY_COUNT][255];
+   * while the linker enforces 16 KiB for the transient call stack. The
+   * bootloader's protected stack is smaller than the decoys, so a build with
+   * the bootloader tools keeps them static. */
+#ifndef KK_STACK_DECOYS
+  static
+#endif
+      uint8_t decoys[DECOY_COUNT][255];
   random_buffer(&decoys[0][0], sizeof(decoys));
 
   static void* permuted[DECOY_COUNT + 2];

@@ -2089,12 +2089,22 @@ TEST(Eip712Stream, StringsDifferingByOneSpaceNeverShareAScreen) {
 
     EXPECT_TRUE(noteScreens(spaced) != noteScreens(joined));
   }
-  // Pages end at word boundaries and keep their space, so no space is dropped
-  // invisibly at a page edge: the screens themselves differ, with no collision
-  // left to disambiguate. (Before word-boundary paging both kinds were
-  // reached.)
+  // With this long tail, word-boundary paging avoids both collisions.
   EXPECT_FALSE(page_covered);
   EXPECT_FALSE(wrap_covered);
+
+  for (size_t k : {37, 74}) {
+    SCOPED_TRACE(k);
+    // A second space at the page edge, or one at an internal line wrap.
+    const std::string left = std::string(k, 'X') + (k == 37 ? " " : "");
+    const std::string spaced = left + " X", joined = left + "X";
+    std::vector<std::string> pages, unused;
+    ASSERT_TRUE(rawScreens(prefix + spaced, &pages) ==
+                rawScreens(prefix + joined, &unused));
+    ASSERT_EQ(2u, pages.size());
+    EXPECT_EQ(k == 37 ? "X" : spaced, pages.back());
+    EXPECT_TRUE(noteScreens(spaced) != noteScreens(joined));
+  }
 }
 
 // A control byte draws as an escape, and a backslash is escaped too, so the
