@@ -86,18 +86,6 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         time.sleep(2)
     else:
         raise SystemExit("Emulator readiness failed")
-
-# The image also ships the HTTP bridge; UDP answering says nothing about it.
-import urllib.request
-for attempt in range(1, 21):
-    try:
-        urllib.request.urlopen("http://kkemu:5000/health", timeout=2)
-        print("Bridge ready (attempt %d)" % attempt)
-        break
-    except OSError:
-        time.sleep(2)
-else:
-    raise SystemExit("Bridge readiness failed")
 PY
 
 cd deps/python-keepkey/tests

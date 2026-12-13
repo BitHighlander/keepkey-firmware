@@ -495,6 +495,19 @@ jobs:
             -f scripts/emulator/Dockerfile \
             .
 
+      # This image is published as built. Its default command must keep the
+      # emulator running and bring up the HTTP bridge beside it.
+      - name: Start the emulator image
+        run: |
+          docker run -d --name smoke -p 127.0.0.1:5000:5000 ${{ env.EMU_IMAGE }}-${{ matrix.variant }}
+          for attempt in $(seq 20); do
+            curl -fsS http://127.0.0.1:5000/health && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:5000/health
+          test "$(docker inspect -f '{{.State.Running}}' smoke)" = true
+          docker rm -f smoke
+
       # Use the same binaries for the service and the tests that restart it.
       # tar preserves the executable bits across artifact upload/download.
       - name: Extract integration tools
