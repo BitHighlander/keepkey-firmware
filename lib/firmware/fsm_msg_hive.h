@@ -715,6 +715,12 @@ static void hive_copy_slice(char* out, size_t out_len, const uint8_t* s,
 // hive_vsc_swap_decode): what is sold, the least accepted back, the full
 // recipient, and any referral fee. Amounts use each asset's own decimals.
 static bool hive_confirm_vsc_swap(const HiveVscSwap* sw, const char* name) {
+  // The decoder guarantees a single payload terminator, then 1..9 RC digits.
+  const uint8_t* rc = sw->recipient.p;
+  while (*rc != '}') rc++;
+  rc += sizeof("}\",\"rc_limit\":") - 1;
+  const uint8_t* comma = memchr(rc, ',', 10);
+  if (!comma) return false;
   char in_a[24], out_a[24], in_sym[5], out_sym[5];
   hive_copy_slice(in_sym, sizeof(in_sym), sw->asset_in.p, sw->asset_in.n);
   hive_copy_slice(out_sym, sizeof(out_sym), sw->asset_out.p, sw->asset_out.n);
@@ -726,7 +732,8 @@ static bool hive_confirm_vsc_swap(const HiveVscSwap* sw, const char* name) {
   char dest[33];
   hive_copy_slice(dest, sizeof(dest), sw->dest_chain.p, sw->dest_chain.n);
   if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Magi Swap",
-               "Sell %s %s\nfrom @%s", in_a, in_sym, name))
+               "Sell %s %s\nfrom @%s\nRC limit %.*s", in_a, in_sym, name,
+               (int)(comma - rc), (const char*)rc))
     return false;
   if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Magi Minimum",
                "Receive at least\n%s %s%s%s", out_a, out_sym,
