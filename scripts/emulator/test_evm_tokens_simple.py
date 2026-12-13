@@ -127,7 +127,8 @@ class EvmTokensSimple(common.KeepKeyTest):
             return
         with open(REPLAY_OUT, "a") as out:
             out.write("### Rows %s: %s\n\n" % (rows, label))
-            out.write("- chain %d, to `0x%s`, value %d wei, calldata %d B%s\n" % (
+            out.write("- personal message, %d B\n" % len(data) if to is None else
+                      "- chain %d, to `0x%s`, value %d wei, calldata %d B%s\n" % (
                 chain, to.hex(), value, len(data),
                 ", selector `0x%s`" % data[:4].hex() if data else ""))
             out.write("- definition: %s\n\n" % (
@@ -470,7 +471,7 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
         finally:
             self.client.callback_ButtonRequest = orig
         self.record([21], "personal_sign of the SwapsPro access challenge (%d bytes)" % len(SWAPS_CHALLENGE),
-                    1, bytes(20), 0, SWAPS_CHALLENGE.encode(), None, screens)
+                    1, None, 0, SWAPS_CHALLENGE.encode(), None, screens)
         self.assertTrue(screens)
 
     def test_row152_nft_calls(self):
