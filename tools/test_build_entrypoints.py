@@ -14,6 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_bootloader_inspection(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        gate = script.split("stop rather than publish it.")[1].split("\n\n")[0]
+        for stub in ("ls(){ return 7; }", "ls(){ echo bootloader; }; grep(){ return 7; }"):
+            self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+
     def test_manifest_arguments(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "firmware.keepkey.v1.bin").write_bytes(b"KPKY\1".ljust(257, b"\0"))
