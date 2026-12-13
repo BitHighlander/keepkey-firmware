@@ -792,7 +792,7 @@ def validate_arm_manifests(arm_dir, firmware_sha, python_sha):
 
 
 def require_native_junit(root, product_dir=Path("test-reports"), variant="full"):
-    """Require each native suite before discovering any additional XML inputs."""
+    """Merge only the native suites required for this product."""
     native_dir = Path(root) / product_dir / "firmware-unit"
     required = ("firmware.xml", "board.xml", "crypto.xml")
     if variant == "full":
@@ -810,7 +810,7 @@ def require_native_junit(root, product_dir=Path("test-reports"), variant="full")
             raise SystemExit("ERROR: malformed native JUnit %s: %s" % (name, exc))
         if "pass" not in statuses or "fail" in statuses or "error" in statuses:
             raise SystemExit("ERROR: invalid native JUnit results: " + name)
-    return sorted(native_dir.glob("*.xml"))
+    return sorted(native_dir / name for name in required)
 
 
 def main():
