@@ -1423,7 +1423,13 @@ TEST(Ethereum, TransformErc20DisclosesCompleteRoute) {
       << "fixture must prove the route is paginated rather than truncated";
 
   ASSERT_TRUE(kkconfirm_preload(static_cast<int>(pages), 0));
+  kkconfirm_capture_start();
   EXPECT_TRUE(zx_confirmZxTransformRoute(route.data(), route.size()));
+  std::string shown, expected;
+  for (const auto& body : kkconfirm_capture_finish()) shown += body;
+  for (uint8_t byte : route)
+    expected += byte == 0 ? "\\x00" : byte == 1 ? "\\x01" : "\\xA5";
+  EXPECT_EQ(shown, expected);
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
