@@ -811,7 +811,7 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_MoneroTxInitRequest:
 #endif
           abort_signing_engines();
-          erc7730_catalog_clear_preload();
+          signed_metadata_tokens_clear();
           contact_book_begin();
           break;
 #endif
@@ -941,6 +941,7 @@ static void abort_signing_engines(void) {
   signing_abort();
 #if !BITCOIN_ONLY
   ethereum_signing_abort();
+  if (eip712_stream_waiting() != EIP712_IDLE) signed_metadata_tokens_clear();
   eip712_stream_abort();
   nano_signingAbort();
   tendermint_signAbort();
@@ -970,7 +971,6 @@ static void abort_signing_engines(void) {
 void fsm_abort_signing_workflows(void) {
   abort_signing_engines();
 #if !BITCOIN_ONLY
-  erc7730_catalog_clear_preload();
   contact_book_clear(); /* as the preload: next signing request only */
   signed_metadata_tokens_clear(); /* likewise */
 #endif
