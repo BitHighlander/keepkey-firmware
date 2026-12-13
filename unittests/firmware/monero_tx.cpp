@@ -1325,7 +1325,7 @@ TEST_F(MoneroTx, SetInputRefusesBadRingsAndForeignOutputs) {
        [](MoneroTxSourceEntry& s) {
          s.ring[8].global_index = s.ring[7].global_index;
        }},
-      {MONERO_TX_ERR_RING,
+      {MONERO_TX_ERR_REQUEST,
        [](MoneroTxSourceEntry& s) { s.real_index = 16; }},
       {MONERO_TX_ERR_RING,
        [](MoneroTxSourceEntry& s) { s.ring[4].dest.size = 31; }},
@@ -1602,6 +1602,8 @@ TEST_F(MoneroTx, SignInputAcceptsOnlyTheStateItIssued) {
        [](MoneroTxSignInputRequest& r) {
          r.src.real_index = (r.src.real_index + 1) % 16;
        }},
+      {MONERO_TX_ERR_REQUEST,
+       [](MoneroTxSignInputRequest& r) { r.src.has_real_index = false; }},
       {MONERO_TX_ERR_RING,
        [](MoneroTxSignInputRequest& r) { r.src.ring_count = 15; }},
       {MONERO_TX_ERR_REQUEST,

@@ -748,9 +748,7 @@ static MoneroTxResult input_open(const TxSession* s,
   MoneroTxResult result = MONERO_TX_ERR_RING;
   memzero(in, sizeof(*in));
 
-  if (src->ring_count != MONERO_TX_RING_SIZE || !src->has_real_index ||
-      src->real_index >= MONERO_TX_RING_SIZE)
-    goto done;
+  if (src->ring_count != MONERO_TX_RING_SIZE) goto done;
   for (unsigned i = 0; i < MONERO_TX_RING_SIZE; ++i) {
     const MoneroTxRingMember* member = &src->ring[i];
     if (!member->has_global_index || !member->has_dest ||
@@ -760,7 +758,8 @@ static MoneroTxResult input_open(const TxSession* s,
       goto done;
   }
   result = MONERO_TX_ERR_REQUEST;
-  if (!src->has_real_out_tx_key || src->real_out_tx_key.size != 32 ||
+  if (!src->has_real_index || src->real_index >= MONERO_TX_RING_SIZE ||
+      !src->has_real_out_tx_key || src->real_out_tx_key.size != 32 ||
       (src->has_real_out_additional_key &&
        src->real_out_additional_key.size != 32) ||
       !src->has_real_output_in_tx_index || !src->has_amount || !src->has_mask ||
