@@ -4612,7 +4612,7 @@ TEST(Solana, IntentReviewOfRealPumpSellMatchesTheSpec) {
        "Also sends 0.001000000 SOL to\n"
        "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh"},
       {"Limits", "Network fee up to 0.001005000 SOL"},
-      {"Side effects", "Opens your wSOL account, then closes it: all its SOL returns to you"},
+      {"Side effects", "Opens your wSOL account if needed, then closes it: all its SOL returns to you"},
       {"KeepKey ClearSign",
        "Described by KeepKey Vault a9531b9d\n"
        "certified by KeepKey"},
@@ -6670,7 +6670,7 @@ TEST(Solana, Token2022AtaDoesNotDescribeAnSplWrap) {
                                        collect, &pages));
   EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const Screen& screen) {
     return screen.body ==
-           "Creates your token account for "
+           "May open your token account for "
            "mint\nSo11111111111111111111111111111111111111112"
            "\nYou pay its rent deposit if new";
   }));
@@ -6691,7 +6691,7 @@ TEST(Solana, CertifiedTokenAccountReviewShowsWhenDevicePaysRent) {
   ASSERT_EQ(SOL_INSTR_ATA_CREATE, tx.instructions[6].type);
   const size_t funder_slot = tx.instructions[6].acct_indices - raw.data();
   ASSERT_EQ(0, raw[funder_slot]);
-  const std::string creates = "Creates your token account for mint\n" +
+  const std::string creates = "May open your token account for mint\n" +
                               sol_b58(tx.instructions[6].mint);
 
   for (uint8_t funder : {0, 1}) {
@@ -6711,7 +6711,7 @@ TEST(Solana, CertifiedTokenAccountReviewShowsWhenDevicePaysRent) {
       if (screen.title == "Side effects") effects.push_back(screen.body);
     }
     const std::vector<std::string> expected = {
-        "Opens your wSOL account, then closes it: all its SOL returns to you",
+        "Opens your wSOL account if needed, then closes it: all its SOL returns to you",
         creates + (funder == 0 ? "\nYou pay its rent deposit if new" : "")};
     EXPECT_EQ(expected, effects);
   }
@@ -6731,7 +6731,7 @@ TEST(Solana, CertifiedWrapReviewFollowsCreateAndCloseOrder) {
   const auto create = tx.instructions[3];
   const auto close = tx.instructions[5];
   const std::string account = sol_b58(create.to);
-  const std::string creates = "Creates your wSOL account\n" + account +
+  const std::string creates = "May open your wSOL account\n" + account +
                               "\nYou pay its rent deposit if new";
   const std::string closes =
       "Closes token account\n" + account + "\nall its SOL returns to you";

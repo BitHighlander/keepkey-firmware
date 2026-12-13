@@ -2800,14 +2800,14 @@ static bool review_side_effects(const SolanaParsedTx* tx,
           if (closed >= 0 && mine) {
             close_shown[closed] = true;
             snprintf(body, sizeof(body),
-                     "Opens your wSOL account, then closes it: all its SOL "
-                     "returns to you");
+                     "Opens your wSOL account if needed, then closes it: all "
+                     "its SOL returns to you");
           } else if (mine) {
-            snprintf(body, sizeof(body), "Creates your wSOL account\n%s%s",
+            snprintf(body, sizeof(body), "May open your wSOL account\n%s%s",
                      acct, rent);
           } else {
             snprintf(body, sizeof(body),
-                     "Creates a wSOL account\n%s\nfor\n%s%s", acct, owner,
+                     "May open a wSOL account\n%s\nfor\n%s%s", acct, owner,
                      rent);
           }
         } else {
@@ -2815,10 +2815,10 @@ static bool review_side_effects(const SolanaParsedTx* tx,
           review_b58(pi->mint, mint, sizeof(mint));
           if (mine) {
             snprintf(body, sizeof(body),
-                     "Creates your token account for mint\n%s%s", mint, rent);
+                     "May open your token account for mint\n%s%s", mint, rent);
           } else {
             snprintf(body, sizeof(body),
-                     "Creates a token account for mint\n%s"
+                     "May open a token account for mint\n%s"
                      "\nfor\n%s%s",
                      mint, owner, rent);
           }
