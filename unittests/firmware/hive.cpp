@@ -1590,6 +1590,14 @@ TEST_F(HiveScreens, TopLevelCommentSaysCreateOrEdit) {
   EXPECT_EQ("Create or edit post by @alice?", body("Post"));
 }
 
+TEST_F(HiveScreens, ConversionShowsAmountAccountAndRequest) {
+  std::vector<uint8_t> op{HIVE_OP_CONVERT};
+  append_string(op, "alice");
+  append_u32_le(op, 42);
+  append_asset(op, 1234, 3, "HBD");
+  approve(2, [&] { sign_ops(wrap_ops({op}), HIVE_ROLE_ACTIVE, 0); });
+  EXPECT_EQ("Convert 1.234 HBD\nto HIVE for @alice\n(#42)", body("Convert"));
+}
 TEST_F(HiveScreens, PayoutBeneficiariesShowTheirShares) {
   approve(12, [&] {
     sign_ops(wrap_ops({comment_op("alice", "my-post"),
