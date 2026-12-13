@@ -38,7 +38,6 @@ Usage:
 
 import argparse
 import bisect
-import bisect
 from fnmatch import fnmatchcase
 import json
 import re
@@ -56,11 +55,24 @@ HEADER = re.compile(r"^([0-9a-f]+) <(.+)>:$")
 INSN = re.compile(r"^\s*([0-9a-f]+):\t(\S+)(?:\t(.*))?$")
 TARGET = re.compile(r"(?:^|, )([0-9a-f]+)(?: <[^>]*>)?$")
 COMMENT = re.compile(r"\t[;@] .*$")
+ALIASES = {"r10": "sl", "r11": "fp", "r12": "ip"}
 REG = re.compile(r"^(r\d+|sl|fp|ip|lr)$")
 # Instructions whose first operand is read, not written.
 READS_FIRST = {"str", "strd", "strb", "strh", "cmp", "cmn", "tst", "teq",
                "push", "bx", "blx", "cbz", "cbnz", "stmia", "stm", "stmea",
                "stmdb", "stmfd", "svc", "msr"}
+
+
+# Boot selects the thread stack. Handler context switches are outside
+# thread frames (exception overhead is charged separately in analyse).
+STACK_CONTEXT = {
+    "control": {"reset_handler", "main", "svhandler_start_firmware"},
+    "psp": {"reset_handler", "svhandler_start_firmware"},
+    "msp": {"svhandler_start_firmware"},
+}
+for stack in ("msp", "psp"):
+    STACK_CONTEXT[stack].update({"exti9_5_isr", "tim4_isr", "mem_manage_handler",
+                                 "svhandler_button_usr_return", "svhandler_timer_usr_return"})
 
 
 class Failure(Exception):
@@ -75,7 +87,7 @@ def split_mnemonic(mnemonic):
             return base, ""
         if word.startswith(base) and word[len(base):] in COND:
             return base, word[len(base):]
-    if word[:-1] in ("add", "sub", "mov"):
+    if word.endswith("s") and word[:-1] in ("add", "sub", "mov"):
         return word[:-1], ""  # flag-setting form, same SP effect
     return word, ""
 
@@ -84,9 +96,10 @@ def reg_list(operands):
     inner = operands[operands.index("{") + 1:operands.index("}")]
     regs = []
     for part in (p.strip() for p in inner.split(",")):
-        if re.fullmatch(r"r\d+-r\d+", part):
-            lo, hi = (int(x[1:]) for x in part.split("-"))
-            regs += [f"r{i}" for i in range(lo, hi + 1)]
+        if "-" in part:
+            names = [ALIASES.get(f"r{i}", f"r{i}") for i in range(13)] + ["sp", "lr", "pc"]
+            lo, hi = (names.index(x) for x in part.split("-"))
+            regs += names[lo:hi + 1]
         elif part:
             regs.append(part)
     return regs
@@ -115,6 +128,8 @@ class Function:
         self.calls = []      # (depth at call, target address)
         self.branches = []   # (depth at branch, target address)
         self.indirect = []   # (depth at call, instruction address)
+        self.unresolved = set()
+        self.missing_table = False
         self.error = None    # first instruction the scan could not model
 
 
@@ -124,7 +139,10 @@ class FunctionScan:
     Depth counts the bytes the function holds below its entry SP. Branch
     targets inherit the depth of the branch. After an unconditional exit the
     next instruction starts at the depth in force before the SP releases that
-    led to it: code after a mid-function return is still in the body.
+    led to it. This fallback can inflate dead code. It cannot certify an
+    incoming edge. Direct joins require a bound on every path, back edges
+    must preserve it, and switches use a whole-frame bound independent of
+    address order. A restore needs a proven copy or a declared bound.
     """
 
     def __init__(self, func, dynamic=None):
@@ -135,7 +153,11 @@ class FunctionScan:
         self.unwind_from = None  # depth before the releases since the last push
         self.entries = {}       # instruction -> (depth, saved SP copies)
         self.flow = {}          # address -> (release, branch, fallthrough)
-        self.recheck = self.switch = self.restore = self.changed_copies = False
+        self.recheck = self.restore = self.changed_copies = False
+        self.tables = {}
+        self.data = {}
+        self.recent = []
+        self.falls = True
         self.pending = {}        # forward target -> incoming states
         self.saved = {}          # register -> depth of the SP copy it holds
 
@@ -145,6 +167,7 @@ class FunctionScan:
 
     def step(self, addr, mnemonic, ops):
         if addr in self.pending:
+            self.falls = True
             incoming = self.pending.pop(addr)
             if not self.dead:
                 incoming.append((self.depth, self.saved))
@@ -158,7 +181,23 @@ class FunctionScan:
         self.dead = False
         self.entries[addr] = self.depth, self.saved.copy()
         base, cond = split_mnemonic(mnemonic)
+        ops = re.sub(r"\br1[012]\b", lambda m: ALIASES[m[0]], ops)
         first = ops.split(",", 1)[0].strip()
+        # Trust only explicit copy producers below. An arbitrary instruction
+        # can write multiple operands, a register list or an addressing base.
+        if re.search(r"\br1[345]\b|{[^}]*\bsp\b", ops.split(" <", 1)[0]) or base.startswith(
+                ("vpush", "vpop", "rfe", "srs")) or (
+                base.startswith("msr") and first.lower() in ("msp", "psp", "control")
+                and self.f.name not in STACK_CONTEXT[first.lower()]):
+            self.error(addr, "unsupported stack register", ops)
+        wb = re.search(r"\[(\w+)[^\]]*\](?:!|,)", ops)
+        if wb and wb[1] == "sp" and not (base in ("str", "strd", "ldr", "ldrd")
+                and re.search(r"\[sp(, #-?\d+\]!|\], #-?\d+)$", ops)):
+            self.error(addr, "unhandled SP writeback", ops)
+        if first == "sp" and base.startswith("ldr"):
+            self.error(addr, "untracked SP load", ops)
+        if first == "sp!" and base not in ("stmdb", "stmfd", "ldmia", "ldmfd", "ldm"):
+            self.error(addr, "unhandled SP writeback", ops)
         release = None           # bytes SP moves up (negative: allocation)
         exits = False
         target = None
@@ -197,6 +236,8 @@ class FunctionScan:
         elif base in ("str", "strd", "ldr", "ldrd") and \
                 re.search(r"\[sp(, #-?\d+\]!|\], #-?\d+)$", ops):
             release = int(re.search(r"#(-?\d+)\]?!?$", ops).group(1))
+            if first == "pc" and (base != "ldr" or not ops.endswith("[sp], #4")):
+                self.error(addr, "unproven return", ops)
             if base.startswith("ldr"):
                 exits = first == "pc"
                 self.saved.pop(first, None)
@@ -220,11 +261,29 @@ class FunctionScan:
         elif first in ("sp", "sp!") and base not in READS_FIRST:
             self.error(addr, "unhandled SP write", f"{mnemonic} {ops}")
         elif base not in READS_FIRST:
-            self.saved.pop(first, None)
+            for reg in re.findall(r"\b\w+\b", ops.partition("[")[0]):
+                self.saved.pop(reg, None)
             if base.startswith("ldm") and "{" in ops:
                 for r in reg_list(ops):
                     self.saved.pop(r, None)
 
+        # Keep pointer arithmetic in the signed half-range. E.g. adding
+        # 0xffffff00 actually moves a stack address DOWN by 256.
+        if first in self.saved and abs(self.saved[first]) >= 2**31:
+            del self.saved[first]
+        if wb:
+            self.saved.pop(wb[1], None)
+        if first.endswith("!"):
+            self.saved.pop(first[:-1], None)
+        if base == "ldrd":
+            self.saved.pop(ops.split(", ")[1], None)
+        if base in ("bl", "blx"):
+            for reg in ("r0", "r1", "r2", "r3", "ip", "r12", "lr"):
+                self.saved.pop(reg, None)
+        if base.startswith(("ldrd", "vmov")) and re.match(r"[^,]+, (sp|pc)\b", ops):
+            self.error(addr, "unsupported second destination", ops)
+        if base.startswith("ldm") and "pc" in ops and not exits:
+            self.error(addr, "unhandled block load to PC", ops)
         if cond:
             # Skipped, the instruction leaves each copy as it was; taken, a
             # return leaves the function. Keep the deeper copy, or none.
@@ -242,6 +301,8 @@ class FunctionScan:
                 self.unwind_from = self.depth
             elif release < 0:
                 self.unwind_from = None
+            if abs(release) >= 2**31:
+                self.error(addr, "wrapped SP adjustment", ops)
             self.depth -= release
             if self.depth < 0:
                 self.error(addr, "SP above function entry", ops)
@@ -278,27 +339,57 @@ class FunctionScan:
             if base == "b" and not cond:
                 self.leave()
         elif base in ("tbb", "tbh") or (base == "ldr" and first == "pc"):
-            if base == "ldr" and not re.fullmatch(
-                    r"pc, \[(?:r\d+|ip), r\d+, lsl #2\]", ops):
-                self.error(addr, "unhandled load to PC", ops)
-            self.switch = True
-            # Switch table: every case starts at the current depth.
+            size = {"tbb": 1, "tbh": 2, "ldr": 4}[base]
+            if not re.fullmatch({1: r"\[pc, \w+\]", 2: r"\[pc, \w+, lsl #1\]",
+                                 4: r"pc, \[\w+, \w+, lsl #2\]"}[size], ops):
+                self.error(addr, "unhandled table branch", ops)
+            self.tables[addr] = size, ops, self.recent
+            # finish() bounds the whole function independently of arm order.
             self.unwind_from = None
             self.dead = True
         elif first == "pc":
             self.error(addr, "unhandled write to PC", f"{mnemonic} {ops}")
 
+        self.recent = self.recent[-2:] + [(addr, base + cond, ops)]
+        if base != "nop":
+            self.falls = not self.dead
         self.flow[addr] = release or 0, target, not self.dead
 
     def finish(self):
-        if self.restore and self.changed_copies and not self.f.error:
+        if self.f.error:
+            return
+        # Every direct edge must enter an instruction at its recorded
+        # bound. Graph checks external targets against function starts.
+        end = max(self.flow, default=0)
+        if any(t <= end or t in self.data for t in self.pending):
+            self.f.error = f"{self.f.name}: branch into data or missing instruction"
+            return
+        if self.tables:
+            # A table can enter any arm, including an earlier one for an
+            # absolute .word table. Prove each allocation executes at most
+            # once, then ignore ALL releases, even for tail calls.
+            alloc = {a: -r for a, (r, _, _) in self.flow.items() if r < 0}
+            last = max(alloc, default=-1)
+            if not self.local_tables(last):
+                self.f.error = f"{self.f.name}: unproven switch target"
+                return
+            if (self.restore or min(self.tables) <= last or
+                    any(self.f.addr <= t <= last and t <= a
+                        for a, (_, t, _) in self.flow.items() if t is not None)):
+                self.f.error = f"{self.f.name}: unproven switch frame"
+                return
+            self.f.peak = sum(alloc.values())
+            for edges in (self.f.calls, self.f.indirect, self.f.branches):
+                edges[:] = [(self.f.peak, t) for _, t in edges]
+            return
+        if self.restore and self.changed_copies:
             self.f.error = f"{self.f.name}: ambiguous backward branch SP copies"
         if not self.recheck or self.f.error:
             return
         # A block after a return may have inherited an inflated frame (e.g.
         # newlib strchr). Prove the linear bounds from entry using constant
         # SP deltas and direct edges only. Never guess switch or restore state.
-        if not self.switch and not self.restore:
+        if not self.restore:
             last = max(self.flow)
             following = dict(zip(self.flow, list(self.flow)[1:]))
             pending = [(self.f.addr, 0)]
@@ -320,6 +411,43 @@ class FunctionScan:
             else:
                 return
         self.f.error = f"{self.f.name}: unproven backward branch depth"
+
+    def local_tables(self, last):
+        # GCC cmp/bhi/[adr]/dispatch. Only the guarded entries are targets:
+        # unrelated literal pools can immediately follow the last case.
+        targets = {t for _, t in self.f.branches}
+        guarded = set()
+        for addr, (size, ops, history) in self.tables.items():
+            start = (addr + 7) & ~3 if size == 4 else addr + 4
+            if start not in self.data:
+                self.f.missing_table = True  # a fragment cannot certify the graph
+                continue
+            base, index = ops.split("[")[1].rstrip("]").split(", ")[:2]
+            guarded.add(addr)
+            if size == 4:
+                if not history or history[-1][1] not in ("add", "addw") or (
+                        history[-1][2] != f"{base}, pc, #4" or base == index or
+                        (history[-1][0] & ~3) + 8 != start):
+                    return False
+                guarded.add(history[-1][0])
+                history = history[:-1]
+            if len(history) < 2 or history[-1][1] != "bhi" or history[-2][1] != "cmp":
+                return False
+            guarded.add(history[-1][0])
+            limit = re.fullmatch(index + r", #(\d+)", history[-2][2])
+            if not limit:
+                return False
+            for i in range(int(limit[1]) + 1):
+                try:
+                    value = int.from_bytes(bytes(self.data[start + size * i + j]
+                                                 for j in range(size)), "little")
+                except KeyError:
+                    return False
+                target = value - 1 if size == 4 else start + 2 * value
+                if target not in self.flow or target <= last:
+                    return False
+                targets.add(target)
+        return not targets & guarded
 
     def leave(self):
         if self.unwind_from is not None:
@@ -405,6 +533,10 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None):
             addr = int(header.group(1), 16)
             if scan and (addr in funcs or addr in called or addr in objects):
                 scan.finish()
+                if not current.error and any(t < addr for t in scan.pending):
+                    current.error = f"{current.name}: missing branch target"
+                if not current.error and scan.falls and scan.flow and addr - max(scan.flow) <= 4:
+                    current.error = f"{current.name}: fall-through across symbol boundary"
             if addr in funcs or addr in called:
                 names = sorted(funcs.get(addr, [header.group(2)]))
                 name = header.group(2) if header.group(2) in names else names[0]
@@ -418,6 +550,10 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None):
             continue
         mnemonic = insn.group(2)
         if mnemonic.startswith("."):
+            size = {".word": 4, ".short": 2, ".byte": 1}.get(mnemonic)
+            if size and insn[3]:
+                data = int(insn[3].split()[0], 0).to_bytes(size, "little")
+                scan.data.update(enumerate(data, int(insn[1], 16)))
             continue
         try:
             scan.step(int(insn.group(1), 16), mnemonic,
@@ -427,6 +563,10 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None):
             current.error = str(exc)
     if scan:
         scan.finish()
+        if scan.pending and not current.error:
+            # Targets past the last symbol can still be external in a
+            # disassembly fragment. Graph must reject them in a full image.
+            current.unresolved = set(scan.pending)
     if not by_addr:
         raise Failure("no functions found in the disassembly")
     # Static functions can share a name; keep every key unique.
@@ -476,9 +616,13 @@ class Graph:
         self.every = [n for f in by_addr.values() for n in f.aliases]
         self.stale = []
         for f in by_addr.values():
+            if f.missing_table:
+                raise Failure(f"{f.name}: missing switch table")
             for depth, target in f.calls:
                 self.edges[f.name].append((depth, self.resolve(f, target)))
             for depth, target in f.branches:
+                if target in f.unresolved:
+                    raise Failure(f"{f.name}: missing branch target 0x{target:x}")
                 if self.containing(target) is not f:  # tail call
                     self.edges[f.name].append((depth, self.resolve(f, target)))
         self.wire_indirect(stored)
@@ -506,8 +650,8 @@ class Graph:
         if callee is None:
             raise Failure(f"{caller.name} calls 0x{target:08x}, "
                           "outside every function")
-        # A branch into the middle of another function is charged as a call
-        # of that whole function, which can only overestimate.
+        if target != callee.addr:
+            raise Failure(f"{caller.name}: unproven interior entry to {callee.name}")
         return callee.name
 
     def check_pattern(self, pattern):
@@ -741,6 +885,9 @@ def main(argv=None):
     try:
         funcs, objects, ram, stored = read_elf(args.elf)
         with open(args.disasm) as stream:
+            if any(re.match(r"^\s*[0-9a-f]+:\t[0-9a-f]{4}(?: [0-9a-f]{4})? *\t", line) for line in stream):
+                raise Failure("raw instruction bytes: use objdump -d --no-show-raw-insn")
+            stream.seek(0)
             by_addr = parse_disassembly(stream, funcs, objects, {
                 d["function"]: d["max_bytes"] for d in config.get("dynamic", [])})
         if args.su_tar:
