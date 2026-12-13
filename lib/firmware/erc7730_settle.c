@@ -525,7 +525,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
                   : "Nothing in this order is paid to this wallet.";
   } else if (settle->gives && !any_known) {
     base = ERC7730_SETTLE_UNVALUED;
-    receipt = "No known coin in listed net receipts.";
+    receipt = "No built-in coin in listed net receipts.";
   } else if (settle->gives && !any_above) {
     base = ERC7730_SETTLE_DUST;
   }
@@ -559,8 +559,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
                 "an ERC-721 collection, Seaport moves the NFT whose ID is the "
                 "amount.");
   if (ok && settle->given_unread)
-    ok = append(body, body_size, &used,
-                "This wallet gives an item the device cannot read.");
+    ok = append(body, body_size, &used, "Some outgoing items are not listed.");
   if (ok && settle->given_nft_more)
     ok = append(body, body_size, &used,
                 "This wallet gives more items than this screen lists.");

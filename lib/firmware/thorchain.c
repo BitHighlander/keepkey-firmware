@@ -626,7 +626,7 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
     }
     if (min_out != NULL &&
         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "Thorchain swap", "Min output %s", min_out)) {
+                 "Thorchain swap", "Raw DEX min %s", min_out)) {
       return THORCHAIN_MEMO_CANCELLED;
     }
     return THORCHAIN_MEMO_CONFIRMED;

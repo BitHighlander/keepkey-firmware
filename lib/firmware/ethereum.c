@@ -1089,7 +1089,7 @@ static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
 static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
   char to[43] = "New contract";
   char selector[11] = "unknown";
-  char value[64];
+  char value[96];
   if (msg->to.size == 20) {
     to[0] = '0';
     to[1] = 'x';

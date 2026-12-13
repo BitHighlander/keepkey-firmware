@@ -618,6 +618,8 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       break;
   }
   if (msg_id != MessageType_MessageType_GetFeatures &&
+      msg_id != MessageType_MessageType_EthereumTxMetadata &&
+      msg_id != MessageType_MessageType_LoadClearsignSigner &&
       msg_id != MessageType_MessageType_GetCoinTable) {
     monero_session_abort();
   }

@@ -415,6 +415,12 @@ TEST(Recovery, FailedRngVerdictRefusesTheCipherAndDisarms) {
   EXPECT_EQ(1u, recovery_review_cipher_draws())
       << "control: the observer must see the healthy recovery screen";
   recovery_cipher_abort();
+  LoadDevice imported{};
+  imported.has_node = true;
+  storage_loadDevice(&imported);
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  recovery_cipher_init(12, false, false, "english", "", true, 0, 0, true);
+  EXPECT_STREQ("No stored recovery phrase", fsm_test_lastFailureMessage());
   (void)kkconfirm_drain();
   storage_wipe();
   storage_reset();

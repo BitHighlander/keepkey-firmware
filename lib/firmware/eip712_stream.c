@@ -1132,12 +1132,23 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
   }
   if (!ethereum_allowanceAmountIsUnlimited(value + 36) || !warning_shown())
     return EIP712_LEAF_OK;
-  if (to)
+  if (to && to != e712.multisend.to)
     return ethereum_confirmUnlimitedApproval(cid, value + 16, to, true)
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   char spender[43] = "0x";
   ethereum_address_checksum(value + 16, spender + 2, false, cid);
+  if (to) { /* A CALL to MultiSendCallOnly spends the batch contract's funds. */
+    char address[43] = "0x";
+    const TokenType* token = tokenByChainAddress(cid, to);
+    if (token == UnknownToken)
+      ethereum_address_checksum(to, address + 2, false, cid);
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                   "UNLIMITED approval", "Allow %s to spend ALL %s", spender,
+                   token == UnknownToken ? address : token->ticker + 1)
+               ? EIP712_LEAF_OK
+               : EIP712_LEAF_CANCELLED;
+  }
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "UNLIMITED approval", "Allow %s to spend ALL %s tokens of %s",
                  spender, in_safe_tx() ? "the Safe's" : "your",
@@ -1435,11 +1446,15 @@ typedef enum {
 /* Every leaf starts here, whole or chunked, before any of its bytes is fed. */
 static bool permit2_flush(void);
 
+static bool safe_data(void) {
+  return in_safe_tx() && !strcmp(e712.pending_name, "data");
+}
+
 static bool multisend_begin(const Eip712FieldType* field, const uint8_t* value,
                             size_t len) {
   memzero(&e712.multisend, sizeof(e712.multisend));
   if (field->data_type == EthereumTypedDataStructAck_EthereumDataType_BYTES &&
-      !field->has_size && len >= 4 &&
+      !field->has_size && safe_data() && len >= 4 &&
       memcmp(value, "\x8d\x80\xff\x0a", 4) == 0) {
     if (e712.permit2 == 1 && !permit2_flush()) return false;
     e712.multisend.phase = MS_SELECTOR;
@@ -2948,13 +2963,14 @@ static bool review_leaf_approval(const Eip712FieldType* field,
   if (field->data_type != EthereumTypedDataStructAck_EthereumDataType_BYTES ||
       field->has_size)
     return true;
-  const uint8_t size = embedded_approval_size(value, len);
-  if (!size ||
-      (len < size && (!in_safe_tx() || strcmp(e712.pending_name, "data"))))
+  /* Retain legacy approve/increaseAllowance warnings for ordinary bytes. */
+  if (!safe_data() && (len < 68 || (memcmp(value, "\x09\x5e\xa7\xb3", 4) &&
+                                    memcmp(value, "\x39\x50\x93\x51", 4))))
     return true;
   const Eip712LeafResult result =
       review_embedded_approval(value, len, safe_tx_to());
   if (result == EIP712_LEAF_INVALID) {
+    if (!safe_data()) return true;
     fail("Malformed ERC20 approval");
     return false;
   }

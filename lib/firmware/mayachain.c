@@ -589,7 +589,7 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     }
     if (pool != NULL) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Mayachain add liquidity", "Confirm to %s", pool)) {
+                   "Mayachain add liquidity", "Paired address %s", pool)) {
         return MAYACHAIN_MEMO_CANCELLED;
       }
     }

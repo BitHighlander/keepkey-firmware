@@ -1895,8 +1895,7 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
         "USDC"}},
       // A real MultiSend: approve(max) inside, then a CoW swap order.
       {"safe-SafeTx-multisend-approve-unlimited",
-       {"Allow 0xC92E8bdf79f0507f65a392b0ab4667716BFE0110 to spend ALL the "
-        "Safe's "
+       {"Allow 0xC92E8bdf79f0507f65a392b0ab4667716BFE0110 to spend ALL "
         "WETH"}},
   };
   const std::set<std::string> unbindable = {"evmos-MsgSend",
@@ -2914,8 +2913,7 @@ Bytes swapCall(size_t n) {
 std::string allowText(const Bytes& call, const char* token) {
   char checksummed[41];
   ethereum_address_checksum(call.data() + 16, checksummed, false, 1);
-  return std::string("Allow 0x") + checksummed + " to spend ALL the Safe's " +
-         token;
+  return std::string("Allow 0x") + checksummed + " to spend ALL " + token;
 }
 
 struct MsRun {
@@ -3100,7 +3098,8 @@ TEST(Eip712Stream, MultiSendFiniteApproveHasNoWarning) {
 TEST(Eip712Stream, MultiSendApproveOfTwoToThe255Warns) {
   Bytes threshold = approveCall(0, 0x00);
   threshold[36] = 0x80;
-  const MsRun r = signMultiSend(multiSendCall(packedCall(kDai, threshold)));
+  const MsRun r = signMultiSend(multiSendCall(packedCall(kDai, threshold)),
+                                400, 0, false, "9641d764fc13c8B624c04430C7356C1C7C8102e2");
   ASSERT_EQ(r.kind, EIP712_REQ_DONE);
   ASSERT_EQ(r.warned.size(), 1u);
   EXPECT_EQ(r.bodies[r.warned[0]], allowText(threshold, "DAI"));
@@ -3124,12 +3123,26 @@ TEST(Eip712Stream, MultiSendDirtySpenderIsRefused) {
 }
 
 TEST(Eip712Stream, ApprovalSelectorInOrdinaryBytesSignsAsHex) {
-  const Bytes data = fromHex("095ea7b3");
-  const LongRun r = signLong(data, false);
-  ASSERT_EQ(r.kind, EIP712_REQ_DONE) << r.error;
-  EXPECT_EQ(r.message_hash, expectedLongHash(data, false));
-  EXPECT_EQ(std::count(r.bodies.begin(), r.bodies.end(),
-                       "data\nbytes: 0x095ea7b3"), 1);
+  auto check = [](const Bytes& data) {
+    const LongRun r = signLong(data, false);
+    ASSERT_EQ(r.kind, EIP712_REQ_DONE) << r.error;
+    EXPECT_EQ(r.message_hash, expectedLongHash(data, false));
+    unsigned parts;
+    std::string shown = joinParts(r, "bytes", &parts);
+    if (!parts) for (const auto& body : r.bodies) shown += body;
+    EXPECT_NE(shown.find(hexText(data)), std::string::npos);
+  };
+  for (auto id : {"095ea7b3", "39509351", "d73dd623", "a22cb465", "87517c45"}) {
+    Bytes data = fromHex(id);
+    check(data);
+    data.resize(data[0] == 0x87 ? 132 : 68, data[0] == 0xa2 ? 0 : 0xff);
+    data.back() = 2;
+    check(data);
+    data.resize(1025);
+    check(data);
+  }
+  check(fromHex("8d80ff0a"));
+  check(multiSendCall(packedCall(kDai, approveCall(1, 0xff))));
 }
 
 // Tokens built before Solidity 0.5 zero-pad a cut-short approval, so it is
