@@ -31,6 +31,11 @@ class BuildEntrypoints(unittest.TestCase):
                  self.assertRaisesRegex(SystemExit, "artifact"):
                 identity.main()
 
+    def test_lint_without_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertNotEqual(0, subprocess.call(
+                ["make", "-f", ROOT / "Makefile", "lint", "CLANG_FORMAT=true"], cwd=tmp))
+
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)

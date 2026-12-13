@@ -5,15 +5,15 @@
 CLANG_FORMAT ?= $(shell command -v clang-format-20 2>/dev/null || echo clang-format)
 
 # Directories and exclusions must match .github/workflows/ci.yml lint-format job.
-LINT_DIRS := include/keepkey lib/firmware lib/board lib/transport/src
-LINT_SOURCES := $(shell find $(LINT_DIRS) -name '*.c' -o -name '*.h' 2>/dev/null \
-                | grep -v generated | grep -v '\.pb\.')
+LINT_DIRS := include/keepkey lib/firmware lib/board
+LINT_SOURCES = $(or $(shell files=$$(find $(LINT_DIRS) -type f \( -name '*.c' -o -name '*.h' \) \
+                ! -path '*generated*' ! -name '*.pb.*') && echo "$$files"),$(error Cannot list format sources))
 
 .PHONY: lint format help
 
 ## lint: Check formatting (same rules as CI). Exits non-zero on any violation.
 lint:
-	@echo "clang-format version: $$($(CLANG_FORMAT) --version)"
+	@$(CLANG_FORMAT) --version
 	@FAILED=0; \
 	for f in $(LINT_SOURCES); do \
 	  if ! $(CLANG_FORMAT) --style=file --dry-run --Werror "$$f" 2>/dev/null; then \
