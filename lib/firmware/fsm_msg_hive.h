@@ -967,7 +967,7 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
                            name, max_payout, percent);
         if (approved) {
           approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                             "Payout Options", "Votes: %s\nCuration: %s",
+                             "Payout Options", "Upvotes: %s\nCuration: %s",
                              op->flag ? "allowed" : "disabled",
                              op->flag2 ? "allowed" : "disabled");
         }
