@@ -110,7 +110,7 @@ std::string unshown_fields(const std::string& memo,
   size_t next = 0;
   for (size_t i = 2; i < f.size(); i++) {
     std::string t = squash(f[i]);
-    if (swap && !maya && i == 2 && t.find('/') != std::string::npos)
+    if (swap && i == 2 && t.find('/') != std::string::npos)
       t.replace(t.find('/'), 1, "Refundto");
     if (t.empty()) continue;
     std::string label;
@@ -119,7 +119,7 @@ std::string unshown_fields(const std::string& memo,
       label = i > 7 ? ":" : "Additionalmemofield";
     else if (i <= (swap ? 8u : 4u))
       label = (swap ? labels : add)[i - 2];
-    if (swap && !maya && i == 2 && f[i][0] == '/') label = "Destinationfieldempty";
+    if (swap && i == 2 && f[i][0] == '/') label = "Destinationfieldempty";
     if (swap && !maya && i == 4 && t.find('/') != std::string::npos)
       label = "bpseachto";
     const auto token = label + t + (label == "Affiliatefee" ? "bps" : "");
@@ -196,7 +196,7 @@ TEST(MemoProperty, OracleAcceptsKnownGoodScreens) {
 
 TEST(MemoProperty, EveryFieldOfAConfirmedMemoIsShown) {
   const char* seeds[] = {
-      "=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm:0:kk:30",
+      "=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm/refund:0:kk:30",
       "=:DASH.DASH:XdTw4G5AWW4cogGd7ayybyBNDbuB45UpgH:0/1/0:kk:30",
       "SWAP:KUJI.KUJI:kujira18vhdczjut44gpsy804crfhnd5nq003nz7mtjzx:0",
       "=:BTC.BTC:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq:0/1/0:kk:30",

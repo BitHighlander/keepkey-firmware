@@ -523,6 +523,8 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
      * memo text. "self" can be a MAYAName, not the sender, and "none" is not
      * a numeric limit. Giving an omitted or empty field that literal spelling
      * made distinct signed memos look identical. */
+    char* refund = nfields > 2 ? strchr(fields[2], '/') : NULL;
+    if (refund) *refund++ = 0;
     const char* affiliate =
         (nfields > 4 && fields[4][0] != '\0') ? fields[4] : NULL;
     const bool has_fee = nfields > 5 && fields[5][0] != '\0';
@@ -545,6 +547,9 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
                  nfields > 2 ? fields[2] : "")) {
       return MAYACHAIN_MEMO_CANCELLED;
     }
+    if (refund && !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Mayachain swap", "Refund to %s", refund))
+      return MAYACHAIN_MEMO_CANCELLED;
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "Mayachain swap", "%s%s",
                  nfields <= 3           ? "Limit field omitted"
