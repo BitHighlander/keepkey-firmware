@@ -14,6 +14,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_windows_import_gate(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        gate = ci.split("> win-objdump.txt")[1].split("\n\n")[0]
+        shell = ["bash", "-e"] + (["-o", "pipefail"] if "defaults:\n  run:\n    shell: bash" in ci else [])
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "win-objdump.txt").write_text("DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll extra\n")
+            for stub in ("", "awk(){ echo kernel32.dll; return 7; }",
+                         'grep(){ if [ "$1" = -v ]; then return 2; fi; command grep "$@"; }'):
+                with self.subTest(stub=stub):
+                    self.assertNotEqual(0, subprocess.call(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d))
+
     def test_bootloader_inspection(self):
         script = (ROOT / ".github/workflows/release.yml").read_text()
         gate = script.split("stop rather than publish it.")[1].split("\n\n")[0]

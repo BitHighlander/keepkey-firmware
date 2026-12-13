@@ -23,6 +23,9 @@
 #   └─ publish-emulator   DockerHub push, full/default variant only (workflow_dispatch only)
 
 name: CI
+defaults:
+  run:
+    shell: bash
 
 on:
   push:
@@ -606,7 +609,7 @@ jobs:
         run: |
           docker run --rm \
             -v ${{ github.workspace }}:/root/keepkey-firmware:z \
-            "${RESOLVED_BASE}" /bin/sh -ec "\
+            "${RESOLVED_BASE}" /bin/bash -eo pipefail -c "\
               mkdir /root/build; cd /root/build; \
               cmake -C /root/keepkey-firmware/cmake/caches/device.cmake /root/keepkey-firmware \
                 ${{ matrix.cmake_flags }} \
@@ -1161,7 +1164,7 @@ jobs:
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -B build-win .
           cmake --build build-win --target kkemulator_dylib -j "$(nproc)"
-          DLL=$(find build-win -name 'libkkemu*.dll' | head -1)
+          DLL=$(find build-win -name 'libkkemu*.dll' -print -quit)
           test -f "$DLL" || (echo "::error::libkkemu.dll not built" && exit 1)
           ls -la "$DLL"
 
@@ -1288,7 +1291,7 @@ jobs:
           # Surface the resolved binary path for the run step. macOS
           # produces .dylib; .so is preserved as a fallback for when this
           # job goes cross-platform.
-          DYLIB=$(find build-emu \( -name 'libkkemu.dylib' -o -name 'libkkemu.so' \) | head -1)
+          DYLIB=$(find build-emu \( -name 'libkkemu.dylib' -o -name 'libkkemu.so' \) -print -quit)
           test -f "$DYLIB" || (echo "::error::libkkemu artifact not found" && exit 1)
           echo "DYLIB_PATH=$(pwd)/$DYLIB" >> "$GITHUB_ENV"
 
@@ -1336,13 +1339,14 @@ jobs:
           # system DLLs only. MinGW's emulated thread-locals once pulled in
           # libgcc_s_seh-1.dll and this job stayed green.
           x86_64-w64-mingw32-objdump -p "$DLL" > win-objdump.txt
-          awk '/DLL Name:/ {print tolower($3)}' win-objdump.txt | sort -u > win-imports.txt
+          awk '/DLL Name:/ {if (!sub(/^[[:space:]]*DLL Name: /, "")) exit 1; print tolower($0)}' win-objdump.txt | sort -u > win-imports.txt
           cat win-imports.txt
           # An empty list means the imports were not read, not that there are none.
-          grep -qx kernel32.dll win-imports.txt || (echo "::error::could not read libkkemu.dll imports" && exit 1)
-          if grep -v -E '^(kernel32|bcrypt|api-ms-win-crt-.*)\.dll$' win-imports.txt; then
+          grep -Fx kernel32.dll win-imports.txt || (echo "::error::could not read libkkemu.dll imports" && exit 1)
+          if grep -v -E '^(kernel32|bcrypt|api-ms-win-crt-[a-z0-9-]+)\.dll$' win-imports.txt; then
             echo "::error::libkkemu.dll imports a DLL outside the allowed system set"
             exit 1
+          else test "$?" = 1
           fi
           echo "WIN_DLL_PATH=$(pwd)/$DLL" >> "$GITHUB_ENV"
 
@@ -1511,7 +1515,7 @@ jobs:
       - name: Extract firmware version
         id: version
         run: |
-          FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+' || echo "unknown")
+          FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+')
           echo "fw_version=${FW_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Init report and protocol submodules
