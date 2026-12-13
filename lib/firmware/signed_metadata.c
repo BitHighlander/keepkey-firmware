@@ -1353,8 +1353,7 @@ typedef struct {
   size_t width;
 } IntentWidth;
 
-/* Widest text each placeholder can expand to: a uint256 is 78 digits, plus
- * point, space and a 10-char symbol = 90; a whole address = 42. */
+/* Keep the v5 schema budget. Full addresses expand across review pages. */
 static bool intent_width(void* ctx, bool placeholder, bool value, uint8_t index,
                          const char* lit, size_t lit_len) {
   IntentWidth* w = (IntentWidth*)ctx;
@@ -1362,7 +1361,7 @@ static bool intent_width(void* ctx, bool placeholder, bool value, uint8_t index,
     if (!intent_literal_ok(lit, lit_len)) return false;
     w->width += lit_len;
   } else if (!value && is_address_format(w->md->args[index].format)) {
-    w->width += 42;
+    w->width += 13;
   } else {
     w->width += 90;
   }
@@ -1448,10 +1447,29 @@ static bool metadata_value_text(const SignedMetadata* md, char* out,
   return ethereumFormatAmount(&value, NULL, md->chain_id, out, len);
 }
 
+typedef struct {
+  IntentFill* fill;
+  ReviewEmit emit;
+  void* ctx;
+  const char* alias;
+  bool certified;
+} IntentPages;
+
 static bool intent_fill(void* ctx, bool placeholder, bool value, uint8_t index,
                         const char* lit, size_t lit_len) {
-  IntentFill* f = (IntentFill*)ctx;
+  IntentPages* p = ctx;
+  IntentFill* f = p->fill;
   const SignedMetadata* md = (const SignedMetadata*)f->src;
+  size_t width = !placeholder                                          ? lit_len
+                 : !value && is_address_format(md->args[index].format) ? 42
+                                                                       : 90;
+  if (f->used + width >= f->len) {
+    if (!(p->certified
+              ? p->emit(p->ctx, md->title, f->out, NULL, 0)
+              : intent_emit_unverified(p->emit, p->ctx, p->alias, f->out)))
+      return false;
+    f->used = 0;
+  }
   if (!placeholder) {
     intent_fill_append(f, lit, lit_len);
     return f->ok;
@@ -1495,8 +1513,9 @@ bool signed_metadata_build_intent_review(const SignedMetadata* md,
   }
   char intent[METADATA_INTENT_TEXT_MAX + 1], body[BODY_CHAR_MAX];
   IntentFill f = {md, intent, sizeof(intent), 0, true};
+  IntentPages pages = {&f, emit, ctx, alias, certified};
   intent[0] = '\0';
-  if (!intent_walk(md, intent_fill, &f) || !f.ok) return false;
+  if (!intent_walk(md, intent_fill, &pages) || !f.ok) return false;
   if (!certified) {
     return intent_emit_unverified(emit, ctx, alias, intent) &&
            metadata_limits(md, emit, ctx);

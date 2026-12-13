@@ -3595,6 +3595,12 @@ TEST_F(SignedMetadataTest, IntentSchemaRelayDepositReviewsWhoWhatWhyLimits) {
   ASSERT_EQ(got.size(), 2u);
   EXPECT_EQ(got[0].title, "Unverified");
   EXPECT_EQ(got[0].body.rfind("Acme (NOT verified by KeepKey) says:\n", 0), 0u);
+  got.clear();
+  auto wide = *md;
+  strcpy(wide.intent, "{v}{0}{0}{0}{0}{0}{0}{0}");
+  ASSERT_TRUE(signed_metadata_build_intent_review(
+      &wide, true, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(1).body, depositor);
 }
 
 /* Body exactly as the ClearSign server serializes the Relay entry (Vault
@@ -3643,13 +3649,11 @@ TEST_F(SignedMetadataTest, IntentSchemaRejectsBadRolesCoverageAndPlaceholders) {
   s = relay_intent();
   s.intent = "{v}{v}{v}{v}";  // 4 x 90 > 280
   EXPECT_EQ(verdict(s), METADATA_MALFORMED);
-  // An address is sized whole (42), never shortened to fit: 90 + 4 x 42 =
-  // 258 fits; 90 + 5 x 42 = 300 does not.
   s = relay_intent();
   s.intent = "{v}{0}{0}{0}{0}";
   EXPECT_EQ(verdict(s), METADATA_VERIFIED);
   s.intent = "{v}{0}{0}{0}{0}{0}";
-  EXPECT_EQ(verdict(s), METADATA_MALFORMED);
+  EXPECT_EQ(verdict(s), METADATA_VERIFIED);
   s = relay_intent();
   s.intent = "Bridge {v} for {2}";  // out of range
   EXPECT_EQ(verdict(s), METADATA_MALFORMED);
