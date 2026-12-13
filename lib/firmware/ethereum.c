@@ -1588,11 +1588,10 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
 
   memset(confirm_body_message, 0, sizeof(confirm_body_message));
   const char* what =
-      token        ? _("the tokens")
-      : is_approve ? _("the approval")
-      : call_title ? (msg->data_initial_chunk.size == 100 ? _("the request")
-                                                          : _("the approval"))
-                   : _("the request");
+      token ? _("the tokens")
+      : is_approve || (call_title && msg->data_initial_chunk.size == 68)
+          ? _("the approval change")
+          : _("the request");
   if (!layoutEthereumFee(msg, what, fee_names_to, confirm_body_message,
                          sizeof(confirm_body_message))) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
