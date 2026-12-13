@@ -640,6 +640,7 @@ static bool decode_portals_native_order(SignedMetadata* md,
   memcpy(units_value + 7, minimum_output, 32);
   set_dynamic_arg(&md->args[1], "Minimum output", ARG_FORMAT_TOKEN_AMOUNT,
                   units_value, sizeof(units_value));
+  md->args[1].role = METADATA_ROLE_RECEIVE_MIN;
   set_dynamic_arg(&md->args[2], "Recipient", ARG_FORMAT_ADDRESS, recipient,
                   sizeof(recipient));
   return true;
@@ -1279,7 +1280,8 @@ static bool metadata_arg_text(const MetadataArg* arg, uint32_t chain_id,
       suffix[1 + symlen] = '\0';
       const uint8_t* amt = arg->value + 2 + symlen;
       uint16_t amt_len = arg->value_len - 2 - symlen;
-      if (amt_len == 32 && (amt[0] & 0x80)) { /* >= 2^255, as ERC-7730 */
+      if (arg->role != METADATA_ROLE_RECEIVE_MIN && amt_len == 32 &&
+          (amt[0] & 0x80)) {
         snprintf(out, len, "UNLIMITED%s", suffix);
         return true;
       }

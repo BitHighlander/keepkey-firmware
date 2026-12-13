@@ -3416,6 +3416,25 @@ bool collect_shown(void* ctx, const char* title, const char* body,
 }
 }  // namespace
 
+TEST_F(SignedMetadataTest, PortalsMinimumIsNeverAnAllowance) {
+  auto blob = portals_v4_blob(), data = portals_calldata();
+  ASSERT_EQ(signed_metadata_process(blob.data(), blob.size(), TEST_KEY_ID),
+            METADATA_VERIFIED);
+  put_word_u32(data, 164, 0);
+  data[164] = 0x80;
+  EthereumSignTx msg;
+  make_portals_msg(&msg, data);
+  ASSERT_TRUE(signed_metadata_matches_tx(&msg));
+  auto md = *signed_metadata_get();
+  md.version = METADATA_VERSION_SCHEMA_INTENT;  // exercise shared formatter
+  strcpy(md.intent, "{1}");
+  std::vector<Shown> got;
+  ASSERT_TRUE(signed_metadata_build_intent_review(
+      &md, true, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(0).body, "578960446186580977117854925043439539266349923328202"
+                            "82019728792003956564819968 units");
+}
+
 /* Uniswap's first step on any chain: an unlimited approve to Permit2. The
  * pinned spender lets the sentence name the party; the allowance role states
  * the limit as someone else's permission, not as the user's spend. */
