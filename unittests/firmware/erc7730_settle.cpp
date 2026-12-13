@@ -121,7 +121,7 @@ const char* kNftAddress = "0x387C41B0B2F1128dE44dB1Bcf8baad085f26392C";
 const std::string kSellerNft = std::string("NFT ID 5318\n") + kNftAddress;
 const char* kNothing = "Nothing in this order is paid to this wallet.";
 const char* kBack = "This wallet gets back no more than it gives.";
-const char* kUnknown = "This wallet gets only unknown tokens or NFTs.";
+const char* kUnknown = "No known coin in listed net receipts.";
 const char* kUnderEth = "This wallet gets under 0.0001 ETH.";
 const char* kCriteria =
     "This wallet gives an item by criteria: the buyer picks its ID (on a "

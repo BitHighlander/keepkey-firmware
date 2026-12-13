@@ -514,7 +514,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
                   : "Nothing in this order is paid to this wallet.";
   } else if (settle->gives && !any_known) {
     base = ERC7730_SETTLE_UNVALUED;
-    receipt = "This wallet gets only unknown tokens or NFTs.";
+    receipt = "No known coin in listed net receipts.";
   } else if (settle->gives && !any_above) {
     base = ERC7730_SETTLE_DUST;
   }
