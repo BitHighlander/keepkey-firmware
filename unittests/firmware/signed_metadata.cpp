@@ -60,6 +60,7 @@ void setup(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_captured_titles(void);
+std::vector<uint16_t> kkconfirm_readResponseIds(void);
 bool kkconfirm_readResponse(uint16_t expected, const pb_field_t* fields,
                             void* response);
 
@@ -5373,6 +5374,10 @@ ChunkedRun signU04(int yes) {
         kkconfirm_readResponse(MessageType_MessageType_EthereumTxRequest,
                                EthereumTxRequest_fields, &done) &&
         done.has_signature_r && done.has_signature_s;
+  } else {
+    const auto ids = kkconfirm_readResponseIds();
+    run.signed_ = std::count(ids.begin(), ids.end(),
+                             MessageType_MessageType_EthereumTxRequest) != 0;
   }
   kkconfirm_drain();
   ethereum_signing_abort();
