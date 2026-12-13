@@ -2692,7 +2692,7 @@ static MetadataNameRecord typed_data_name;
  * node live here. One pump serves all three so the wire behaviour has exactly
  * one definition.
  */
-static void eip712_pump(void) {
+static void eip712_emit_request(void) {
   const Eip712Next* next = eip712_stream_next();
 
   switch (next->kind) {
@@ -2906,7 +2906,18 @@ static void eip712_pump(void) {
   }
 }
 
-void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
+static void clear_idle_typed_tokens(void) {
+  if (eip712_stream_waiting() == EIP712_IDLE &&
+      !erc7730_workflow_active(erc7730_workflow_state()))
+    signed_metadata_tokens_clear();
+}
+
+static void eip712_pump(void) {
+  eip712_emit_request();
+  clear_idle_typed_tokens();
+}
+
+static void start_typed_data(const EthereumSignTypedData* msg) {
   /* First, before any exit: this request owns the record sent ahead of it. */
   signed_metadata_take_name(&typed_data_name);
   CHECK_INITIALIZED
@@ -2936,7 +2947,12 @@ void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
   }
   memzero(&definition, sizeof(definition));
   eip712_stream_begin(msg, certified);
-  eip712_pump();
+  eip712_emit_request();
+}
+
+void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
+  start_typed_data(msg);
+  clear_idle_typed_tokens();
 }
 
 void fsm_msgEthereumTypedDataStructAck(const EthereumTypedDataStructAck* msg) {
