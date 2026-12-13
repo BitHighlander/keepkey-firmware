@@ -803,7 +803,7 @@ TEST(Erc7730Settle, ReviewFlashLoanDrainViaTheNativeCoinWarns) {
 // shown before its type, an NFT with no identifier, or more distinct coins
 // than the device keeps, make the last screen a warning.
 TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
-  const char* unread = "This wallet gives an item the device cannot read.";
+  const char* unread = "Some outgoing items are not listed.";
   {
     // The finding's "give-only" layout: the offer's amount with no type.
     Order order;
