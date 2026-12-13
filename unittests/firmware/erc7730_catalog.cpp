@@ -2504,10 +2504,16 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
 // the settlement review. Without it a drainer order (an NFT for 1 wei to a
 // stranger) reads as calm as a real listing under "Verified by KeepKey".
 TEST(Erc7730Catalog, CertifiedSeaportOrderNeedsTheSettlementReview) {
-  static const uint8_t seaport[32] = {
-      0xfa, 0x44, 0x56, 0x60, 0xb7, 0xe2, 0x15, 0x15, 0xa5, 0x96, 0x17,
-      0xfc, 0xd6, 0x89, 0x10, 0xb4, 0x87, 0xaa, 0x58, 0x08, 0xb8, 0xab,
-      0xda, 0x3d, 0x78, 0xbc, 0x85, 0xdf, 0x36, 0x4b, 0x2c, 0x2f};
+  static const char type[] =
+      "OrderComponents(address offerer,address zone,OfferItem[] offer,"
+      "ConsiderationItem[] consideration,uint8 orderType,uint256 startTime,"
+      "uint256 endTime,bytes32 zoneHash,uint256 salt,bytes32 conduitKey,uint256 counter)"
+      "ConsiderationItem(uint8 itemType,address token,uint256 identifierOrCriteria,"
+      "uint256 startAmount,uint256 endAmount,address recipient)"
+      "OfferItem(uint8 itemType,address token,uint256 identifierOrCriteria,"
+      "uint256 startAmount,uint256 endAmount)";
+  uint8_t seaport[32];
+  keccak_256(reinterpret_cast<const uint8_t*>(type), sizeof(type) - 1, seaport);
   const auto typed = [](const uint8_t* type_hash, uint8_t flags) {
     auto p = minimalProgram();
     p[6] = flags;
