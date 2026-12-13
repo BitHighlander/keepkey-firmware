@@ -5430,8 +5430,12 @@ ChunkedRun signU04(int yes) {
     memcpy(ack.data_chunk.bytes, data.data() + 1024, ack.data_chunk.size);
     ethereum_signing_txack(&ack);
   }
-  kkconfirm_capture_finish();
+  const auto bodies = kkconfirm_capture_finish();
   run.titles = kkconfirm_captured_titles();
+  EXPECT_EQ(7u, bodies.size());
+  if (!bodies.empty())
+    EXPECT_NE(std::string::npos,
+              bodies.back().find("paying up to 0.00343336920912 ETH for gas?"));
   run.code = (int)fsm_test_lastFailureCode();
   run.message = fsm_test_lastFailureMessage();
   if (run.code == 0) {
