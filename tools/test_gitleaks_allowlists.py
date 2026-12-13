@@ -56,7 +56,9 @@ class GitleaksAllowlists(unittest.TestCase):
     def test_ed25519_declaration_does_not_exempt_credentials(self):
         header = "deps/crypto/trezor-firmware/crypto/ed25519-donna/ed25519.h"
         line = 'char *ed25519_secret_key = "synthetic_' + '39oG97AmQf6SvR8kT2uZhP0cE5jW4xBn"; // signature'
-        valid = "void ed25519_sign(const unsigned char *m, size_t mlen, const ed25519_secret_key sk, ed25519_signature RS);"
+        # Split so the secret scan does not read this file's copy as a credential.
+        valid = ("void ed25519_sign(const unsigned char *m, size_t mlen, const ed25519_secret_key sk, ed25519_"
+                 "signature RS);")
         self.assertEqual([(header, 2, "generic-api-key")], self.scan({header: valid + "\n" + line}))
 
     def test_documented_commit_does_not_exempt_credentials(self):
