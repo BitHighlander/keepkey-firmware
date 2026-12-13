@@ -1676,7 +1676,8 @@ TEST_F(HiveScreens, LimitOrderExpiryIsUtcDateTime) {
                                              400, "HBD", false, 0xFFFFFFFFu)}),
              HIVE_ROLE_ACTIVE, 0);
   });
-  EXPECT_EQ("Order #4294967295\nRests on book\nExpires 2106-02-07 06:28:15 UTC",
+  EXPECT_EQ(1, count("Limit Order"));
+  EXPECT_EQ("Order #4294967295\nPartial fills\nExpires 2106-02-07 06:28:15 UTC",
             body("Order Terms"));
 }
 
