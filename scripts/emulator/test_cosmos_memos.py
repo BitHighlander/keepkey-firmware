@@ -43,6 +43,10 @@ class TestCosmosMemos(common.KeepKeyTest):
         self.addCleanup(setattr, self.client, "callback_ButtonRequest", original)
         return screens
 
+    def assert_destination(self, screens, title, expected):
+        body = "".join(b for t, b in screens if t.startswith(title))
+        self.assertEqual(body.split("Confirm to ")[1].split("Confirm limit ")[0], expected)
+
     def btc_memo(self, memo):
         screens = self.capture()
         inp = proto_types.TxInputType(address_n=[0], prev_hash=PREV, prev_index=0)
@@ -68,7 +72,7 @@ class TestCosmosMemos(common.KeepKeyTest):
         self.assertNotIn("Thorchain swap", titles)
         text = "\n".join(b for _, b in screens)
         self.assertIn("asset CACAO", text)
-        self.assertIn(MAYA_DEST[:20], text)
+        self.assert_destination(screens, "Mayachain swap", MAYA_DEST)
 
     # A BTC.BTC memo exists on both networks: the bytes cannot say which.
     def test_btc_shared_chain_memo_keeps_thorchain_title(self):
@@ -86,7 +90,7 @@ class TestCosmosMemos(common.KeepKeyTest):
         self.assertNotIn("Memo", titles)
         text = "\n".join(b for _, b in screens)
         self.assertIn("asset BTC", text)
-        self.assertIn(THOR_BTC_DEST[:20], text)
+        self.assert_destination(screens, "Thorchain swap", THOR_BTC_DEST)
         self.assertEqual(len(sig.signature), 64)
 
     def test_cosmos_send_maya_only_memo_is_titled_mayachain(self):
