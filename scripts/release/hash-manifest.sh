@@ -221,11 +221,13 @@ self_test() {
   echo "self-test: ok"
 }
 
-[ "${1:-}" = "--self-test" ] && { self_test; exit 0; }
+[ "$#" -eq 1 ] && [ "$1" = "--self-test" ] && { self_test; exit 0; }
 
 REQUIRE_SIGNED=0
 if [ "${1:-}" = "--require-signed" ]; then REQUIRE_SIGNED=1; shift; fi
 
+[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || exit 2
+for arg in "$@"; do case "$arg" in --*) exit 2;; esac; done
 DIR=$1; VERSION=$2; VARIANT=$3
 case "$VARIANT" in
   full) SUFFIX= ;;
