@@ -1,4 +1,6 @@
 extern "C" {
+#include "keepkey/board/font.h"
+#include "keepkey/board/layout.h"
 #include "keepkey/board/keepkey_button.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/board/messages.h"
@@ -2403,6 +2405,15 @@ TEST_F(MoneroTxHandlers, ReviewThenSignTheCoreVerifiedTransaction) {
   EXPECT_TRUE(found);
   expect_wiped();
   EXPECT_EQ(0, kkconfirm_drain() + 2); /* no confirmation left over */
+}
+
+TEST(MoneroTxDisplay, PagedZeroOutputTitleFits) {
+  for (std::string title : {MONERO_TESTNET_ZERO,
+                            MONERO_STAGENET_ZERO}) {
+    title += " 1/2";
+    for (char& c : title) c = (char)toupper((unsigned char)c);
+    EXPECT_LE(calc_str_width(get_title_font(), title.c_str()), TITLE_WIDTH);
+  }
 }
 
 TEST_F(MoneroTxHandlers, SweepReviewShowsBothFullAddressesAndZeroAmountLabel) {
