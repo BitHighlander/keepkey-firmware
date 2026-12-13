@@ -1169,11 +1169,6 @@ TEST(Ethereum, TransferTickerComesFromThisMessageNotTheLastOne) {
   EXPECT_NE(nullptr, strstr(buf, " ETH")) << buf;
 }
 
-TEST(Ethereum, LegacyJsonEip712StaysDisabledWhileStructuredStreamIsEnabled) {
-  EXPECT_FALSE(ethereum_structured_eip712_enabled());
-  EXPECT_TRUE(ethereum_streamed_eip712_enabled());
-}
-
 TEST(Ethereum, NativeThorConfirmationDisplaysValueInsteadOfAbiAmount) {
   EthereumSignTx msg;
   MakeThorDeposit(&msg, THOR_ROUTER, 1);

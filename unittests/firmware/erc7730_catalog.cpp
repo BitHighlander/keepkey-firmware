@@ -479,6 +479,17 @@ class Erc7730SigningHandlers : public ::testing::Test {
   }
 };
 
+TEST_F(Erc7730SigningHandlers, LegacyJsonIsDisabled) {
+  Ethereum712TypesValues request{};
+  fsm_msgEthereum712TypesValues(&request);
+  Failure response{};
+  ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_Failure,
+                                     Failure_fields, &response));
+  EXPECT_EQ(FailureType_Failure_Other, response.code);
+  EXPECT_STREQ("Structured EIP-712 disabled pending canonical display hardening",
+               response.message);
+}
+
 // 7.17: an approve() or increaseAllowance() definition starts its replay like
 // any other, with the allowance policy armed for the first calldata pass; a
 // short recognized allowance is refused before review begins.
