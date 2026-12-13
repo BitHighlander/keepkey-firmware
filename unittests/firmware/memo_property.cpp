@@ -104,7 +104,7 @@ std::string unshown_fields(const std::string& memo,
   const auto pos = all.find(asset);
   if (pos == std::string::npos || !ends.count(pos + asset.size()))
     why += "[asset and chain]";
-  const char* add[] = {"Confirmto", "bpsto", "Affiliatefee"};
+  const char* add[] = {maya ? "Confirmto" : "Pairedaddress", "bpsto", "Affiliatefee"};
   const char* labels[] = {"Confirmto", "Confirmlimit", "bpsto", "Affiliatefee",
                           "DEXaggregator", "Finaltoken", "Minoutput"};
   size_t next = 0;

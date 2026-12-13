@@ -660,7 +660,7 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
     }
     if (pool != NULL) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Thorchain add liquidity", "Confirm to %s", pool)) {
+                   "Thorchain add liquidity", "Paired address %s", pool)) {
         return THORCHAIN_MEMO_CANCELLED;
       }
     }
