@@ -22,7 +22,7 @@ typedef struct _ThorchainMsgDeposit ThorchainMsgDeposit;
 // Valid: [a-z0-9./\-]. Rejects empty string, quotes, backslashes, whitespace.
 bool thorchain_isValidDenom(const char* denom);
 
-// Deposit asset grammar: as above but uppercase alpha also allowed.
+// Deposit asset grammar: also accepts uppercase letters and '~'.
 bool thorchain_isValidAsset(const char* asset);
 
 bool thorchain_signTxInit(const HDNode* _node, const ThorchainSignTx* _msg);
