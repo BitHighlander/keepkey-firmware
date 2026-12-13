@@ -49,10 +49,9 @@ bool canonical_uint(const std::string& s, uint64_t* v) {
   return true;
 }
 
-// "Receive at least 0.00006074 BTC.BTC" -> 6074 (1e8 units), from the text.
 bool shown_limit(const std::vector<std::string>& screens, uint64_t* units, bool intermediate) {
   for (const auto& s : screens) {
-    const std::string tag = intermediate ? "Intermediate min " : "Receive at least ";
+    const std::string tag = intermediate ? "Intermediate min " : "Swap limit ";
     if (s.compare(0, tag.size(), tag) != 0) continue;
     std::string num =
         s.substr(tag.size(), s.find(' ', tag.size()) - tag.size());
