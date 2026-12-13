@@ -98,12 +98,14 @@ struct Order {
     return pay(type, token, amount, amount, to_signer);
   }
 
-  std::string review(uint64_t chain, Erc7730SettleVerdict expected) {
-    if (refused) return "<refused>";
+  std::string review(uint64_t chain, int expected) {
     Erc7730SettleVerdict verdict = ERC7730_SETTLE_CALM;
     char body[ERC7730_SETTLE_BODY_MAX];
-    if (!erc7730_settle_review(&settle, chain, &verdict, body, sizeof(body)))
+    if (refused ||
+        !erc7730_settle_review(&settle, chain, &verdict, body, sizeof(body))) {
+      EXPECT_EQ(expected, -1);
       return "<refused>";
+    }
     EXPECT_EQ(verdict, expected) << body;
     return body;
   }
@@ -295,7 +297,7 @@ TEST(Erc7730Settle, ItemTypeDecidesWhatIsReceived) {
   EXPECT_EQ(Order()
                 .give()
                 .pay(6, kZero, "1000000000000000000", true)
-                .review(1, ERC7730_SETTLE_UNVALUED),
+                .review(1, -1),
             "<refused>");
   // Start and end in two tokens: unread.
   Order order;
@@ -824,7 +826,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
     EXPECT_EQ(Order()
                   .give(2, kNft, "1", nullptr, nullptr)
                   .pay(0, kZero, "1000000000000000000", true)
-                  .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+                  .review(1, -1),
               "<refused>");
     // Without the amount screen (a definition that never shows it).
     Order order;
@@ -982,7 +984,7 @@ TEST(Erc7730Settle, ReviewAnErc721NamingAnUnlistedTokenWarns) {
 TEST(Erc7730Settle, ReviewALongNftLineFailsClosed) {
   EXPECT_EQ(Order()
                 .pay(3, kNft, kMax, kMax, true, kMax)
-                .review(1, ERC7730_SETTLE_CALM),
+                .review(1, -1),
             "<refused>");
 }
 
@@ -1176,7 +1178,7 @@ TEST(Erc7730Settle, ReviewR2Attacks) {
       .pay(0, kZero, "1000000000000000000", true)
       .pay(0, kZero, "1000000000000000000", true)
       .review(1, ERC7730_SETTLE_NOTHING);
-  // 2 WETH given, 1 ETH and 1 WETH paid back: each nets against all given.
+  // 2 WETH given, 1 ETH and 1 WETH paid back: together they cover the debit.
   Order()
       .give()
       .give(1, kWeth, "2000000000000000000")
