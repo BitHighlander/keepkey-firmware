@@ -4098,6 +4098,8 @@ TEST_F(CertifiedMetadataTest,
   EXPECT_EQ(got[0].body,
             "Swap 366279323182464682886 units of unverified token for at "
             "least 17411440 units of unverified token");
+  EXPECT_EQ(got[4].title, "Token you receive");
+  EXPECT_EQ(got[4].body, "Not identified by KeepKey\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
 }
 
 /* Ahead of a typed-data request (a Permit2 PermitSingle), a certified 0x07
