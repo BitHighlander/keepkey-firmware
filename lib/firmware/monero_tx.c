@@ -173,7 +173,7 @@ const char* monero_tx_result_text(MoneroTxResult result) {
     case MONERO_TX_ERR_SCALAR:
       return "Invalid Monero scalar";
     case MONERO_TX_ERR_CHANGE:
-      return "Monero change must return to this wallet";
+      return "Invalid Monero change address or amount";
     case MONERO_TX_ERR_AMOUNT:
       return "Monero amount overflow";
     case MONERO_TX_ERR_RING:

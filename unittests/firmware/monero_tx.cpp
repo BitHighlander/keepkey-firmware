@@ -1099,6 +1099,8 @@ TEST_F(MoneroTx, ChangeIsWhatTheDeviceDerivesNeverWhatTheHostDeclares) {
   p = simple_plan();
   p.init.tsx_data.change_dts.amount += 1;
   EXPECT_EQ(MONERO_TX_ERR_CHANGE, monero_tx_review(key, &p.init, &review));
+  EXPECT_STREQ("Invalid Monero change address or amount",
+               monero_tx_result_text(MONERO_TX_ERR_CHANGE));
 
   /* No output pays the wallet: nothing can be change. */
   p = simple_plan();
