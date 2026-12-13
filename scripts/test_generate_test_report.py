@@ -21,6 +21,21 @@ class ReleaseCapabilities(unittest.TestCase):
     """A release must not ship with a required capability's controls skipped,
     in either product; a staged block may lack later capabilities."""
 
+    def test_bitcoin_merge(self):
+        import subprocess
+        scripts = Path(__file__).resolve().parent
+        merge = (scripts / "emulator/validate-integration.sh").read_text().split("<<'PY'\n")[1].split("\nPY")[0]
+        with tempfile.TemporaryDirectory() as d:
+            for folder, names in (("python-keepkey", "junit junit-safe-incident junit-native-contacts junit-cosmos-memos"),
+                                  ("firmware-unit", "board crypto firmware pallas-ct zcash-crypto zcash-display")):
+                Path(d, folder).mkdir()
+                for name in names.split():
+                    Path(d, folder, name + ".xml").write_text(f'<testsuite><testcase name="{name}"/></testsuite>')
+            subprocess.run(["python3", "-c", merge], cwd=scripts.parent / "deps/python-keepkey/tests",
+                           env=dict(os.environ, REPORT_ROOT=d, KK_FIRMWARE_VARIANT="bitcoin-only"), check=True)
+            self.assertEqual({".junit", ".board", ".crypto", ".firmware"},
+                             set(report.read_junit_cases(Path(d, "junit-merged.xml"))))
+
     def test_lists_are_known_and_bitcoin_only_is_a_subset(self):
         for lists in report.RELEASE_CAPABILITIES.values():
             self.assertLessEqual(lists["full"], report.KNOWN_CAPABILITIES)

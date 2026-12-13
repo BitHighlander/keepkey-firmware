@@ -105,6 +105,8 @@ class Base(Erc7730Harness, common.KeepKeyTest):
         self.client.apply_policy("AdvancedMode", 1)
 
     def _record(self, row, name, pages):
+        if row in (2, 3, 5, 6):
+            self.assertTrue(any(t == "Transaction" and "paying up to 65535 Wei for gas?" in b for t, b in pages), pages)
         REPLAYS.append([row, name, [list(p) for p in pages]])
 
     # ---- typed data ----
@@ -139,21 +141,48 @@ class Base(Erc7730Harness, common.KeepKeyTest):
               % (row, name, streamed, certified, walks))
         return pages, streamed, certified, streamed_pages
 
+    def check_fields(self, pages, pairs):
+        fields = [b.removesuffix("\n(this wallet)").lower() for _, b in self._fields(pages)]
+        self.assertTrue(fields)
+        for label, value in pairs:
+            self.assertIn(f"{label}:\n{value}".lower(), fields)
+
     def check_order(self, pages, order):
-        self.assertIn(order["receiver"].lower(), self._flat(pages))
+        self.assertEqual(order["feeAmount"], "0")  # No separate fee field in this definition.
         token, amount = order["sellToken"], order["sellAmount"]
         expected = {
             "0xdac17f958d2ee523a2206206994597c13d831ec7": "1399.913756 USDT",
             WETH.lower(): "0.038715676259644039 WETH",
             "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599": "0.00604134 WBTC",
         }.get(token, amount + "\nunknown token\n" + token)
-        self.assertIn("pay up to:\n" + expected.lower(), [b.lower() for _, b in pages])
+        buy = {"1375938691": "1375.938691 USDC", "58030335": "58.030335 USDC",
+               "7702409226564855": "0.007702409226564855 ETH",
+               "604216": "604216\nunknown token\n" + order["buyToken"]}[order["buyAmount"]]
+        self.check_fields(pages, [("Pay up to", expected), ("Receive at least", buy),
+                                  ("Receiver (0x0 is you)", order["receiver"])])
+
+    def check_ethflow(self, pages, data, value=None):
+        cancel = value is None
+        sell = int(data[138:202], 16)
+        if not cancel:
+            self.assertEqual(value, sell)
+            self.check_fields(pages, [("Fee amount", str(int(data[330:394], 16)))])
+        whole, wei = divmod(sell, 10**18)
+        units, fraction = divmod(int(data[202:266], 16), 10**6)
+        self.check_fields(pages, [
+            ("Refund up to" if cancel else "Sell (native coin)", f"{whole}.{wei:018d}".rstrip("0") + " ETH"),
+            ("Order bought at least" if cancel else "Receive at least", f"{units}.{fraction:06d} USDC"),
+            ("Receiver", "0x" + data[98:138])])
 
     def check_uid(self, pages, calldata):
         args = bytes.fromhex(calldata[10:])
         start = int.from_bytes(args[:32], "big") + 32
         self.assertEqual(int.from_bytes(args[start-32:start], "big"), 56)
-        self.assertIn(args[start:start+56].hex(), self._flat(pages))
+        self.check_fields(pages, [("Order UID", "0x" + args[start:start+56].hex())])
+        if start == 96:
+            flag = int.from_bytes(args[32:64], "big")
+            effect = load("cow-gpv2-settlement.calldata.json")["descriptor"]["metadata"]["enums"]["signed"][str(flag)]
+            self.check_fields(pages, [("Effect", f"label set by signer\n{effect} ({str(bool(flag)).lower()})")])
 
     def _signature(self, tx):
         self.assertIsInstance(tx, eth.EthereumTxRequest)
@@ -283,8 +312,7 @@ class TestCowTypedData(Base):
             d["descriptor"])
         for uid in uids:
             self.assertIn(uid.lower(), self._flat(streamed_pages))
-            self.assertIn(uid.lower(), self._flat(pages),
-                          "full uid must be on screen: " + uid)
+            self.check_fields(pages, [("Order UID", uid)])
         # Streaming also shows the whole uid: the definition adds the label
         # and the count, it does not hide anything.
         self.assertLessEqual(certified, streamed + 2)
@@ -308,8 +336,7 @@ class TestCowCalldata(Base):
             2, "GPv2Settlement.invalidateOrder (real tx %s)" % tx["hash"],
             SETTLEMENT, 0, tx["input"], d["descriptor"],
             "invalidateOrder(bytes orderUid)")
-        uid = tx["input"][2 + 8 + 64 + 64:2 + 8 + 64 + 64 + 112]
-        self.assertIn(uid.lower(), self._flat(pages))
+        self.check_uid(pages, tx["input"])
 
     def test_row3_settlement_pre_signature_authorize(self):
         d = load("cow-gpv2-settlement.calldata.json")
@@ -341,13 +368,7 @@ class TestCowCalldata(Base):
                 % (tx["hash"], tx["value"]), ETHFLOW, tx["value"], tx["input"],
                 d["descriptor"], [s for s in d["descriptor"]["display"]["formats"]
                                   if s.startswith("createOrder")][0])
-            whole, wei = divmod(tx["value"], 10**18)
-            amount = f"{whole}.{wei:018d}".rstrip("0").rstrip(".")
-            self.assertIn(("Signer field", f"Sell (native coin):\n{amount} ETH"), pages)
-            # The receiver is the low 20 bytes of the second ABI word.
-            receiver = tx["input"][10 + 64 + 24:10 + 128].lower()
-            self.assertIn("receiver:\n0x" + receiver,
-                          [b.lower() for t, b in pages if t == "Signer field"])
+            self.check_ethflow(pages, tx["input"], tx["value"])
 
     def test_row6_ethflow_invalidate_order(self):
         d = load("cow-ethflow.calldata.json")
@@ -360,10 +381,7 @@ class TestCowCalldata(Base):
             "createOrder tx %s under selector 0x7bc41b96; no user-called "
             "invalidateOrder was found in ~2M blocks)" % tx["hash"],
             ETHFLOW, 0, data, d["descriptor"], sig)
-        sell = int(data[10+128:10+192], 16)
-        whole, wei = divmod(sell, 10**18)
-        self.assertIn(("Signer field", f"Refund up to:\n{whole}.{wei:018d} ETH"), pages)
-        self.assertIn("receiver:\n0x" + data[10+64+24:10+128].lower(), [b.lower() for _, b in pages])
+        self.check_ethflow(pages, data)
 
 
 class TestHyperliquid(Base):
@@ -375,13 +393,12 @@ class TestHyperliquid(Base):
                            d["descriptor"], chain)
         pages = result[0]
         if "agentAddress" in message:
-            self.assertIn(message["agentAddress"].lower(), self._flat(pages))
+            self.check_fields(pages, [("Agent may trade for you", message["agentAddress"])])
         if "destination" in message:
-            self.assertIn(message["destination"].lower(), self._flat(pages))
-            label = "Amount" if "token" in message else "USDC amount"
-            self.assertIn(("Signer field", label + ":\n" + message["amount"]), pages)
+            self.check_fields(pages, [("Withdraw to" if row == 117 else "Send to", message["destination"]),
+                                      ("Amount" if "token" in message else "USDC amount", message["amount"])])
             if "token" in message:
-                self.assertIn(("Signer field", "Token:\n" + message["token"]), pages)
+                self.check_fields(pages, [("Token", message["token"])])
         return result
 
     def test_row116_approve_agent_real_dapp_values(self):
@@ -486,7 +503,7 @@ class TestHyperliquid(Base):
             {"hyperliquidChain": "Mainnet", "amount": "100",
              "toPerp": True, "nonce": "1783201736956"},
             "Hyperliquid usdClassTransfer to perps")[0]
-        self.assertIn(("Signer field", "USDC amount:\n100"), pages)
+        self.check_fields(pages, [("USDC amount", "100")])
         self.assertIn(("Signer field", "Move to:\nlabel set by signer\n"
                        "Perps account (true)"), pages)
 
@@ -496,7 +513,7 @@ class TestHyperliquid(Base):
             {"hyperliquidChain": "Mainnet", "amount": "100",
              "toPerp": False, "nonce": "1783201736957"},
             "Hyperliquid usdClassTransfer to spot")[0]
-        self.assertIn(("Signer field", "USDC amount:\n100"), pages)
+        self.check_fields(pages, [("USDC amount", "100")])
         self.assertIn(("Signer field", "Move to:\nlabel set by signer\n"
                        "Spot account (false)"), pages)
 
@@ -560,8 +577,7 @@ class TestPermit2(Base):
             "f3841cd1", permit2_doc("PermitSingle", self.SINGLE),
             "Permit2 PermitSingle: the catalog's shipped chain-1 program, "
             "USDC to Universal Router v2")
-        self.assertIn(UR, "\n".join(b for _, b in pages))
-        self.assertIn("1000 USDC", "\n".join(b for _, b in pages))
+        self.check_fields(pages, [("Spender", UR), ("Amount allowance", "1000 USDC")])
 
     def test_row137_permit_batch_new_definition(self):
         d = load("permit2-permitbatch.eip712.json")
@@ -575,8 +591,7 @@ class TestPermit2(Base):
         pages, streamed, certified, _ = self._typed(
             137, "Permit2 PermitBatch: new definition, USDC + WETH to "
             "Universal Router v2", doc, d["descriptor"])
-        text = "\n".join(b for _, b in pages)
-        self.assertIn(UR, text)
+        self.check_fields(pages, [("Spender", UR), ("Amount", "1000 USDC"), ("Amount", "0.5 WETH")])
         self.assertIn(("Signer field 1 of 2", "Amount:\n1000 USDC"), pages)
         self.assertIn(("Signer field 2 of 2", "Amount:\n0.5 WETH"), pages)
         self.assertLess(certified, streamed)
@@ -590,10 +605,8 @@ class TestPermit2(Base):
         pages = self._typed(
             137, "Permit2 PermitBatch with the maximum uint160 amount",
             doc, d["descriptor"])[0]
-        self.assertIn(UR.lower(), self._flat(pages))
-        self.assertIn("USDC", "\n".join(b for _, b in pages))
-        self.assertIn("Unlimited", "\n".join(b for _, b in pages).replace(
-            "unlimited", "Unlimited"))
+        whole, fraction = divmod(2**160 - 1, 10**6)
+        self.check_fields(pages, [("Spender", UR), ("Amount", f"Signer: Unlimited\n{whole}.{fraction:06d} USDC")])
 
 
 class TestCertifiedTier(Base):
@@ -649,14 +662,13 @@ class TestCertifiedTier(Base):
         self.assertEqual(result.signature, baseline.signature)
         pages = self._first_pages()
         for uid in doc["message"].get("orderUids", []):
-            self.assertIn(uid.lower(), self._flat(pages))
+            self.check_fields(pages, [("Order UID", uid)])
         if row == 0:
             self.check_order(pages, doc["message"])
         if row == 137:
-            self.assertIn(UR.lower(), self._flat(pages))
-            self.assertIn("1000 USDC", "\n".join(b for _, b in pages))
+            self.check_fields(pages, [("Spender", UR), ("Amount", "1000 USDC")])
         if row == 116:
-            self.assertIn(doc["message"]["agentAddress"].lower(), self._flat(pages))
+            self.check_fields(pages, [("Agent may trade for you", doc["message"]["agentAddress"])])
         self._record(row, name + " [certified by test root]", pages)
         titles = [t for t, _ in pages]
         self.assertIn("Verified by KeepKey", titles)
@@ -702,8 +714,7 @@ class TestCertifiedTier(Base):
         self.assertEqual(self._signature(result), self._signature(baseline))
         pages = self._first_pages()
         if row == 5:
-            self.assertIn(("Signer field", "Sell (native coin):\n0.121224931843080001 ETH"), pages)
-            self.assertIn("receiver:\n0x" + calldata[98:138].lower(), [b.lower() for _, b in pages])
+            self.check_ethflow(pages, calldata, value)
         if row in (2, 3):
             self.check_uid(pages, calldata)
         self._record(row, name + " [certified by test root]", pages)

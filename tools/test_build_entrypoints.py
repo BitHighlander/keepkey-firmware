@@ -14,10 +14,37 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_ci_grep_errors(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        gates = [s.split("\n\n")[0] for s in ci.split("Enforce RNG source invariants\n        run: |")[1:]]
+        self.assertEqual(2, len(gates))
+        for gate in gates + [ci.split("# Count issues by severity")[1].split("\n\n")[0]]:
+            for pattern in (("=0", "random") if gate in gates else ("-c",)):
+                stub = f'grep() {{ case "$*" in *{pattern}*) return 2;; esac; command grep "$@"; }}'
+                with self.subTest(pattern=pattern):
+                    self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+
+    def test_windows_import_gate(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        gate = ci.split("> win-objdump.txt")[1].split("\n\n")[0]
+        shell = ["bash", "-e"] + (["-o", "pipefail"] if "defaults:\n  run:\n    shell: bash" in ci else [])
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "win-objdump.txt").write_text("DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll extra\n")
+            for stub in ("", "awk(){ echo kernel32.dll; return 7; }",
+                         'grep(){ if [ "$1" = -v ]; then return 2; fi; command grep "$@"; }'):
+                with self.subTest(stub=stub):
+                    self.assertNotEqual(0, subprocess.call(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d))
+
+    def test_bootloader_inspection(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        gate = script.split("stop rather than publish it.")[1].split("\n\n")[0]
+        for stub in ("ls(){ return 7; }", "ls(){ echo bootloader; }; grep(){ return 7; }"):
+            self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+
     def test_manifest_arguments(self):
         with tempfile.TemporaryDirectory() as d:
-            Path(d, "firmware.keepkey.v1.bin").write_bytes(b"KPKY\1".ljust(257, b"\0"))
-            for args in (["--self-test", "--require-signed"], [d, "1", "full", "", "--require-signed"]):
+            Path(d, "firmware.keepkey.v1.0.0.bin").write_bytes(b"KPKY\1".ljust(257, b"\0"))
+            for args in (["--self-test", "--require-signed"], [d, "1.0.0", "full", "", "--require-signed"]):
                 with self.subTest(args=args):
                     self.assertNotEqual(0, subprocess.call(["sh", ROOT / "scripts/release/hash-manifest.sh", *args],
                                                           stdout=subprocess.DEVNULL))
@@ -122,8 +149,8 @@ class BuildEntrypoints(unittest.TestCase):
                     git("update-ref", "refs/tags/release", "HEAD")
             result = subprocess.check_output(
                 ["bash", "-c", script.split("git submodule update")[0] +
-                 'git log -1 --format=%s && git rev-parse --abbrev-ref HEAD', "verify", "release"],
-                env=dict(os.environ, KEEPKEY_REPO=tmp, TMPDIR=tmp), text=True)
+                 ': > "$WORK/build.log"; git log -1 --format=%s && git rev-parse --abbrev-ref HEAD', "verify", "release"],
+                env=dict(os.environ, KEEPKEY_REPO=tmp, TMPDIR='.'), cwd=tmp, text=True)
             self.assertEqual(["tag", "HEAD"], result.splitlines()[-2:])
 
     def test_string_prototypes_match_supported_libcs(self):

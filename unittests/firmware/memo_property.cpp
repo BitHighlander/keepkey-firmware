@@ -91,8 +91,9 @@ std::string unshown_fields(const std::string& memo,
   std::string why;
   if (memo.find('|') != std::string::npos && is_swap(f[0]) && !maya) {
     // THORChain aggregator outbound memo: the whole memo is paged at once.
-    if (all.find(squash(memo)) == std::string::npos) why += "[whole memo]";
-    return why;
+    std::string raw;
+    for (size_t i = 1; i < screens.size(); i++) raw += screens[i];
+    return raw == memo ? "" : "[whole memo]";
   }
   if (f.size() < 2) return "[missing asset]";
   const size_t dot = f[1].find('.');
@@ -163,6 +164,9 @@ TEST(MemoProperty, MissingLimitOrChainCannotMatchAnotherField) {
   EXPECT_EQ("", unshown_fields(memo, pages));
   for (auto bad : {"Affiliate fee 30 bps to kk2", "Affiliate fee 300 bps to kk"})
     EXPECT_NE("", unshown_fields(memo, {pages[0], pages[1], pages[2], bad}));
+  const std::string outbound = memo + "|0xfinal";
+  EXPECT_EQ("", unshown_fields(outbound, {pages[0], memo, "|0xfinal"}));
+  EXPECT_NE("", unshown_fields(outbound, {pages[0], outbound + "0"}));
   pages[0] = "Confirm swap asset ETH";
   EXPECT_NE("", unshown_fields(memo, pages));
 }

@@ -570,6 +570,14 @@ TEST(SolanaBundle, NativeInstructionsAreNeverDescribedByAnEntry) {
       payload.data(), payload.size(), &tx, tx.accounts[0], &scratch, &m));
   EXPECT_EQ(m.num_matched, 1);  // the Transfer stays native (static companion)
   EXPECT_EQ(m.entry[1], SOL_BUNDLE_NONE);
+  std::vector<Screen> got;
+  ASSERT_TRUE(solana_buildBundleReview(
+      &msg0, &tx, payload.data(), payload.size(), &m, &scratch, tx.accounts[0],
+      "Test", "abcd1234", collect, &got));
+  for (const auto& sc : got)
+    if (sc.title == "Limits" && sc.body == "Also sends 0.000000001 SOL to\n"
+        "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4") return;
+  FAIL() << "Missing native transfer";
 }
 
 TEST(SolanaBundle, BadFramingIsRefused) {

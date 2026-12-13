@@ -13,6 +13,9 @@
 #   git push origin v7.15.0-rc17
 
 name: Release
+defaults:
+  run:
+    shell: bash
 
 on:
   push:
@@ -498,9 +501,11 @@ jobs:
 
           # Firmware only. If a bootloader ever reaches this directory again,
           # stop rather than publish it.
-          if ls release-assets/ | grep -i bootloader; then
+          assets=$(ls -A release-assets/)
+          if grep -i bootloader <<< "$assets"; then
             echo "::error::A bootloader artifact reached the release assets."
             exit 1
+          else test "$?" = 1
           fi
 
       - name: Attach emulator libraries

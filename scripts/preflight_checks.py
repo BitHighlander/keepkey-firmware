@@ -68,7 +68,8 @@ add_subdirectory("${FIRMWARE_ROOT}/unittests" unittests)
         built = set()
         for btc, full in [('OFF', 'ON'), ('ON', 'OFF')]:
             subprocess.run(['cmake', '-S', str(project), '-B', str(project / 'build'),
-                            '-G', 'Unix Makefiles', '-DFIRMWARE_ROOT=' + str(root),
+                            '-C', str(Path(__file__).resolve().parents[1] / 'cmake/caches/emulator.cmake'),
+                            '-DCMAKE_BUILD_TYPE=Debug', '-G', 'Unix Makefiles', '-DFIRMWARE_ROOT=' + str(root),
                             '-DKK_BITCOIN_ONLY=' + btc, '-DKK_MONERO=' + full,
                             '-DKK_ZCASH_PRIVACY=' + full], check=True, stdout=subprocess.DEVNULL)
             commands = json.loads((project / 'build/compile_commands.json').read_text())

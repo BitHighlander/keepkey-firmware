@@ -485,6 +485,8 @@ def read_elf(path):
 
     with open(path, "rb") as stream:
         elf = ELFFile(stream)
+        if elf["e_type"] != "ET_EXEC":
+            raise Failure("expected linked firmware")
         symtab = elf.get_section_by_name(".symtab")
         if symtab is None:
             raise Failure(f"{path} has no .symtab")
@@ -511,7 +513,7 @@ def read_elf(path):
         required = set()
         is_code = instruction_test(marks, extents)
         for section in elf.iter_sections():
-            if section["sh_type"] != "SHT_PROGBITS" or not section["sh_addr"]:
+            if not section["sh_flags"] & 2 or section["sh_type"] == "SHT_NOBITS":
                 continue
             data = section.data()
             off = 0
@@ -523,7 +525,7 @@ def read_elf(path):
                     if data[off + 1] >= 0xe8:
                         off += 2
                 off += 2
-            for off in range(0, len(data) - 3, 4):
+            for off in range(len(data) - 3):
                 value = struct.unpack_from("<I", data, off)[0]
                 if value & 1 and not is_code(section["sh_addr"] + off):
                     stored.add(value & ~1)
@@ -558,7 +560,8 @@ def parse_disassembly(lines, funcs, objects=(), dynamic=None, required=None):
                 current = scan = None
             continue
         insn = INSN.match(line)
-        if scan and not insn and line.strip() and not line.startswith("Disassembly of section "):
+        # objdump prints "..." for the zero padding it skips between functions.
+        if scan and not insn and line.strip() not in ("", "...") and not line.startswith("Disassembly of section "):
             raise Failure(f"{current.name}: unparsed line {line!r}")
         if insn and scan and required is not None and not insn[2].startswith("."):
             required.discard(int(insn[1], 16))
@@ -618,8 +621,10 @@ def cross_check_frames(by_addr, frames):
         if len(found) != 1:
             continue
         f = next(iter(found))
+        if f.error:
+            continue
         compared.add(f.addr)
-        if f.peak < size and not f.error:
+        if f.peak < size:
             short.append(f"{f.name} {f.peak} B < {size} B ({location})")
     return len(compared), short
 
@@ -682,6 +687,7 @@ class Graph:
     def wire_indirect(self, stored):
         """Charge all configured matches, even for register-built addresses."""
         spec = self.config["indirect"]
+        wired = set()
         taken = sorted((self.by_addr[a] for a in stored if a in self.by_addr),
                        key=lambda f: f.addr)
         for f in self.by_addr.values():
@@ -695,16 +701,16 @@ class Graph:
                     + ": wire its targets in the stack-depth config")
             depth = max(d for d, _ in f.indirect)
             for key in keys:
+                wired.update(spec[key]["targets"])
                 for callee in self.by_addr.values():
                     if matches_any(callee.aliases, spec[key]["targets"]):
                         self.edges[f.name].append((depth, callee.name))
-        wired = [p for entry in spec.values() for p in entry["targets"]]
         excluded = [p for entry in self.config.get("not_called", {}).values()
                     for p in entry["functions"]]
-        for pattern in list(spec) + wired + excluded:
+        for pattern in list(spec) + sorted(wired) + excluded:
             self.check_pattern(pattern)
         loose = [f.name for f in taken
-                 if not matches_any(f.aliases, wired + excluded)]
+                 if not matches_any(f.aliases, wired.union(excluded))]
         if loose:
             raise Failure(
                 "functions whose address is stored in the image are neither "

@@ -78,6 +78,7 @@ check_image() {
 }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kk-verify-repro.XXXXXX")"
+case "$WORK" in /*) ;; *) WORK=$PWD/$WORK;; esac
 echo "work dir: $WORK"
 
 echo "==> cloning $REPO_URL @ $TAG"
