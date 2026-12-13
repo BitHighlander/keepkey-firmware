@@ -126,7 +126,7 @@ static int libkkemu_initialized = 0;
  * The host drains via kkemu_pop_frame(). Adjacent identical frames are
  * skipped so an idle firmware doesn't spam the ring.
  *
- * Sized for ~4 seconds at 16ms refresh. Cross-thread in thread-driven mode:
+ * Sized for ~1 second at 16ms refresh. Cross-thread in thread-driven mode:
  * the poll thread is the sole producer, the host (kkemu_pop_frame) the sole
  * consumer — a lock-free SPSC ring with the same atomic discipline as the HID
  * rings (ringbuf.c). When the ring is full the producer drops the NEW frame
