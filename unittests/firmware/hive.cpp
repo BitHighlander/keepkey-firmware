@@ -1597,6 +1597,7 @@ TEST_F(HiveScreens, PayoutBeneficiariesShowTheirShares) {
                                           {{"aaron", 1000}, {"zoe", 500}})}),
              HIVE_ROLE_POSTING, 0);
   });
+  EXPECT_EQ("@alice\nMax 1000 HBD\nHBD half kept 100.00%", body("Payout Options"));
   ASSERT_EQ(2, count("Payout Beneficiary"));
   EXPECT_EQ("1/2: @aaron\ngets 10.00%", body("Payout Beneficiary"));
   EXPECT_EQ("Payout Beneficiary", titles.at(9));
