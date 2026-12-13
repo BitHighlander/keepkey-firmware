@@ -1492,6 +1492,11 @@ TEST(Tron, EnvelopeOwnerFieldByContractType) {
       ASSERT_TRUE(ok);
       const auto& want = field2.count(type) ? a2 : a1;
       EXPECT_EQ(want, std::vector<uint8_t>(owner, owner + sizeof(owner)));
+      std::vector<uint8_t> negative;
+      putVarintField(negative, 8, UINT64_MAX);
+      putBytesField(negative, 11, contractMsg(type, "x", v));
+      EXPECT_FALSE(tron_parseEnvelope(negative.data(), negative.size(),
+                                      &expiration, owner, &permission_id));
     } else {
       EXPECT_FALSE(ok);
     }
