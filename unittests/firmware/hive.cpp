@@ -1430,10 +1430,10 @@ class HiveScreens : public ::testing::Test {
   std::vector<std::string> screens, titles;
 
   void SetUp() override {
-    ASSERT_TRUE(kkconfirm_preload(0, 0));
-    ASSERT_EQ(0, kkconfirm_drain());
     previous = emulator_flash_base;
     emulator_flash_base = flash.data();
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
     storage_init();
     LoadDevice load = {};
     load.has_mnemonic = true;
