@@ -12,12 +12,15 @@ from __future__ import print_function
 import re
 import sys
 
-ROW = re.compile(r'^X\((\d+), "((?:\\x[0-9A-Fa-f]{2}){20})", " ([^"]*)", (\d+)\)')
+ROW = re.compile(r'^\s*X\s*\(\s*(\d+)\s*,\s*"((?:\\x[0-9A-Fa-f]{2}){20})"\s*,'
+                 r'\s*" ([^"]*)"\s*,\s*(\d+)\s*\)\s*(?://.*)?$')
 
 
 def parse(line):
     match = ROW.match(line)
     if not match:
+        if line.strip() not in ("", "#undef X") and not line.lstrip().startswith("//"):
+            sys.exit("invalid token row: " + line.rstrip())
         return None
     chain, address, ticker, decimals = match.groups()
     return (int(chain), address.lower()), (ticker, int(decimals))
