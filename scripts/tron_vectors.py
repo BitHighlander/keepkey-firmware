@@ -56,7 +56,8 @@ def fetch():
             API, data=json.dumps({"value": txid}).encode(),
             headers={"Content-Type": "application/json"})
         tx = json.load(urllib.request.urlopen(request, timeout=60))
-        assert tx["txID"] == txid and tx["ret"][0]["contractRet"] == "SUCCESS"
+        if tx["txID"] != txid or tx["ret"][0]["contractRet"] != "SUCCESS":
+            raise ValueError(name)
         vectors.append({
             "name": name,
             "_source": "POST %s {\"value\": \"%s\"}" % (API, txid),
@@ -81,7 +82,8 @@ def header():
     rows = []
     for v in vectors:
         raw = bytes.fromhex(v["raw_data_hex"])
-        assert hashlib.sha256(raw).hexdigest() == v["txID"], v["name"]
+        if hashlib.sha256(raw).hexdigest() != v["txID"]:
+            raise ValueError(v["name"])
         (contract,) = v["raw_data"]["contract"]
         value = contract["parameter"]["value"]
         data = value.get("data", "")
