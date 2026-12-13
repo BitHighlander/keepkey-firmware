@@ -187,6 +187,9 @@ fi
 
 if [ "$part" = all ] || [ "$part" = contracts ]; then
   if [ "$KK_FIRMWARE_VARIANT" = "full" ]; then
+    PYTHONPATH=/kkemu/deps/python-keepkey:/kkemu/deps/python-keepkey/tests \
+    pytest -v /kkemu/scripts/emulator/test_cosmos_memos.py \
+      --junitxml=/kkemu/test-reports/python-keepkey/junit-cosmos-memos.xml || RC=1
     echo "=== Safe ClearSign incident regressions (isolated test root) ==="
     python3 /kkemu/scripts/emulator/test_safe_clearsign.py \
       --emulator "$KK_EMULATOR_BIN" \

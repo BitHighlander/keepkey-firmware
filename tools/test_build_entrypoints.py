@@ -45,6 +45,11 @@ class BuildEntrypoints(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "non-loop"):
                 verify_full(code + f"400 <ct_point_select>:\n400:\t00\t{branch}\t404\n402:\t00\tbl\t<__stack_chk_fail>")
 
+    def test_cosmos_memo_integration(self):
+        scripts = ROOT / "scripts/emulator"
+        self.assertIn("test_cosmos_memos.py", (scripts / "python-keepkey-tests.sh").read_text())
+        self.assertIn("cosmos-memos", (scripts / "validate-integration.sh").read_text())
+
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)

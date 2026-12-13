@@ -8,10 +8,10 @@ export REPORT_ROOT
 
 # Require the independent contract reports after transfer, even for suites
 # that don't have their own entry in the general report catalog.
-for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts; do
+for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts cosmos-memos; do
     if [ "$suite" = screenshots ] && [ "${KK_CI_REHEARSAL:-}" = 1 ]; then continue; fi
     case "$KK_FIRMWARE_VARIANT:$suite" in
-        bitcoin-only:safe-incident|bitcoin-only:native-contacts) continue ;;
+        bitcoin-only:safe-incident|bitcoin-only:native-contacts|bitcoin-only:cosmos-memos) continue ;;
     esac
     if [ ! -s "$REPORT_ROOT/python-keepkey/junit-$suite.xml" ]; then
         echo "Missing integration evidence for $suite" >&2
