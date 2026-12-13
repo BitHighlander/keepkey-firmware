@@ -97,12 +97,7 @@ RC=0
 # standalone container (including tests collected before common.py is loaded).
 export PYTHONPATH="..${PYTHONPATH:+:$PYTHONPATH}"
 
-if [ "${KK_CI_REHEARSAL:-}" != 1 ] && { [ "$part" = all ] || [ "$part" = screenshots ]; }; then
-  # Phase 1: Screenshot captures driven by report SECTIONS (single source of truth)
-  #
-  # Use exact module::method selectors from the report catalog, so unrelated tests
-  # with similar names cannot satisfy a screenshot expectation.
-  echo "=== Phase 1: Report-driven screenshot capture ==="
+if [ "$part" = all ] || [ "$part" = screenshots ]; then
   # Detect firmware version from CMakeLists if not set in env.
   # The Alpine/BusyBox container needs a portable sed expression here.
   if [ -z "$FW_VERSION" ]; then
@@ -119,6 +114,14 @@ if [ "${KK_CI_REHEARSAL:-}" != 1 ] && { [ "$part" = all ] || [ "$part" = screens
       echo "Detected FW_VERSION=$FW_VERSION from CMakeLists.txt"
   fi
   export FW_VERSION
+fi
+
+if [ "${KK_CI_REHEARSAL:-}" != 1 ] && { [ "$part" = all ] || [ "$part" = screenshots ]; }; then
+  # Phase 1: Screenshot captures driven by report SECTIONS (single source of truth)
+  #
+  # Use exact module::method selectors from the report catalog, so unrelated tests
+  # with similar names cannot satisfy a screenshot expectation.
+  echo "=== Phase 1: Report-driven screenshot capture ==="
   SCREENSHOT_TESTS=$(python3 ../scripts/generate-test-report.py \
       --screenshot-test-list --fw-version="$FW_VERSION")
   if [ -z "$SCREENSHOT_TESTS" ]; then

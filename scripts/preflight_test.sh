@@ -15,3 +15,7 @@ CF=false
 find() { return 1; }
 eval "$(sed -n '/^if \[ -z "\$CF"/,/^fi$/p' scripts/preflight.sh)"
 test "$failed" = 1
+
+part=all KK_CI_REHEARSAL=1 FW_VERSION=
+eval "$(sed -n '/^export PYTHONPATH=/,/^if .* = broad /{ / = broad /d; s|/kkemu/|./|g; p; }' scripts/emulator/python-keepkey-tests.sh)"
+sh -c ': "${FW_VERSION:?missing firmware version}"'
