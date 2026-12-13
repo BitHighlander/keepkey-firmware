@@ -347,8 +347,18 @@ class TestHyperliquid(Base):
 
     def _run(self, row, primary, message, label, chain=421614):
         d = load("hyperliquid-%s.eip712.json" % primary.lower())
-        return self._typed(row, label, hl_doc(primary, message, chain),
+        result = self._typed(row, label, hl_doc(primary, message, chain),
                            d["descriptor"], chain)
+        pages = result[0]
+        if "agentAddress" in message:
+            self.assertIn(message["agentAddress"].lower(), self._flat(pages))
+        if "destination" in message:
+            self.assertIn(message["destination"].lower(), self._flat(pages))
+            label = "Amount" if "token" in message else "USDC amount"
+            self.assertIn(("Signer field", label + ":\n" + message["amount"]), pages)
+            if "token" in message:
+                self.assertIn(("Signer field", "Token:\n" + message["token"]), pages)
+        return result
 
     def test_row116_approve_agent_real_dapp_values(self):
         # Values from the Vault regression test of a real dApp failure
@@ -609,6 +619,8 @@ class TestCertifiedTier(Base):
         self.assertEqual(len(result.signature), 65)
         self.assertEqual(result.signature, baseline.signature)
         pages = self._first_pages()
+        if row == 116:
+            self.assertIn(doc["message"]["agentAddress"].lower(), self._flat(pages))
         self._record(row, name + " [certified by test root]", pages)
         titles = [t for t, _ in pages]
         self.assertIn("Verified by KeepKey", titles)
