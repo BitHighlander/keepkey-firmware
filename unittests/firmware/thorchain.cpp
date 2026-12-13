@@ -767,6 +767,14 @@ TEST(Thorchain, MemoSwapNoChainAssetPair) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
+TEST(Thorchain, SwapSeparatesRefundAddress) {
+  ThorchainMemoResult result;
+  auto pages = memoScreens("=:BTC.BTC:bc1dest/cosmos1refund::kk:30", 5, &result);
+  EXPECT_EQ(THORCHAIN_MEMO_CONFIRMED, result);
+  EXPECT_EQ("Confirm to bc1dest", pages.at(1));
+  EXPECT_EQ("Refund to cosmos1refund", pages.at(2));
+}
+
 // Empty limit field must NOT shift the affiliate into the limit slot: it
 // must still take 4 screens (empty limit + separate affiliate screen).
 // The old strtok tokenizer collapsed the empty field and displayed the
@@ -788,6 +796,8 @@ TEST(Thorchain, MemoSwapEmptyLimitDoesNotShift) {
   ASSERT_EQ(4u, shown.size());
   EXPECT_EQ("Limit field empty", shown[2]);
   EXPECT_EQ("Affiliate fee 10 bps to t", shown[3]);
+  shown = memoScreens("=:BTC.BTC:dest::t1/t2/t3/t4/t5:10", 4, &result);
+  EXPECT_EQ("Affiliate fee 10 bps each to t1/t2/t3/t4/t5", shown.at(3));
 }
 
 // v7.16.0's savers case: "+:BTC/BTC::t:10" leaves the paired address empty
@@ -954,9 +964,12 @@ TEST(Thorchain, MemoWithdrawTooManyFieldsRejected) {
 // router-executed and must be shown — asset/chain + dest + limit + affiliate +
 // aggregator + final + min = 7 screens (none hidden).
 TEST(Thorchain, MemoSwapAggregatorShowsAllFields) {
+  kkconfirm_capture_start();
   ASSERT_TRUE(kkconfirm_preload(7, 0));
   EXPECT_TRUE(parseMemo(
       "SWAP:ETH.ETH:0xdest:420:kk:75:0xaggregator:0xfinaltoken:1000"));
+  const auto shown = kkconfirm_capture_finish();
+  EXPECT_EQ("Intermediate min 0.0000042 ETH.ETH", shown.at(2));
   EXPECT_EQ(0, kkconfirm_drain());
 }
 

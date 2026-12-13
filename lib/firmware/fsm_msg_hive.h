@@ -963,8 +963,8 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
         hive_format_asset(op->assets[0], max_payout, sizeof(max_payout));
         hive_format_percent(op->weight, percent, sizeof(percent));
         approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                           "Payout Options", "@%s\nMax %s\nHBD split %s", name,
-                           max_payout, percent);
+                           "Payout Options", "@%s\nMax %s\nHBD half kept %s",
+                           name, max_payout, percent);
         if (approved) {
           approved = confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                              "Payout Options", "Votes: %s\nCuration: %s",

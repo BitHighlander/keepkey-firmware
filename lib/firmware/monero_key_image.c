@@ -208,7 +208,7 @@ static bool hedged_nonce(bignum256modm nonce, const bignum256modm secret,
 }
 
 static bool export_one(KeyImageSession* s, const MoneroTransferDetails* td,
-                       MoneroExportedKeyImage* exported) {
+                       MoneroExportedKeyImage* exported, uint32_t* permil) {
   struct {
     ge25519 output, image, hp, L, R;
     bignum256modm secret, nonce, challenge, response;
@@ -217,7 +217,9 @@ static bool export_one(KeyImageSession* s, const MoneroTransferDetails* td,
     chacha20poly1305_ctx cipher;
   } tmp = {0};
   bool ok = false;
+  if (permil) *permil = 0;
   if (!owned_output(s, td, tmp.secret, &tmp.output)) goto done;
+  if (permil) *permil = UINT32_MAX; /* Internal failure past this point. */
   /* I = x * Hp(P). Then Core's one-member ring signature over I:
    * c = Hs(I || kG || kHp(P)), r = k - cx. */
   xmr_hash_to_ec(&tmp.hp, td->out_key.bytes, 32);
@@ -272,7 +274,8 @@ bool monero_key_image_step(const MoneroKeyImageSyncStepRequest* request,
     goto failure;
   response->kis_count = 0;
   for (pb_size_t i = 0; i < request->tdis_count; ++i) {
-    if (!export_one(s, &request->tdis[i], &response->kis[i])) goto failure;
+    if (!export_one(s, &request->tdis[i], &response->kis[i], permil))
+      goto failure;
     ++response->kis_count;
     ++s->processed;
   }

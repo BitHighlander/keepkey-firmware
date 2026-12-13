@@ -3676,7 +3676,7 @@ const char* const kMigrationText =
     "moves your Safe to Safe's standard contracts, with Safe's "
     "SafeMigration.";
 const char* const kToL2SetupText =
-    "moves your Safe to Safe's SafeL2, with Safe's SafeToL2Setup.";
+    "calls SafeToL2Setup: switches to SafeL2 only off Ethereum.";
 const char* const kToL2MigrationText =
     "moves your Safe to Safe's SafeL2, with Safe's SafeToL2Migration.";
 
@@ -3911,6 +3911,10 @@ TEST(Eip712Stream, SafeTxL2MigrationNeedsSafesOwnArguments) {
       }
     }
   }
+  const auto eth = signMultiSend(abiCall("fe51f643", {base_l2}), 400, 1, false,
+                                 kSafeToL2Setups[0].address, TO_FIRST, 1);
+  EXPECT_EQ(screensTitled(eth.titles, eth.bodies, "Safe migration"),
+            std::vector<std::string>{squeezed(std::string("SafeTx ") + kToL2SetupText)});
   // Each SafeL2 and handler counts only on the chains it is listed for.
   for (const SafeDeployment& l2 : kSafeL2Singletons) {
     for (const SafeDeployment& handler : kSafeFallbackHandlers) {

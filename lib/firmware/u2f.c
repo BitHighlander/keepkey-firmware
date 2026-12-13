@@ -978,6 +978,7 @@ bool ctap2_confirm_delete(const PasskeyCredential* slot) {
   data2hex(digest, 4, fingerprint);
   const char* title = "Delete Passkey";
   bool fits =
+      i < sizeof(account) - 1 &&
       layoutU2FDialog(true, title, "Hold to delete %s (%s) for %s.",
                       account[0] ? account : "passkey", fingerprint, place);
   if (!fits)

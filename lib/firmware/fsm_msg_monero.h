@@ -266,8 +266,11 @@ void fsm_msgMoneroKeyImageSyncStep(const MoneroKeyImageSyncStepRequest* msg) {
   RESP_INIT(MoneroKeyImageSyncStepAck);
   uint32_t permil = 0;
   if (!monero_key_image_step(msg, resp, &permil)) {
-    fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    _("Invalid or unowned key-image output"));
+    if (permil == UINT32_MAX)
+      fsm_sendFailure(FailureType_Failure_Other, _("Cannot export key image"));
+    else
+      fsm_sendFailure(FailureType_Failure_SyntaxError,
+                      _("Invalid or unowned key-image output"));
     layoutHome();
     return;
   }

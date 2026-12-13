@@ -50,9 +50,9 @@ bool canonical_uint(const std::string& s, uint64_t* v) {
 }
 
 // "Receive at least 0.00006074 BTC.BTC" -> 6074 (1e8 units), from the text.
-bool shown_limit(const std::vector<std::string>& screens, uint64_t* units) {
+bool shown_limit(const std::vector<std::string>& screens, uint64_t* units, bool intermediate) {
   for (const auto& s : screens) {
-    const std::string tag = "Receive at least ";
+    const std::string tag = intermediate ? "Intermediate min " : "Receive at least ";
     if (s.compare(0, tag.size(), tag) != 0) continue;
     std::string num =
         s.substr(tag.size(), s.find(' ', tag.size()) - tag.size());
@@ -110,7 +110,9 @@ std::string unshown_fields(const std::string& memo,
                           "DEXaggregator", "Finaltoken", "Minoutput"};
   size_t next = 0;
   for (size_t i = 2; i < f.size(); i++) {
-    const std::string t = squash(f[i]);
+    std::string t = squash(f[i]);
+    if (swap && !maya && i == 2 && t.find('/') != std::string::npos)
+      t.replace(t.find('/'), 1, "Refundto");
     if (t.empty()) continue;
     std::string label;
     if (withdraw) label = i == 2 ? "" : "Withdrawsingle-sidedas";
@@ -118,6 +120,9 @@ std::string unshown_fields(const std::string& memo,
       label = i > 7 ? ":" : "Additionalmemofield";
     else if (i <= (swap ? 8u : 4u))
       label = (swap ? labels : add)[i - 2];
+    if (swap && !maya && i == 2 && f[i][0] == '/') label = "Destinationfieldempty";
+    if (swap && !maya && i == 4 && t.find('/') != std::string::npos)
+      label = "bpseachto";
     const auto token = label + t + (label == "Affiliatefee" ? "bps" : "");
     const auto pos = all.find(token, maya && i >= (swap ? 6u : 3u) ? next : 0);
     if (!label.empty() && pos != std::string::npos &&
@@ -130,7 +135,7 @@ std::string unshown_fields(const std::string& memo,
     if (swap && i == 3 && canonical_uint(f[3], &v)) {
       if (v == 0 && all.find("Nominimumoutput(limit0)") != std::string::npos)
         continue;
-      if (v != 0 && shown_limit(screens, &shown) && shown == v) continue;
+      if (v != 0 && shown_limit(screens, &shown, !maya && f.size() > 6 && !f[6].empty()) && shown == v) continue;
     }
     if (withdraw && i == 2 && canonical_uint(f[2], &v) && v <= 10000) {
       char pct[16];
