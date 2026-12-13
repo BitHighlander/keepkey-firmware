@@ -12,11 +12,13 @@ from __future__ import print_function
 import re
 import sys
 
-ROW = re.compile(r'^\s*X\s*\(\s*(\d+)\s*,\s*"((?:\\x[0-9A-Fa-f]{2}){20})"\s*,'
-                 r'\s*" ([^"]*)"\s*,\s*(\d+)\s*\)\s*(?://.*)?$')
+ROW = re.compile(r'^\s*X\s*\(\s*(0|[1-9][0-9]*)\s*,\s*"((?:\\x[0-9A-Fa-f]{2}){20})"\s*,'
+                 r'\s*" ([A-Za-z0-9]+)"\s*,\s*(0|[1-9][0-9]*)\s*\)\s*(?://.*)?$')
 
 
 def parse(line):
+    if line.rstrip().endswith("\\"):
+        sys.exit("continued token row: " + line.rstrip())
     match = ROW.match(line)
     if not match:
         if line.strip() not in ("", "#undef X") and not line.lstrip().startswith("//"):
