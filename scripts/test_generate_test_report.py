@@ -180,7 +180,7 @@ class ContractEvidence(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.paths = []
         for variant, directory in report.CONTRACT_JUNIT_DIRS.items():
-            for filename, variants in report.CONTRACT_JUNIT.items():
+            for filename, variants in report.contracts(variant):
                 path = self.root / directory / filename
                 path.parent.mkdir(parents=True, exist_ok=True)
                 suite = ET.Element("testsuite")
@@ -198,6 +198,7 @@ class ContractEvidence(unittest.TestCase):
         self.assertCountEqual([case.split(".")[-1] for case in report._STACK10_EVM],
                               re.findall(r"^    def (test_\w+)\(", source.read_text(), re.M))
         evidence = report.validate_contract_junit(self.root)
+        self.assertTrue({"junit-safe-incident.xml", "junit-native-contacts.xml"} <= {Path(i["path"]).name for i in evidence})
         self.assertEqual(len(self.paths), len(evidence))
         self.assertEqual({"full", "bitcoin-only"},
                          {item["variant"] for item in evidence})
