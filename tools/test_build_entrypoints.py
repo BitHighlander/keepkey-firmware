@@ -43,8 +43,8 @@ class BuildEntrypoints(unittest.TestCase):
 
     def test_manifest_arguments(self):
         with tempfile.TemporaryDirectory() as d:
-            Path(d, "firmware.keepkey.v1.bin").write_bytes(b"KPKY\1".ljust(257, b"\0"))
-            for args in (["--self-test", "--require-signed"], [d, "1", "full", "", "--require-signed"]):
+            Path(d, "firmware.keepkey.v1.0.0.bin").write_bytes(b"KPKY\1".ljust(257, b"\0"))
+            for args in (["--self-test", "--require-signed"], [d, "1.0.0", "full", "", "--require-signed"]):
                 with self.subTest(args=args):
                     self.assertNotEqual(0, subprocess.call(["sh", ROOT / "scripts/release/hash-manifest.sh", *args],
                                                           stdout=subprocess.DEVNULL))

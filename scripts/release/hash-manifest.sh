@@ -211,6 +211,8 @@ self_test() {
   PATH="$e:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "digest failure ignored"
   cp "$e/firmware.keepkey.v0.0.0.bin" "$e/firmware.keepkey.v0.0.0-bitcoin-only.bin"
   sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "mixed images accepted"
+  rm "$e/firmware.keepkey.v0.0.0.bin"
+  sh "$0" "$e" 0.0.0-bitcoin-only full >/dev/null 2>&1 && fail "variant in version accepted"
   rm "$e/firmware.keepkey.v0.0.0-bitcoin-only.bin"
   printf KPKY > "$e/firmware.keepkey.v0.0.0.bin"
   dd if=/dev/zero bs=252 count=1 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
@@ -229,6 +231,7 @@ if [ "${1:-}" = "--require-signed" ]; then REQUIRE_SIGNED=1; shift; fi
 [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || exit 2
 for arg in "$@"; do case "$arg" in --*) exit 2;; esac; done
 DIR=$1; VERSION=$2; VARIANT=$3
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] || exit 2
 case "$VARIANT" in
   full) SUFFIX= ;;
   bitcoin-only) SUFFIX=-bitcoin-only ;;
