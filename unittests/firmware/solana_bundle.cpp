@@ -537,7 +537,7 @@ TEST(SolanaBundle, TwoDescribedInstructionsAreBothReviewed) {
   for (const Screen& sc : got) all += sc.title + "|" + sc.body + "\n";
   EXPECT_NE(all.find("Bundle P|Deposit"), std::string::npos) << all;
   EXPECT_NE(all.find("Bundle P|Sync"), std::string::npos) << all;
-  EXPECT_NE(all.find("Units|12500000"), std::string::npos) << all;
+  EXPECT_NE(all.find("Units|12500000\n"), std::string::npos) << all;
   EXPECT_NE(all.find("Custody|3JF3sEqM796hk5WFqA6EtmEwJQ9quALszsfJyvXNQKy3\n"), std::string::npos) << all;
   EXPECT_NE(all.find("Account|4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4\n"), std::string::npos) << all;
   EXPECT_NE(all.find("Network fee up to"), std::string::npos) << all;
@@ -549,6 +549,28 @@ TEST(SolanaBundle, TwoDescribedInstructionsAreBothReviewed) {
   }
   EXPECT_EQ(fees, 1u);
   EXPECT_EQ(prov, 1u);
+}
+
+TEST(SolanaBundle, LimitsFollowInstructionOrder) {
+  const auto spend = schema(4, kProg, {0xA1}, "P", "Deposit",
+      {{SOL_SCHEMA_ARG_U8, "Coin"},
+       {SOL_SCHEMA_ARG_LAMPORTS, "Cost", 0, METADATA_ROLE_SPEND_MAX}}, {"Custody"});
+  const auto receive = schema(4, kProg, {0xB2}, "P", "Redeem",
+      {{SOL_SCHEMA_ARG_LAMPORTS, "Return", 0, METADATA_ROLE_RECEIVE_MIN}}, {"Account"});
+  const auto payload = bundle({receive, spend});
+  const auto raw = two_ix_msg({0xB2, 7, 0, 0, 0, 0, 0, 0, 0});
+  auto tx = inspect(raw);
+  SolanaInstrSchema scratch;
+  SolanaBundleMatch m;
+  ASSERT_TRUE(solana_schemaBundleAppliesCertified(
+      payload.data(), payload.size(), &tx, tx.accounts[0], &scratch, &m));
+  std::vector<Screen> got;
+  ASSERT_TRUE(solana_buildBundleReview(
+      &msg0, &tx, payload.data(), payload.size(), &m, &scratch, tx.accounts[0],
+      "Test", "abcd1234", collect, &got));
+  ASSERT_GE(got.size(), 4u);
+  EXPECT_EQ("Limits|You spend at most\n0.012500000 SOL", got[1].title + "|" + got[1].body);
+  EXPECT_EQ("Limits|You receive at least\n0.000000007 SOL", got[3].title + "|" + got[3].body);
 }
 
 TEST(SolanaBundle, AnInstructionNoEntryDescribesRefusesTheWholeTransaction) {
