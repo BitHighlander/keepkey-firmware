@@ -1777,10 +1777,10 @@ jobs:
           \`develop\` and \`alpha\`. Not a signed firmware release."
           if ! gh release view emulator-dylib-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create emulator-dylib-latest --repo "$GITHUB_REPOSITORY" \
-              --prerelease --title "Emulator libraries (rolling)" --notes "$NOTES"
-          else
-            gh release edit emulator-dylib-latest --repo "$GITHUB_REPOSITORY" \
-              --notes "$NOTES"
+              --prerelease --title "Emulator libraries (rolling)" --notes "First upload pending"
           fi
           gh release upload emulator-dylib-latest release-dylib/* \
             --repo "$GITHUB_REPOSITORY" --clobber
+          gh release download emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --dir uploaded
+          diff -r release-dylib uploaded
+          gh release edit emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
