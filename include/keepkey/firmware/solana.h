@@ -528,6 +528,11 @@ const SolanaKnownToken* solana_findKnownToken(
     const uint8_t program[SOL_PUBKEY_SIZE],
     const uint8_t mint[SOL_PUBKEY_SIZE]);
 
+/* Concatenated, fixed-width public seeds of a known program. */
+bool solana_deriveProgramAddress(const uint8_t program[32],
+                                 const uint8_t* seeds, size_t seed_len,
+                                 uint8_t out[32]);
+
 /* Canonical SPL ATA for (owner, token_program, mint). */
 bool solana_deriveAssociatedTokenAddress(
     const uint8_t owner[SOL_PUBKEY_SIZE],

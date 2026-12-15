@@ -562,9 +562,9 @@ _SHARED_DEVICE_MODULES = (
 
 
 @lru_cache(maxsize=None)
-def python_cases(module):
+def python_cases(module, directory=None):
     """Collect unittest methods from the pinned client without importing it."""
-    path = REPORT_GENERATOR.parents[1] / "tests" / (module + ".py")
+    path = (directory or REPORT_GENERATOR.parents[1] / "tests") / (module + ".py")
     cases = frozenset(
         f"{module}.{cls.name}.{method.name}"
         for cls in ast.parse(path.read_text()).body if isinstance(cls, ast.ClassDef)
@@ -739,7 +739,11 @@ def isolated_review_cases():
 def contracts(variant):
     yield from CONTRACT_JUNIT.items()
     if variant == "full":
+        jupiter = python_cases("test_jupiter_rfq", ROOT / "scripts/emulator/solana")
+        if len(jupiter) < 64:
+            fail("incomplete Jupiter RFQ control list")
         for suite, cases in (
+                ("jupiter-rfq", jupiter),
                 ("safe-incident", python_cases("test_msg_ethereum_erc7730_safe")),
                 ("native-contacts", python_cases("test_msg_native_certified_contacts") |
                  python_cases("test_msg_ethereum_certified_contacts")),

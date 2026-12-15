@@ -1959,21 +1959,18 @@ const SolanaKnownToken* solana_findKnownToken(
   return NULL;
 }
 
-bool solana_deriveAssociatedTokenAddress(
-    const uint8_t owner[SOL_PUBKEY_SIZE],
-    const uint8_t token_program[SOL_PUBKEY_SIZE],
-    const uint8_t mint[SOL_PUBKEY_SIZE], uint8_t out[SOL_PUBKEY_SIZE]) {
+bool solana_deriveProgramAddress(const uint8_t program[32],
+                                 const uint8_t* seeds, size_t seed_len,
+                                 uint8_t out[32]) {
   /* find_program_address: bump 255 down; PDA must be off the Ed25519 curve. */
   for (int bump = 255; bump >= 0; bump--) {
     SHA256_CTX ctx = {0};
     uint8_t candidate[SHA256_DIGEST_LENGTH];
     uint8_t bump_seed = (uint8_t)bump;
     sha256_Init(&ctx);
-    sha256_Update(&ctx, owner, SOL_PUBKEY_SIZE);
-    sha256_Update(&ctx, token_program, SOL_PUBKEY_SIZE);
-    sha256_Update(&ctx, mint, SOL_PUBKEY_SIZE);
+    sha256_Update(&ctx, seeds, seed_len);
     sha256_Update(&ctx, &bump_seed, 1);
-    sha256_Update(&ctx, SOL_ATA_PROGRAM, SOL_PUBKEY_SIZE);
+    sha256_Update(&ctx, program, SOL_PUBKEY_SIZE);
     sha256_Update(&ctx, (const uint8_t*)SOL_PDA_MARKER,
                   sizeof(SOL_PDA_MARKER) - 1);
     sha256_Final(&ctx, candidate);
@@ -1985,6 +1982,18 @@ bool solana_deriveAssociatedTokenAddress(
     }
   }
   return false;
+}
+
+bool solana_deriveAssociatedTokenAddress(
+    const uint8_t owner[SOL_PUBKEY_SIZE],
+    const uint8_t token_program[SOL_PUBKEY_SIZE],
+    const uint8_t mint[SOL_PUBKEY_SIZE], uint8_t out[SOL_PUBKEY_SIZE]) {
+  uint8_t seeds[96];
+  memcpy(seeds, owner, 32);
+  memcpy(seeds + 32, token_program, 32);
+  memcpy(seeds + 64, mint, 32);
+  return solana_deriveProgramAddress(SOL_ATA_PROGRAM, seeds, sizeof(seeds),
+                                     out);
 }
 
 bool solana_findTokenRecipientOwner(
