@@ -1,6 +1,6 @@
 """Native JupiterZ Fill review on a disposable, isolated 7.17 emulator.
 
-The two message shapes mirror v0 orders with associated account creation or
+The v0 orders exercise existing accounts, associated account creation and
 a maker-funded temporary WSOL account. All parties, fees, amounts, deadlines
 and hashes are synthetic. No issuer, live order, RPC or broadcast is needed.
 """
@@ -71,7 +71,8 @@ def extended_order(taker, *, reverse=False, maker=MAKER, spend=None, receive=Non
                    slots=None, header=None, setup_slots=None, setup_data=b"\x01",
                    add_setup=False, omit_setup=False, extra_accounts=(),
                    swap_budget=False, price_meta=(), limit_meta=(), transfer=False,
-                   lookup=False, taker_pays=False):
+                   lookup=False, taker_pays=False, writable_order=None,
+                   existing=False):
     """Build the complete unsigned message. Alter one component per control."""
     own = associated_account(taker, token, mint)
     other = associated_account(maker, token, mint)
@@ -89,6 +90,19 @@ def extended_order(taker, *, reverse=False, maker=MAKER, spend=None, receive=Non
         accounts = [1, 0, 9, 4, 2, 3, 7, 8, 11, 8, 5]
         pay, get = 500_000_000, 70_000_000
         system, budget, engine = 5, 6, 9
+    if existing:
+        # Existing USDC destination. No ATA program, setup or extra key.
+        assert not reverse
+        del keys[10]
+        accounts[8] = 10
+    if writable_order is not None:
+        # Permute the static writable keys and keep each instruction role
+        # attached to the same public key. Do not change account privileges.
+        end = 6 if reverse else 5
+        assert sorted(writable_order) == list(range(2, end))
+        keys[2:end] = [keys[i] for i in writable_order]
+        remap = {old: new for new, old in enumerate(writable_order, 2)}
+        accounts = [remap.get(idx, idx) for idx in accounts]
     if taker_pays:
         keys[0], keys[1] = keys[1], keys[0]
         accounts[:2] = [0, 1]
@@ -100,8 +114,9 @@ def extended_order(taker, *, reverse=False, maker=MAKER, spend=None, receive=Non
            instruction(budget, limit_meta, struct.pack("<BI", 2, limit))]
     if swap_budget:
         ixs.reverse()
-    if not reverse and not omit_setup:
-        create = [1, 2, 1, 11, 5, 8]
+    if not reverse and not existing and not omit_setup:
+        own_index = 2 if writable_order is None else remap[2]
+        create = [1, own_index, 1, 11, 5, 8]
         for i, slot in (setup_slots or {}).items():
             create[i] = slot
         ixs.append(instruction(10, create, setup_data))
@@ -112,10 +127,35 @@ def extended_order(taker, *, reverse=False, maker=MAKER, spend=None, receive=Non
     ixs.append(instruction(engine, accounts + list(extra_accounts), fill + suffix))
     if transfer:
         ixs.append(instruction(system, [1, 0], struct.pack("<IQ", 2, 1)))
-    raw = bytes([0x80, *(header or (2, 0, 6 if reverse else 7)), 12]) + b"".join(keys)
+    readonly = 6 if reverse or existing else 7
+    raw = bytes([0x80, *(header or (2, 0, readonly)), len(keys)]) + b"".join(keys)
     raw += INITIAL + bytes([len(ixs)]) + b"".join(ixs)
     # A single readonly lookup, even unused, changes the scope of the review.
     return raw + (b"\x01" + OTHER_KEY + b"\x00\x01\x00" if lookup else b"\x00")
+
+
+def router_with_lookups(taker):
+    """Synthetic RouteV2 shape. The route plan, keys and amounts are invented."""
+    router = b58decode("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4")
+    keys = [taker, associated_account(taker, TOKEN, USDC),
+            associated_account(taker, TOKEN, WSOL), bytes(32), COMPUTE, ATA, router, TOKEN]
+    loaded = [sha256(b"fixture" + bytes([i])).digest() for i in range(13)]
+    loaded[13 - 8], loaded[16 - 8] = USDC, WSOL
+    roles = [0, 2, 1, 16, 13, 7, 7, 6, 12, 6, 8, 19, 0, 11, 10, 9, 2, 1,
+             16, 13, 7, 7, 20, 17, 18, 14, 6, 15]
+    route = sha256(b"global:route_v2").digest()[:8]
+    route += struct.pack("<QQHHHIBHBB", 500_000_000, 70_000_000, 50, 0, 0, 1, 0, 10000, 0, 1)
+    ixs = [instruction(4, [], struct.pack("<BI", 2, 200_000)),
+           instruction(4, [], struct.pack("<BQ", 3, 25_000)),
+           instruction(5, [0, 2, 0, 16, 3, 7], b"\x01"),
+           instruction(3, [0, 2], struct.pack("<IQ", 2, 500_000_000)),
+           instruction(7, [2], b"\x11"), instruction(6, roles, route),
+           instruction(7, [2, 0, 0], b"\x09")]
+    assert [len(ix) for ix in ixs] == [8, 12, 10, 17, 5, 70, 7]
+    raw = bytes([0x80, 1, 0, 5, len(keys)]) + b"".join(keys) + INITIAL
+    raw += bytes([len(ixs)]) + b"".join(ixs)
+    raw += b"\x01" + OTHER_KEY + bytes([4, 0, 1, 2, 3, 9, *range(4, 13)])
+    return raw, loaded
 
 
 def request(taker, **kwargs):
@@ -178,9 +218,11 @@ class TestJupiterRfq(SchemaReview):
                  amounts=None, **kwargs):
         tx = request(self.signer, reverse=reverse, expiry=expiry, **kwargs)
         original = bytes(tx.raw_tx)
-        self.assertEqual(len(original), 495 if reverse else 504)
+        existing = kwargs.get("existing", False)
+        self.assertEqual(len(original), 462 if existing else 495 if reverse else 504)
         self.assertEqual(original[5:69], MAKER + self.signer)
-        self.assertEqual(original[389:421], INITIAL)
+        blockhash = 5 + original[4] * 32
+        self.assertEqual(original[blockhash:blockhash + 32], INITIAL)
         with Trace(self.client) as trace:
             result = self.client.call(tx)
         self.assertIsInstance(result, solana.SolanaSignedTx)
@@ -190,7 +232,7 @@ class TestJupiterRfq(SchemaReview):
         # The device signs the original message as taker. A later maker can
         # co-sign, but refreshing the blockhash would invalidate both slots.
         maker_sig = eddsa.new(MAKER_KEY, "rfc8032").sign(original)
-        changed = original[:389] + FRESH + original[421:]
+        changed = original[:blockhash] + FRESH + original[blockhash + 32:]
         for public, sig in ((MAKER, maker_sig), (self.signer, result.signature)):
             verifier = eddsa.new(eddsa.import_public_key(public), "rfc8032")
             verifier.verify(original, sig)
@@ -202,6 +244,7 @@ class TestJupiterRfq(SchemaReview):
         self._assert_page(trace.screens[0], TITLE, [
             f"Pay {debit}, get {credit}",
             "Maker unwraps WSOL for my payout" if reverse
+            else "My USDC account, no setup" if existing
             else "+ SOL rent for my USDC account if new",
             f"Maker pays {10000 + priority} ({priority} priority) lamports"])
         public = b58encode(MAKER)
@@ -232,16 +275,17 @@ class TestJupiterRfq(SchemaReview):
     def _invalid(self, **changes):
         self._unrecognized(request(self.signer, **changes))
 
-    def _deny(self, reverse, page):
+    def _deny(self, reverse, page, **kwargs):
         with Trace(self.client, deny_at=page) as trace:
             with self.assertRaises(CallException) as error:
-                self.client.call(request(self.signer, reverse=reverse))
+                self.client.call(request(self.signer, reverse=reverse, **kwargs))
         self.assertEqual(error.exception.args[0], types.Failure_ActionCancelled)
         self.assertEqual(trace.codes, [OTHER, SIGN][:page])
         self.assertEqual(len(trace.screens), page)
+        self.assertIsNotNone(oled_text.find_line(trace.screens[0], TITLE, oled_text.TITLE_FONT))
 
-    def _no_refresh(self, reverse):
-        tx = request(self.signer, reverse=reverse)
+    def _no_refresh(self, reverse, **kwargs):
+        tx = request(self.signer, reverse=reverse, **kwargs)
         start = solana.SolanaReviewStart(transaction=tx, genesis_hash=GENESIS)
         finish = solana.SolanaReviewFinish(transaction=tx, genesis_hash=GENESIS,
                                            challenge=b"\x77" * 32)
@@ -451,3 +495,113 @@ class TestJupiterRfq(SchemaReview):
 
     def test_negative_expiry(self):
         self._invalid(expiry=-1)
+
+    def test_sol_in_reordered_maker_accounts(self):
+        self._approve(writable_order=(2, 4, 3))
+
+    def test_sol_in_reordered_setup_destination(self):
+        self._approve(writable_order=(4, 3, 2))
+
+    def test_sol_in_existing_account(self):
+        self._approve(existing=True)
+
+    def test_sol_in_existing_account_reordered(self):
+        self._approve(existing=True, writable_order=(3, 4, 2))
+
+    def test_usdc_in_reordered_unwrap(self):
+        self._approve(reverse=True, writable_order=(5, 4, 2, 3))
+
+    def test_reordered_decline_terms(self):
+        self._deny(False, 1, writable_order=(2, 4, 3))
+
+    def test_reordered_decline_hold(self):
+        self._deny(False, 2, writable_order=(2, 4, 3))
+        self._deny(False, 1, writable_order=(2, 4, 3))
+
+    def test_existing_decline_both_screens(self):
+        for page in (1, 2):
+            self._deny(False, page, existing=True)
+
+    def test_unwrap_reordered_decline_both_screens(self):
+        for page in (1, 2):
+            self._deny(True, page, writable_order=(5, 4, 2, 3))
+
+    def test_existing_cannot_refresh(self):
+        self._no_refresh(False, existing=True)
+
+    def test_reordered_cannot_refresh(self):
+        self._no_refresh(False, writable_order=(2, 4, 3))
+
+    def test_reordered_wrong_owner(self):
+        self._invalid(writable_order=(2, 4, 3), setup_slots={2: 0})
+
+    def test_reordered_redirect_maker_wrapped(self):
+        self._invalid(writable_order=(2, 4, 3), replace={3: OTHER_KEY})
+
+    def test_reordered_redirect_maker_usdc(self):
+        self._invalid(writable_order=(2, 4, 3), replace={4: OTHER_KEY})
+
+    def test_reordered_redirect_taker_usdc(self):
+        self._invalid(writable_order=(2, 4, 3), replace={2: OTHER_KEY})
+
+    def test_reordered_alias(self):
+        self._invalid(writable_order=(2, 4, 3), slots={3: 4})
+
+    def test_reordered_setup_points_at_wrong_slot(self):
+        self._invalid(writable_order=(4, 3, 2), setup_slots={1: 2})
+
+    def test_reordered_aliased_maker_account(self):
+        self._invalid(writable_order=(2, 4, 3), slots={5: 0})
+
+    def test_reordered_duplicate_key(self):
+        self._invalid(writable_order=(2, 4, 3), replace={4: MAKER})
+
+    def test_reordered_unknown_fee(self):
+        self._invalid(writable_order=(2, 4, 3), suffix=bytes([6, 0, 0, 0, 0]))
+
+    def test_reordered_extra_debit(self):
+        self._invalid(writable_order=(2, 4, 3), transfer=True)
+
+    def test_reordered_readonly_destination(self):
+        self._invalid(writable_order=(4, 3, 2), header=(2, 0, 8))
+
+    def test_reordered_unsigned_destination_lookup(self):
+        self._invalid(writable_order=(2, 4, 3), lookup=True)
+
+    def test_existing_wrong_destination(self):
+        self._invalid(existing=True, replace={2: OTHER_KEY})
+
+    def test_existing_wrong_fill_mint_slot(self):
+        self._invalid(existing=True, slots={8: 7})
+
+    def test_existing_taker_pays_fee(self):
+        self._invalid(existing=True, taker_pays=True)
+
+    def test_existing_extra_debit(self):
+        self._invalid(existing=True, transfer=True)
+
+    def test_existing_extra_lookup(self):
+        self._invalid(existing=True, lookup=True)
+
+    def test_existing_token_substitution(self):
+        self._invalid(existing=True, token=TOKEN_2022)
+
+    def test_existing_exact_out(self):
+        self._invalid(existing=True, suffix=bytes([5, 0, 1, 0, 0]))
+
+    def test_unwrap_reordered_temporary_alias(self):
+        self._invalid(reverse=True, writable_order=(5, 4, 2, 3), slots={11: 3})
+
+    def test_unwrap_reordered_wrong_pda(self):
+        self._invalid(reverse=True, writable_order=(5, 4, 2, 3), replace={4: OTHER_KEY})
+
+    def test_unwrap_reordered_extra_debit(self):
+        self._invalid(reverse=True, writable_order=(5, 4, 2, 3), transfer=True)
+
+    def test_route_v2_unresolved_lookups(self):
+        raw, _ = router_with_lookups(self.signer)
+        self._unrecognized(solana.SolanaSignTx(address_n=PATH, raw_tx=raw))
+
+    def test_route_v2_host_lookups(self):
+        raw, loaded = router_with_lookups(self.signer)
+        self._unrecognized(solana.SolanaSignTx(address_n=PATH, raw_tx=raw, lut_account=loaded))

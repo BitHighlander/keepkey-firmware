@@ -216,7 +216,7 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
       --emulator "$KK_EMULATOR_BIN" \
       --python-keepkey /kkemu/deps/python-keepkey \
       --junit /kkemu/test-reports/python-keepkey/junit-jupiter-rfq.xml \
-      --minimum-cases 64 --tests /kkemu/scripts/emulator/solana/test_jupiter_rfq.py || RC=1
+      --minimum-cases 99 --tests /kkemu/scripts/emulator/solana/test_jupiter_rfq.py || RC=1
   fi
 
   pytest -v --tb=short \
