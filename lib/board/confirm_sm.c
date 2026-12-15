@@ -40,7 +40,7 @@
 #include <string.h>
 
 /* Button request ack */
-static bool button_request_acked = false;
+static volatile bool button_request_acked = false;
 
 #if DEBUG_LINK
 /* DebugLink supplies one decision per ButtonRequest. A multi-screen physical
@@ -87,13 +87,13 @@ static bool format_body(const char* request_body, va_list vl) {
 static void handle_screen_press(void* context) {
   assert(context != NULL);
 
-  StateInfo* si = (StateInfo*)context;
+  volatile StateInfo* si = (volatile StateInfo*)context;
 
   if (button_request_acked) {
     switch (si->display_state) {
       case HOME:
         si->active_layout = LAYOUT_CONFIRM_ANIMATION;
-        si->display_state = CONFIRM_WAIT;
+        si->display_state = CONFIRM_PENDING;
         break;
 
       default:
@@ -102,14 +102,15 @@ static void handle_screen_press(void* context) {
   }
 }
 
-/// Handler for push button being pressed.
+/// Handler for push button being released.
 /// \param context current state context.
 static void handle_screen_release(void* context) {
   assert(context != NULL);
 
-  StateInfo* si = (StateInfo*)context;
+  volatile StateInfo* si = (volatile StateInfo*)context;
 
   switch (si->display_state) {
+    case CONFIRM_PENDING:
     case CONFIRM_WAIT:
       si->active_layout = LAYOUT_REQUEST_NO_ANIMATION;
       si->display_state = HOME;
@@ -130,9 +131,48 @@ static void handle_screen_release(void* context) {
 static void handle_confirm_timeout(void* context) {
   assert(context != NULL);
 
-  StateInfo* si = (StateInfo*)context;
+  volatile StateInfo* si = (volatile StateInfo*)context;
+  /* An early release invalidates this timeout even if the main loop has
+   * not drawn the idle layout yet. A new press is still pending. */
+  if (si->display_state != CONFIRM_WAIT) return;
   si->display_state = CONFIRMED;
   si->active_layout = LAYOUT_CONFIRMED;
+}
+
+static void cancel_hold_timeout(void) {
+  /* The timer interrupt can unlink an expired one-shot from the same queue. */
+#ifndef EMULATOR
+  svc_disable_interrupts();
+#endif
+  remove_runnable(&handle_confirm_timeout);
+#ifndef EMULATOR
+  svc_enable_interrupts();
+#endif
+}
+
+static void arm_hold(volatile StateInfo* si) {
+  /* Retire the previous press before allowing any timer to complete this
+   * one. The timer queue may enable interrupts, so protect the state change
+   * separately from the queue operation. */
+  cancel_hold_timeout();
+#ifndef EMULATOR
+  svc_disable_interrupts();
+#endif
+  const bool pending = si->display_state == CONFIRM_PENDING;
+  if (pending) si->display_state = CONFIRM_WAIT;
+#ifndef EMULATOR
+  svc_enable_interrupts();
+#endif
+  if (pending) {
+    post_delayed(&handle_confirm_timeout, (void*)si,
+                 si->immediate ? 1 : CONFIRM_TIMEOUT_MS);
+  }
+}
+
+static bool needs_layout(ActiveLayout previous, ActiveLayout next,
+                         DisplayState state) {
+  /* A release and another press can both arrive between two layout polls. */
+  return previous != next || state == CONFIRM_PENDING;
 }
 
 /// Changes the active layout of the confirmation screen.
@@ -147,25 +187,21 @@ static void swap_layout(ActiveLayout active_layout, volatile StateInfo* si,
       (*layout_notification_func)(si->lines[active_layout].request_title,
                                   si->lines[active_layout].request_body,
                                   NOTIFICATION_REQUEST);
-      remove_runnable(&handle_confirm_timeout);
+      cancel_hold_timeout();
       break;
 
     case LAYOUT_REQUEST_NO_ANIMATION:
       (*layout_notification_func)(si->lines[active_layout].request_title,
                                   si->lines[active_layout].request_body,
                                   NOTIFICATION_REQUEST_NO_ANIMATION);
-      remove_runnable(&handle_confirm_timeout);
+      cancel_hold_timeout();
       break;
 
     case LAYOUT_CONFIRM_ANIMATION:
       (*layout_notification_func)(si->lines[active_layout].request_title,
                                   si->lines[active_layout].request_body,
                                   NOTIFICATION_CONFIRM_ANIMATION);
-      if (si->immediate) {
-        post_delayed(&handle_confirm_timeout, (void*)si, 1);
-      } else {
-        post_delayed(&handle_confirm_timeout, (void*)si, CONFIRM_TIMEOUT_MS);
-      }
+      arm_hold(si);
       break;
 
     case LAYOUT_CONFIRMED:
@@ -179,7 +215,7 @@ static void swap_layout(ActiveLayout active_layout, volatile StateInfo* si,
       (*layout_notification_func)(si->lines[active_layout].request_title,
                                   si->lines[active_layout].request_body,
                                   NOTIFICATION_CONFIRMED);
-      remove_runnable(&handle_confirm_timeout);
+      cancel_hold_timeout();
       break;
 
     default:
@@ -187,14 +223,24 @@ static void swap_layout(ActiveLayout active_layout, volatile StateInfo* si,
   };
 }
 
-/// Run one confirmation screen: draw it, then wait for either the user's hold
-/// or the host's Cancel. Callers go through confirm_helper() below, which is
-/// what the public confirm()/review() wrappers use.
-/// \param request_title  The confirmation's title.
-/// \param requesta_body  The body of the confirmation message.
-/// \param layout_notification_func  layout callback for displaying confirm
-/// message. \returns true iff the device confirmed.
 #ifdef EMULATOR
+void confirm_test_button(StateInfo* state, bool pressed) {
+  const bool acked = button_request_acked;
+  button_request_acked = true;
+  if (pressed) {
+    handle_screen_press(state);
+  } else {
+    handle_screen_release(state);
+  }
+  button_request_acked = acked;
+}
+
+void confirm_test_layout(StateInfo* state, ActiveLayout previous) {
+  if (needs_layout(previous, state->active_layout, state->display_state)) {
+    swap_layout(state->active_layout, state, &layout_standard_notification);
+  }
+}
+
 __attribute__((weak)) void emulator_confirm_screen(const char* title,
                                                    const char* body) {
   (void)title;
@@ -204,6 +250,13 @@ __attribute__((weak)) void emulator_confirm_screen(const char* title,
 
 __attribute__((weak)) bool keepkey_confirmation_expired(void) { return false; }
 
+/// Run one confirmation screen: draw it, then wait for either the user's hold
+/// or the host's Cancel. Callers go through confirm_helper() below, which is
+/// what the public confirm()/review() wrappers use.
+/// \param request_title_param  The confirmation's title.
+/// \param request_body  The body of the confirmation message.
+/// \param layout_notification_func  layout callback for displaying confirm
+/// message. \returns true iff the device confirmed.
 static bool confirm_screen(const char* request_title_param,
                            const char* request_body,
                            layout_notification_t layout_notification_func,
@@ -342,7 +395,7 @@ static bool confirm_screen(const char* request_title_param,
       break; /* confirmation done.  Exiting function */
     }
 
-    if (cur_layout != new_layout) {
+    if (needs_layout(cur_layout, new_layout, new_ds)) {
       swap_layout(new_layout, &state_info, layout_notification_func);
       cur_layout = new_layout;
     }
@@ -368,7 +421,7 @@ static bool confirm_screen(const char* request_title_param,
 
 confirm_screen_exit:
   /* A cancelled or expired hold must not write to a retired stack frame. */
-  remove_runnable(&handle_confirm_timeout);
+  cancel_hold_timeout();
   memzero(msg_tiny_buf, sizeof(msg_tiny_buf));
 
   keepkey_button_set_on_press_handler(NULL, NULL);

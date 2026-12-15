@@ -57,7 +57,13 @@
 /* Stop a signing hold on its workflow deadline or transport interruption. */
 bool keepkey_confirmation_expired(void);
 
-typedef enum { HOME, CONFIRM_WAIT, CONFIRMED, FINISHED } DisplayState;
+typedef enum {
+  HOME,
+  CONFIRM_PENDING, /* A new press awaiting its own timer. */
+  CONFIRM_WAIT,
+  CONFIRMED,
+  FINISHED
+} DisplayState;
 
 typedef enum {
   LAYOUT_REQUEST,
@@ -84,6 +90,12 @@ typedef struct {
   ActiveLayout active_layout;
   bool immediate;
 } StateInfo;
+
+#ifdef EMULATOR
+/* Drive an isolated, acknowledged prompt through the device button handlers. */
+void confirm_test_button(StateInfo* state, bool pressed);
+void confirm_test_layout(StateInfo* state, ActiveLayout previous);
+#endif
 
 #define isprint(c) ((c) >= 0x20 && (c) < 0x7f)
 

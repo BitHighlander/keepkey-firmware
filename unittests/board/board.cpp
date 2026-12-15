@@ -187,6 +187,51 @@ class BodyFits : public ::testing::Test {
   }
 };
 
+TEST_F(BodyFits, ConfirmationRequiresAnUninterruptedPressAndRelease) {
+  enum class Retry { AfterTimeout, BeforeTimeout, RearmBeforeTimeout };
+  for (const bool immediate : {true, false}) {
+    const uint32_t duration = immediate ? 1 : CONFIRM_TIMEOUT_MS;
+    for (const auto retry : {Retry::AfterTimeout, Retry::BeforeTimeout,
+                             Retry::RearmBeforeTimeout}) {
+      SCOPED_TRACE(immediate);
+      SCOPED_TRACE(static_cast<int>(retry));
+      StateInfo state = {};
+      state.immediate = immediate;
+      for (auto& line : state.lines) line = {"Confirm", "Test"};
+      confirm_test_layout(&state, LAYOUT_INVALID);
+
+      // A tap released before the animation is drawn cannot arm a timer.
+      confirm_test_button(&state, true);
+      confirm_test_button(&state, false);
+      EXPECT_EQ(HOME, state.display_state);
+
+      confirm_test_button(&state, true);
+      confirm_test_layout(&state, LAYOUT_REQUEST);
+      timer_poll_ticks(duration - 1);
+      EXPECT_EQ(CONFIRM_WAIT, state.display_state);
+      confirm_test_button(&state, false);
+      if (retry != Retry::AfterTimeout) confirm_test_button(&state, true);
+      if (retry != Retry::RearmBeforeTimeout) {
+        // The old timeout runs before the main loop observes the release.
+        timer_poll_ticks(1);
+        EXPECT_EQ(retry == Retry::AfterTimeout ? HOME : CONFIRM_PENDING,
+                  state.display_state);
+      }
+
+      // Even when the sampled layout is unchanged, the new press must get
+      // a fresh, full delay. Only its subsequent release finishes the screen.
+      if (retry == Retry::AfterTimeout) confirm_test_button(&state, true);
+      confirm_test_layout(&state, LAYOUT_CONFIRM_ANIMATION);
+      timer_poll_ticks(duration - 1);
+      EXPECT_EQ(CONFIRM_WAIT, state.display_state);
+      timer_poll_ticks(1);
+      EXPECT_EQ(CONFIRMED, state.display_state);
+      confirm_test_button(&state, false);
+      EXPECT_EQ(FINISHED, state.display_state);
+    }
+  }
+}
+
 TEST_F(BodyFits, EmulatorPollAdvancesHostWaitProgress) {
   layoutProgressTrickle("Zcash proof", 100, 300);
   progress_refreshes = 0;
