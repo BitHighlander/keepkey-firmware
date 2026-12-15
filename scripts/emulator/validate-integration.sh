@@ -9,10 +9,10 @@ export REPORT_ROOT
 
 # Require the independent contract reports after transfer, even for suites
 # that don't have their own entry in the general report catalog.
-for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts isolated-reviews cosmos-memos; do
+for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts isolated-reviews jupiter-rfq cosmos-memos; do
     if [ "$suite" = screenshots ] && [ "${KK_CI_REHEARSAL:-}" = 1 ]; then continue; fi
     case "$KK_FIRMWARE_VARIANT:$suite" in
-        bitcoin-only:safe-incident|bitcoin-only:native-contacts|bitcoin-only:isolated-reviews|bitcoin-only:cosmos-memos) continue ;;
+        bitcoin-only:safe-incident|bitcoin-only:native-contacts|bitcoin-only:isolated-reviews|bitcoin-only:jupiter-rfq|bitcoin-only:cosmos-memos) continue ;;
     esac
     if [ ! -s "$REPORT_ROOT/python-keepkey/junit-$suite.xml" ]; then
         echo "Missing integration evidence for $suite" >&2
@@ -35,7 +35,7 @@ if os.environ["KK_FIRMWARE_VARIANT"] == "full":
     files.append("python-keepkey/junit-cosmos-memos.xml")
     # Isolated roots can turn a broad skip into a pass. Validate separately.
     for name, variants in report["contracts"]("full"):
-        if name in ("junit-native-contacts.xml", "junit-safe-incident.xml", "junit-isolated-reviews.xml"):
+        if name in ("junit-native-contacts.xml", "junit-safe-incident.xml", "junit-isolated-reviews.xml", "junit-jupiter-rfq.xml"):
             cases = report["read_junit_cases"]("python-keepkey/" + name)
             expected = variants["full"]
             if len(cases) != len(expected) or any(

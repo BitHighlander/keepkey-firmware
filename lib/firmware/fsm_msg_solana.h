@@ -1306,7 +1306,23 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
     }
   }
 
-  if (step == SOL_REVIEW_FINISH) {
+  /* This two-signer order is eligible only on its original message. */
+  SolanaJupiterReview order;
+  const bool jupiter =
+      step == SOL_SIGN_ONCE && tx_review == SOL_TX_REVIEW_OPAQUE &&
+      !certified_request && !schema_verified &&
+      solana_pathIsStandard(msg->address_n, msg->address_n_count) &&
+      solana_jupiterReview(msg, &parsed, node->public_key + 1, &order);
+  if (jupiter) {
+    if (!review_immediate(ButtonRequestType_ButtonRequest_Other, order.title,
+                          "%s", order.terms)) {
+      memzero(node, sizeof(*node));
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      _("Signing cancelled"));
+      layoutHome();
+      return;
+    }
+  } else if (step == SOL_REVIEW_FINISH) {
     /* The original Start completed every applicable screen below. */
   } else if (certified_request) {
     /* Root-certified describer: its decode replaces the blind-sign warning. */
@@ -1453,9 +1469,12 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
   }
 
   /* Final physical confirmation, including after a verified refresh. */
-  if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "Solana",
-               step == SOL_REVIEW_FINISH ? "Sign reviewed Solana transaction?"
-                                         : "Sign this Solana transaction?")) {
+  const char* question = step == SOL_REVIEW_FINISH
+                             ? "Sign reviewed Solana transaction?"
+                             : "Sign this Solana transaction?";
+  if (!confirm(ButtonRequestType_ButtonRequest_SignTx,
+               jupiter ? order.confirmation : "Solana", "%s",
+               jupiter ? order.consent : question)) {
     memzero(node, sizeof(*node));
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     _("Signing cancelled"));

@@ -63,6 +63,7 @@
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/solana.h"
+#include "keepkey/firmware/solana_jupiter.h"
 #include "keepkey/firmware/solana_review.h"
 #include "keepkey/firmware/zcash.h"
 #include "keepkey/firmware/hive.h"

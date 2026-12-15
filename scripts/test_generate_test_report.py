@@ -359,10 +359,19 @@ class ContractEvidence(unittest.TestCase):
                               re.findall(r"^    def (test_\w+)\(", source.read_text(), re.M))
         evidence = report.validate_contract_junit(self.root)
         self.assertTrue({"junit-safe-incident.xml", "junit-native-contacts.xml",
-                         "junit-isolated-reviews.xml"} <= {Path(i["path"]).name for i in evidence})
+                         "junit-isolated-reviews.xml", "junit-jupiter-rfq.xml"} <= {Path(i["path"]).name for i in evidence})
         self.assertEqual(len(self.paths), len(evidence))
         self.assertEqual({"full", "bitcoin-only"},
                          {item["variant"] for item in evidence})
+
+    def test_jupiter_requires_a_full_pass_for_both_routes(self):
+        name = "junit-jupiter-rfq.xml"
+        self.assertNotIn(name, dict(report.contracts("bitcoin-only")))
+        cases = dict(report.contracts("full"))[name]["full"]
+        self.assertEqual(64, len(cases))
+        self.assertEqual({"pass"}, set(cases.values()))
+        for route in ("sol_to_usdc_with_ata_creation", "usdc_to_sol_with_temporary_wsol"):
+            self.assertIn("test_jupiter_rfq.TestJupiterRfq.test_" + route, cases)
 
     def test_all_three_isolated_review_suites_require_actual_passes(self):
         cases = report.isolated_review_cases()
