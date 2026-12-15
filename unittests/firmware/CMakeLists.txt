@@ -47,12 +47,12 @@ if(NOT ${KK_BITCOIN_ONLY})
       hive_transfer.cpp
       eip712_stream.cpp
       mayachain.cpp
+      memo_property.cpp
       nano.cpp
       osmosis.cpp
       ripple.cpp
       clearsign_root.cpp
       signed_metadata.cpp
-      contact_book.cpp
       uniswap_ur.cpp
       uniswap_ur_oracle.c
       erc7730_abi.cpp
@@ -65,7 +65,10 @@ if(NOT ${KK_BITCOIN_ONLY})
       erc7730_workflow.cpp
       solana.cpp
       thorchain.cpp
-      tron.cpp)
+      tron.cpp
+      hive.cpp
+      hive_regressions.cpp
+      contact_book.cpp)
 
   # Native and Python tests share the corpus in the pinned Python dependency.
   # Generate into the build tree, with an explicit dependency for parallel builds.
