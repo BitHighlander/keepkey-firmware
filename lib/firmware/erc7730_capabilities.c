@@ -19,7 +19,9 @@ static const Erc7730RoleSources* formatter_roles(uint8_t kind, size_t* count,
   static const Erc7730RoleSources token_amount[] = {
       {1, PATH}, {2, PATH}, {7, LITERAL}, {8, STRING}, {22, LITERAL}};
   static const Erc7730RoleSources nft[] = {{1, PATH}, {3, PATH}};
-  static const Erc7730RoleSources date[] = {{1, PATH}, {9, STRING}};
+  /* Search by role. Put the format first so these four bytes cannot encode
+   * a Thumb pointer into flash (01 02 09 08 in value-first order). */
+  static const Erc7730RoleSources date[] = {{9, STRING}, {1, PATH}};
   static const Erc7730RoleSources unit[] = {
       {1, PATH}, {4, LITERAL}, {5, STRING}, {6, LITERAL}};
   static const Erc7730RoleSources enumeration[] = {{1, PATH}, {10, LITERAL}};

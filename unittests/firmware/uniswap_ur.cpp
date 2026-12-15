@@ -1229,6 +1229,34 @@ TEST(UniswapUrV4, NestedOffsetsMustPointForward) {
  * Real calls to Ethereum, Base and Arbitrum routers. UniswapUrModel checks
  * every one, in every chunking, field by field against the Python model,
  * read with its own router's layout (v4x) and with the other one (v4y). */
+TEST(UniswapUrV4Routers, OnlySwapFirstTokenInputsPayActualDebt) {
+  // UR 2.0: Ethereum PERMIT + SWAP/SETTLE/TAKE and Arbitrum SETTLE/SWAP/TAKE.
+  size_t covered = 0;
+  for (const auto& x : urx::calls()) {
+    const bool swap_first = x.tx.rfind("0x2a00d7d0b905", 0) == 0;
+    if (!swap_first && x.tx.rfind("0x1029aee33e64", 0) != 0) continue;
+    SCOPED_TRACE(x.tx);
+    const auto cd = unhex(x.calldata), r = unhex(x.router),
+               value = unhex(x.value);
+    UrPlan plan;
+    UrSummary s;
+    ASSERT_TRUE(is_ur20(x.router));
+    ASSERT_TRUE(ur_decode(cd.data(), cd.size(), r.data(), &plan));
+    ASSERT_EQ(2u, plan.n);
+    const UrStep& swap = plan.steps[swap_first ? 1 : 0];
+    ASSERT_EQ(UR_V4_SWAP_EXACT_IN, swap.kind);
+    ASSERT_TRUE(swap.payer_is_user);
+    EXPECT_EQ(swap_first, swap.settle_actual_debt);
+    ASSERT_TRUE(ur_summarize(&plan, r.data(), value.data(), &s));
+    EXPECT_TRUE(s.exact_in);
+    EXPECT_TRUE(s.minimum_out);
+    EXPECT_EQ(swap_first, s.maximum_in);
+    EXPECT_EQ(hex(swap.amount, 32), hex(s.amount_in, 32));
+    ++covered;
+  }
+  EXPECT_EQ(2u, covered);
+}
+
 TEST(UniswapUrV4Routers, EachListedRouterReviewsRealV4Calls) {
   std::map<std::string, size_t> reviewed;
   for (const auto& x : urx::calls()) {
@@ -1279,9 +1307,9 @@ TEST(UniswapUrV4Routers, TheOtherLayoutNeverReadsTheSameSwap) {
   EXPECT_GT(refused + misread, 0u);
 }
 
-/* Exact-output V4 swaps are reviewed only where the router reverts unless
- * the output is delivered in full (UR 2.1.2, V4ExactOutputUnfilled). UR
- * 2.1.1 reads the same bytes the same way, but takes what the pool gave. */
+/* User-paid exact-output V4 swaps require a router that reverts on any
+ * underfill (UR 2.1.2, V4ExactOutputUnfilled). UR 2.1.1 reads the same
+ * bytes the same way, but takes what the pool gave. */
 TEST(UniswapUrV4Routers, ExactOutputOnlyWhereDeliveredInFull) {
   const std::vector<uint8_t> eth211 =
       unhex("4c82d1fbfe28c977cbb58d8c7ff8fcf9f70a2cca");
@@ -1330,6 +1358,25 @@ TEST(UniswapUrV4Routers, ExactOutputOnlyWhereDeliveredInFull) {
       &p, unhex("66a9893cc07d91d95644aedd05d03f95e1dba8af").data(), value, &s));
   sw.kind = UR_V4_SWAP_EXACT_IN;  // control: exact input is reviewed on both
   EXPECT_TRUE(ur_summarize(&p, eth211.data(), value, &s));
+
+  /* UrStep retains only the endpoints, so A -> B -> A -> C and A -> C
+   * look alike here. A SWEEP of C cannot cap the user's debt in A if
+   * an intermediate hop underfills. */
+  p.n = 2;
+  sw.kind = UR_V4_SWAP_EXACT_OUT;
+  sw.recipient[19] = UR_RECIPIENT_ADDRESS_THIS;
+  UrStep& sweep = p.steps[1];
+  sweep.kind = UR_SWEEP;
+  memcpy(sweep.token_in, sw.token_out, 20);
+  sweep.recipient[19] = UR_RECIPIENT_MSG_SENDER;
+  sweep.amount[31] = 90;
+  EXPECT_FALSE(ur_summarize(&p, eth211.data(), value, &s));
+  EXPECT_FALSE(ur_summarize(
+      &p, unhex("66a9893cc07d91d95644aedd05d03f95e1dba8af").data(), value, &s));
+  ASSERT_TRUE(ur_summarize(&p, eth212.data(), value, &s));
+  EXPECT_TRUE(s.maximum_in);
+  EXPECT_EQ(120, s.amount_in[31]);
+  EXPECT_EQ(100, s.amount_out[31]);
 }
 
 /* A router not in V4_ROUTERS: V4_SWAP is not decoded at all (no layout to
@@ -1686,6 +1733,34 @@ const char kPolyXferExactOut[] =
     "00000000";
 }  // namespace
 
+TEST(UniswapUr, SettleOnlyNeedsNoFreeSlot) {
+  const auto router = unhex("8b844f885672f333bc0042cb669255f93a4c1e6b");
+  const auto source = unhex(kPolyXferExactOut);
+  const size_t heads = 4 + word(source, 36) + 32;
+  const size_t offset = heads + word(source, heads + 32);
+  const size_t end = offset + 32 + word(source, offset);
+  ASSERT_LE(end, source.size());
+  // Isolate the first SETTLE-only command and exercise the streaming boundary
+  // with an already full plan, including an unchanged final slot.
+  std::vector<uint8_t> cd(source.begin(), source.begin() + heads + 32);
+  put_word(&cd, 4 + word(cd, 4), 1);
+  cd[4 + word(cd, 4) + 32] = 0x10;
+  put_word(&cd, heads - 32, 1);
+  put_word(&cd, heads, 32);
+  cd.insert(cd.end(), source.begin() + offset, source.begin() + end);
+  UrPlan plan{};
+  UrStream stream{};
+  ur_stream_begin(&stream, &plan, cd.size(), router.data());
+  ASSERT_TRUE(ur_stream_feed(&stream, cd.data(), heads + 32));
+  stream.nsteps = UR_MAX_STEPS;
+  plan.steps[UR_MAX_STEPS - 1].amount[31] = 42;
+  ASSERT_TRUE(
+      ur_stream_feed(&stream, cd.data() + heads + 32, cd.size() - heads - 32));
+  ASSERT_TRUE(ur_stream_finish(&stream));
+  EXPECT_EQ(UR_MAX_STEPS, plan.n);
+  EXPECT_EQ(42, plan.steps[UR_MAX_STEPS - 1].amount[31]);
+}
+
 TEST(UniswapUr, TransferFromExactOutputWithRefundIsReviewed) {
   const std::vector<uint8_t> r211 =
       unhex("8b844f885672f333bc0042cb669255f93a4c1e6b");
@@ -1809,6 +1884,8 @@ TEST(UniswapUrV4, SingleHopExactInputReviews) {
   EXPECT_TRUE(plan.steps[0].payer_is_user);
   ASSERT_TRUE(ur_summarize(&plan, r20.data(), value, &s));
   EXPECT_TRUE(s.exact_in);
+  EXPECT_TRUE(s.maximum_in);
+  EXPECT_TRUE(s.minimum_out);
   EXPECT_TRUE(s.out_is_eth);
   EXPECT_TRUE(s.recipient_is_sender);
   EXPECT_EQ(hex(s.token_in, 20), "ae411a0cd47e34ba4aad0a50e672425c717ec8fe");

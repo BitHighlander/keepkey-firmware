@@ -1063,6 +1063,15 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
       (msg->has_schema_signer_key_id &&
        msg->schema_signer_key_id == METADATA_KEYID_DELEGATE);
 
+  /* The larger wire limit is for untrusted host resolution only. Reject an
+   * oversized attestation before any path prompt or key derivation. */
+  if (certified_request && msg->lut_account_count > SOL_MAX_LUT_ACCOUNTS) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Invalid certified Solana LUT proof"));
+    layoutHome();
+    return;
+  }
+
   if (step != SOL_SIGN_ONCE &&
       (parsed.is_v1 ||
        !solana_pathIsStandard(msg->address_n, msg->address_n_count) ||

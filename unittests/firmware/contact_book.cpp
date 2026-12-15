@@ -9,6 +9,7 @@ extern "C" {
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <string>
 
 namespace {
 
@@ -20,6 +21,44 @@ std::vector<uint8_t> hex(const char* value) {
     out.push_back(static_cast<uint8_t>(byte));
   }
   return out;
+}
+
+const char* const kNetworks[] = {"bip122:000000000019d6689c085ae165831e93",
+                                 "bip122:000000000933ea01ad0ee984209779ba"};
+const char* const kWitness[] = {"bc1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9e75rs",
+                                "tb1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq0l98cr"};
+
+TEST(ContactBook, BitcoinWitnessContactsUseLowercase) {
+  const char* legacy[] = {"1MJ2tj2ThBE62zXbBYA5ZaN3fdve5CPAz1",
+                          "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"};
+  auto parse = [](unsigned i, const std::string& address) {
+    const auto* net = kNetworks[i];
+    auto request = hex("4b4b414252455131010000000701");
+    request.push_back(strlen(net));
+    request.insert(request.end(), net, net + strlen(net));
+    request.push_back(CONTACT_BOOK_DEST_ADDRESS_TEXT);
+    request.push_back(address.size());
+    request.insert(request.end(), address.begin(), address.end());
+    request.insert(request.end(), {1, 'A'});
+    ContactBookManifest manifest{};
+    ContactBookEntry entries[CONTACT_BOOK_MAX_ENTRIES]{};
+    return contact_book_parse_request(request.data(), request.size(), &manifest,
+                                      entries, nullptr);
+  };
+  for (unsigned i : {0u, 1u}) {
+    for (std::string address : {kWitness[i], legacy[i]}) {
+      EXPECT_TRUE(parse(i, address));
+      EXPECT_FALSE(parse(1 - i, address));
+      address.back() = '2';
+      EXPECT_FALSE(parse(i, address));
+    }
+    std::string addr = kWitness[i];
+    addr[1] -= 'a' - 'A';
+    EXPECT_FALSE(parse(i, addr));
+    for (auto& c : addr)
+      if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    EXPECT_FALSE(parse(i, addr));
+  }
 }
 
 TEST(ContactBook, ParsesBulkRequestAndMatchesHostRoot) {
@@ -82,6 +121,7 @@ struct Contact {
   const char* network;
   uint8_t address_byte;
   const char* label;
+  uint8_t type = CONTACT_BOOK_DEST_EVM_ADDRESS;
 };
 
 /* A KKABREQ1 request for `contacts`, each address 20 copies of one byte. */
@@ -94,7 +134,7 @@ std::vector<uint8_t> requestFor(const std::vector<Contact>& contacts,
   for (const auto& c : contacts) {
     out.push_back(static_cast<uint8_t>(strlen(c.network)));
     out.insert(out.end(), c.network, c.network + strlen(c.network));
-    out.push_back(CONTACT_BOOK_DEST_EVM_ADDRESS);
+    out.push_back(c.type);
     out.push_back(20);
     out.insert(out.end(), 20, c.address_byte);
     out.push_back(static_cast<uint8_t>(strlen(c.label)));
@@ -111,9 +151,21 @@ bool parses(const std::vector<uint8_t>& request) {
 }
 
 TEST(ContactBook, NetworkUnderscoresOnlyInReference) {
-  EXPECT_TRUE(parses(requestFor({{"cosmos:evmos_9001-2", 1, "Alice"}})));
-  EXPECT_FALSE(parses(requestFor({{"cos_mos:evmos", 1, "Alice"}})));
-  EXPECT_FALSE(parses(requestFor({{"cosmos:a:b", 1, "Alice"}})));
+  const auto text = CONTACT_BOOK_DEST_ADDRESS_TEXT;
+  EXPECT_TRUE(
+      parses(requestFor({{"cosmos:evmos_9001-2", 'A', "Alice", text}})));
+  EXPECT_FALSE(parses(requestFor({{"cos_mos:evmos", 'A', "Alice", text}})));
+  EXPECT_FALSE(parses(requestFor({{"cosmos:a:b", 'A', "Alice", text}})));
+}
+
+TEST(ContactBook, EvmContactsUseSigningRepresentation) {
+  EXPECT_TRUE(parses(requestFor({{"eip155:2147483629", 1, "Alice"}})));
+  for (const char* net :
+       {"eip155:0", "eip155:01", "eip155:1a", "eip155:2147483630",
+        "eip155:4294967297", "EIP155:1", "cosmos:1"})
+    EXPECT_FALSE(parses(requestFor({{net, 1, "Alice"}}))) << net;
+  EXPECT_FALSE(parses(requestFor(
+      {{"eip155:1", 'A', "Alice", CONTACT_BOOK_DEST_ADDRESS_TEXT}})));
 }
 
 TEST(ContactBook, OneNamePerAddressAndOneAddressPerNameOnANetwork) {
@@ -219,6 +271,46 @@ TEST(ContactBook, VaultProofsVerifyAndLabelOnlyTheirRecipient) {
   contact_book_clear();
   EXPECT_EQ(nullptr, contact_book_label());
   EXPECT_FALSE(matches("eip155:1", kAlice));
+}
+
+// Synthetic test signer (secp256k1 generator), v0 witness programs.
+TEST(ContactBook, SignedWitnessProofMatchesOnlyItsNetworkAndAddress) {
+  const char* proofs[] = {
+      "4b4b4142505246310100000001015265238a7033f7d4e6e512781bb2ebc02780"
+      "3145fd47a38e7454ab0a252eb7ed0279be667ef9dcbbac55a06295ce870b0702"
+      "9bfcdb2dce28d959f2815b16f817983ab6b071c79f473e5a21c1bc25347f05e1"
+      "7e740166d0cc98b5ac5616c34dad735b7293db2df3151637a553632045b82ea1"
+      "9f7612a5c933dbdce680bda2854d1c276269703132323a303030303030303030"
+      "3031396436363839633038356165313635383331653933042a62633171717171"
+      "7171717171717171717171717171717171717171717171717171717171396537"
+      "35727301410000",
+      "4b4b41425052463101000000010152f8e8138c2c2ef8d1f1a63f3954d67b3317"
+      "50e3924ba14a65b1ab154004eb0f0279be667ef9dcbbac55a06295ce870b0702"
+      "9bfcdb2dce28d959f2815b16f81798276bb8764b0ca7d98534c53ef8d9681eea"
+      "b458ef38b131d52262ea897fd4c2bb0c504a64ad11b213963ee0cf950bf6c91f"
+      "60ffe2d34e2a34842023dce832d900276269703132323a303030303030303030"
+      "3933336561303161643065653938343230393737396261042a74623171717171"
+      "7171717171717171717171717171717171717171717171717171717171306c39"
+      "38637201410000"};
+  for (unsigned i = 0; i < 2; ++i) {
+    ASSERT_TRUE(verify(
+        hex(proofs[i]),
+        "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"));
+    std::string addr = kWitness[i];
+    auto match = [&](unsigned n) {
+      return contact_book_match(kNetworks[n], CONTACT_BOOK_DEST_ADDRESS_TEXT,
+                                reinterpret_cast<const uint8_t*>(addr.data()),
+                                addr.size());
+    };
+    EXPECT_TRUE(match(i));
+    for (auto& c : addr)
+      if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    EXPECT_TRUE(match(i));
+    EXPECT_FALSE(match(1 - i));
+    addr[5] = 'P';
+    EXPECT_FALSE(match(i));
+    contact_book_clear();
+  }
 }
 
 TEST(ContactBook, RejectsEveryAlteredProof) {

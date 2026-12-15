@@ -667,7 +667,8 @@ static struct {
  * showed every leaf again (4.2x the screens of plain streaming). The first
  * field walk shows the walk's warnings, and any value too long for a field to
  * capture, which a raw field then points back to. */
-#define SHOW_ALL 0   /* plain streaming, the domain, or no field walk */
+#define SHOW_ALL 0 /* plain streaming, the domain, or no field walk */
+#define SHOW_RAW 4
 #define SHOW_FIRST 1 /* the first field walk */
 #define SHOW_NONE 2  /* every later field walk */
 #define SHOW_REST 3  /* the last walk: the values no field showed */
@@ -684,6 +685,7 @@ static bool leaf_shown_now(bool first) {
   const uint16_t i = (uint16_t)(e712.leaf - 1u);
   const bool tracked = e712.leaf != 0 && i < EIP712_SHOWN_LEAVES;
   switch (e712.show_once) {
+    case SHOW_RAW:
     case SHOW_ALL:
       return true;
     case SHOW_FIRST:
@@ -1481,7 +1483,7 @@ static MultisendScan multisend_unchecked(void) {
                  confirm(ButtonRequestType_ButtonRequest_Other,
                          "Batch not checked",
                          "KeepKey could not read this batch's calls; approvals "
-                         "inside it are not shown.")
+                         "inside it may not be shown.")
              ? MS_SCAN_OK
              : MS_SCAN_CANCELLED;
 }
@@ -1714,8 +1716,8 @@ static Eip712LeafResult eip712_confirm_leaf(const Eip712FieldType* field,
     return EIP712_LEAF_INVALID;
   const char* title = leaf_title();
   const char* unlimited = unlimited_permit_text(field, value, len);
-  if (unlimited) {
-    /* A warning in place of the value: the first field walk shows it. */
+  if (unlimited && e712.show_once != SHOW_RAW) {
+    /* Warn on the first walk. The raw walk still needs the signed value. */
     return confirm_parts_if(leaf_shown_now(true), "UNLIMITED approval", path,
                             type_name, EIP712_RENDER_TEXT,
                             (const uint8_t*)unlimited, strlen(unlimited));
@@ -1774,11 +1776,12 @@ static Eip712LeafResult eip712_confirm_struct(const Eip712FieldType* field) {
       !leaf_path(path, sizeof(path)))
     return EIP712_LEAF_INVALID;
   static const char structure[] = "struct";
-  /* A definition binds the primary type hash, which fixes every struct
-   * type: under one, the member paths of its values say enough. */
-  return confirm_parts_if(e712.show_once == SHOW_ALL, "EIP-712 type", path,
-                          type_name, EIP712_RENDER_TEXT,
-                          (const uint8_t*)structure, sizeof(structure) - 1);
+  /* Only a trusted definition binds every struct type. A raw rewalk after
+   * a downgrade must disclose nested type names just like plain streaming. */
+  return confirm_parts_if(
+      e712.show_once == SHOW_ALL || e712.show_once == SHOW_RAW, "EIP-712 type",
+      path, type_name, EIP712_RENDER_TEXT, (const uint8_t*)structure,
+      sizeof(structure) - 1);
 }
 
 /* The walk: each function emits one request and returns, or finishes; the
@@ -2309,7 +2312,7 @@ static void complete_frame(void) {
     return;
   }
 
-  if (e712.show_once == SHOW_REST &&
+  if ((e712.show_once == SHOW_REST || e712.show_once == SHOW_RAW) &&
       memcmp(digest, e712.reviewed_hash, 32) != 0) {
     fail("Certified EIP-712 value was not found");
     return;
@@ -2498,6 +2501,16 @@ void eip712_stream_leaf_covered(void) {
       e712.leaf != 0 && e712.leaf <= EIP712_SHOWN_LEAVES)
     e712.leaf_shown[(e712.leaf - 1u) / 8] |=
         (uint8_t)(1u << ((e712.leaf - 1u) % 8));
+}
+
+/* An inner call can lower the tier after earlier fields were captured.
+ * Recheck the digest and show every message value, including Safe data. */
+bool eip712_stream_show_raw(void) {
+  if (e712.show_once != SHOW_FIRST && e712.show_once != SHOW_NONE) return false;
+  if (next_step.kind != EIP712_REQ_DONE) return false;
+  e712.safe_data_covered = false;
+  memcpy(e712.reviewed_hash, next_step.message_hash, 32);
+  return rewalk(SHOW_RAW);
 }
 
 bool eip712_stream_show_rest(void) {

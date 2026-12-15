@@ -383,15 +383,17 @@ TEST(Tron, UnlistedTrc20IsReviewedUnknownCallsAreWarned) {
   EXPECT_EQ(0, kkconfirm_drain());
   EXPECT_TRUE(fsm_test_derivedNodeIsZero());
 
-  ASSERT_TRUE(kkconfirm_preload(1, 1));
+  ASSERT_TRUE(kkconfirm_preload(2, 1));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   fsm_msgTronSignTx(&trc20);
   auto screens = kkconfirm_capture_finish();
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
-  ASSERT_EQ(2u, screens.size());
-  EXPECT_EQ("Token contract TEdvoHEatmDKvTh3o9vBRB9Vdtbhn4QFhy", screens[0]);
-  EXPECT_EQ("Send 42 base units to TD5gsCwxykWsLN9aPrq2TAfNjByuZKYp4E?", screens[1]);
+  ASSERT_EQ(3u, screens.size());
+  EXPECT_NE(std::string::npos, screens[0].find("Nobody has checked"));
+  EXPECT_EQ("Token contract TEdvoHEatmDKvTh3o9vBRB9Vdtbhn4QFhy", screens[1]);
+  EXPECT_EQ("Send 42 base units to TD5gsCwxykWsLN9aPrq2TAfNjByuZKYp4E?",
+            screens[2]);
   EXPECT_EQ(0, kkconfirm_drain());
   EXPECT_TRUE(fsm_test_derivedNodeIsZero());
 
@@ -455,7 +457,7 @@ TEST(Tron, FeeLimitIsShownAsAnEnergyLimit) {
            31, TRIGGER_URL,
            triggerContractValue(f.owner, tronAddr(0x33),
                                 trc20Calldata(tronAddr(0x22), 42, false))),
-       3, "Energy fee limit 5 TRX\nBandwidth fees are extra"},
+       4, "Energy fee limit 5 TRX\nBandwidth fees are extra"},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.expected);
@@ -1121,16 +1123,23 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
          "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 to spend ALL your USDD?"},
         {"TRON", "Energy fee limit 100 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve",
-       {{"Approve", "Token contract TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9"},
+       {{"NOT VERIFIED",
+         "Nobody has checked what this transaction does. It can take your "
+         "funds."},
+        {"Approve", "Token contract TN3W4H6rK2ce4vX9YnFQHwKENnHjoxb3m9"},
         {"Approve",
          "Allow TDH4dhmVQQNc1ZNudJwWzBcs2h6ahhWrpp amount or token ID: 57066?"},
         {"TRON", "Energy fee limit 200 TRX\nBandwidth fees are extra"}}},
       {"unlisted_contract_approve_unlimited",
-       {{"Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
+       {{"NOT VERIFIED",
+         "Nobody has checked what this transaction does. It can take your "
+         "funds."},
+        {"Approve", "Token contract TSSMHYeV2uE9qYH95DqyoCuNCzEL1NvU3S"},
         {"Approve 1/2",
          "Allow TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9 amount or token ID: "},
-        {"Approve 2/2", "115792089237316195423570985008687907853269984665640564"
-                        "039457584007913129639935?"},
+        {"Approve 2/2",
+         "115792089237316195423570985008687907853269984665640564"
+         "039457584007913129639935?"},
         {"TRON", "Energy fee limit 150 TRX\nBandwidth fees are extra"}}},
       {"freeze_energy", {{"TRON Stake", "Stake 13 TRX for ENERGY?"}}},
       {"freeze_bandwidth",
@@ -1206,11 +1215,11 @@ TEST(Tron, RealApprovesStakesAndVotesShowEveryValue) {
   ASSERT_NE(id, raw.end());
   std::fill_n(id, 32, 0);
   auto tx = f.request(raw);
-  ASSERT_TRUE(kkconfirm_preload(1, 1));
+  ASSERT_TRUE(kkconfirm_preload(2, 1));
   kkconfirm_capture_start();
   fsm_msgTronSignTx(&tx);
   EXPECT_NE(std::string::npos,
-            kkconfirm_capture_finish().at(1).find("amount or token ID: 0?"));
+            kkconfirm_capture_finish().at(2).find("amount or token ID: 0?"));
   EXPECT_EQ(0, kkconfirm_drain());
 }
 

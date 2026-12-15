@@ -189,6 +189,9 @@ static bool validate_abi_node(Erc7730CatalogVerifier* v, const uint8_t* node) {
   const uint16_t array_length = read_be16(node + 7);
 
   if (kind < 1 || kind > 10) return false;
+  // Only the calldata walker can descend into an encoded ABI blob.
+  if (kind == ERC7730_ABI_BLOB && v->header[7] != ERC7730_DEFINITION_CALLDATA)
+    return false;
   if (v->abi_node_index == 0 && kind != 8) return false;
   if (v->abi_node_index == 0) {
     v->signature[0] = 1;
@@ -1421,6 +1424,12 @@ static Erc7730CatalogResult finish(Erc7730CatalogVerifier* v,
   identity->kind = v->header[7];
   identity->chain_id = read_be64(v->header + 10);
   memcpy(identity->contract_address, v->header + 18, 20);
+  // A selector authenticates no deployment. An any-address decoder may
+  // annotate raw review only, including when fetched for an inner call.
+  static const uint8_t zero[20] = {0};
+  if (identity->kind == ERC7730_DEFINITION_CALLDATA &&
+      !memcmp(identity->contract_address, zero, sizeof(zero)))
+    identity->tier = METADATA_TIER_RUNTIME;
   memcpy(identity->selector_or_type_hash, v->header + 38, 32);
   identity->provider_id = read_be32(v->header + 166);
   identity->issuance_epoch = read_be32(v->header + 170);

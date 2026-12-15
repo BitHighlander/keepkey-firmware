@@ -106,7 +106,8 @@ else
   VERSION="${TAG#v}"
   ASSET_URL="$REPO_URL/releases/download/$TAG/firmware.keepkey.v${VERSION%-rc*}.bin"
   echo "==> downloading official release binary: $ASSET_URL"
-  if ! curl -fsSL -o "$OFFICIAL_BIN" "$ASSET_URL"; then
+  if ! curl -fsSL -o "$OFFICIAL_BIN" "$ASSET_URL" &&
+     ! curl -fsSL -o "$OFFICIAL_BIN" "$REPO_URL/releases/download/$TAG/firmware.keepkey.bin"; then
     echo "error: could not download the release asset (not published yet?)" >&2
     echo "hint: compare against a local signed binary: $0 $TAG --local <file>" >&2
     exit 1

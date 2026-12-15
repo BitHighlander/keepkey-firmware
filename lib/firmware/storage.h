@@ -127,20 +127,19 @@ typedef enum {
   PIN_KDF_V19,
 } pin_kdf_version_t;
 
-/* Gate for the storage-version-19 PIN KDF.
+/* Keep experimental PIN_KDF_V19 off. V21 and its Bitcoin-only variant
+ * (10021 for wallets created on Bitcoin-only) both use storage_writeV20().
+ * It omits pin_kdf_v2, so a v19 wrap would be unreadable after reboot.
+ * Only the retired V19 codec stores this flag. Never reuse versions 18 or 19.
  *
- * 0 = implemented, tested, and NOT reachable from flash. This firmware writes
- * storage version 17, and the flag that records a v19 wrap only round-trips in
- * version 19, so persisting a v19 wrap here would lock the wallet out on the
- * next boot.
- *
- * Do not flip this to 1 on its own. Version 19 is a one-way migration: any
- * device that boots firmware writing it can no longer be downgraded without
- * being wiped, and the wipe is the correct anti-rollback behaviour, not a bug
- * to work around. Enable it only in a release whose bootloader enforces a
- * minimum security epoch that refuses firmware unable to read version 19 --
- * so the downgrade is rejected up front rather than costing a user their
- * wallet. The full gate list is in docs/security/pin-kdf-v19-migration.md. */
+ * Prerequisites for a one-way migration
+ * - Allocate a fresh format in storage_versions.inc. Save and restore the
+ *   KDF flag with the wrapped key on setup, PIN change and rewrap.
+ * - Unlock old records with their original KDF before rewrapping.
+ * - Require a bootloader security epoch that blocks incompatible firmware.
+ * - Test both products for migration, wrong and correct PINs, PIN changes,
+ *   interrupted writes and unlock after reboot. Add new-format cases beside
+ *   Storage.PinKdfV2FlagIsVersionedInV19 in unittests/firmware/storage.cpp. */
 #define STORAGE_PIN_KDF_V19 0
 
 /* Single source of truth for KDF selection, so tests cannot drift from

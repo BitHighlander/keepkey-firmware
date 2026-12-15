@@ -34,6 +34,7 @@ typedef struct _TokenType TokenType;
 typedef struct _CoinType CoinType;
 
 #define ETHEREUM_CONFIRM_BODY_SIZE 352
+#define ETHEREUM_MAX_CHAIN_ID 2147483629u
 
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                            bool needs_confirm);

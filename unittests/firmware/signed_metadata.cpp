@@ -15,11 +15,13 @@
  */
 
 extern "C" {
+#include "keepkey/board/messages.h"
 #include "messages-ethereum.pb.h" /* full EthereumSignTx definition */
 #include "messages-solana.pb.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/board/usb.h"
 #include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/erc7730_workflow.h"
 #include "trezor/crypto/bip32.h"
 #include "trezor/crypto/bip39.h"
 #include "trezor/crypto/curves.h"
@@ -4103,6 +4105,33 @@ TEST_F(CertifiedMetadataTest,
   EXPECT_EQ(got[4].body, "Not identified by KeepKey\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
 }
 
+/* The widest amount there is, 78 digits, with the longest unit text. */
+TEST_F(CertifiedMetadataTest, UniswapSwapShowsAMaximumWidthUnnamedAmount) {
+  const urv::Vec& v = base_permit_swap();
+  std::vector<uint8_t> router = ur_unhex(v.router);
+  std::string calldata = v.calldata;
+  const std::string amount_in =
+      "000000000000000000000000000000000000000000000013db258fcdad4ecb86";
+  const size_t at = calldata.find(amount_in);
+  ASSERT_NE(std::string::npos, at);
+  calldata.replace(at, 64, std::string(64, 'f'));
+  std::vector<uint8_t> data = ur_unhex(calldata.c_str());
+  auto e = envelope(
+      mint_cert(8453, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW, EXPECTED_SLOT3_PUB),
+      sign_body(build_decoder_body(router, 8453, {})));
+  ASSERT_EQ(METADATA_VERIFIED, Process(e));
+  EthereumSignTx msg;
+  make_ur_msg(&msg, router, data);
+  ASSERT_TRUE(signed_metadata_matches_tx(&msg));
+  std::vector<Shown> got;
+  ASSERT_TRUE(signed_metadata_build_ur_review(
+      signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
+  EXPECT_EQ(got[0].body,
+            "Swap 115792089237316195423570985008687907853269984665640564039457"
+            "584007913129639935 units of unverified token for at least "
+            "17411440 units of unverified token");
+}
+
 /* Ahead of a typed-data request (a Permit2 PermitSingle), a certified 0x07
  * entry lends the review its token identities and names its own contract;
  * only on its own chain and only for the tokens it lists. */
@@ -4470,8 +4499,9 @@ TEST_F(CertifiedMetadataTest,
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
           {"6ff5693b99212da76ad316178a184ab56d299b43",  // Base UR 2.0
            {{"Uniswap",
-             "Swap 10000000000 TOKA for at least 0.000000000008292364 TOKB"},
-            {"Limits", "You spend\n10000000000 TOKA"},
+             "Swap at most 10000000000 TOKA for at least "
+             "0.000000000008292364 TOKB"},
+            {"Limits", "You spend at most\n10000000000 TOKA"},
             {"Limits", "Output at least\n0.000000000008292364 TOKB"},
             {"Recipient",
              "Output goes to\n0x141D9959cAe3853b035000490C03991eB70Fc4aC\n"
@@ -4720,6 +4750,51 @@ TEST_F(TokenIdentityTest, InvalidSigningStartConsumesIdentities) {
   storage_reset();
 }
 
+TEST_F(TokenIdentityTest, ReplacedCalldataCannotNameTheNextRequest) {
+  kk_test_board_init();
+  fsm_init();
+  storage_reset();
+  ASSERT_EQ(METADATA_VERIFIED,
+            add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+  erc7730_workflow_state()->phase = ERC7730_WORKFLOW_CALLDATA;
+  keepkey_before_message_dispatch(MessageType_MessageType_EthereumSignTx);
+  EXPECT_EQ(unknown_token(1500000, kBaseUsdc),
+            token_amount(1500000, kBaseUsdc, 8453));
+  fsm_abort_signing_workflows();
+  storage_reset();
+}
+
+TEST_F(TokenIdentityTest, AsyncFailureConsumesIdentitiesBeforeRetry) {
+  kk_test_board_init();
+  fsm_init();
+  storage_reset();
+  for (bool typed : {false, true}) {
+    for (bool cancel : {false, true}) {
+      auto* w = erc7730_workflow_state();
+      ASSERT_EQ(METADATA_VERIFIED,
+                add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
+      w->typed_data = typed;
+      w->phase = typed ? ERC7730_WORKFLOW_SELECT : ERC7730_WORKFLOW_CALLDATA;
+      fsm_test_clearLastFailure();
+      if (cancel) {
+        fsm_msgCancel(nullptr);
+      } else if (typed) {
+        EthereumClearSignDefinitionChunk chunk = {};
+        fsm_msgEthereumClearSignDefinitionChunk(&chunk);
+      } else {
+        EthereumTxAck ack = {};
+        fsm_msgEthereumTxAck(&ack);
+      }
+      EXPECT_EQ(cancel ? FailureType_Failure_ActionCancelled
+                       : FailureType_Failure_SyntaxError,
+                fsm_test_lastFailureCode());
+      EXPECT_EQ(unknown_token(1500000, kBaseUsdc),
+                token_amount(1500000, kBaseUsdc, 8453));
+    }
+  }
+  storage_reset();
+}
+
 TEST_F(TokenIdentityTest, TokenIdentityNamesOnlyItsChainAndContract) {
   EXPECT_EQ(token_amount(1500000, kBaseUsdc, 8453),
             unknown_token(1500000, kBaseUsdc));
@@ -4893,6 +4968,12 @@ TEST_F(TokenIdentityTest, TokenIdentityNamesPathAndUniswapTokens) {
   ASSERT_GE(got.size(), 3u);
   EXPECT_EQ(got[2].body, "You receive at least\n1.5 USDC");
   for (const auto& s : got) EXPECT_NE(s.title, "Token you receive");
+  md.ur.maximum_in = md.ur.minimum_out = true;
+  got.clear();
+  ASSERT_TRUE(
+      signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(1).body, "You spend at most\n0.000000000000000001 ETH");
+  md.ur.maximum_in = md.ur.minimum_out = false;
   md.ur.exact_in = false;
   got.clear();
   ASSERT_TRUE(signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
@@ -5292,6 +5373,22 @@ TEST_F(ApproveNameTest, VerifiedNameForATransferRecipientIsShown) {
   EXPECT_EQ(plain.signature, named.signature);
 }
 
+TEST_F(ApproveNameTest, FiniteUnknownTokenCallsNameTheCounterparty) {
+  const auto record = Record(1, kCowRelayer, "CoW Protocol");
+  for (const std::string selector : {"095ea7b3", "a9059cbb", "39509351"}) {
+    std::string data = kCowApprove;
+    data.replace(0, 8, selector);
+    auto msg = usdcTx(data);
+    memset(msg.to.bytes, 0x77, 20);
+    NamedRun named = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
+    ASSERT_EQ(0, named.code) << named.message;
+    size_t at = 0;
+    EXPECT_EQ(0u, takeVouch(&named, &at)
+                      .find(selector == "a9059cbb" ? "Recipient: CoW Protocol"
+                                                   : "Spender: CoW Protocol"));
+  }
+}
+
 /* A plain ETH send (no calldata) names its recipient the same way, and a
  * record for another address leaves the send exactly as it was. */
 TEST_F(ApproveNameTest, VerifiedNameForANativeSendRecipientIsShown) {
@@ -5524,6 +5621,155 @@ ChunkedRun signU04(int yes) {
 }
 
 }  // namespace
+
+class CertifiedPortalsTest : public CertifiedMetadataTest {
+ protected:
+  HDNode node = {};
+  std::vector<uint8_t> data = portals_calldata();
+
+  void SetUp() override {
+    CertifiedMetadataTest::SetUp();
+    kk_test_board_init();
+    fsm_init();
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
+    const uint8_t seed[32] = {1};
+    ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+
+    // One (address,address,bytes,uint256) call with 992 bytes of payload.
+    ASSERT_EQ(1476u, data.size());
+    put_word_u32(data, 260, 1);
+    put_word_u32(data, 292, 32);
+    put_word_address(data, 324, CONTRACT_A);
+    put_word_address(data, 356, CONTRACT_B);
+    put_word_u32(data, 388, 128);
+    put_word_u32(data, 452, 992);
+    std::fill(data.begin() + 484, data.end(), 0xa5);
+  }
+
+  void TearDown() override {
+    ethereum_signing_abort();
+    CertifiedMetadataTest::TearDown();
+  }
+
+  void Sign(int accept, bool malformed = false) {
+    fsm_test_clearLastFailure();
+    set_advanced_mode_for_test(malformed);  // Even with raw signing allowed.
+    ASSERT_EQ(METADATA_VERIFIED,
+              Process(envelope(mint_cert(1, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW,
+                                         EXPECTED_SLOT3_PUB),
+                               portals_v4_blob())));
+    EthereumSignTx msg = usdcTx(hex_of(data.data(), 1024));
+    memcpy(msg.to.bytes, PORTALS_ROUTER, 20);
+    msg.has_value = true;
+    msg.value.size = 3;
+    memcpy(msg.value.bytes, data.data() + 129, 3);
+    msg.data_length = (uint32_t)data.size();
+
+    ASSERT_TRUE(kkconfirm_preload(accept, !malformed && accept < 8));
+    kkconfirm_capture_start();
+    ethereum_signing_init(&msg, &node, /*needs_confirm=*/true);
+    auto bodies = kkconfirm_capture_finish();
+    auto titles = kkconfirm_captured_titles();
+    if (malformed || accept < 8) {
+      EXPECT_EQ(0, kkconfirm_drain());
+      EXPECT_EQ(malformed ? FailureType_Failure_Other
+                          : FailureType_Failure_ActionCancelled,
+                fsm_test_lastFailureCode());
+      if (malformed)
+        EXPECT_STREQ("Certified description invalid or not for this tx",
+                     fsm_test_lastFailureMessage());
+      EXPECT_EQ(malformed ? 0u : (size_t)accept + 1, titles.size());
+      const auto ids = kkconfirm_readResponseIds();
+      EXPECT_EQ(0, std::count(ids.begin(), ids.end(),
+                              MessageType_MessageType_EthereumTxRequest));
+      EXPECT_FALSE(ethereum_signing_isInProgress());
+      EXPECT_FALSE(signed_metadata_available());
+      return;
+    }
+
+    ASSERT_EQ(0, (int)fsm_test_lastFailureCode())
+        << fsm_test_lastFailureMessage();
+    // Exactly the certified review, native payment and fee. No raw prompt.
+    EXPECT_EQ(
+        (std::vector<std::string>{"Verified by KeepKey", "Insight Verified",
+                                  "Clearsign", "Clearsign", "Clearsign",
+                                  "Clearsign", "Send", "Transaction"}),
+        titles);
+    ASSERT_EQ(8u, bodies.size());
+    EXPECT_EQ("Verified call:\nPortals swap", bodies[1]);
+    EXPECT_EQ("Contract:\n0xbf5A7F3629fB325E2a8453D595AB103465F75E62",
+              bodies[2]);
+    EXPECT_EQ("Output token:\n0x470e8de2eBaef52014A47Cb5E6aF86884947F08c",
+              bodies[3]);
+    EXPECT_EQ("Minimum output:\n658188 units", bodies[4]);
+    EXPECT_EQ("Recipient:\n0x404142434445464748494a4B4c4d4e4f50515253",
+              bodies[5]);
+    EXPECT_EQ("Send 66051 Wei to 0xbf5A7F3629fB325E2a8453D595AB103465F75E62",
+              bodies[6]);
+    EXPECT_NE(std::string::npos,
+              bodies[7].find("0.00343336920912 ETH for gas?"));
+
+    EthereumTxRequest req = {};
+    const auto id = MessageType_MessageType_EthereumTxRequest;
+    ASSERT_TRUE(kkconfirm_readResponse(id, EthereumTxRequest_fields, &req));
+    ASSERT_TRUE(req.has_data_length);
+    ASSERT_EQ(452u, req.data_length);
+    EXPECT_FALSE(req.has_signature_r || req.has_signature_s ||
+                 req.has_signature_v);
+    EthereumTxAck ack = {};
+    ack.has_data_chunk = true;
+    ack.data_chunk.size = (pb_size_t)req.data_length;
+    memcpy(ack.data_chunk.bytes, data.data() + 1024, ack.data_chunk.size);
+    kkconfirm_capture_start();
+    ethereum_signing_txack(&ack);
+    EXPECT_TRUE(kkconfirm_capture_finish().empty());
+    EXPECT_EQ(0, kkconfirm_drain());
+    ASSERT_EQ(0, (int)fsm_test_lastFailureCode())
+        << fsm_test_lastFailureMessage();
+    EthereumTxRequest done = {};
+    ASSERT_TRUE(kkconfirm_readResponse(id, EthereumTxRequest_fields, &done));
+    ASSERT_TRUE(done.has_signature_r && done.has_signature_s &&
+                done.has_signature_v);
+    ASSERT_EQ(32u, done.signature_r.size);
+    ASSERT_EQ(32u, done.signature_s.size);
+    uint8_t sig[64], pub[33];
+    memcpy(sig, done.signature_r.bytes, 32);
+    memcpy(sig + 32, done.signature_s.bytes, 32);
+    ecdsa_get_public_key33(&secp256k1, node.private_key, pub);
+    // Independently computed with eth_utils.keccak(0x02 || rlp.encode(
+    // [1,7,10**9,0xd52bef138,60000,router,66051,data,[]])).
+    const auto digest =
+        ur_unhex(data.back() == 0xa5 ? "ca627eaf021cfbd2c66fa1ffda6ce57c"
+                                       "e4b11dc2e5a4e3fbc6351d504e281e46"
+                                     : "27f125009ae19ff76bb3d89a3c4c32f1"
+                                       "d8ce8a3020c35be43a0d20cecd838209");
+    ASSERT_EQ(32u, digest.size());
+    EXPECT_EQ(0, ecdsa_verify_digest(&secp256k1, pub, sig, digest.data()));
+    EXPECT_FALSE(ethereum_signing_isInProgress());
+  }
+};
+
+TEST_F(CertifiedPortalsTest, ReviewsOuterOrderAndSignsThroughTheFinalByte) {
+  ASSERT_NO_FATAL_FAILURE(Sign(8));
+  data.back() ^= 1;
+  Sign(8);
+}
+
+TEST_F(CertifiedPortalsTest, DecliningAnyScreenStopsBeforeTheTail) {
+  for (int i = 0; i < 8; ++i) {
+    SCOPED_TRACE(i);
+    ASSERT_NO_FATAL_FAILURE(Sign(i));
+  }
+}
+
+TEST_F(CertifiedPortalsTest, InvalidOrderCannotFallBackToRawSigning) {
+  put_word_u32(data, 164, 0);  // Zero minimum.
+  ASSERT_NO_FATAL_FAILURE(Sign(0, true));
+  put_word_u32(data, 164, 0x0a0b0c);
+  data[196] = 1;  // Dirty recipient padding.
+  Sign(0, true);
+}
 
 TEST_F(CertifiedMetadataTest, UniswapPastTheFirstChunkIsReviewedBeforeTheFee) {
   ChunkedRun run = signU04(7);

@@ -6305,6 +6305,68 @@ class SolanaNativeReview : public ::testing::Test {
   }
 };
 
+TEST_F(SolanaNativeReview, ConfidentialBalanceWarningPrecedesMessageSigning) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  const std::string prefix = "solana-conf-bal/v1";
+  const std::string warning =
+      "Private-balance key. Anyone holding this signature can read all "
+      "balances under this key. Never share it.";
+  for (bool binary : {false, true}) {
+    SCOPED_TRACE(binary);
+    const std::string bytes =
+        binary ? prefix + std::string("\x00\xff\x01", 3) : prefix;
+    SolanaSignMessage msg = {};
+    msg.address_n_count = request.address_n_count;
+    memcpy(msg.address_n, request.address_n, sizeof(msg.address_n));
+    msg.has_message = true;
+    msg.message.size = bytes.size();
+    memcpy(msg.message.bytes, bytes.data(), bytes.size());
+
+    // Decline the warning, decline the bytes, then approve both.
+    for (int approvals : {0, 1, 2}) {
+      SCOPED_TRACE(approvals);
+      ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+      int buttons = 0, signatures = 0, failures = 0;
+      kk_test_set_message_hook([&](MessageType id, const void* response) {
+        if (id == MessageType_MessageType_ButtonRequest)
+          EXPECT_TRUE(kkconfirm_answerButtonRequest(buttons++ < approvals));
+        if (id == MessageType_MessageType_Failure) ++failures;
+        if (id != MessageType_MessageType_SolanaMessageSignature) return;
+        ++signatures;
+        EXPECT_EQ(2, buttons);
+        const auto& reply =
+            *static_cast<const SolanaMessageSignature*>(response);
+        EXPECT_TRUE(reply.has_signature);
+        EXPECT_EQ(64u, reply.signature.size);
+        EXPECT_EQ(0, ed25519_sign_open(
+                         reinterpret_cast<const uint8_t*>(bytes.data()),
+                         bytes.size(), device_key, reply.signature.bytes));
+      });
+      fsm_test_clearLastFailure();
+      kkconfirm_capture_start();
+      fsm_msgSolanaSignMessage(&msg);
+      kk_test_set_message_hook({});
+
+      std::vector<std::string> titles{"Private Key Request"}, bodies{warning};
+      if (approvals > 0) {
+        titles.push_back(binary ? "Raw Message" : "Message");
+        bodies.push_back(binary ? prefix + "\\x00\\xFF\\x01" : prefix);
+      }
+      EXPECT_EQ(bodies, kkconfirm_capture_finish());
+      EXPECT_EQ(titles, kkconfirm_captured_titles());
+      EXPECT_EQ(titles.size(), static_cast<size_t>(buttons));
+      EXPECT_EQ(approvals == 2 ? 1 : 0, signatures);
+      EXPECT_EQ(approvals == 2 ? 0 : 1, failures);
+      if (approvals == 2) {
+        EXPECT_EQ(0, fsm_test_lastFailureCode());
+      } else {
+        EXPECT_EQ(FailureType_Failure_ActionCancelled,
+                  fsm_test_lastFailureCode());
+      }
+    }
+  }
+}
+
 std::vector<std::vector<uint8_t>> solana_frames;
 void record_solana_frame(const uint8_t* buffer) {
   const Canvas* canvas = layout_get_canvas();
@@ -6377,6 +6439,23 @@ TEST_F(SolanaNativeReview, CertifiedSummaryKeepsWidePageTitleOnOneRow) {
         << "page " << page << " must show the full title above the body";
   }
   EXPECT_TRUE(wide_needed);
+}
+
+TEST_F(SolanaNativeReview, CertifiedLookupBudgetPrecedesConsent) {
+  const auto raw = solana_unhex(kJupiterSolUsdcV0Hex);
+  request.has_raw_tx = true;
+  request.raw_tx.size = raw.size();
+  memcpy(request.raw_tx.bytes, raw.data(), raw.size());
+  request.has_clearsign_certificate = true;
+  request.lut_account_count = SOL_MAX_LUT_ACCOUNTS + 1;
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  kkconfirm_capture_start();
+  fsm_msgSolanaSignTx(&request);
+  EXPECT_TRUE(kkconfirm_capture_finish().empty());
+  kkconfirm_drain();
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Invalid certified Solana LUT proof",
+               fsm_test_lastFailureMessage());
 }
 
 TEST_F(SolanaNativeReview, InlineNewAuthorityDoesNotAcquireLookupMark) {

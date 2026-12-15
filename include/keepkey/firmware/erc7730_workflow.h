@@ -334,6 +334,7 @@ bool erc7730_workflow_start_eip712_length(Erc7730Workflow* workflow,
 bool erc7730_workflow_start_typed_inner(Erc7730Workflow* workflow,
                                         const Erc7730Path* path, bool length);
 bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow);
+bool erc7730_safe_exec_selector(const uint8_t selector[4]);
 bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow);
 bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow);
 /* One typed-data value ack. A value too long for one ack arrives in chunks

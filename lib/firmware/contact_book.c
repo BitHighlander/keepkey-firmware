@@ -4,6 +4,8 @@
 #include <stdio.h>
 
 #include "keepkey/board/confirm_sm.h"
+#include "keepkey/firmware/ethereum.h"
+#include "keepkey/firmware/transaction.h"
 
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/memzero.h"
@@ -14,16 +16,59 @@
 #define ROOT_MAGIC "KKABRT01"
 #define PROOF_MAGIC "KKABPRF1"
 #define CONTACT_BOOK_VERSION 1
+#define BITCOIN_NETWORK "bip122:000000000019d6689c085ae165831e93"
+#define TESTNET_NETWORK "bip122:000000000933ea01ad0ee984209779ba"
 
 static bool proof_available;
 static bool proof_consuming;
 static ContactBookEntry proof_entry;
 
-static bool address_text_valid(const uint8_t* address, size_t len) {
-  if (!address || !len || len > CONTACT_BOOK_DESTINATION_MAX) return false;
-  for (size_t i = 0; i < len; i++)
+static bool bitcoin_witness(const char* network, const uint8_t* address,
+                            size_t len) {
+  if (len < 3 || address[2] != '1') return false;
+  return ((address[0] == 'b' || address[0] == 'B') &&
+          (address[1] == 'c' || address[1] == 'C') &&
+          !strcmp(network, BITCOIN_NETWORK)) ||
+         ((address[0] == 't' || address[0] == 'T') &&
+          (address[1] == 'b' || address[1] == 'B') &&
+          !strcmp(network, TESTNET_NETWORK));
+}
+
+static bool destination_valid(const ContactBookEntry* entry) {
+  const char* network = entry->network;
+  const uint8_t* address = entry->destination;
+  const size_t len = entry->destination_len;
+  // Ethereum signing matches 20 raw bytes and a canonical decimal chain ID.
+  if (strncasecmp(network, "eip155:", 7) == 0) {
+    if (entry->destination_type != CONTACT_BOOK_DEST_EVM_ADDRESS || len != 20 ||
+        strncmp(network, "eip155:", 7) || network[7] == '0')
+      return false;
+    uint32_t chain = 0;
+    for (const char* p = network + 7; *p; ++p) {
+      const uint32_t digit = (uint32_t)(*p - '0');
+      if (digit > 9 || chain > (ETHEREUM_MAX_CHAIN_ID - digit) / 10)
+        return false;
+      chain = chain * 10 + digit;
+    }
+    return chain != 0;
+  }
+  if (entry->destination_type != CONTACT_BOOK_DEST_ADDRESS_TEXT) return false;
+  const bool witness = bitcoin_witness(network, address, len);
+  for (size_t i = 0; i < len; i++) {
     if (address[i] < 0x21 || address[i] > 0x7e) return false;
-  return true;
+    if (witness && address[i] >= 'A' && address[i] <= 'Z') return false;
+  }
+  const char* name = !strcmp(network, BITCOIN_NETWORK)   ? "Bitcoin"
+                     : !strcmp(network, TESTNET_NETWORK) ? "Testnet"
+                                                         : NULL;
+  if (!name) return true;
+  // Both parsers zero-fill the entry. Require a terminator for the decoder.
+  if (len >= sizeof(entry->destination) || address[len] != 0) return false;
+  const CoinInfo* coin = coinByName(name);
+  uint8_t script[42];  // Witness version, length and up to 40 program bytes.
+  size_t size;
+  return coin && address_to_script_pubkey(coin, (const char*)address, script,
+                                          &size, sizeof(script));
 }
 
 static uint32_t read_be32(const uint8_t* p) {
@@ -149,9 +194,7 @@ bool contact_book_parse_request(
         off + entries[i].destination_len + 1 > data_len)
       return false;
     memcpy(entries[i].destination, data + off, entries[i].destination_len);
-    if (entries[i].destination_type == CONTACT_BOOK_DEST_ADDRESS_TEXT &&
-        !address_text_valid(entries[i].destination, entries[i].destination_len))
-      return false;
+    if (!destination_valid(&entries[i])) return false;
     off += entries[i].destination_len;
     uint8_t len = data[off++];
     if (off + len > data_len || !label_valid(data + off, len)) return false;
@@ -223,9 +266,7 @@ bool contact_book_process_proof(const uint8_t* data, size_t data_len,
       off + entry.destination_len + 1 > data_len)
     return false;
   memcpy(entry.destination, data + off, entry.destination_len);
-  if (entry.destination_type == CONTACT_BOOK_DEST_ADDRESS_TEXT &&
-      !address_text_valid(entry.destination, entry.destination_len))
-    return false;
+  if (!destination_valid(&entry)) return false;
   off += entry.destination_len;
   uint8_t label_len = data[off++];
   if (off + label_len + 2 > data_len || !label_valid(data + off, label_len))
@@ -275,6 +316,23 @@ bool contact_book_process_proof(const uint8_t* data, size_t data_len,
 
 bool contact_book_match(const char* network, uint8_t destination_type,
                         const uint8_t* destination, size_t destination_len) {
+  if (proof_available && network && destination &&
+      destination_type == CONTACT_BOOK_DEST_ADDRESS_TEXT &&
+      bitcoin_witness(network, destination, destination_len) &&
+      destination[0] < 'a') {
+    // The signing path has validated the witness program and checksum.
+    if (strcmp(network, proof_entry.network) ||
+        proof_entry.destination_type != destination_type ||
+        proof_entry.destination_len != destination_len)
+      return false;
+    for (size_t i = 0; i < destination_len; ++i) {
+      uint8_t c = destination[i];
+      if (c >= 'a' && c <= 'z') return false;
+      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+      if (c != proof_entry.destination[i]) return false;
+    }
+    return true;
+  }
   return proof_available && network && destination &&
          strcmp(proof_entry.network, network) == 0 &&
          proof_entry.destination_type == destination_type &&
@@ -333,8 +391,8 @@ bool contact_book_confirm_coin(const char* coin, const char* address) {
   static const struct {
     const char* coin;
     const char* network;
-  } networks[] = {{"Bitcoin", "bip122:000000000019d6689c085ae165831e93"},
-                  {"Testnet", "bip122:000000000933ea01ad0ee984209779ba"},
+  } networks[] = {{"Bitcoin", BITCOIN_NETWORK},
+                  {"Testnet", TESTNET_NETWORK},
                   {"BitcoinCash", "bip122:000000000000000000651ef99cb9fcbe"},
                   {"Litecoin", "bip122:12a765e31ffd4059bada1e25190f6e98"},
                   {"Dogecoin", "bip122:00000000001a91e3dace36e2be3bf030"},

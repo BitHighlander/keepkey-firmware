@@ -532,14 +532,22 @@ TEST_F(U2FWait, CancelledResetPreservesPasskeysAndAnswersBothHosts) {
   PasskeyStorage before;
   storage_getPasskeyData(&before);
   before.pin_set = true;
+  before.credentials[0].occupied = 1;
+  before.credentials[0].credential_id[0] = 0x42;
+  before.credentials[0].rp_id_hash[0] = 0x18;
+  before.credentials[0].user_id_length = 1;
+  before.credentials[0].user_id[0] = 0x24;
   storage_setPasskeyData(&before);
   U2FHID_FRAME reset = {};
   reset.cid = kCid;
   reset.init.cmd = U2FHID_CBOR;
   reset.init.bcntl = 1;
   reset.init.data[0] = CTAP2_CMD_RESET;
-  poll_script.push_back(
-      [] { send_main(MessageType_MessageType_Cancel, nullptr, 0); });
+  button_up = true;
+  poll_script.push_back([] {
+    send_main(MessageType_MessageType_Cancel, nullptr, 0);
+    button_up = false;
+  });
   fsm_test_clearLastFailure();
   u2fhid_read(0, &reset);
   EXPECT_EQ(1u, count(U2FHID_CBOR, CTAP2_ERR_KEEPALIVE_CANCEL));

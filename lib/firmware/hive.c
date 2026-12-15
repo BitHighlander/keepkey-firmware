@@ -315,26 +315,17 @@ static bool hive_account_name_valid(const uint8_t* s, uint16_t len,
   if (len == 0) return allow_empty;
   if (len < 3 || len > 16) return false;
 
-  bool at_segment_start = true;
-  bool previous_hyphen = false;
-  for (uint16_t i = 0; i < len; i++) {
-    uint8_t ch = s[i];
-    if (at_segment_start) {
-      if (ch < 'a' || ch > 'z') return false;
-      at_segment_start = false;
-      previous_hyphen = false;
-    } else if (ch == '.') {
-      if (previous_hyphen || i + 1 == len) return false;
-      at_segment_start = true;
-    } else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
-      previous_hyphen = false;
-    } else if (ch == '-') {
-      previous_hyphen = true;
-    } else {
+  uint16_t start = 0;
+  for (uint16_t i = 0; i <= len; ++i) {
+    if (i == len || s[i] == '.') {
+      if (i - start < 3 || s[i - 1] == '-') return false;
+      start = i + 1;
+    } else if (!(s[i] >= 'a' && s[i] <= 'z') &&
+               (i == start || (s[i] != '-' && !(s[i] >= '0' && s[i] <= '9')))) {
       return false;
     }
   }
-  return !at_segment_start && !previous_hyphen;
+  return true;
 }
 
 static bool cur_account(HiveCur* c, const uint8_t** s, uint16_t* slen,
@@ -922,22 +913,8 @@ bool hive_transferAsset(const HiveSignTx* msg, const char** wire,
 // letter/digit and has at least three characters.
 static bool hive_account_name_ok(const char* name) {
   size_t length = strnlen(name, HIVE_MAX_ACCOUNT_LEN + 1);
-  if (length < 3 || length > HIVE_MAX_ACCOUNT_LEN) return false;
-  size_t component = 0;
-  for (size_t i = 0; i <= length; ++i) {
-    const char c = name[i];
-    if (c == '.' || c == '\0') {
-      if (component < 3 || name[i - 1] == '-') return false;
-      component = 0;
-      continue;
-    }
-    const bool letter = c >= 'a' && c <= 'z';
-    const bool digit = c >= '0' && c <= '9';
-    if ((!letter && !digit && c != '-') || (component == 0 && !letter))
-      return false;
-    ++component;
-  }
-  return true;
+  return length <= HIVE_MAX_ACCOUNT_LEN &&
+         hive_account_name_valid((const uint8_t*)name, length, false);
 }
 
 /* TaPoS references a 16-bit block number. A wider host value is refused,

@@ -230,12 +230,8 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
   } else if (msg->has_deposit) {
     const char* const signer_prefix =
         sign_tx->has_testnet && sign_tx->testnet ? "tthor" : "thor";
-    /* The signer must be THIS session's account, not merely a well-formed
-       address on the right network. MsgDeposit serializes `signer` verbatim as
-       the message authority, so a valid-but-foreign address produced a signed
-       document the device's key cannot authorize -- and the confirmation below
-       labels that address as though it were a destination, so the screen would
-       not have given it away. */
+    /* MsgDeposit names the account authorizing the deposit. The memo
+       carries the operation and any separate destination. */
     if (!thorchain_isValidAsset(msg->deposit.asset) ||
         !tendermint_validateBech32Address(msg->deposit.signer, signer_prefix) ||
         !thorchain_addressIsSigner(msg->deposit.signer)) {
@@ -261,9 +257,8 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
       layoutHome();
       return;
     }
-    if (!confirm_transaction_output(
-            ButtonRequestType_ButtonRequest_ConfirmOutput, amount_str,
-            msg->deposit.signer)) {
+    if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Deposit signer", "%s\n%s", amount_str, msg->deposit.signer)) {
       thorchain_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -370,10 +365,10 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
     return;
   }
 
+  const char* asset = msg->has_deposit ? msg->deposit.asset : coin_denom;
+  if (msg->has_send && strcmp(coin_denom, "rune") == 0) asset = "RUNE";
   if (!confirm(ButtonRequestType_ButtonRequest_SignTx, node_str,
-               "Sign %s on %s? Fee: %s. Gas: %" PRIu32 ".",
-               (msg->has_send && strcmp(coin_denom, "rune") != 0) ? coin_denom
-                                                                  : "RUNE",
+               "Sign %s on %s? Fee: %s. Gas: %" PRIu32 ".", asset,
                sign_tx->chain_id, fee_str, sign_tx->gas)) {
     thorchain_signAbort();
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);

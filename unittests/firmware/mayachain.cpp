@@ -949,6 +949,23 @@ TEST(Mayachain, MemoIsMayaOnlyFollowsTheChainField) {
   EXPECT_TRUE(mayachain_memoIsMayaOnly(m, 7));
 }
 
+TEST(Mayachain, EmptyRoutingFieldIsDistinctFromLiteralText) {
+  for (std::string field : {"", "(empty)"}) {
+    const std::string memo = "=:MAYA.CACAO:dest:0:kk:30:" + field + ":token:1";
+    ASSERT_TRUE(kkconfirm_preload(16, 0));
+    kkconfirm_capture_start();
+    const auto result = mayachain_parseConfirmMemo(memo.c_str(), memo.size());
+    const auto screens = kkconfirm_capture_finish();
+    kkconfirm_drain();
+    ASSERT_EQ(MAYACHAIN_MEMO_CONFIRMED, result);
+    const std::string wanted = field.empty() ? "DEX aggregator (empty field)"
+                                             : "DEX aggregator (empty)";
+    bool found = false;
+    for (const auto& screen : screens) found |= screen == wanted;
+    EXPECT_TRUE(found) << wanted;
+  }
+}
+
 TEST(Mayachain, AnyMemoShowsMayaTitleOnlyForMayaOnlyChains) {
   const char* maya =
       "=:MAYA.CACAO:maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm:0:kk:30";

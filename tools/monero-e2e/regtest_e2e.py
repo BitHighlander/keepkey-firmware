@@ -222,7 +222,8 @@ def main():
         # ---- the emulator ----
         (out / 'emu').mkdir()
         emulator = start('kkemu', [args.kkemu], cwd=out / 'emu',
-                         env=dict(os.environ, KEEPKEY_UDP_PORT=str(args.udp_port)))
+                         env=dict(os.environ, KEEPKEY_UDP_LOOPBACK='1',
+                                  KEEPKEY_UDP_PORT=str(args.udp_port)))
         wait_for_emulator(emulator, out / 'kkemu.process.log', args.udp_port)
         client = KeepKeyDebuglinkClient(
             UDPTransport('127.0.0.1:%d' % args.udp_port))

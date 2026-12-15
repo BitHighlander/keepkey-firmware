@@ -1221,12 +1221,12 @@ TEST(Erc7730Settle, ReviewR2Attacks) {
   const char* half =
       "578960446186580977117854925043439539266349923328202820197287920039565"
       "64819968";
-  Order()
-      .give()
-      .pay(0, kZero, half, true)
-      .pay(0, kZero, half, true)
-      .review(1, ERC7730_SETTLE_CALM)
-      .find("+ items not listed here");
+  EXPECT_NE(std::string::npos, Order()
+                                   .give()
+                                   .pay(0, kZero, half, true)
+                                   .pay(0, kZero, half, true)
+                                   .review(1, ERC7730_SETTLE_CALM)
+                                   .find("+ items not listed here"));
   // ERC-1155 naming an unlisted ERC-20: Seaport calls safeTransferFrom,
   // which an ERC-20 does not answer.
   Order()

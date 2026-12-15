@@ -1754,7 +1754,8 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
                                      ReviewEmit emit, void* ctx) {
   if (!md || !emit || md->version != METADATA_VERSION_DECODER) return false;
   const UrSummary* u = &md->ur;
-  char in[100], out[100], body[BODY_CHAR_MAX];
+  /* 78 digits, " units of unverified token" and the terminator. */
+  char in[105], out[105], body[BODY_CHAR_MAX];
   if (!ur_amount_text(md, u->in_is_eth, u->token_in, u->amount_in, 32, in,
                       sizeof(in)) ||
       !ur_amount_text(md, u->out_is_eth, u->token_out, u->amount_out, 32, out,
@@ -1762,7 +1763,7 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
     return false;
   }
   /* Who, what, limit: one sentence; the full recipient is never hidden. */
-  if (u->exact_in) {
+  if (u->exact_in && !u->maximum_in) {
     snprintf(body, sizeof(body), "Swap %s for at least %s", in, out);
   } else {
     snprintf(body, sizeof(body), "Swap at most %s for %s%s", in,
@@ -1770,7 +1771,8 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
   }
   if (!emit(ctx, md->title, body, NULL, 0)) return false;
   snprintf(body, sizeof(body), "%s\n%s",
-           u->exact_in ? "You spend" : "You spend at most", in);
+           u->exact_in && !u->maximum_in ? "You spend" : "You spend at most",
+           in);
   if (!emit(ctx, "Limits", body, NULL, 0)) return false;
   const bool other =
       !u->recipient_is_sender && memcmp(u->recipient, account, 20);
@@ -1824,7 +1826,7 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
                               md->chain_id);
     if (u->fee_bips == 0) {
       /* TRANSFER: a fixed amount of the output token. */
-      char amt[100];
+      char amt[105];
       if (!ur_amount_text(md, false, u->token_out, u->fee_amount, 32, amt,
                           sizeof(amt))) {
         return false;

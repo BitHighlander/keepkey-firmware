@@ -64,11 +64,11 @@ const char kEditBody[] = "@@ -1,4 +1,11 @@\n-Body\n+Edited body\n";
 // same author and permlink; the body is commonly a diff-match-patch patch),
 // then its comment_options: payout declined (0.000 HBD max), no HBD split,
 // votes and curation disabled, one beneficiary at 10%.
-Bytes comment_edit_with_options() {
+Bytes comment_edit_with_options(const char* parent = "bob") {
   Bytes tx = {0x39, 0x30, 0x32, 0x09, 0x01, 0x00, 0x00, 0xf1, 0x53, 0x65};
   put_varint(tx, 2);
   put_varint(tx, HIVE_OP_COMMENT);
-  put_string(tx, "bob");
+  put_string(tx, parent);
   put_string(tx, "original-post");
   put_string(tx, "alice");
   put_string(tx, "re-original-post");
@@ -140,6 +140,16 @@ struct HiveRegressionFlash {
 };
 
 }  // namespace
+
+TEST(HiveRegression, AccountComponentLengths) {
+  for (const char* name : {"a.bob", "alice.b", "alice.xx.bob", "abc.def"}) {
+    const auto tx = comment_edit_with_options(name);
+    HiveParsedTx parsed;
+    EXPECT_EQ(std::string(name) == "abc.def",
+              hive_parseOperations(tx.data(), tx.size(), &parsed) == nullptr)
+        << name;
+  }
+}
 
 TEST(HiveRegression, CommentEditWithOptionsRetainsEverySignedField) {
   const Bytes tx = comment_edit_with_options();

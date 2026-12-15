@@ -203,6 +203,14 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
       --emulator "$KK_EMULATOR_BIN" \
       --python-keepkey /kkemu/deps/python-keepkey \
       --junit /kkemu/test-reports/python-keepkey/junit-native-contacts.xml || RC=1
+    # These modules require a test root. Keep their results separate from
+    # the broad run so missing or skipped cases cannot count as coverage.
+    KK_BRIDGE_SWEEP=1 python3 /kkemu/scripts/emulator/test_contacts_clearsign.py \
+      --emulator "$KK_EMULATOR_BIN" \
+      --python-keepkey /kkemu/deps/python-keepkey \
+      --junit /kkemu/test-reports/python-keepkey/junit-isolated-reviews.xml \
+      --minimum-cases 56 --case-timeout 900 --tests test_msg_solana_schema_v4.py \
+      test_msg_ethereum_erc7730_safe_nested.py test_msg_ethereum_erc7730_bridges.py || RC=1
   fi
 
   pytest -v --tb=short \

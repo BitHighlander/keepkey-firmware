@@ -356,6 +356,7 @@ TEST_P(Block13CoinProgress, ChangePinEndsProgress) {
   ChangePin msg{};
   msg.has_remove = msg.remove = true;
   receiveProgressMessage(MessageType_MessageType_ChangePin, ChangePin_fields, &msg);
+  EXPECT_FALSE(Active());
   EXPECT_EQ(AT_HOME, home_get_state());
 }
 

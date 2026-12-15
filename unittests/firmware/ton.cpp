@@ -242,15 +242,16 @@ class TonSignTxHandler : public ::testing::Test {
     emulator_flash_base = previous;
   }
 
-  // Runs the handler, answering every screen with yes. Returns whether a
-  // signature came back.
-  bool sign(TonSignTx* m, TonSignedTx* out) {
+  // Approve by default, or decline a zero-based prompt. Watch for any
+  // TonSignedTx response, even if the handler also reports a failure.
+  bool sign(TonSignTx* m, TonSignedTx* out, int decline_at = -1) {
     m->address_n_count = 3;
     m->address_n[0] = 0x80000000 | 44;
     m->address_n[1] = 0x80000000 | 607;
     m->address_n[2] = 0x80000000;
     bool got = false;
-    if (!kkconfirm_preload(30, 0)) {
+    const bool decline = decline_at >= 0;
+    if (!kkconfirm_preload(decline ? decline_at : 30, decline ? 1 : 0)) {
       ADD_FAILURE() << "TON preload";
       return false;
     }
@@ -266,7 +267,10 @@ class TonSignTxHandler : public ::testing::Test {
     bodies = kkconfirm_capture_finish();
     titles = kkconfirm_captured_titles();
     kk_test_set_message_hook(nullptr);
-    kkconfirm_drain();
+    const int unused = kkconfirm_drain();
+    if (decline) {
+      EXPECT_EQ(0, unused);
+    }
     return got;
   }
 
@@ -309,7 +313,7 @@ TEST_F(TonSignTxHandler, VerifiedTransferIsReviewedInFullAndSigned) {
   EXPECT_NE(std::string::npos, all.find(v.address)) << all;
   EXPECT_NE(std::string::npos, all.find("0.05 TON")) << all;
   EXPECT_NE(std::string::npos,
-            all.find(R"(deposit\x20id\x204417\x20"x"\x20\x5C\x20~)")) << all;
+            all.find(R"(deposit\x20id\x204417\x20"x"\x20\x5C\x20\x7E)")) << all;
   EXPECT_NE(std::string::npos, all.find("Seqno: 12")) << all;
   EXPECT_NE(std::string::npos, all.find("Expires: 1764460800")) << all;
   EXPECT_NE(std::string::npos, all.find("Bounce: yes")) << all;
@@ -325,6 +329,30 @@ TEST_F(TonSignTxHandler, VerifiedTransferIsReviewedInFullAndSigned) {
     EXPECT_NE(std::string::npos, shown().find("Bounce: no"));
     EXPECT_TRUE(verifies(m, sig));
     break;
+  }
+}
+
+TEST_F(TonSignTxHandler, DecliningAnyTransferPromptStopsSigningAndAllowsRetry) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const auto& v = desktop_vector("deposit id 4417 \"x\" \\ ~");
+  const std::vector<std::string> prompts = {"TON Transfer", "TON Memo",
+                                            "TON Fees", "TON WalletV4R2"};
+  std::vector<std::string> expected;
+  for (const auto& prompt : prompts) {
+    SCOPED_TRACE(prompt);
+    auto m = request(v);
+    TonSignedTx sig = {};
+    ASSERT_FALSE(sign(&m, &sig, static_cast<int>(expected.size())));
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    expected.push_back(prompt);
+    EXPECT_EQ(expected, titles);
+
+    // Resubmit in the same session. Every prompt must be shown again.
+    m = request(v);
+    ASSERT_TRUE(sign(&m, &sig));
+    EXPECT_EQ(0, fsm_test_lastFailureCode());
+    EXPECT_EQ(prompts, titles);
+    EXPECT_TRUE(verifies(m, sig));
   }
 }
 

@@ -40,6 +40,7 @@ jobs:
       tag_name: ${{ steps.version.outputs.tag_name }}
       is_prerelease: ${{ steps.version.outputs.is_prerelease }}
       ci_run_id: ${{ steps.evidence.outputs.ci_run_id }}
+      report_sha256: ${{ steps.presign.outputs.report_sha256 }}
       arm_full_artifact: ${{ steps.evidence.outputs.arm_full_artifact }}
       arm_bitcoin_artifact: ${{ steps.evidence.outputs.arm_bitcoin_artifact }}
     steps:
@@ -138,6 +139,7 @@ jobs:
           PY
 
       - name: Verify audited source and binary hashes
+        id: presign
         env:
           GH_TOKEN: ${{ github.token }}
           CI_RUN_ID: ${{ steps.evidence.outputs.ci_run_id }}
@@ -207,9 +209,13 @@ jobs:
                   raise SystemExit('release evidence is missing required '
                                    'controls (%s): %s'
                                    % (product, ', '.join(controls[product])))
-          pdf = report_dir / manifest['pdf']['path']
-          if digest(pdf) != manifest['pdf']['sha256']:
-              raise SystemExit('presign PDF hash mismatch')
+          for kind, name in (('pdf', 'test-report.pdf'), ('html', 'test-evidence.html')):
+              item = manifest[kind]
+              if item['path'] != name or digest(report_dir / name) != item['sha256']:
+                  raise SystemExit('presign %s path or hash mismatch' % kind)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print('report_sha256=' + digest(report_dir / 'test-report-manifest.json'),
+                    file=output)
           variants = manifest.get('arm', {}).get('variants', {})
           if set(variants) != {'full', 'bitcoin-only'}:
               raise SystemExit('presign manifest does not bind both ARM products')
@@ -283,12 +289,29 @@ jobs:
             --name "$ARM_ARTIFACT" --dir audited-arm
 
       - name: Prepare the audited binaries
+        env:
+          EXPECTED_REPORT: ${{ needs.validate.outputs.report_sha256 }}
+          PRODUCT: ${{ matrix.variant }}
         run: |
           python3 - <<'PY'
+          import hashlib
+          import json
+          import os
           import shutil
           from pathlib import Path
 
+          def digest(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          # These are fresh downloads. Bind the bytes being staged to the
+          # manifest checked by the validate job, including the offline index.
           report_dir = Path('audited-report')
+          source_manifest = report_dir / 'test-report-manifest.json'
+          if digest(source_manifest) != os.environ['EXPECTED_REPORT']:
+              raise SystemExit('presign manifest changed after validation')
+          manifest = json.loads(source_manifest.read_bytes())
+          evidence = manifest['arm']['variants'][os.environ['PRODUCT']]
+          hashes = {item['name']: item['sha256'] for item in evidence['files']}
           arm_dir = Path('audited-arm')
           release = Path('release')
           release.mkdir()
@@ -304,15 +327,21 @@ jobs:
                   if source.name.endswith(suffix):
                       if target in copied:
                           raise SystemExit('duplicate audited artifact: ' + target)
+                      if digest(source) != hashes.get(source.name):
+                          raise SystemExit('audited firmware changed after validation')
                       shutil.copyfile(str(source), str(release / target))
                       copied.add(target)
           required = {'firmware.keepkey.bin', 'firmware.keepkey.elf'}
           if not required.issubset(copied):
               raise SystemExit('audited firmware bin/elf are missing')
-          shutil.copyfile(str(report_dir / 'test-report.pdf'),
-                          str(release / 'presign-test-report.pdf'))
-          shutil.copyfile(str(report_dir / 'test-report-manifest.json'),
-                          str(release / 'presign-evidence-manifest.json'))
+          for kind, name, target in (
+                  ('pdf', 'test-report.pdf', 'presign-test-report.pdf'),
+                  ('html', 'test-evidence.html', 'test-evidence.html')):
+              item = manifest[kind]
+              if item['path'] != name or digest(report_dir / name) != item['sha256']:
+                  raise SystemExit('presign %s changed after validation' % kind)
+              shutil.copyfile(report_dir / name, release / target)
+          shutil.copyfile(source_manifest, release / 'presign-evidence-manifest.json')
           PY
 
       - name: Check the product boundary (${{ matrix.variant }})
@@ -495,7 +524,7 @@ jobs:
           # No dash in the glob: the default variant's files are HASHES.txt and
           # PROVENANCE.txt, and a 'HASHES-*' pattern would silently drop them.
           cp artifacts/firmware.keepkey*.bin artifacts/firmware.keepkey*.elf \
-            artifacts/*.pdf artifacts/*.json \
+            artifacts/presign-test-report.pdf artifacts/test-evidence.html artifacts/presign-evidence-manifest.json \
             artifacts/HASHES*.txt artifacts/PROVENANCE*.txt release-assets/
           ls -lh release-assets/
 
@@ -562,16 +591,24 @@ jobs:
       - name: Generate release body
         run: |
           VER="${{ needs.validate.outputs.fw_version }}"
+          NOTICE=""
+          if [[ "$VER" == 7.17.* ]]; then
+            test -s docs/release/7.17.md
+            NOTICE=$(sed '1s/^# /### /' docs/release/7.17.md)
+          fi
           cat > release-body.md <<EOF
           ## KeepKey Firmware ${{ needs.validate.outputs.tag_name }}
+
+          ${NOTICE}
 
           ### Variants
           - **regular** — \`firmware.keepkey.v${VER}.bin\` — all supported chains, including Zcash shielded/Orchard
           - **bitcoin-only** — \`firmware.keepkey.v${VER}-bitcoin-only.bin\` — BTC-only, non-BTC coins stripped
 
           ### Presign evidence
-          \`presign-test-report.pdf\` and \`presign-evidence-manifest.json\` are
-          the test report and evidence manifest of CI run
+          \`presign-test-report.pdf\`, \`test-evidence.html\` and
+          \`presign-evidence-manifest.json\` are the report, offline searchable
+          index and evidence manifest of CI run
           ${{ needs.validate.outputs.ci_run_id }}, bound by hash to the exact
           unsigned firmware binaries for both products. The payload hash
           remains valid after signing.

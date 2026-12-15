@@ -478,6 +478,14 @@ def instruction_test(marks, extents):
     return test
 
 
+def stored_pointers(data, base, is_code):
+    """Scan packed data too, but never combine a literal with Thumb bytes."""
+    for off in range(len(data) - 3):
+        value = struct.unpack_from("<I", data, off)[0]
+        if value & 1 and not any(is_code(base + off + i) for i in range(4)):
+            yield value & ~1
+
+
 def read_elf(path):
     """Function symbols, RAM symbols, and every word that could be a code
     address (odd, so a Thumb function pointer) stored in a loaded section."""
@@ -525,10 +533,7 @@ def read_elf(path):
                     if data[off + 1] >= 0xe8:
                         off += 2
                 off += 2
-            for off in range(len(data) - 3):
-                value = struct.unpack_from("<I", data, off)[0]
-                if value & 1 and not is_code(section["sh_addr"] + off):
-                    stored.add(value & ~1)
+            stored.update(stored_pointers(data, section["sh_addr"], is_code))
     return funcs, objects, ram, stored, required
 
 

@@ -5,9 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-// Oracles shared by the parser targets. They abort instead of returning, so a
-// broken invariant is a crash under libFuzzer and in the corpus replay test
-// (unittests/firmware/parser_fuzz_replay.cpp), with or without a sanitizer.
+// A broken parser invariant aborts the target even without a sanitizer.
 
 static inline void fuzz_check(bool ok) {
   if (!ok) abort();

@@ -2205,7 +2205,7 @@ ZcashTexRun zcashRunTex(const ZcashSignPCZT& msg,
                         std::vector<ZcashTransparentInput> inputs,
                         std::vector<ZcashPCZTAction> actions) {
   ZcashTexRun run;
-  EXPECT_TRUE(kkconfirm_preload(16, 0));
+  EXPECT_TRUE(kkconfirm_preload(20, 0));
   fsm_test_clearLastFailure();
   kkconfirm_capture_start();
   fsm_msgZcashSignPCZT(&msg);
@@ -2484,8 +2484,52 @@ TEST_F(ReviewHandlers, ZcashTexStep2SignsATransparentOnlyTransaction) {
       inputs, 2, &out, 1, t.msg.transparent_digest.bytes));
   const auto run = zcashRunTex(t.msg, {t.output}, {t.input, second}, {});
   ASSERT_TRUE(run.signed_pczt) << fsm_test_lastFailureMessage();
-  EXPECT_EQ(2u, run.transparent.size());
+  ASSERT_EQ(2u, run.transparent.size());
+  for (size_t i = 0; i < 2; ++i) {
+    uint8_t input_digest[32], hash[32], signature[64];
+    ASSERT_TRUE(zcash_compute_transparent_sighash_digest(inputs, 2, &out, 1, i,
+                                                         0x01, input_digest));
+    zcashRequestSighash(t.msg, input_digest, hash);
+    ASSERT_EQ(0, ecdsa_sig_from_der(run.transparent[i].data(),
+                                    run.transparent[i].size(), signature));
+    EXPECT_EQ(0,
+              ecdsa_verify_digest(&secp256k1, pubkey.data(), signature, hash));
+  }
   EXPECT_TRUE(zcashShown(run, "Confirm transaction fee?\n0.00010000 ZEC"));
+}
+
+TEST_F(ReviewHandlers, ZcashTransparentInputLimit) {
+  auto t = zcashTexStep2(false);
+  t.output.is_tex = false;
+  t.msg.n_transparent_inputs = 16;
+  std::vector<ZcashTransparentInput> inputs(16, t.input);
+  ZcashTransparentInputDigestInfo info[16] = {};
+  for (uint32_t i = 0; i < 16; ++i) {
+    inputs[i].prevout_index = i;
+    inputs[i].amount = t.input.amount / 16 + (i < t.input.amount % 16);
+    info[i] = {t.txid.data(),         i,
+               t.input.sequence,      inputs[i].amount,
+               t.input_script.data(), t.input_script.size()};
+  }
+  ZcashTransparentOutputDigestInfo out = {
+      t.output.amount, t.output_script.data(), t.output_script.size()};
+  t.msg.has_transparent_digest = true;
+  t.msg.transparent_digest.size = 32;
+  ASSERT_TRUE(zcash_compute_orchard_transparent_sig_digest(
+      info, 16, &out, 1, t.msg.transparent_digest.bytes));
+  const auto run = zcashRunTex(t.msg, {t.output}, inputs, {});
+  ASSERT_TRUE(run.signed_pczt) << fsm_test_lastFailureMessage();
+  ASSERT_EQ(16u, run.transparent.size());
+  for (size_t i = 0; i < 16; ++i) {
+    EXPECT_FALSE(run.transparent[i].empty());
+    for (size_t j = 0; j < i; ++j)
+      EXPECT_NE(run.transparent[i], run.transparent[j]);
+  }
+  t.msg.n_transparent_inputs = 17;
+  const auto rejected = zcashRunTex(t.msg, {}, {}, {});
+  EXPECT_FALSE(rejected.signed_pczt);
+  EXPECT_TRUE(rejected.transparent.empty());
+  EXPECT_STREQ("Too many transparent inputs", fsm_test_lastFailureMessage());
 }
 
 // Transparent-only sends on NU7: the same TEX step 2 with branch 0x77190AD9
@@ -2979,6 +3023,117 @@ TEST_F(ReviewHandlers, ThorchainSignScreenNamesTheSentDenom) {
                                             return s.rfind(expected, 0) == 0;
                                           }))
         << denom;
+  }
+}
+
+// The signer authorizes MsgDeposit. The title stays with the address even
+// when a long amount pushes it onto another page.
+static std::vector<std::string> deposit_pages(const std::string& text) {
+  std::vector<std::string> pages;
+  char buf[BODY_CHAR_MAX];
+  const char* p = text.c_str();
+  while (*p) {
+    const size_t n = confirm_page_take(p, BODY_WIDTH, buf, sizeof(buf));
+    if (!n) return {};
+    pages.emplace_back(p, n);
+    p += n;
+    while (*p == ' ') ++p;
+  }
+  return pages;
+}
+
+static void check_deposit_review(const std::string& amount, const char* signer,
+                                 const std::string& summary,
+                                 const std::function<void()>& review) {
+  const auto initial = deposit_pages(amount + "\n" + signer);
+  const auto final_pages = deposit_pages(summary);
+  ASSERT_FALSE(initial.empty());
+  ASSERT_FALSE(final_pages.empty());
+  // Accept the deposit and memo, then decline the last signing page.
+  ASSERT_TRUE(kkconfirm_preload(initial.size() + final_pages.size(), 1));
+  fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
+  review();
+  const auto screens = kkconfirm_capture_finish();
+  const auto titles = kkconfirm_captured_titles();
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(0, kkconfirm_drain());
+  auto expected = initial;
+  expected.emplace_back("note");
+  expected.insert(expected.end(), final_pages.begin(), final_pages.end());
+  EXPECT_EQ(expected, screens);
+  ASSERT_EQ(expected.size(), titles.size());
+  for (size_t i = 0; i < initial.size(); ++i)
+    EXPECT_EQ(0u, titles[i].rfind("Deposit signer", 0));
+  for (const auto& page : screens)
+    EXPECT_TRUE(confirm_body_fits(page.c_str(), BODY_WIDTH)) << page;
+}
+
+TEST_F(ReviewHandlers, ThorchainDepositShowsSignerAndAsset) {
+  for (bool longest : {false, true}) {
+    HDNode node = {};
+    ASSERT_TRUE(storage_getRootNode("secp256k1", true, &node));
+    hdnode_fill_public_key(&node);
+    ThorchainSignTx tx = {};
+    tx.has_chain_id = tx.has_msg_count = tx.has_fee_amount = true;
+    tx.has_testnet = tx.testnet = longest;
+    strcpy(tx.chain_id, "thorchain-1");
+    tx.msg_count = 1;
+    tx.fee_amount = 100000000;
+    ASSERT_TRUE(thorchain_signTxInit(&node, &tx));
+    ThorchainMsgAck ack = {};
+    auto& d = ack.deposit;
+    ack.has_deposit = d.has_amount = d.has_asset = d.has_memo = d.has_signer =
+        true;
+    ASSERT_TRUE(
+        tendermint_getAddress(&node, longest ? "tthor" : "thor", d.signer));
+    strcpy(d.asset, longest ? "THOR.ABCDEFGHIJKLMN" : "THOR.TCY");
+    d.amount = longest ? UINT64_MAX : 125000000;
+    strcpy(d.memo, "note");
+    check_deposit_review(
+        longest ? "184467440737.09551615 THOR.ABCDEFGHIJKLMN" : "1.25 THOR.TCY",
+        d.signer,
+        std::string("Sign ") + d.asset +
+            " on thorchain-1? Fee: 1 RUNE. Gas: 0.",
+        [&] { fsm_msgThorchainMsgAck(&ack); });
+    EXPECT_FALSE(thorchain_signingIsInited());
+  }
+}
+
+TEST_F(ReviewHandlers, MayaDepositShowsSignerAssetAndUnits) {
+  const struct {
+    const char* asset;
+    uint64_t amount;
+    const char* display;
+  } cases[] = {{"MAYA.CACAO", 12500000000ULL, "1.25 MAYA.CACAO"},
+               {"MAYA.MAYA", 125, "Base units 125 MAYA.MAYA"},
+               {"MAYA.ABCDEFGHIJKLMN", UINT64_MAX,
+                "Base units 18446744073709551615 MAYA.ABCDEFGHIJKLMN"}};
+  for (const auto& c : cases) {
+    HDNode node = {};
+    ASSERT_TRUE(storage_getRootNode("secp256k1", true, &node));
+    hdnode_fill_public_key(&node);
+    MayachainSignTx tx = {};
+    tx.has_chain_id = tx.has_msg_count = tx.has_fee_amount = true;
+    tx.has_testnet = tx.testnet = c.amount == UINT64_MAX;
+    strcpy(tx.chain_id, "mayachain");
+    tx.msg_count = 1;
+    tx.fee_amount = 100000000;
+    ASSERT_TRUE(mayachain_signTxInit(&node, &tx));
+    MayachainMsgAck ack = {};
+    auto& d = ack.deposit;
+    ack.has_deposit = d.has_amount = d.has_asset = d.has_memo = d.has_signer =
+        true;
+    ASSERT_TRUE(
+        tendermint_getAddress(&node, tx.testnet ? "smaya" : "maya", d.signer));
+    strcpy(d.asset, c.asset);
+    d.amount = c.amount;
+    strcpy(d.memo, "note");
+    check_deposit_review(c.display, d.signer,
+                         std::string("Sign ") + d.asset +
+                             " on mayachain? Fee: 0.01 cacao. Gas: 0.",
+                         [&] { fsm_msgMayachainMsgAck(&ack); });
+    EXPECT_FALSE(mayachain_signingIsInited());
   }
 }
 

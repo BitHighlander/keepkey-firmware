@@ -28,6 +28,9 @@ extern "C" {
 #include "keepkey/firmware/erc7730_workflow.h"
 #include "keepkey/firmware/recovery_cipher.h"
 #include "keepkey/firmware/fsm.h"
+#if !BITCOIN_ONLY
+#include "keepkey/firmware/hive.h"
+#endif
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/mayachain.h"
 #include "keepkey/firmware/osmosis.h"
@@ -1384,6 +1387,64 @@ TEST_F(PinFailureLimit, LastAttemptNeedsTheButton) {
   EXPECT_FALSE(storage_isInitialized());
 }
 
+TEST_F(PinFailureLimit,
+       RemovalDisclosesBothEraseSettingsAndNeedsApprovalAndPin) {
+  for (bool duress : {false, true}) {
+    for (unsigned limit : {0u, 3u}) {
+      SCOPED_TRACE(duress);
+      SCOPED_TRACE(limit);
+      ScopedFlash flash;
+      seed();
+      if (duress) storage_setWipeCode("4321");
+      storage_setPinFailureLimit(limit);
+      storage_commit();
+
+      ChangePin remove = {};
+      remove.has_remove = remove.remove = true;
+      auto dispatch = [&] {
+        fsm_test_clearLastFailure();
+        kkconfirm_capture_start();
+        receiveMessage(MessageType_MessageType_ChangePin, ChangePin_fields,
+                       &remove);
+        EXPECT_EQ(
+            std::vector<std::string>{"Remove PIN and disable the duress "
+                                     "PIN (wipe code) and failed PIN limit?"},
+            kkconfirm_capture_finish());
+        EXPECT_EQ(std::vector<std::string>{"Remove PIN"},
+                  kkconfirm_captured_titles());
+      };
+      // Declining the warning or cancelling at the PIN matrix changes nothing.
+      for (bool approve : {false, true}) {
+        ASSERT_TRUE(kkconfirm_preload_no_sentinel(approve, !approve));
+        if (approve) {
+          ASSERT_TRUE(
+              kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr, 0));
+        }
+        dispatch();
+        EXPECT_EQ(approve ? FailureType_Failure_PinCancelled
+                          : FailureType_Failure_ActionCancelled,
+                  fsm_test_lastFailureCode());
+        storage_init();
+        EXPECT_TRUE(storage_hasPin());
+        EXPECT_EQ(duress, storage_hasWipeCode());
+        EXPECT_EQ(limit, storage_pinAttemptsRemaining());
+      }
+
+      ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+      PinResponder host("1234", true);
+      dispatch();
+      host.finish(1, 1);
+      EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
+      EXPECT_EQ(0u, storage_pinAttemptsRemaining());
+      storage_init();
+      EXPECT_TRUE(storage_isInitialized());
+      EXPECT_FALSE(storage_hasPin());
+      EXPECT_FALSE(storage_hasWipeCode());
+      EXPECT_EQ(0u, storage_pinAttemptsRemaining());
+    }
+  }
+}
+
 TEST_F(PinFailureLimit, ClearLeavesDuressPinAndNoLimit) {
   ScopedFlash flash;
   seed();
@@ -2041,6 +2102,50 @@ TEST_F(AutoLockProgress, HostDrivenLayoutChangesDoNotRenewTheDeadline) {
 }
 
 #if !BITCOIN_ONLY
+TEST(Fsm, HiveSignMessageRefusesForkTransactionBeforeConsent) {
+  kk_test_board_init();
+  fsm_init();
+  ScopedFlash flash;
+  storage_setMnemonic("all all all all all all all all all all all all");
+  ASSERT_TRUE(storage_isInitialized());
+
+  // A valid posting transaction, as in hive_parseOperations/vote.bin.
+  const uint8_t vote[] = {
+      0x39, 0x30, 0x32, 0x09,         0x01, 0x00, 0x00, 0xf1,
+      0x53, 0x65, 1,    HIVE_OP_VOTE, 5,    'a',  'l',  'i',
+      'c',  'e',  3,    'b',          'o',  'b',  6,    'a',
+      '-',  'p',  'o',  's',          't',  0x3c, 0xf6, 0};
+  HiveParsedTx parsed{};
+  ASSERT_EQ(nullptr, hive_parseOperations(vote, sizeof(vote), &parsed));
+  ASSERT_FALSE(parsed.needs_active);
+  HiveSignMessage msg{};
+  const uint32_t path[] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK,
+                           HIVE_ROLE_POSTING, 0x80000000u, 0x80000000u};
+  msg.address_n_count = 5;
+  std::memcpy(msg.address_n, path, sizeof(path));
+  msg.has_message = true;
+  msg.message.size = HIVE_CHAIN_ID_LEN + sizeof(vote);
+  // A printable fork ID makes the serialized transaction the only binary part.
+  std::memset(msg.message.bytes, 'F', HIVE_CHAIN_ID_LEN);
+  std::memcpy(msg.message.bytes + HIVE_CHAIN_ID_LEN, vote, sizeof(vote));
+
+  // Establish the reply socket, then arm a rejection if a prompt slips through.
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
+  receiveMessage(MessageType_MessageType_HiveSignMessage,
+                 HiveSignMessage_fields, &msg);
+  EXPECT_TRUE(kkconfirm_capture_finish().empty());
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Hive messages must be printable text",
+               fsm_test_lastFailureMessage());
+  EXPECT_EQ(std::vector<uint16_t>{MessageType_MessageType_Failure},
+            kkconfirm_readResponseIds());
+}
+
 // Solana's handlers sign with the key at the path the host names. Outside
 // m/44'/501' that is another coin's key: a raw Ed25519 signature over 32
 // printable bytes on the TON path authorizes a TON transfer, and the screen
@@ -3994,6 +4099,12 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
       0u,
       lastBody(shown, "Transaction").find("Send the request from your wallet"))
       << ::testing::PrintToString(shown.bodies);
+  for (const char* selector : {"\x69\x28\xe7\x4b", "\xb0\xc1\x99\x12",
+                               "\x2b\x99\xe5\x06", "\xee\x07\x2b\xaf"}) {
+    auto msg = unlistedCall(selector, 132);
+    msg.data_initial_chunk.bytes[131] = 1;
+    EXPECT_FALSE(lastBody(signApproval(&msg, 20), "DELEGATECALL").empty());
+  }
   for (bool call : {false, true}) {
     for (int n : {13, 132}) {
       auto msg = unlistedCall("\x6a\x76\x12\x02", n);
@@ -4597,8 +4708,9 @@ TEST_F(ContactBookSigning, NeverLabelsAnApprovalOrAnUnknownToken) {
   approve.data_initial_chunk.bytes[67] = 1;
 
   sendContactProof(PROOF3_0);
-  auto screens = contactReview(approve, 0);
-  ASSERT_EQ(1u, screens.size());
+  auto screens = contactReview(approve, 1);
+  ASSERT_EQ(2u, screens.size());
+  EXPECT_EQ(std::string(kAliceChecksum) + "?", screens[1]);
   EXPECT_EQ(std::string::npos, screens[0].find("Alice")) << screens[0];
   /* The body pages; the spender's address moves whole to the next one. */
   EXPECT_NE(std::string::npos, screens[0].find("by")) << screens[0];
@@ -4636,7 +4748,7 @@ TEST_F(ContactBookSigning, ATypedDataRequestDropsTheProof) {
   EXPECT_EQ(nullptr, contact_book_label());
 }
 
-/* Certification is for EVM addresses on an eip155 network only. */
+/* EIP-155 contacts require the binary Ethereum destination type. */
 TEST_F(ContactBookSigning, CertificationRefusesOtherDestinations) {
   auto request = contactHex(REQ3);
   ClearsignAttestorSign sign = {};
@@ -4773,7 +4885,7 @@ TEST_F(ContactBookSigning, MaximumContactBookReachesEveryReviewOverUsb) {
   };
 
   for (const auto& network : {std::string("eip155:1313161554"),
-                              std::string("eip155:") + std::string(56, '1')}) {
+                              std::string("cosmos:") + std::string(56, '1')}) {
     SCOPED_TRACE(network);
     std::vector<uint8_t> request = {'K', 'K', 'A', 'B', 'R', 'E', 'Q',
                                     '1', 1,   0,   0,   0,   1,   16};
@@ -4784,9 +4896,11 @@ TEST_F(ContactBookSigning, MaximumContactBookReachesEveryReviewOverUsb) {
       labels.push_back(label);
       request.push_back(network.size());
       request.insert(request.end(), network.begin(), network.end());
-      request.push_back(CONTACT_BOOK_DEST_EVM_ADDRESS);
+      request.push_back(network.compare(0, 7, "eip155:") == 0
+                            ? CONTACT_BOOK_DEST_EVM_ADDRESS
+                            : CONTACT_BOOK_DEST_ADDRESS_TEXT);
       request.push_back(20);
-      request.insert(request.end(), 20, i + 1);
+      request.insert(request.end(), 20, 'A' + i);
       request.push_back(label.size());
       request.insert(request.end(), label.begin(), label.end());
     }
@@ -4906,7 +5020,7 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
                            "BitcoinSV", "Zcash"}) {
     const CoinInfo* coin = coinByName(name);
     if (!coin) continue;  // Bitcoin-only build.
-    const int scenarios = strcmp(name, "Zcash") == 0 ? 4 : 3;
+    const int scenarios = strcmp(name, "Zcash") == 0 ? 6 : 3;
     for (int scenario = 0; scenario < scenarios; ++scenario) {
       SCOPED_TRACE(std::string(name) + " scenario " + std::to_string(scenario));
       SignTx start = {};
@@ -4982,12 +5096,30 @@ TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
           meta.has_expiry = false;
           meta.expiry = 0;
         }
+        // TXEXTRADATA carries the same independently hashed v4 tail after
+        // locktime, including expiry even when TXMETA also specifies it.
+        const bool streamed = sapling_parent && scenario >= 4;
+        const uint8_t tail[15] = {0x01, 0x0e, 0x01};
+        if (streamed) {
+          meta.has_extra_data_len = true;
+          meta.extra_data_len = sizeof(tail);
+        }
         signing_txack(&current);
         signing_txack(&meta);
         signing_txack(&ancestor);
         signing_txack(&funding);
-        ASSERT_EQ(index == 0 || scenario == 0, signing_is_active());
-        if (index == 1 && scenario != 0) {
+        if (streamed) {
+          ASSERT_TRUE(signing_is_active());
+          TransactionType extra = {};
+          extra.has_extra_data = true;
+          extra.extra_data.size = sizeof(tail);
+          memcpy(extra.extra_data.bytes, tail, sizeof(tail));
+          if (scenario == 5) extra.extra_data.bytes[0] ^= 1;
+          signing_txack(&extra);
+        }
+        const bool accepted = index == 0 || scenario == 0 || scenario == 4;
+        ASSERT_EQ(accepted, signing_is_active());
+        if (!accepted) {
           EXPECT_STREQ(scenario == 1 ? "Input amount does not match prevout"
                                      : "Encountered invalid prevhash 2",
                        fsm_test_lastFailureMessage());

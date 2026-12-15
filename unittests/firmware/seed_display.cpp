@@ -217,11 +217,9 @@ TEST(SeedDisplay, KnownClippingVectorWrapsInsteadOfOverflowing) {
 
 // The subpage splitter is where per-subpage content is proven.
 //
-// The carried subpages inside a group are drawn but not waited on, so the
-// message loop never runs between them and DebugLinkGetState cannot observe
-// them individually -- a DebugLink screenshot sees a group's LAST subpage only.
-// Evidence for what each subpage contains therefore comes from here and from
-// physical OLED capture, never from assumed DebugLink screenshots.
+// Each subpage waits in confirm_screen and can be observed via DebugLink.
+// The splitter test independently checks the boundaries and reassembly.
+
 TEST_F(SeedDisplayBodyFits, SubpagesCoverEveryRowExactlyOnceInOrder) {
   // A group as reset.c formats one: rows are newline separated, two numbered
   // words per row, leading indent on each row.

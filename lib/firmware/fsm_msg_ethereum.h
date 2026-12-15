@@ -270,6 +270,7 @@ static void continue_ethereum_sign_tx(EthereumSignTx* msg) {
   if (msg_result < TXOUT_OK) {
     ethereum_signing_abort();
     erc7730_workflow_abort(erc7730_workflow_state());
+    signed_metadata_tokens_clear();
     send_fsm_co_error_message(msg_result);
     layoutHome();
     return;
@@ -279,6 +280,7 @@ static void continue_ethereum_sign_tx(EthereumSignTx* msg) {
                                     msg->address_n_count, NULL);
   if (!node) {
     erc7730_workflow_abort(erc7730_workflow_state());
+    signed_metadata_tokens_clear();
     return;
   }
 
@@ -370,26 +372,27 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
     /* Root-certified, and for an inner call its outer definition was too.
      * Shown on every tier: it names who vouches for the screens that follow
      * (D-007: certified needs no AdvancedMode, so this is what it rests on). */
-    if (erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY) {
-      static const uint8_t any_address[20] = {0};
-      const bool any =
-          !workflow->typed_data &&
-          memcmp(workflow->identity.contract_address, any_address, 20) == 0;
+    static const uint8_t any_address[20] = {0};
+    const bool any =
+        !workflow->typed_data &&
+        memcmp(workflow->identity.contract_address, any_address, 20) == 0;
+    if (!any && erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Verified by KeepKey", "%s (%s)\ndescribes %s.%s",
+                   "Verified by KeepKey", "%s (%s)\ndescribes %s.",
                    workflow->identity.delegate_alias,
                    workflow->identity.delegate_fingerprint,
                    inner                  ? "the inner call"
                    : workflow->typed_data ? "this message"
-                                          : "this transaction",
-                   any ? "\nContract NOT checked." : ""))
+                                          : "this transaction"))
         return ERC7730_UI_CANCELLED;
     } else if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                         inner ? "Inner signer" : "Runtime signer", "%s (%s)",
                         workflow->identity.delegate_alias,
                         workflow->identity.delegate_fingerprint) ||
                !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                        "Unverified data", "NOT verified by KeepKey")) {
+                        "Unverified data", "%s",
+                        any ? "Unknown contract. Its behavior is NOT verified."
+                            : "NOT verified by KeepKey")) {
       return ERC7730_UI_CANCELLED;
     }
     workflow->identity_confirmed = true;
@@ -435,11 +438,16 @@ static void show_erc7730_token_call(Erc7730Workflow* workflow);
 
 /* A failure while resolving a field ends the workflow, and with it any
  * typed-data review the field belongs to. */
-static void fail_erc7730_field(Erc7730Workflow* workflow, FailureType type,
-                               const char* message) {
+static void abort_erc7730_review(Erc7730Workflow* workflow) {
   const bool typed = workflow->typed_data || workflow->typed_root;
   erc7730_workflow_abort(workflow);
   if (typed) eip712_stream_abort();
+  signed_metadata_tokens_clear();
+}
+
+static void fail_erc7730_field(Erc7730Workflow* workflow, FailureType type,
+                               const char* message) {
+  abort_erc7730_review(workflow);
   fsm_sendFailure(type, message);
   layoutHome();
 }
@@ -561,8 +569,7 @@ static bool confirm_erc7730_settle(Erc7730Workflow* workflow) {
                 NULL, body);
   memzero(body, sizeof(body));
   if (!shown) {
-    erc7730_workflow_abort(workflow);
-    eip712_stream_abort();
+    abort_erc7730_review(workflow);
     fsm_sendFailure(ok ? FailureType_Failure_ActionCancelled
                        : FailureType_Failure_SyntaxError,
                     ok ? _("Signing cancelled by user")
@@ -582,9 +589,7 @@ static void show_erc7730_address(Erc7730Workflow* workflow,
     if (result != ERC7730_SIGNER_OK) {
       memzero(signer, sizeof(signer));
       if (result == ERC7730_SIGNER_REPORTED) {
-        const bool typed = workflow->typed_data || workflow->typed_root;
-        erc7730_workflow_abort(workflow);
-        if (typed) eip712_stream_abort();
+        abort_erc7730_review(workflow);
       } else {
         fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                            _("Unable to derive the signing address"));
@@ -1134,7 +1139,7 @@ static void follow_erc7730_path(Erc7730Workflow* workflow,
       const Erc7730SignerResult result =
           erc7730_signer_address(workflow, value);
       if (result == ERC7730_SIGNER_REPORTED) {
-        erc7730_workflow_abort(workflow);
+        abort_erc7730_review(workflow);
         return;
       }
       if (result != ERC7730_SIGNER_OK) {
@@ -1723,6 +1728,7 @@ static bool continue_erc7730_domain_checks(Erc7730Workflow* workflow) {
 static void fail_erc7730_domain(void) {
   erc7730_workflow_abort(erc7730_workflow_state());
   eip712_stream_abort();
+  signed_metadata_tokens_clear();
   fsm_sendFailure(FailureType_Failure_SyntaxError,
                   _("ERC-7730 domain constraint does not match"));
   layoutHome();
@@ -2000,11 +2006,16 @@ void fsm_msgEthereumClearSignDefinitionChunk(
         }
         if (workflow->identity.settlement && !confirm_erc7730_settle(workflow))
           return;
+        const bool trusted =
+            erc7730_workflow_certified(workflow) &&
+            erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY;
         erc7730_workflow_abort(workflow);
         if (eip712_stream_next()->kind == EIP712_REQ_DONE
-                ? !eip712_stream_show_rest()
+                ? !(trusted ? eip712_stream_show_rest()
+                            : eip712_stream_show_raw())
                 : !eip712_stream_definition_accepted()) {
           eip712_stream_abort();
+          signed_metadata_tokens_clear();
           fsm_sendFailure(FailureType_Failure_SyntaxError,
                           _("Unable to resume certified EIP-712"));
           layoutHome();
@@ -2973,6 +2984,8 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
   }
   Erc7730Workflow* workflow = erc7730_workflow_state();
   if (workflow->typed_data && workflow->phase == ERC7730_WORKFLOW_TYPED_DATA &&
+      erc7730_workflow_certified(workflow) &&
+      erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY &&
       workflow->calldata.capture_locate && member_path_count == 2 &&
       member_path[0] == 1 && member_path[1] == 2 &&
       !eip712_stream_cover_safe_data()) {
@@ -3000,6 +3013,7 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
     memzero(member_path, sizeof(member_path));
     eip712_stream_abort();
     erc7730_workflow_abort(workflow);
+    signed_metadata_tokens_clear();
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("EIP-712 value does not match certified definition"));
     layoutHome();
@@ -3013,7 +3027,9 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
       msg->value.size == 2 && msg->value.bytes[0] == 0 &&
       msg->value.bytes[1] == 0;
   if (workflow->phase == ERC7730_WORKFLOW_TYPED_DATA && !captured &&
-      workflow->calldata.capture_found && !empty_count)
+      workflow->calldata.capture_found && !empty_count &&
+      erc7730_workflow_certified(workflow) &&
+      erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY)
     eip712_stream_leaf_covered();
   memzero(member_path, sizeof(member_path));
   eip712_pump();

@@ -71,6 +71,19 @@ def branch_target(operands):
 
 
 def verify_full(disassembly):
+    # GCC decorates private and specialized names during LTO. Normalize
+    # only those suffixes, never offsets into a function. A duplicate
+    # would make symbol_instructions silently inspect only the first copy.
+    disassembly = re.sub(
+        r"<((?:pallas_ct_|ct_)\w+)(?:\.(?:lto_priv|constprop|isra|part)\.\d+)+>",
+        r"<\1>", disassembly)
+    names = set()
+    for line in disassembly.splitlines():
+        match = SYMBOL_RE.match(line)
+        if match and match[2].startswith(("ct_", "pallas_ct_")):
+            if match[2] in names:
+                raise ValueError(f"ambiguous ARM symbol: {match[2]}")
+            names.add(match[2])
     symbol = "pallas_ct_point_mult"
     instructions = symbol_instructions(disassembly, symbol)
     if instructions is None:
@@ -268,7 +281,7 @@ def verify_bitcoin_only(disassembly):
     if (not any(SYMBOL_RE.match(line) for line in lines) or
             not any(parse_instruction(line) is not None for line in lines)):
         raise ValueError("bitcoin-only disassembly contains no decoded code")
-    forbidden = ("pallas_ct_", "redpallas_", "pallas_point_")
+    forbidden = ("pallas_", "redpallas_")
     present = [name for name in forbidden if f"<{name}" in disassembly]
     if present:
         raise ValueError(f"bitcoin-only image contains privacy symbols: {present}")

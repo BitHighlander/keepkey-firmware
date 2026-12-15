@@ -3253,7 +3253,7 @@ TEST(Eip712Stream, MultiSendMalformedPackingIsNotChecked) {
     if (c.unchecked) {
       EXPECT_EQ(r.bodies[r.unchecked[0]],
                 "KeepKey could not read this batch's calls; approvals inside "
-                "it are not shown.");
+                "it may not be shown.");
       // Before the last of the bytes: before all of them unless the value
       // ran out first.
       EXPECT_LT(r.unchecked[0], r.last_data);
@@ -4660,7 +4660,7 @@ TEST(Eip712Stream, NonCanonicalPermit2ShowsQueuedDomainScreensInOrder) {
               "verifyingContract\naddress: "
               "0x000000000022D473030F116dDEE9F6B43aC78BA3");
     EXPECT_EQ(screens[4], "spender\naddress: ") << name;
-    EXPECT_EQ(screens[5].rfind("0x3333", 0), 0u) << name;
+    EXPECT_EQ(screens[5], "0x" + std::string(40, '3')) << name;
     eip712_stream_abort();
   }
 }
@@ -5332,6 +5332,114 @@ Rest restWalk(const std::map<std::string, Struct>& types,
 }
 
 }  // namespace
+
+TEST(Eip712Stream, RawWalkDisclosesNestedStructTypes) {
+  std::string previous;
+  for (const char* name : {"Sender", "Recipient"}) {
+    SCOPED_TRACE(name);
+    std::map<std::string, Struct> types;
+    const Field u256 =
+        mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+    addMember(types["EIP712Domain"], "chainId", u256);
+    addMember(types["Message"], "entry", structField(name));
+    addMember(types[name], "amount", u256);
+    const auto message = plainHash("Message", types, mailValue);
+    if (!previous.empty()) EXPECT_NE(previous, message);
+    previous = message;
+
+    // A trusted definition already binds the nested type.
+    certifiedWalk("Message", types, mailValue, 1);
+    const Rest trusted = restWalk(types, mailValue);
+    EXPECT_EQ(trusted.bodies,
+              std::vector<std::string>{"entry.amount\nuint256: 42"});
+    eip712_stream_abort();
+
+    // A downgrade must disclose both the type and the previously covered value.
+    g_covered = {{1, 0, 0}};
+    const auto phases = certifiedWalk("Message", types, mailValue, 1);
+    g_covered.clear();
+    ASSERT_EQ(2u, phases.size());
+    EXPECT_TRUE(phases[1].bodies.empty());
+    EXPECT_TRUE(kkconfirm_preload(40, 0));
+    kkconfirm_capture_start();
+    EXPECT_TRUE(eip712_stream_show_raw());
+    EXPECT_TRUE(pumpWalk(types, mailValue));
+    const auto titles = kkconfirm_captured_titles();
+    const auto bodies = kkconfirm_capture_finish();
+    kkconfirm_drain();
+    EXPECT_EQ(titles,
+              (std::vector<std::string>{"EIP-712 type", "EIP-712 Message"}));
+    EXPECT_EQ(bodies, (std::vector<std::string>{
+                          std::string("entry\n") + name + ": struct",
+                          "entry.amount\nuint256: 42"}));
+    ASSERT_EQ(EIP712_REQ_DONE, eip712_stream_next()->kind);
+    EXPECT_EQ(message, hexOf(eip712_stream_next()->message_hash, 32));
+    eip712_stream_abort();
+  }
+}
+
+TEST(Eip712Stream, RawWalkShowsTheSignedValueAfterAnUnlimitedPermitWarning) {
+  for (bool dai : {false, true}) {
+    SCOPED_TRACE(dai ? "DAI" : "EIP-2612");
+    const PermitDoc doc{dai, true, dai ? Bytes{1} : Bytes(32, 0xff),
+                        deadline_2026()};
+    const auto types = permit_types(doc);
+    const char* warning = dai ? "allowed\nbool: UNLIMITED (allowed)"
+                              : "value\nuint256: UNLIMITED";
+    const char* raw =
+        dai ? "allowed\nbool: true"
+            : "value\nuint256: "
+              "115792089237316195423570985008687907853269984665640"
+              "564039457584007913129639935";
+
+    // First accept the raw walk, then decline the signed value's last page.
+    std::vector<std::string> through_value;
+    for (bool decline : {false, true}) {
+      g_permit_doc = &doc;
+      const auto phases = certifiedWalk("Permit", types, permit_value, 2);
+      ASSERT_EQ(phases.size(), 3u);
+      ASSERT_FALSE(phases[1].titles.empty());
+      ASSERT_FALSE(phases[1].bodies.empty());
+      EXPECT_EQ(phases[1].titles.front(), "UNLIMITED approval");
+      EXPECT_EQ(phases[1].bodies.front(), warning);
+      EXPECT_TRUE(phases[2].bodies.empty());
+
+      const int accept =
+          decline ? static_cast<int>(through_value.size()) - 1 : 40;
+      ASSERT_TRUE(kkconfirm_preload(accept, 0));
+      kkconfirm_capture_start();
+      const bool done =
+          eip712_stream_show_raw() && pumpWalk(types, permit_value);
+      const auto titles = kkconfirm_captured_titles();
+      const auto bodies = kkconfirm_capture_finish();
+      kkconfirm_drain();
+      g_permit_doc = nullptr;
+      EXPECT_EQ(done, !decline);
+      if (decline) {
+        EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
+        EXPECT_EQ(bodies, through_value);
+      } else {
+        ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+        EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32),
+                  phases[1].message_hash);
+        const auto fields = screensTitled(titles, bodies, "EIP-712 Message");
+        ASSERT_EQ(fields.size(), 5u);
+        EXPECT_EQ(fields[dai ? 4 : 2], squeezed(raw));
+        EXPECT_EQ(join(bodies).find("UNLIMITED"), std::string::npos);
+        // EIP-2612 puts the nonce after the value. DAI ends with allowed.
+        const auto end =
+            dai ? bodies.end()
+                : std::find(bodies.begin(), bodies.end(), "nonce\nuint256: 0");
+        if (!dai) {
+          ASSERT_NE(end, bodies.end());
+        }
+        through_value.assign(bodies.begin(), end);
+        ASSERT_FALSE(through_value.empty());
+      }
+      eip712_stream_abort();
+    }
+  }
+}
 
 TEST(Eip712Stream, CertifiedRestWalkShowsAValueNoFieldShowsOnce) {
   const std::map<std::string, Struct> types = mailTypes();

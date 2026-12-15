@@ -67,6 +67,7 @@ typedef struct {
   /* PERMIT2_PERMIT only. */
   uint64_t expiration;
   bool payer_is_user;
+  bool settle_actual_debt;
 } UrStep;
 
 typedef struct {
@@ -162,12 +163,13 @@ bool ur_recipient_is_constant(const uint8_t recipient[20], uint8_t which);
  * output goes, and any Permit2 allowance or fee riding along. */
 typedef struct {
   bool exact_in;
+  bool maximum_in;
   bool minimum_out;
   bool in_is_eth;  /* msg.value wrapped by the router */
   bool out_is_eth; /* output unwrapped to ETH */
   uint8_t token_in[20];
   uint8_t token_out[20];
-  /* exact_in: spend exactly amount_in, receive at least amount_out.
+  /* exact_in: receive at least amount_out. maximum_in allows a partial fill.
    * !exact_in: spend at most amount_in, amount_out may be a SWEEP minimum. */
   uint8_t amount_in[32];
   uint8_t amount_out[32];
@@ -205,9 +207,9 @@ typedef struct {
  * (the app's fee on an exact-output swap). V4 swaps only
  * on a router whose V4Router layout is known, and exact-output V4 swaps only
  * where that router reverts unless the output is delivered in full (UR
- * 2.1.2), or, elsewhere, kept in the router for a SWEEP whose minimum is
- * then all "You receive" says. `router` is the contract being called, the one
- * the plan was decoded for; `value` is msg.value, big-endian. False for
+ * 2.1.2), or, on earlier versions, paid by the router and kept there for
+ * a SWEEP whose minimum sets the output floor. `router` is the contract
+ * the plan was decoded for. `value` is msg.value, big-endian. False for
  * anything else, so nothing partial is ever shown. */
 bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
                   const uint8_t value[32], UrSummary* out);
