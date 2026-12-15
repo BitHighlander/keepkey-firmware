@@ -18,6 +18,13 @@
 typedef struct _ThorchainSignTx ThorchainSignTx;
 typedef struct _ThorchainMsgDeposit ThorchainMsgDeposit;
 
+// Returns true iff denom contains only chars safe in JSON without escaping.
+// Valid: [a-z0-9./\-]. Rejects empty string, quotes, backslashes, whitespace.
+bool thorchain_isValidDenom(const char* denom);
+
+// Deposit asset grammar: also accepts uppercase letters and '~'.
+bool thorchain_isValidAsset(const char* asset);
+
 bool thorchain_signTxInit(const HDNode* _node, const ThorchainSignTx* _msg);
 bool thorchain_signTxUpdateMsgSend(const uint64_t amount,
                                    const char* to_address, const char* denom);
@@ -64,8 +71,15 @@ typedef enum {
 ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
                                                size_t size);
 
-// Page the complete raw memo without truncation. This is the authoritative
-// disclosure used after the best-effort structured THORChain/MAYA summary.
+// Same contract as thorchain_parseConfirmMemo, for a memo whose carrier does
+// not say which network it is for (a BTC OP_RETURN, a Cosmos send memo). A memo
+// naming a Maya-only chain is shown by the Mayachain parser under its own
+// title; every other memo goes to the THORChain parser.
+ThorchainMemoResult thorchain_parseConfirmAnyMemo(const char* memo,
+                                                  size_t size);
+
+// Page escaped bytes for native MAYA and after EVM deposit summaries.
+// Native THORChain uses confirm_bytes directly for unparsed memos.
 bool thorchain_confirm_full_memo(const char* title, const char* memo,
                                  size_t len);
 

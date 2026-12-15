@@ -25,6 +25,9 @@ extern "C" {
 #include "keepkey/firmware/erc7730_workflow.h"
 #include "keepkey/firmware/recovery_cipher.h"
 #include "keepkey/firmware/fsm.h"
+#if !BITCOIN_ONLY
+#include "keepkey/firmware/hive.h"
+#endif
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/mayachain.h"
 #include "keepkey/firmware/osmosis.h"
@@ -2094,6 +2097,50 @@ TEST_F(AutoLockProgress, HostDrivenLayoutChangesDoNotRenewTheDeadline) {
 }
 
 #if !BITCOIN_ONLY
+TEST(Fsm, HiveSignMessageRefusesForkTransactionBeforeConsent) {
+  kk_test_board_init();
+  fsm_init();
+  ScopedFlash flash;
+  storage_setMnemonic("all all all all all all all all all all all all");
+  ASSERT_TRUE(storage_isInitialized());
+
+  // A valid posting transaction, as in hive_parseOperations/vote.bin.
+  const uint8_t vote[] = {
+      0x39, 0x30, 0x32, 0x09,         0x01, 0x00, 0x00, 0xf1,
+      0x53, 0x65, 1,    HIVE_OP_VOTE, 5,    'a',  'l',  'i',
+      'c',  'e',  3,    'b',          'o',  'b',  6,    'a',
+      '-',  'p',  'o',  's',          't',  0x3c, 0xf6, 0};
+  HiveParsedTx parsed{};
+  ASSERT_EQ(nullptr, hive_parseOperations(vote, sizeof(vote), &parsed));
+  ASSERT_FALSE(parsed.needs_active);
+  HiveSignMessage msg{};
+  const uint32_t path[] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK,
+                           HIVE_ROLE_POSTING, 0x80000000u, 0x80000000u};
+  msg.address_n_count = 5;
+  std::memcpy(msg.address_n, path, sizeof(path));
+  msg.has_message = true;
+  msg.message.size = HIVE_CHAIN_ID_LEN + sizeof(vote);
+  // A printable fork ID makes the serialized transaction the only binary part.
+  std::memset(msg.message.bytes, 'F', HIVE_CHAIN_ID_LEN);
+  std::memcpy(msg.message.bytes + HIVE_CHAIN_ID_LEN, vote, sizeof(vote));
+
+  // Establish the reply socket, then arm a rejection if a prompt slips through.
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
+  receiveMessage(MessageType_MessageType_HiveSignMessage,
+                 HiveSignMessage_fields, &msg);
+  EXPECT_TRUE(kkconfirm_capture_finish().empty());
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Hive messages must be printable text",
+               fsm_test_lastFailureMessage());
+  EXPECT_EQ(std::vector<uint16_t>{MessageType_MessageType_Failure},
+            kkconfirm_readResponseIds());
+}
+
 // Solana's handlers sign with the key at the path the host names. Outside
 // m/44'/501' that is another coin's key: a raw Ed25519 signature over 32
 // printable bytes on the TON path authorizes a TON transfer, and the screen
@@ -3206,7 +3253,7 @@ TEST_F(AutoLockProgress, OsmosisContinuationDefersAndMalformedAckTerminates) {
   ack.send.has_denom = true;
   std::strcpy(ack.send.denom, "uosmo");
   for (int i = 0; i < 2; ++i) {
-    ASSERT_TRUE(kkconfirm_preload(1, 0));
+    ASSERT_TRUE(kkconfirm_preload(2, 0));
     // No press renews the deadline, so each continuation must land inside the
     // window its predecessor's progress opened (one delay after it, the
     // stalled stream is locked at dispatch).
@@ -3224,6 +3271,110 @@ TEST_F(AutoLockProgress, OsmosisContinuationDefersAndMalformedAckTerminates) {
   receiveMessage(MessageType_MessageType_OsmosisMsgAck, OsmosisMsgAck_fields,
                  &ack);
   EXPECT_FALSE(osmosis_signingIsInited());
+  increment_idle_time(1);
+  toggle_screensaver();
+  EXPECT_EQ(SCREENSAVER, home_get_state());
+}
+
+TEST_F(AutoLockProgress, ThorchainContinuationDefersAndMalformedAckTerminates) {
+  ScopedFlash flash;
+  signing_abort();
+  LoadDevice load = {};
+  load.has_mnemonic = true;
+  std::strcpy(load.mnemonic, "all all all all all all all all all all all all");
+  storage_loadDevice(&load);
+  storage_commit();
+  storage_setAutoLockDelayMs(STORAGE_MIN_SCREENSAVER_TIMEOUT);
+  ThorchainSignTx start = {};
+  start.has_msg_count = true;
+  start.msg_count = 3;
+  start.has_account_number = start.has_chain_id = start.has_sequence = true;
+  start.has_fee_amount = start.has_gas = true;
+  std::strcpy(start.chain_id, "chain-1");
+  receiveMessage(MessageType_MessageType_ThorchainSignTx,
+                 ThorchainSignTx_fields, &start);
+  ASSERT_TRUE(thorchain_signingIsInited());
+  HDNode recipient = {};
+  const uint8_t seed[32] = {7};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &recipient));
+  hdnode_fill_public_key(&recipient);
+  ThorchainMsgAck ack = {};
+  ack.has_send = ack.send.has_to_address = ack.send.has_amount = true;
+  ack.send.amount = 1;
+  ASSERT_TRUE(tendermint_getAddress(&recipient, "thor", ack.send.to_address));
+  ack.send.has_denom = true;
+  std::strcpy(ack.send.denom, "rune");
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(kkconfirm_preload(2, 0));
+    // No press renews the deadline, so each continuation must land inside the
+    // window its predecessor's progress opened (one delay after it, the
+    // stalled stream is locked at dispatch).
+    increment_idle_time(STORAGE_MIN_SCREENSAVER_TIMEOUT - 1 - i);
+    receiveMessage(MessageType_MessageType_ThorchainMsgAck,
+                   ThorchainMsgAck_fields, &ack);
+    ASSERT_EQ(0, kkconfirm_drain());
+    ASSERT_TRUE(thorchain_signingIsInited());
+    increment_idle_time(1);
+    toggle_screensaver();
+    ASSERT_TRUE(thorchain_signingIsInited());
+  }
+  increment_idle_time(STORAGE_MIN_SCREENSAVER_TIMEOUT - 2);
+  ack = {};
+  receiveMessage(MessageType_MessageType_ThorchainMsgAck,
+                 ThorchainMsgAck_fields, &ack);
+  EXPECT_FALSE(thorchain_signingIsInited());
+  increment_idle_time(1);
+  toggle_screensaver();
+  EXPECT_EQ(SCREENSAVER, home_get_state());
+}
+
+TEST_F(AutoLockProgress, MayachainContinuationDefersAndMalformedAckTerminates) {
+  ScopedFlash flash;
+  signing_abort();
+  LoadDevice load = {};
+  load.has_mnemonic = true;
+  std::strcpy(load.mnemonic, "all all all all all all all all all all all all");
+  storage_loadDevice(&load);
+  storage_commit();
+  storage_setAutoLockDelayMs(STORAGE_MIN_SCREENSAVER_TIMEOUT);
+  MayachainSignTx start = {};
+  start.has_msg_count = true;
+  start.msg_count = 3;
+  start.has_account_number = start.has_chain_id = start.has_sequence = true;
+  start.has_fee_amount = start.has_gas = true;
+  std::strcpy(start.chain_id, "chain-1");
+  receiveMessage(MessageType_MessageType_MayachainSignTx,
+                 MayachainSignTx_fields, &start);
+  ASSERT_TRUE(mayachain_signingIsInited());
+  HDNode recipient = {};
+  const uint8_t seed[32] = {7};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &recipient));
+  hdnode_fill_public_key(&recipient);
+  MayachainMsgAck ack = {};
+  ack.has_send = ack.send.has_to_address = ack.send.has_amount = true;
+  ack.send.amount = 1;
+  ASSERT_TRUE(tendermint_getAddress(&recipient, "maya", ack.send.to_address));
+  ack.send.has_denom = true;
+  std::strcpy(ack.send.denom, "cacao");
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(kkconfirm_preload(2, 0));
+    // No press renews the deadline, so each continuation must land inside the
+    // window its predecessor's progress opened (one delay after it, the
+    // stalled stream is locked at dispatch).
+    increment_idle_time(STORAGE_MIN_SCREENSAVER_TIMEOUT - 1 - i);
+    receiveMessage(MessageType_MessageType_MayachainMsgAck,
+                   MayachainMsgAck_fields, &ack);
+    ASSERT_EQ(0, kkconfirm_drain());
+    ASSERT_TRUE(mayachain_signingIsInited());
+    increment_idle_time(1);
+    toggle_screensaver();
+    ASSERT_TRUE(mayachain_signingIsInited());
+  }
+  increment_idle_time(STORAGE_MIN_SCREENSAVER_TIMEOUT - 2);
+  ack = {};
+  receiveMessage(MessageType_MessageType_MayachainMsgAck,
+                 MayachainMsgAck_fields, &ack);
+  EXPECT_FALSE(mayachain_signingIsInited());
   increment_idle_time(1);
   toggle_screensaver();
   EXPECT_EQ(SCREENSAVER, home_get_state());

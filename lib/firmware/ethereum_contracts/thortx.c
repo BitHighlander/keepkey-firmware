@@ -24,6 +24,7 @@
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/mayachain.h"
 #include "keepkey/firmware/thorchain.h"
 #include "trezor/crypto/address.h"
 
@@ -41,6 +42,20 @@ bool thor_is_expiry_variant(const EthereumSignTx* msg) {
                 THOR_SELECTOR_DEPOSIT_WITH_EXPIRY, 4) == 0;
 }
 
+static bool thor_assetIsNative(const uint8_t asset_address[20]) {
+  return asset_address != NULL && memcmp(asset_address, ETH_ADDRESS, 20) == 0;
+}
+
+static bool thor_formatUnknownAssetAmount(const uint8_t word[32], char* out,
+                                          size_t out_len) {
+  if (!word || !out || out_len == 0) return false;
+  bignum256 amount;
+  bn_from_bytes(word, 32, &amount);
+  return bn_format(&amount, NULL, " unformatted", 0, 0, false, out, out_len) !=
+         0;
+}
+
+/* Format msg->to as lowercase hex string (40 chars + NUL) */
 static void thor_format_to_addr(const EthereumSignTx* msg, char out[41]) {
   for (uint32_t i = 0; i < 20; i++) {
     snprintf(&out[i * 2], 3, "%02x", msg->to.bytes[i]);
@@ -169,20 +184,26 @@ static bool thor_confirm_deposit_tx(uint32_t data_total,
                                     const EthereumSignTx* msg,
                                     const char* protocol_label,
                                     const char* router_label) {
-  (void)data_total;
-
   /* ethereum.c refuses these with their reason before dispatching here; this
    * keeps the decoder from narrating a deposit its router can only revert. */
   if (thor_depositRefusal(msg)) return false;
+  const bool is_maya = !thor_thor_pin(msg) && thor_maya_pin(msg) != NULL;
 
-  /* Head through memo_length: 4 + 5*32 = 164 (deposit), +32 = 196 with
-   * expiry. Exact memo bounds are enforced below. */
+  /* Minimum calldata to read the fixed head through the memo_length word:
+   * selector(4) + vault(32) + asset(32) + amount(32) + memo_offset(32) +
+   * memo_length(32) = 164 bytes for deposit(), + expiry(32) = 196 for
+   * depositWithExpiry(). The exact memo bounds are enforced below from the ABI
+   * memo length, so a short memo (e.g. "ADD:ETH.ETH") still clear-signs rather
+   * than being rejected by an over-tight fixed floor. */
   const bool is_expiry = thor_is_expiry_variant(msg);
   const size_t min_chunk = is_expiry ? 196 : 164;
   if (msg->data_initial_chunk.size < min_chunk) return false;
 
-  /* Memo head pointer must be canonical (0x80 / 0xa0 with expiry), else the
-   * router decodes a different memo than the one displayed. */
+  /* The memo is a dynamic `string`; its ABI head pointer (word 3, offset
+   * 4+3*32) must be canonical (0x80 for deposit's 4 head words, 0xa0 for
+   * depositWithExpiry's 5), else abi.decode on the router reads the memo from a
+   * different location than we display from the fixed offset below -> the
+   * executed swap destination can differ from what the user approved. */
   {
     static const uint8_t MEMO_OFF_DEPOSIT[32] = {[31] = 0x80};
     static const uint8_t MEMO_OFF_EXPIRY[32] = {[31] = 0xa0};
@@ -192,8 +213,13 @@ static bool thor_confirm_deposit_tx(uint32_t data_total,
     }
   }
 
-  /* Use the ABI memo length (cap 256, clean high bytes); the padded memo must
-   * end exactly at the calldata end so no executed bytes go unshown. */
+  /* The memo is a dynamic `string`: read its ABI length word instead of
+   * assuming a fixed 64 bytes. A longer memo places router-executed fields
+   * (destination, affiliate, aggregator, min-out) past byte 64 that a fixed
+   * parse never displays. Reject dirty high bytes, cap at THORChain's 256-byte
+   * memo max, require the whole calldata to be in this chunk, and require the
+   * padded memo to end exactly at the calldata end so no trailing bytes hide.
+   */
   const uint8_t* memo_len_word =
       msg->data_initial_chunk.bytes + 4 + (is_expiry ? 5 : 4) * 32;
   for (int i = 0; i < 28; i++) {
@@ -206,69 +232,92 @@ static bool thor_confirm_deposit_tx(uint32_t data_total,
   if (memo_len > 256) return false;
   const size_t memo_off = (size_t)(4 + (is_expiry ? 6 : 5) * 32);
   const size_t memo_padded = ((memo_len + 31u) / 32u) * 32u;
-  if (msg->has_data_length &&
-      msg->data_length != msg->data_initial_chunk.size) {
-    return false; /* whole calldata must be in the initial chunk to bound it */
+  if (data_total != msg->data_initial_chunk.size) {
+    return false; /* whole calldata must be in the initial chunk to bound it;
+                     unconditional, so a message that simply omits data_length
+                     cannot skip the bound */
   }
   if (memo_off + memo_padded != msg->data_initial_chunk.size) {
-    return false; /* trailing bytes would execute unseen */
+    return false; /* trailing bytes after the memo would be executed but hidden
+                   */
   }
 
-  /* Tail padding is signed but not shown: it must be zero. */
+  /* The equality above bounds the calldata but says nothing about what is IN
+   * the ABI tail padding. Only memo_len bytes are handed to the parser and
+   * drawn, while all memo_padded bytes are signed, so a host can carry up to
+   * 31 arbitrary bytes per transaction in a region no screen ever shows. The
+   * router ignores them - abi.decode reads memo_len - which is exactly why
+   * they are attractive: they cost the sender nothing and the device vouches
+   * for them. Canonical ABI pads with zeroes; anything else is a non-canonical
+   * encoding this path already refuses elsewhere (dirty high bytes in the
+   * length word, a non-canonical offset pointer). Refuse it here too rather
+   * than sign bytes that were never displayed. */
   for (size_t i = memo_off + memo_len; i < memo_off + memo_padded; i++) {
     if (msg->data_initial_chunk.bytes[i] != 0) return false;
   }
 
   char confStr[41];
   const char* conf;
+  const TokenType* assetToken;
   uint8_t* thorchainData;
   const uint8_t* contractAssetAddress;
-  const uint8_t* vaultAddress;
+  const uint8_t *vaultAddress, *assetAddress;
   uint32_t ctr;
-  bignum256 Amount;
+  bignum256 Amount, Value;
 
   vaultAddress = (const uint8_t*)(msg->data_initial_chunk.bytes + 4 + 12);
   contractAssetAddress =
       (const uint8_t*)(msg->data_initial_chunk.bytes + 4 + 32 + 12);
   bn_from_bytes(msg->data_initial_chunk.bytes + 4 + 2 * 32, 32, &Amount);
+  bn_from_bytes(msg->value.bytes, msg->value.size, &Value);
   /* deposit(): memo at 4 + 5*32; depositWithExpiry(): memo at 4 + 6*32 */
   thorchainData =
       (uint8_t*)(msg->data_initial_chunk.bytes + 4 + (is_expiry ? 6 : 5) * 32);
 
-  /* Render the amount before any confirm. The routers treat ONLY address(0)
-   * as native (not 0xEeee..Ee); compare 20 bytes, not sizeof (NUL). */
-  const bool is_native = memcmp(contractAssetAddress, ETH_ADDRESS, 20) == 0;
-  bignum256 Value;
-  bn_from_bytes(msg->value.bytes, msg->value.size, &Value);
+  /* Everything non-interactive FIRST, so an unrenderable call fails before any
+   * approval is taken.
+   *
+   * The amount used to be formatted after the router, vault and asset screens
+   * had been approved, and the expiry word validated after that. bn_format()
+   * refuses a value it cannot render, and ethereum.c turns a false return from
+   * this decoder into ActionCancelled -- so a large but valid amount, or a
+   * non-canonical expiry, told the owner they had cancelled a transaction they
+   * had already approved three screens of. Resolve the asset, render the
+   * amount, and check the expiry up here; the confirmations below then only
+   * display what is already known to be displayable. */
+  assetAddress = contractAssetAddress;
+  /* The THORChain ABI uses the zero address to mean this signing chain's
+   * native asset.  Resolve that router-specific meaning directly instead of
+   * routing it through the Ethereum-only 0xeeee..eeee token sentinel.  A NULL
+   * token makes ethereumFormatAmount() select the native ticker from chain_id.
+   */
+  const bool is_native = thor_assetIsNative(contractAssetAddress);
+  if (is_native) {
+    assetToken = NULL;
+  } else {
+    /* Token deposits pull through transferFrom; any native value would be
+     * swept without being represented by the ABI amount screen. */
+    if (!bn_is_zero(&Value)) return false;
+    assetToken = tokenByChainAddress(msg->chain_id, assetAddress);
+  }
+
   /* Worst case: 2^256 - 1 is 78 digits, plus a '.' or " unformatted" and
    * the ticker; 41 bytes refused every amount of 29 digits or more. */
   char amountStr[96];
-  const TokenType* assetToken = NULL;
-  bool is_unknown = false;
-  if (is_native) {
-    /* Show msg.value (what the router forwards), not the ignored ABI amount;
-     * NULL token so the ticker is this chain's native asset. */
-    if (!ethereumFormatAmount(&Value, NULL, msg->chain_id, amountStr,
-                              sizeof(amountStr)))
+  if (assetToken == UnknownToken) {
+    /* We don't know what the exponent should be, so confirm the raw
+     * unformatted number. */
+    if (!thor_formatUnknownAssetAmount(
+            msg->data_initial_chunk.bytes + 4 + 2 * 32, amountStr,
+            sizeof(amountStr)))
       return false;
   } else {
-    /* Token deposits must carry no native value: it would go unshown. */
-    if (!bn_is_zero(&Value)) {
+    /* Native deposits forward msg.value; the ABI amount word is only a router
+     * hint and may legitimately differ. Token deposits use the ABI amount. */
+    const bignum256* displayed_amount = is_native ? &Value : &Amount;
+    if (!ethereumFormatAmount(displayed_amount, assetToken, msg->chain_id,
+                              amountStr, sizeof(amountStr)))
       return false;
-    }
-    assetToken = tokenByChainAddress(msg->chain_id, contractAssetAddress);
-    is_unknown = strncmp(assetToken->ticker, " UNKN", 5) == 0;
-    if (is_unknown) {
-      // We don't know what the exponent should be so just confirm raw
-      // unformatted number
-      if (bn_format(&Amount, NULL, " unformatted", 0, 0, false, amountStr,
-                    sizeof(amountStr)) == 0)
-        return false;
-    } else {
-      if (!ethereumFormatAmount(&Amount, assetToken, msg->chain_id, amountStr,
-                                sizeof(amountStr)))
-        return false;
-    }
   }
 
   /* The native branch above shows msg.value, but the ABI amount word is signed
@@ -350,18 +399,21 @@ static bool thor_confirm_deposit_tx(uint32_t data_total,
     return false;
   }
 
-  if (is_unknown) {
+  if (assetToken == UnknownToken) {
+    // just display token address and amount as string
     for (ctr = 0; ctr < 20; ctr++) {
-      snprintf(&confStr[ctr * 2], 3, "%02x", contractAssetAddress[ctr]);
+      snprintf(&confStr[ctr * 2], 3, "%02x", assetAddress[ctr]);
     }
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, protocol_label,
                  "from asset %s", confStr)) {
       return false;
     }
+
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, protocol_label,
                  "amount %s", amountStr)) {
       return false;
     }
+
   } else {
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, protocol_label,
                  "Confirm sending %s", amountStr)) {
@@ -385,11 +437,25 @@ static bool thor_confirm_deposit_tx(uint32_t data_total,
     if (!ok) return false;
   }
 
-  const ThorchainMemoResult memo_result =
-      thorchain_parseConfirmMemo((const char*)thorchainData, memo_len);
-  if (memo_result == THORCHAIN_MEMO_CANCELLED) return false;
+  /* Pass the memo's true ABI length, not a fixed 64. The structured pass is a
+   * convenience; only a CANCELLED verdict is a refusal here, because the
+   * complete raw memo is paged below as the authoritative disclosure -- an
+   * UNPARSED memo is therefore shown byte for byte, never signed unseen.
+   * A Maya router's memo is MAYAChain's grammar and units, so it gets the
+   * Maya parser: the THORChain one titles it "Thorchain swap" and reads its
+   * limit in THORChain's 1e8 units. */
+  if (is_maya) {
+    if (mayachain_parseConfirmMemo((const char*)thorchainData, memo_len) ==
+        MAYACHAIN_MEMO_CANCELLED)
+      return false;
+  } else if (thorchain_parseConfirmMemo((const char*)thorchainData, memo_len) ==
+             THORCHAIN_MEMO_CANCELLED) {
+    return false;
+  }
 
-  /* Page the full raw memo: structured fields may truncate. */
+  /* Page the complete raw memo as the authoritative disclosure: a long
+   * structured field (dest/affiliate/aggregator) would otherwise truncate in
+   * its single confirm and hide the tail that the router still executes. */
   if (!thorchain_confirm_full_memo("Memo", (const char*)thorchainData,
                                    memo_len))
     return false;

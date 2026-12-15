@@ -33,6 +33,14 @@
 #include <string.h>
 #include <time.h>
 
+bool mayachain_isValidDenom(const char* denom) {
+  return tendermint_isValidDenom(denom);
+}
+
+bool mayachain_isValidAsset(const char* asset) {
+  return tendermint_isValidAsset(asset);
+}
+
 static CONFIDENTIAL HDNode node;
 static SHA256_CTX ctx;
 static bool initialized;
@@ -73,6 +81,11 @@ bool mayachain_formatAmount(uint64_t amount, const char* denom, char* out,
 
 bool mayachain_signTxInit(const HDNode* _node, const MayachainSignTx* _msg) {
   mayachain_signAbort();
+  /* Validate the envelope before any of it is hashed, as thorchain_signTxInit()
+     does. msg_count drives the msgs_remaining countdown, so an absent or zero
+     count underflows on the first approved message and the session never
+     finishes; chain_id is both serialized into the sign doc and printed on the
+     final approval sentence, so it has to be safe text before either use. */
   if (!_node || !_msg || !_msg->has_msg_count || _msg->msg_count == 0 ||
       !_msg->has_chain_id || !tendermint_validateSafeText(_msg->chain_id)) {
     return false;
@@ -127,6 +140,8 @@ bool mayachain_signTxInit(const HDNode* _node, const MayachainSignTx* _msg) {
   // 10
   sha256_Update(&ctx, (uint8_t*)"\",\"msgs\":[", 10);
 
+  /* Only arm the session once the prologue actually hashed: a half-written
+     sign doc must not accept messages. */
   if (!success) {
     mayachain_signAbort();
     return false;
@@ -137,8 +152,14 @@ bool mayachain_signTxInit(const HDNode* _node, const MayachainSignTx* _msg) {
 
 bool mayachain_signTxUpdateMsgSend(const uint64_t amount,
                                    const char* to_address, const char* denom) {
+  /* A message the session did not budget for must not be hashed: msgs_remaining
+     is the host's own declared count, and the countdown below underflows if a
+     message arrives after it is spent. */
   if (!initialized || msgs_remaining == 0) return false;
-  if (!tendermint_isValidDenom(denom)) return false;
+  /* The serializer never defaults: an absent or empty denom is refused here
+     without consuming the message. The FSM applies the "cacao" default before
+     anything is displayed, so the screen and the signed bytes agree. */
+  if (!mayachain_isValidDenom(denom)) return false;
 
   const char mainnetp[] = "maya";
   const char testnetp[] = "smaya";
@@ -185,11 +206,14 @@ bool mayachain_signTxUpdateMsgSend(const uint64_t amount,
     return false;
   }
 
+  bool success = true;
+
+  /* msgs[] is a JSON array: every message after the first needs its
+     separator, or a two-message document hashes as invalid JSON that no node
+     will accept -- after the owner approved both screens. */
   if (has_message) {
     sha256_Update(&ctx, (uint8_t*)",", 1);
   }
-
-  bool success = true;
 
   const char* const prelude = "{\"type\":\"mayachain/MsgSend\",\"value\":{";
   sha256_Update(&ctx, (uint8_t*)prelude, strlen(prelude));
@@ -222,14 +246,16 @@ bool mayachain_signTxUpdateMsgDeposit(const MayachainMsgDeposit* depmsg) {
   if (!initialized || msgs_remaining == 0) return false;
 
   const char* const signer_prefix = testnet ? "smaya" : "maya";
-  if (!depmsg || !depmsg->has_asset ||
-      !tendermint_isValidAsset(depmsg->asset) || !depmsg->has_signer ||
+  if (!depmsg || !depmsg->has_asset || !mayachain_isValidAsset(depmsg->asset) ||
+      !depmsg->has_signer ||
       !tendermint_validateBech32Address(depmsg->signer, signer_prefix)) {
     return false;
   }
 
   char buffer[64 + 1];
 
+  /* msgs[] is a JSON array: every message after the first needs its
+     separator (see the MsgSend path). */
   if (has_message) {
     sha256_Update(&ctx, (uint8_t*)",", 1);
   }
@@ -301,6 +327,10 @@ bool mayachain_addressIsSigner(const char* address) {
 
 bool mayachain_signingIsInited(void) { return initialized; }
 
+/* Finished means the declared messages were actually written, not merely that
+   the countdown reached zero: msg_count is host-chosen and the budget guards
+   below refuse extra messages, so a session that hashed nothing must not be
+   presented as a complete document ready to sign. */
 bool mayachain_signingIsFinished(void) {
   return msgs_remaining == 0 && has_message;
 }
@@ -313,56 +343,35 @@ void mayachain_signAbort(void) {
   memzero(&node, sizeof(node));
 }
 
-/* Memo fields are positional. A memo with an empty component (`::`, a
- * leading or trailing separator, or one beside the chain/asset dot) does not
- * get the structured screens below: it goes to the caller's raw-byte review. */
-static bool mayachain_memo_has_empty_component(const char* memo, size_t size) {
-  if (!memo || size == 0) return true;
-
-  for (size_t i = 0; i < size; i++) {
-    if (memo[i] != ':' && memo[i] != '.') continue;
-
-    if (i == 0 || i + 1 == size || memo[i - 1] == ':' || memo[i - 1] == '.' ||
-        memo[i + 1] == ':' || memo[i + 1] == '.') {
-      return true;
-    }
-  }
-
-  return false;
-}
-
+/* Validate the chain/asset separator before the positional parser labels
+ * fields. Empty colon-delimited fields remain meaningful and supported. */
 static bool mayachain_memo_has_canonical_separators(const char* memo,
                                                     size_t size) {
-  /* The grammar is  OP:CHAIN.ASSET:DEST:LIMIT[:AFFILIATE:BPS]  -- ':' between
-     fields, '.' only inside the chain/asset pair.
-
-     The splitter below cuts fields on ':' and then cuts the second field once,
-     at its first '.', so a second dot there would be shown as part of the
-     asset name.
-
-     Require the dot exactly once and only inside the second colon-delimited
-     field. Anything else is not this grammar, so it goes to the raw-byte path
-     rather than through a parser that would mislabel it. A destination that
-     legitimately contains a dot is refused here too; disclosure of the exact
-     bytes is the safe direction, and this parser is fail-closed by design. */
+  /* The grammar requires OP:CHAIN.ASSET. Dots in later positional fields are
+   * data, so they must not be confused with the one separator required in
+   * field 1. */
   if (!memo || size == 0) return false;
 
   size_t field = 0;
-  size_t dots_total = 0;
   size_t dots_in_asset_field = 0;
+  bool has_chain = false;
+  bool has_asset = false;
 
   for (size_t i = 0; i < size; i++) {
     if (memo[i] == ':') {
       field++;
       continue;
     }
-    if (memo[i] == '.') {
-      dots_total++;
-      if (field == 1) dots_in_asset_field++;
-    }
+    if (field != 1) continue;
+    if (memo[i] == '.')
+      dots_in_asset_field++;
+    else if (dots_in_asset_field == 0)
+      has_chain = true;
+    else
+      has_asset = true;
   }
 
-  return dots_total == 1 && dots_in_asset_field == 1;
+  return dots_in_asset_field == 1 && has_chain && has_asset;
 }
 
 static bool mayachain_memo_is_structured_text(const char* memo, size_t size) {
@@ -391,13 +400,32 @@ static bool mayachain_parse_bps(const char* text, uint16_t* bps) {
   return true;
 }
 
+bool mayachain_memoIsMayaOnly(const char* memo, size_t size) {
+  static const char* const kChains[] = {"MAYA", "DASH", "KUJI", "ARB", "XRD"};
+  size_t i = 0, start, len;
+  while (i < size && memo[i] != ':') i++;
+  if (i >= size) return false;
+  start = ++i;
+  while (i < size && memo[i] != '.' && memo[i] != ':') i++;
+  if (i >= size || memo[i] != '.') return false;
+  len = i - start;
+  for (size_t c = 0; c < sizeof(kChains) / sizeof(kChains[0]); c++) {
+    size_t k = 0;
+    while (k < len && kChains[c][k] &&
+           (memo[start + k] & 0xDF) == kChains[c][k])
+      k++;
+    if (k == len && !kChains[c][k]) return true;
+  }
+  return false;
+}
+
 MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
                                                size_t size) {
   /*
     Input: swapStr is candidate mayachain data
-           size is the size of swapStr (<= 255)
+           size is the size of swapStr (<= 256)
     Memos should be of the form:
-    transaction:chain.ticker-id:destination:limit[:affiliate:fee_bps...]
+    transaction:chain.ticker-id:destination:limit:affiliate:fee_bps
                 ^^^^^^^^^^^^^^----------asset
 
     So, swap USDT to dest address 0x41e55..., limit 420, affiliate "kk"
@@ -406,14 +434,15 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
 
     Swap transactions can be indicated by "SWAP" or "s" or "="
 
-    Fields past the ones labelled below (affiliate, affiliate fee, aggregator
-    routing) are executed by MAYAChain, so each branch pages whatever is left
-    rather than signing it unseen. thorchain.c pages them too; the field
-    splitting below is Maya's own.
+    Fields are split on ':' PRESERVING empty fields so a blank field (e.g.
+    an empty limit in "=:ETH.ETH:0xdest::kk:75") can never shift a later
+    field (e.g. the affiliate) into an earlier display slot.
   */
 
-  char* fields[8] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
-  /* +1 so a full 256-byte memo keeps its last byte and a NUL. */
+  char* fields[9] = {0};
+  /* Memos are documented/accepted up to 256 bytes; memoBuf reserves one
+   * extra byte so a full 256-byte memo still leaves a guaranteed NUL
+   * terminator, instead of the copy silently dropping its last byte. */
   enum { MEMO_MAX = 256 };
   char memoBuf[MEMO_MAX + 1];
   size_t nfields, i;
@@ -424,20 +453,18 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
   /* One byte short of the buffer, so a full-length memo is still terminated by
      the memzero below. */
   if (size >= sizeof(memoBuf) ||
-      mayachain_memo_has_empty_component(swapStr, size) ||
       !mayachain_memo_is_structured_text(swapStr, size) ||
       !mayachain_memo_has_canonical_separators(swapStr, size)) {
     return MAYACHAIN_MEMO_UNPARSED;
   }
   memzero(memoBuf, sizeof(memoBuf));
-
-  /* `size` is a byte count and swapStr is NOT guaranteed to be NUL terminated.
-     strlcpy copied only size-1 of them, silently dropping the memo's last
-     character -- an affiliate fee of "75" bps rendered as "7" -- and then
-     walked past the end of the source looking for a terminator. Copy exactly
-     `size` bytes; the memzero'd tail terminates them.
-     Same defect as the THORChain path; Maya is a fork of it and kept the
-     original code. */
+  /* size is a byte count, not necessarily including a NUL: the BTC
+   * OP_RETURN caller passes raw memo bytes with no terminator. strlcpy
+   * would copy only size-1 bytes and silently drop the memo's last
+   * character (turning an affiliate fee of "75" bps into "7"). Copy the
+   * bytes exactly (size <= MEMO_MAX < sizeof(memoBuf), so this never
+   * overflows and always leaves at least one zeroed terminator byte);
+   * the zeroed buffer provides termination. */
   memcpy(memoBuf, swapStr, size);
 
   /* Refuse a declared length that does not describe its own content.
@@ -464,18 +491,20 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     if (memoBuf[i] == '\0') return MAYACHAIN_MEMO_UNPARSED;
   }
 
-  // Split on ':'. No field is empty: such memos were refused above.
+  // Split on ':', keeping empty fields
   nfields = 0;
   fields[nfields++] = memoBuf;
-  for (i = 0; memoBuf[i] != '\0' && nfields < 8; i++) {
+  for (i = 0; memoBuf[i] != '\0'; i++) {
     if (memoBuf[i] == ':') {
+      if (nfields == 9) return MAYACHAIN_MEMO_UNPARSED;
       memoBuf[i] = '\0';
       fields[nfields++] = &memoBuf[i + 1];
     }
   }
 
   if (nfields < 2) {
-    // Must have at least transaction and chain.asset.
+    // Must have at least transaction and chain.asset. If not, just confirm
+    // data
     return MAYACHAIN_MEMO_UNPARSED;
   }
 
@@ -492,10 +521,23 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
   // Check for swap
   if (strcmp(fields[0], "SWAP") == 0 || strcmp(fields[0], "s") == 0 ||
       strcmp(fields[0], "=") == 0) {
-    /* Describe omitted trailing fields separately from literal memo text.
-     * "self" can be a MAYAName, not the sender, and "none" is not a numeric
-     * limit. Giving either omission that literal spelling made distinct signed
-     * memos look identical. Empty positional fields still take raw review. */
+    /* Describe omitted and empty trailing fields separately from literal
+     * memo text. "self" can be a MAYAName, not the sender, and "none" is not
+     * a numeric limit. Giving an omitted or empty field that literal spelling
+     * made distinct signed memos look identical. */
+    if (memchr(swapStr, '|', size)) return MAYACHAIN_MEMO_UNPARSED;
+    char* refund = nfields > 2 ? strchr(fields[2], '/') : NULL;
+    if (refund) *refund++ = 0;
+    const char* affiliate =
+        (nfields > 4 && fields[4][0] != '\0') ? fields[4] : NULL;
+    if (affiliate && strchr(affiliate, '/')) return MAYACHAIN_MEMO_UNPARSED;
+    const bool has_fee = nfields > 5 && fields[5][0] != '\0';
+    const char* fee_bps = has_fee ? fields[5] : "unspecified";
+    uint16_t parsed_fee_bps = 0;
+    if (has_fee && !mayachain_parse_bps(fee_bps, &parsed_fee_bps)) {
+      return MAYACHAIN_MEMO_UNPARSED;
+    }
+
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "Mayachain swap", "Confirm swap asset %s\n on chain %s", asset,
                  chain)) {
@@ -503,25 +545,41 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     }
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "Mayachain swap", "%s%s",
-                 nfields > 2 ? "Confirm to " : "Destination field omitted",
+                 nfields <= 2           ? "Destination field omitted"
+                 : fields[2][0] == '\0' ? "Destination field empty"
+                                        : "Confirm to ",
                  nfields > 2 ? fields[2] : "")) {
       return MAYACHAIN_MEMO_CANCELLED;
     }
+    if (refund && !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Mayachain swap", "Refund to %s", refund))
+      return MAYACHAIN_MEMO_CANCELLED;
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "Mayachain swap", "%s%s",
-                 nfields > 3 ? "Confirm limit " : "Limit field omitted",
+                 nfields <= 3           ? "Limit field omitted"
+                 : fields[3][0] == '\0' ? "Limit field empty"
+                                        : "Confirm limit ",
                  nfields > 3 ? fields[3] : "")) {
       return MAYACHAIN_MEMO_CANCELLED;
     }
-    /* Everything after the limit - affiliate, affiliate fee in basis points,
-       DEX-aggregator routing - is executed by MAYAChain but was never shown.
-       The whole memo is hashed by strlen() in signTxUpdateMsgDeposit(), so a
-       suffix such as ":affiliate:75" was signed unseen. Page each remaining
-       field rather than sign it unseen. */
-    for (size_t field = 4; field < nfields; field++) {
+    // Never hide the affiliate fee skim from the user
+    if (affiliate != NULL || has_fee) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Mayachain swap", "Additional memo field\n%s",
-                   fields[field][0] ? fields[field] : "(empty)")) {
+                   "Mayachain swap", "Affiliate fee %s bps to %s", fee_bps,
+                   affiliate ? affiliate : "(none given)")) {
+        return MAYACHAIN_MEMO_CANCELLED;
+      }
+    }
+    /* Everything after the fee - DEX-aggregator routing - is executed by
+       MAYAChain and is hashed by strlen() in signTxUpdateMsgDeposit(), so a
+       suffix such as ":aggregator:token" would be signed unseen. Page each
+       remaining field rather than sign it unseen. */
+    static const char* const labels[] = {"DEX aggregator", "Final token",
+                                         "Raw DEX min"};
+    for (size_t field = 6; field < nfields; field++) {
+      if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                   "Mayachain swap", "%s %s", labels[field - 6],
+                   fields[field][0] ? fields[field] : "(empty field)")) {
         return MAYACHAIN_MEMO_CANCELLED;
       }
     }
@@ -531,6 +589,10 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
   // Check for add liquidity
   else if (strcmp(fields[0], "ADD") == 0 || strcmp(fields[0], "a") == 0 ||
            strcmp(fields[0], "+") == 0) {
+    uint16_t bps;
+    if (nfields > 5 || (nfields > 3 && strchr(fields[3], '/')) ||
+        (fields[4] && *fields[4] && !mayachain_parse_bps(fields[4], &bps)))
+      return MAYACHAIN_MEMO_UNPARSED;
     const char* pool = (nfields > 2 && fields[2][0] != '\0') ? fields[2] : NULL;
 
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
@@ -540,16 +602,17 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     }
     if (pool != NULL) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Mayachain add liquidity", "Confirm to %s", pool)) {
+                   "Mayachain add liquidity", "Paired address %s", pool)) {
         return MAYACHAIN_MEMO_CANCELLED;
       }
     }
     /* ADD:POOL:PAIREDADDR:AFFILIATE:FEE - the affiliate and its fee are
        optional but router-executed, so neither may be hidden. */
-    for (size_t field = 3; field < nfields; field++) {
+    if (nfields > 3 && (*fields[3] || (fields[4] && *fields[4]))) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Mayachain add liquidity", "Additional memo field\n%s",
-                   fields[field][0] ? fields[field] : "(empty)")) {
+                   "Mayachain add liquidity", "Affiliate fee %s bps to %s",
+                   fields[4] && *fields[4] ? fields[4] : "unspecified",
+                   *fields[3] ? fields[3] : "(none given)")) {
         return MAYACHAIN_MEMO_CANCELLED;
       }
     }
@@ -568,6 +631,8 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
       return MAYACHAIN_MEMO_UNPARSED;
     }
 
+    /* BPS rendered with integer math: snprintf is the integer-only sniprintf
+     * on the device, so no float formats. Negative BPS is a malformed memo. */
     uint16_t bps = 0;
     if (!mayachain_parse_bps(fields[2], &bps)) {
       return MAYACHAIN_MEMO_UNPARSED;
@@ -582,10 +647,10 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     /* WD:POOL:BPS:ASSET - the optional 4th field pays the whole withdrawal
        out single-sided in ASSET instead of the symmetric split. It directs
        money and the screens are otherwise identical, so it must be shown. */
-    for (size_t field = 3; field < nfields; field++) {
+    if (nfields > 3 && fields[3][0] != '\0') {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Mayachain withdraw liquidity", "Additional memo field\n%s",
-                   fields[field][0] ? fields[field] : "(empty)")) {
+                   "Mayachain withdraw liquidity",
+                   "Withdraw single-sided as %s", fields[3])) {
         return MAYACHAIN_MEMO_CANCELLED;
       }
     }
