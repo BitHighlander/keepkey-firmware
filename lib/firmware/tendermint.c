@@ -1,5 +1,6 @@
 #include "keepkey/firmware/tendermint.h"
 
+#include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/fsm.h"
 #include "trezor/crypto/segwit_addr.h"
 #include "trezor/crypto/memzero.h"
@@ -32,7 +33,7 @@ static int convert_bits(uint8_t* out, size_t* outlen, int outbits,
   return 1;
 }
 
-bool tendermint_pathMismatched(const CoinType* coin, const uint32_t* address_n,
+bool tendermint_pathMismatched(const CoinInfo* coin, const uint32_t* address_n,
                                const uint32_t address_n_count) {
   // m / 44' / coin' / account' / 0 / 0
   bool mismatch = false;
