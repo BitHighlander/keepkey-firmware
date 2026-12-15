@@ -238,6 +238,85 @@ TEST(AppConfirm, EthereumAddressScreenNeverClipsLabelOrAddress) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
+/* Staking transactions confirm each address on the Cosmos or Osmosis
+ * layout: a role title beside the QR, the address in rows below it. */
+const char* const kCosmosValidator =
+    "cosmosvaloper1sjllsnramtg3ewxqwwrwjxfgc4n4ef9u2lcnj0";
+const char* const kOsmosisValidator =
+    "osmovaloper1sjllsnramtg3ewxqwwrwjxfgc4n4ef9ua8h4lf";
+
+TEST(AppConfirm, StakingAddressScreensFitTheirTitlesAndAddresses) {
+  AddressScreenGuard guard;
+  /* Every title the Cosmos and Osmosis staking handlers pass. */
+  for (const char* title :
+       {"Delegator address", "Validator address", "Validator source address",
+        "Validator dest. address", "Delegator Address", "Validator Address",
+        "Validator Source Address", "Validator Dest. Address"}) {
+    EXPECT_TRUE(layout_address_title_fits(title)) << title;
+  }
+  /* The old delegator titles ran into the confirm icon; the old validator
+   * ones cleared it by a few pixels. */
+  for (const char* title :
+       {"Confirm delegator address", "Confirm Delegator Address"}) {
+    EXPECT_FALSE(layout_address_title_fits(title)) << title;
+  }
+  for (const char* title :
+       {"Confirm validator address", "Confirm Validator Address"}) {
+    EXPECT_TRUE(layout_address_title_fits(title)) << title;
+  }
+
+  /* Any 52-character cosmosvaloper1 address fits the three Cosmos rows,
+   * down to the widest bech32 string. */
+  for (const std::string& address :
+       {std::string("cosmos15cenya0tr7nm3tz2wn3h3zwkht2rxrq7q7h3dj"),
+        std::string(kCosmosValidator), std::string(51, 'm') + "1"}) {
+    EXPECT_TRUE(layout_cosmos_address_body_fits(address.c_str())) << address;
+  }
+  /* Osmosis account and validator addresses fit its two 160 px rows. */
+  for (const char* address :
+       {"osmo15cenya0tr7nm3tz2wn3h3zwkht2rxrq7g9ypmq", kOsmosisValidator}) {
+    EXPECT_TRUE(layout_osmosis_address_body_fits(address)) << address;
+  }
+}
+
+TEST(AppConfirm, StakingAddressScreenNeverClipsTitleOrAddress) {
+  AddressScreenGuard guard;
+  Shown shown = showAddress("Validator address", kCosmosValidator, 1,
+                            confirm_cosmos_address);
+  ASSERT_EQ(1u, shown.titles.size());
+  EXPECT_EQ("Validator address", shown.titles[0]);
+
+  shown = showAddress("Validator Address", kOsmosisValidator, 1,
+                      confirm_osmosis_address);
+  ASSERT_EQ(1u, shown.titles.size());
+  EXPECT_EQ("Validator Address", shown.titles[0]);
+
+  /* A title that would reach the confirm icon titles a full-width address
+   * screen instead. The QR screen draws its title beside the icon, so it
+   * does not repeat it. */
+  const char* wide = "Confirm delegator address";
+  const char* delegator = "cosmos15cenya0tr7nm3tz2wn3h3zwkht2rxrq7q7h3dj";
+  shown = showAddress(wide, delegator, 2, confirm_cosmos_address);
+  ASSERT_EQ(2u, shown.titles.size());
+  EXPECT_EQ(wide, shown.titles[0]);
+  EXPECT_EQ(delegator, shown.bodies[0]);
+  EXPECT_EQ("Address QR", shown.titles[1]);
+
+  /* So does an address too long for the rows: two 160 px rows cannot hold
+   * the widest 52-character string. */
+  const std::string long_osmo = std::string(51, 'm') + "1";
+  ASSERT_FALSE(layout_osmosis_address_body_fits(long_osmo.c_str()));
+  shown = showAddress("Validator Address", long_osmo.c_str(), 2,
+                      confirm_osmosis_address);
+  ASSERT_EQ(2u, shown.titles.size());
+  EXPECT_EQ("Validator Address", shown.titles[0]);
+  EXPECT_EQ(long_osmo, shown.bodies[0]);
+  EXPECT_EQ("Validator Address", shown.titles[1]);
+
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_FALSE(confirm_cosmos_address(wide, delegator));
+  EXPECT_EQ(0, kkconfirm_drain());
+}
 
 TEST(AppConfirm, NanoAddressScreenNeverClipsLabelOrAddress) {
   AddressScreenGuard guard;

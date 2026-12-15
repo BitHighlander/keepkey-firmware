@@ -74,6 +74,11 @@ if(${KK_ZCASH_PRIVACY})
       PROPERTIES COMPILE_OPTIONS "-U__SSE__;-U__MMX__")
 endif()
 
+# The CONFIDENTIAL arena that Zcash and Monero share.
+if(${KK_ZCASH_PRIVACY} OR ${KK_MONERO})
+  list(APPEND sources signing_session.c)
+endif()
+
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/scm_revision.h.in"
                "${CMAKE_CURRENT_BINARY_DIR}/scm_revision.h" @ONLY)
 

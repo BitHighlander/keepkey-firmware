@@ -26,19 +26,21 @@
 #include "keepkey/firmware/authenticator.h"
 #include "keepkey/firmware/passkey.h"
 
-/* 20, not 18: alpha builds wrote 18 (clear-sign identity) and 19 (PIN-KDF),
- * so those numbers stay burned and are refused, never parsed as passkeys. */
+/* 21 is V20's layout under a number older firmware refuses: a signed downgrade
+ * must not load the wallet while ignoring its duress PIN and PIN failure
+ * limit. Alpha builds wrote 18 (clear-sign identity) and 19 (PIN-KDF), so
+ * those numbers stay burned and are refused, never parsed as passkeys. */
 #define STORAGE_VERSION \
-  20 /* Must add case fallthrough in storage_fromFlash after increment*/
+  21 /* Must add case fallthrough in storage_fromFlash after increment*/
 
-/* The highest storage version that has actually SHIPPED to users. A signed
- * upgrade must never wipe, and the way that breaks is a release whose
- * STORAGE_VERSION sits BELOW a version already in the field: every such device
- * then reads its blob as an unknown future format and resets. Lowering this
- * number is the exact edit that turns every upgrade in the field into a silent
- * wipe, so it must be an explicit, reviewed act rather than a side effect.
- * v7.14.1 shipped storage V17. */
-#define STORAGE_VERSION_LAST_SHIPPED 17
+/* The highest storage version written by any SIGNED, PUBLISHED release.
+ * Lowering STORAGE_VERSION below it would make every device that ran that
+ * release refuse its own wallet as written by newer firmware, so it is
+ * static-asserted in storage.c. Raise it in the release commit of any release
+ * that bumps STORAGE_VERSION; never lower it.
+ *   v7.10.0 .. v7.14.2  wrote 17
+ *   v7.16.0             wrote 20 (signed and published 2026-10-28) */
+#define STORAGE_VERSION_LAST_SHIPPED 20
 
 /* A seed CREATED under bitcoin-only firmware is stamped with a version in a
  * reserved band (base + the normal version). Multi-chain firmware that knows
@@ -51,6 +53,11 @@
 #define STORAGE_VERSION_BTC_ONLY_BASE 10000
 #define STORAGE_VERSION_BTC_ONLY \
   (STORAGE_VERSION_BTC_ONLY_BASE + STORAGE_VERSION)
+
+/* The same floor for the bitcoin-only band. v7.14.3 (the only bitcoin-only
+ * release) stamped the seeds it created 10017; no later bitcoin-only build has
+ * shipped. Static-asserted in storage.c. */
+#define STORAGE_VERSION_BTC_ONLY_LAST_SHIPPED 10017
 #define STORAGE_RETRIES 3
 
 #define RANDOM_SALT_LEN 32
@@ -83,19 +90,24 @@ void storage_wipe(void);
 /// write, so a ceremony allowed to run would report success while persisting
 /// nothing -- and a seed the user funded would vanish on the next boot.
 ///
-/// Cleared by storage_wipe(); recomputed by every storage_init().
+/// Cleared by storage_wipe(), and recomputed from the image found by every
+/// storage_init(), so a re-initialized emulator loading a valid image is not
+/// left locked by an earlier one.
 bool storage_isBitcoinOnlyLocked(void);
 
-/// \brief Locked by a NEWER bitcoin-only format: fixed by a firmware upgrade,
-/// so callers must not advise wiping.
+/// \brief True when the lock reported by storage_isBitcoinOnlyLocked() is a
+/// bitcoin-only format NEWER than this build understands. Unlike a foreign
+/// (older) bitcoin-only wallet, that wallet is recovered by upgrading firmware,
+/// so callers must not advise wiping. Implies storage_isBitcoinOnlyLocked().
 bool storage_isBitcoinOnlyTooNew(void);
 
 /// \brief True iff flash contains a newer storage format than this firmware.
 ///        The bytes remain untouched until an explicit wipe.
 bool storage_isFirmwareTooOld(void);
 
-/// \brief Clear storage key and storage key fingerprint.
-void storage_clearKeys(void);
+/// \brief Commit a duress wipe before clearing wallet storage and session
+/// state.
+void storage_duressWipe(void);
 
 /// \brief Reset session states.
 /// \param clear_pin whether to clear the pin as well.
@@ -126,7 +138,8 @@ uint32_t storage_nextU2FCounter(void);
 /// \brief Stage a new value for the U2F counter without writing flash.
 void storage_stageU2FCounter(uint32_t u2f_counter);
 
-/// \brief Assign and immediately persist a new value for the U2F counter.
+/// \brief Assign a new value for the U2F Counter in shadow storage.
+/// The caller must commit after all related settings have been staged.
 void storage_setU2FCounter(uint32_t u2f_counter);
 
 /// \brief Set device label
@@ -149,12 +162,20 @@ bool storage_isPinCorrect(const char* pin);
 /// \return true iff the privided wipe code is correct.
 bool storage_isWipeCodeCorrect(const char* wipe_code);
 
+/// Check a proposed ordinary PIN for collision without ending the session.
+bool storage_matchesWipeCode(const char* wipe_code);
+
 bool storage_hasPin(void);
 void storage_setPin(const char* pin);
 void session_cachePin(const char* pin);
 bool session_isPinCached(void);
 bool storage_hasWipeCode(void);
 void storage_setWipeCode(const char* wipe_code);
+#define PIN_FAILURE_LIMIT_MAX 16u
+void storage_setPinFailureLimit(uint8_t limit);
+// Device display only. Zero means the attempt limit is off.
+unsigned storage_pinAttemptsRemaining(void);
+void storage_recordWrongPin(void);
 void storage_resetPinFails(void);
 void storage_increasePinFails(void);
 uint32_t storage_getPinFails(void);
@@ -213,6 +234,20 @@ bool storage_getAuthData(authType* returnData);
 /// Read or atomically replace CTAP2 PIN and discoverable-credential metadata.
 void storage_getPasskeyData(PasskeyStorage* data);
 void storage_setPasskeyData(const PasskeyStorage* data);
+bool storage_getPasskeySlot(size_t index, PasskeyCredential* credential);
+bool storage_hasPasskeySlot(const uint8_t rp_hash[32], const uint8_t id[64]);
+bool storage_hasPasskeyUser(const uint8_t rp_id_hash[32],
+                            const uint8_t* user_id, size_t user_id_length);
+bool storage_isPasskeyRetired(const uint8_t id[64]);
+bool storage_hasPasskeyPin(void);
+bool storage_storePasskeySlot(const PasskeyCredential* credential);
+bool storage_deletePasskeySlot(size_t index, const PasskeyCredential* expected);
+/// Truncate an RP ID for display as CTAP 2.1 section 6.8.7 specifies.
+void storage_truncatePasskeyRpId(const uint8_t* rp_id, size_t rp_id_length,
+                                 uint8_t stored[PASSKEY_RP_ID_MAX],
+                                 uint8_t* stored_length);
+/// Record the RP ID on slots that match its hash and do not have one yet.
+bool storage_fillPasskeyRpId(const uint8_t* rp_id, size_t rp_id_length);
 
 /// Return the active stateless-credential generation, creating and persisting
 /// one through the checked RNG path on first use. Version-1 U2F handles remain

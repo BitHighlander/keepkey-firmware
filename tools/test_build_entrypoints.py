@@ -126,6 +126,29 @@ class BuildEntrypoints(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "non-loop"):
                 verify_full(code + f"400 <ct_point_select>:\n400:\t00\t{branch}\t404\n402:\t00\tbl\t<__stack_chk_fail>")
 
+    def test_pallas_xunit(self):
+        cmake = (ROOT / "CMakeLists.txt").read_text()
+        self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)
+        self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/pallas-ct-unit", cmake)
+        self.assertIn("unittests/pallas-ct.xml", cmake)
+
+    def test_zcash_crypto_xunit(self):
+        cmake = (ROOT / "CMakeLists.txt").read_text()
+        self.assertIn("add_dependencies(xunit zcash-crypto-unit)", cmake)
+        self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/zcash-crypto-unit", cmake)
+        self.assertIn("unittests/zcash-crypto.xml", cmake)
+
+    def test_cbor_fuzzer_compiles(self):
+        subprocess.run(["c++", "-std=c++11", "-fsyntax-only", "-Iinclude",
+                        "fuzzer/firmware/ctap2_cbor.cpp"], cwd=ROOT, check=True)
+
+    def test_dylib_links_in_defining_directory(self):
+        tools = (ROOT / "tools/emulator/CMakeLists.txt").read_text()
+        lib = (ROOT / "lib/emulator/CMakeLists.txt").read_text()
+        self.assertNotIn("target_link_libraries(kkemulator_dylib", tools)
+        self.assertNotIn("target_link_options(kkemulator_dylib", tools + lib)
+        self.assertIn("target_link_libraries(kkemulator_dylib ${FIRMWARE_LIBS})", lib)
+
     def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
         script = (ROOT / "scripts/build/verify-repro.sh").read_text()
         with tempfile.TemporaryDirectory() as tmp:
