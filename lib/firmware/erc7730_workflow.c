@@ -837,7 +837,7 @@ bool erc7730_workflow_start_signing(Erc7730Workflow* workflow,
  * execTransactionWithRole and execTransactionWithRoleReturnData, take
  * (to, value, data, operation, ...): operation 1 delegatecalls `to`, running
  * its code as the Safe. */
-static bool safe_exec_selector(const uint8_t selector[4]) {
+bool erc7730_safe_exec_selector(const uint8_t selector[4]) {
   static const uint8_t selectors[][4] = {
       {0x6a, 0x76, 0x12, 0x02}, {0x46, 0x87, 0x21, 0xa7},
       {0x52, 0x29, 0x07, 0x3f}, {0x69, 0x28, 0xe7, 0x4b},
@@ -1005,7 +1005,7 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
      * anything but 0 is delegatecalled. */
     const uint8_t* selector = workflow->identity.selector_or_type_hash;
     const bool setup = safe_setup_selector(selector);
-    if (setup || safe_exec_selector(selector)) {
+    if (setup || erc7730_safe_exec_selector(selector)) {
       const uint32_t base =
           (workflow->depth == 0 ? 0u : workflow->inner_offset + 4u) +
           (setup ? 64u : 96u);
@@ -1015,7 +1015,7 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
           workflow->safe_delegatecall = true;
       }
     }
-    if (setup || safe_exec_selector(selector)) {
+    if (setup || erc7730_safe_exec_selector(selector)) {
       /* This level's own arguments: the whole call at the top level, else the
        * located payload after its selector. */
       const uint32_t args =
@@ -1298,7 +1298,7 @@ bool erc7730_workflow_inner_empty_call(const Erc7730Workflow* workflow) {
   /* The value it moves is all of it: shown, or none by setup()'s code. */
   if (!field->has_value && !safe_setup_selector(selector)) return false;
   return memcmp(field->address, nobody, 20) == 0 ||
-         ((workflow->typed_data || safe_exec_selector(selector)) &&
+         ((workflow->typed_data || erc7730_safe_exec_selector(selector)) &&
           !workflow->safe_delegatecall);
 }
 
@@ -1324,7 +1324,7 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
   Erc7730Field* f = &workflow->field;
   const uint8_t* id = workflow->identity.selector_or_type_hash;
   const bool exec = workflow->typed_data ? eip712_stream_safe_tx_type(id)
-                                         : safe_exec_selector(id);
+                                         : erc7730_safe_exec_selector(id);
   const bool bound = f->has_inner && f->has_address &&
                      memcmp(f->address, workflow->safe_module_to, 20) == 0 &&
                      (workflow->typed_data || safe_data_bound(workflow));
@@ -1357,7 +1357,8 @@ bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow) {
          (workflow->safe_pays ||
           (!workflow->safe_reviewed &&
            (workflow->safe_delegatecall ||
-            safe_exec_selector(workflow->identity.selector_or_type_hash))));
+            erc7730_safe_exec_selector(
+                workflow->identity.selector_or_type_hash))));
 }
 
 static bool safe_batch_bound(const Erc7730Workflow* workflow) {

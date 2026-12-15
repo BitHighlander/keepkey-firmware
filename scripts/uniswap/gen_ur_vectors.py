@@ -450,21 +450,21 @@ def summarize(steps, hooks, router, value):
         return (not exact_in and xtok is not None and s['kind'] in (V3_IN, V2_IN) and not s['payer'] and
                 s['token_in'] != 0 and s['amount'] == CONTRACT_BALANCE and
                 is_router(s['recipient'], router) and s['token_out'] == xtok)
+    refunds = [s for s in swaps if refund(s)]
     swaps = [s for s in swaps if not refund(s)]
     need(all((s['kind'] in EXACT_IN) == exact_in for s in swaps))
     permits = [k for k, s in enumerate(steps) if s['kind'] == PERMIT]
     need(permits in ([], [0]))
     eth = value != 0
-    # V4 only where its layout was checked; exact output only where the
-    # router reverts unless it is delivered in full.
+    # V4 requires a known layout and a bound on both sides of the swap.
     swept_only = False
     for s in swaps:
         if s['kind'] in (V4_IN, V4_OUT):
             need(router in V4_LAYOUT)
             if s['kind'] == V4_OUT and not V4_LAYOUT[router][1]:
-                # may deliver less: only into the router, for a SWEEP whose
-                # minimum is then all that is shown
-                need(is_router(s['recipient'], router))
+                # A SWEEP sets an output floor. An intermediate underfill
+                # can still raise user-paid settlement above the input cap.
+                need(not s['payer'] and is_router(s['recipient'], router))
                 swept_only = True
     for s in swaps:
         if s['kind'] not in (V4_IN, V4_OUT):
@@ -530,6 +530,7 @@ def summarize(steps, hooks, router, value):
                 z = 'ETH'
                 break
         need(z is not None)
+    need(all(s['token_in'] != z for s in refunds))
     rcpts = set()
     swept = held = direct_sum = 0
     router_delivery = consumed = unswept = False   # unswept: left in the router after its last SWEEP
@@ -659,9 +660,31 @@ def expect_line(key, raw, router, value):
     return ' '.join(parts)
 
 
+def check_v4_settlement():
+    # The packed calls lack a user-paid exact output followed by a SWEEP on
+    # an older router. The model retains the same endpoints for A-B-A-C and A-C.
+    sweep = step(SWEEP, 0x22, recipient=MSG_SENDER, amount=90)
+    swap = step(V4_OUT, 0x11, 0x22, ADDRESS_THIS, amount=100, limit=120, payer=True)
+    pull = step(XFER, 0x11, recipient=ADDRESS_THIS, amount=120)
+    for router, (_, full) in V4_LAYOUT.items():
+        try:
+            review = summarize([swap, sweep], [], router, 0)
+        except Refused:
+            if full:
+                raise
+        else:
+            if not full or (review['amount_in'], review['amount_out']) != (120, 100):
+                raise AssertionError('unbounded user-paid V4 exact output')
+        # A fixed pull bounds the debit independently of the router's debt.
+        review = summarize([pull, dict(swap, payer=False), sweep], [], router, 0)
+        if (review['amount_in'], review['amount_out']) != (120, 100 if full else 90):
+            raise AssertionError('incorrect router-paid V4 exact output')
+
+
 def expect(sample_bin):
     """Expected plans and reviews for every sample call (and every vector) as
     the Python model reads them: unittests/firmware/uniswap_ur_expected.txt."""
+    check_v4_settlement()
     b = open(sample_bin, 'rb').read()
     i = 0
     router = int(ROUTERS[2], 16)

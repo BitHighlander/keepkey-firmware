@@ -579,7 +579,7 @@ MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
     for (size_t field = 6; field < nfields; field++) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                    "Mayachain swap", "%s %s", labels[field - 6],
-                   fields[field][0] ? fields[field] : "(empty)")) {
+                   fields[field][0] ? fields[field] : "(empty field)")) {
         return MAYACHAIN_MEMO_CANCELLED;
       }
     }

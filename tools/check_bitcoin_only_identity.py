@@ -19,6 +19,7 @@ REQUIRED_BITCOIN_SYMBOLS = (
     b"fsm_msgGetPublicKey",
     b"fsm_msgSignTx",
 )
+REQUIRED_FULL_SYMBOLS = (b"fsm_msgEthereumSignTx", b"fsm_msgCosmosSignTx", b"fsm_msgSolanaSignTx")
 FORBIDDEN_HANDLER_PREFIXES = (
     b"fsm_msgBinance",
     b"fsm_msgClearsignAttestor",
@@ -56,6 +57,17 @@ def functions(path):
     return names
 
 
+def check_payload(data: bytes, variant: str) -> None:
+    """Check the hardware product marker in the payload without its KPKY header."""
+    if b"Emulator" in data:
+        raise SystemExit("ARM artifact contains an emulator marker")
+    if variant == "bitcoin-only":
+        if b"KeepKeyBTC\0" not in data:
+            raise SystemExit("bitcoin-only artifact lacks the KeepKeyBTC device marker")
+    elif b"KeepKeyBTC" in data:
+        raise SystemExit("full artifact embeds a Bitcoin-only marker")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifact", required=True, type=Path)
@@ -66,27 +78,17 @@ def main() -> None:
     data = args.artifact.read_bytes()
     if len(data) >= 256 and data.startswith(b"KPKY"):
         data = data[256:]
-    count = data.count(b"KeepKeyBTC") + data.count(b"EmulatorBTC")
+    check_payload(data, args.variant)
 
-    if args.variant == "bitcoin-only" and count == 0:
-        raise SystemExit(
-            "bitcoin-only artifact does not embed a Bitcoin-only marker; Vault cannot "
-            "identify or restrict this firmware"
-        )
-    if args.variant == "full" and count != 0:
-        raise SystemExit(
-            "full artifact embeds a Bitcoin-only marker; Vault would misclassify it as "
-            "bitcoin-only"
-        )
+    handlers = functions(args.elf)
+    required = REQUIRED_BITCOIN_SYMBOLS
+    if args.variant == "full":
+        required += REQUIRED_FULL_SYMBOLS
+    missing = [name.decode() for name in required if name not in handlers]
+    if missing:
+        raise SystemExit(f"{args.variant} ELF is missing required handlers: " + ", ".join(missing))
 
     if args.variant == "bitcoin-only":
-        handlers = functions(args.elf)
-        missing = [symbol.decode() for symbol in REQUIRED_BITCOIN_SYMBOLS if symbol not in handlers]
-        if missing:
-            raise SystemExit(
-                "bitcoin-only ELF is missing core Bitcoin handlers: "
-                + ", ".join(missing)
-            )
         present = [prefix.decode() for prefix in FORBIDDEN_HANDLER_PREFIXES if any(name.startswith(prefix) for name in handlers)]
         if present:
             raise SystemExit(
@@ -94,12 +96,7 @@ def main() -> None:
                 + ", ".join(present)
             )
 
-    print(
-        f"Firmware identity verified: variant={args.variant}, "
-        f"Bitcoin-only markers={count}"
-        + (", Bitcoin handlers present and altcoin handlers absent"
-           if args.variant == "bitcoin-only" else "")
-    )
+    print(f"Firmware identity verified: variant={args.variant}, required handlers present")
 
 
 if __name__ == "__main__":

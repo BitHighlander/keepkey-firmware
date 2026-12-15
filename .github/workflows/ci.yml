@@ -212,7 +212,16 @@ jobs:
         run: git submodule update --init -- deps/crypto/trezor-firmware deps/device-protocol
 
       - name: Install cppcheck
-        run: sudo apt-get update && sudo apt-get install -y "cppcheck=$(cat scripts/cppcheck-version)"
+        shell: bash
+        run: |
+          # The analyzer and its dependencies are Ubuntu packages. An outage
+          # on an unrelated runner feed must not block the pinned analysis.
+          opts=()
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y "cppcheck=$(cat scripts/cppcheck-version)"
 
       - name: Cache cppcheck analysis
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -292,10 +301,11 @@ jobs:
       - name: Validate release report evidence gates
         run: |
           python3 -B -m unittest tools/test_build_entrypoints.py
+          sh scripts/release/hash-manifest.sh --self-test
           python3 -B -m unittest scripts/emulator/test_ci_shard.py
           python3 -B tools/erc7730-validate/check_revocations.py
           sh scripts/preflight_test.sh
-          python3 -B -m unittest scripts/test_preflight_cppcheck.py scripts/test_preflight_checks.py
+          python3 -B -m unittest scripts/test_preflight_cppcheck.py scripts/test_preflight_checks.py scripts/test_fixture_checks.py
           python3 -B -m unittest discover -s unittests/firmware -p test_eip712_corpus_gen.py -v
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.
           pip install --quiet --require-hashes -r tools/requirements-sram.txt
@@ -500,12 +510,16 @@ jobs:
       - name: Start the emulator image
         run: |
           docker run -d --name smoke -p 127.0.0.1:5000:5000 ${{ env.EMU_IMAGE }}-${{ matrix.variant }}
+          # The bridge and the emulator start independently: wait for both.
+          probe() {
+            curl -fsS http://127.0.0.1:5000/health &&
+              docker exec smoke python3 -c 'import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); s.sendto(b"PINGPING", ("127.0.0.1", 11044)); sys.exit(s.recv(64) != b"PONGPONG")'
+          }
           for attempt in $(seq 20); do
-            curl -fsS http://127.0.0.1:5000/health && break
+            probe && break
             sleep 2
           done
-          curl -fsS http://127.0.0.1:5000/health
-          docker exec smoke python3 -c 'import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); s.sendto(b"PINGPING", ("127.0.0.1", 11044)); sys.exit(s.recv(64) != b"PONGPONG")'
+          probe
           docker rm -f smoke
 
       # Use the same binaries for the service and the tests that restart it.
@@ -635,6 +649,7 @@ jobs:
               make; \
               mkdir -p /root/keepkey-firmware/bin; \
               cp bin/*.bin /root/keepkey-firmware/bin/; \
+              python3 /root/keepkey-firmware/tools/check_pallas_ct_disassembly.py --elf bin/firmware.keepkey.elf --variant ${{ matrix.variant }}; \
               cp bin/*.elf /root/keepkey-firmware/bin/; \
               if ls bin/*.map >/dev/null 2>&1; then \
                 cp bin/*.map /root/keepkey-firmware/bin/; \
@@ -789,6 +804,8 @@ jobs:
             cmake_flags: "-DKK_BITCOIN_ONLY=ON"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Download emulator image
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
@@ -1553,7 +1570,6 @@ jobs:
           KK_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           KK_WORKFLOW_EVENT: ${{ github.event_name }}
           KK_FIRMWARE_PR: ${{ github.event.pull_request.html_url }}
-          KK_PYTHON_PR: https://github.com/keepkey/python-keepkey/pull/197
         run: python3 scripts/generate-test-report.py
 
       - name: Upload test report

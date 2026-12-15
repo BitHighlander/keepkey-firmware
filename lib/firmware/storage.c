@@ -488,7 +488,7 @@ pin_kdf_version_t storage_activePinKdfVersion(bool v15_16_trans,
 #if STORAGE_PIN_KDF_V19
   if (pin_kdf_v2) return PIN_KDF_V19;
 #else
-  /* the flag cannot round-trip in V17; see STORAGE_PIN_KDF_V19 */
+  /* V21 omits pin_kdf_v2. See STORAGE_PIN_KDF_V19 in storage.h. */
   (void)pin_kdf_v2;
 #endif
   return v15_16_trans ? PIN_KDF_V16 : PIN_KDF_V15;
@@ -541,8 +541,7 @@ pintest_t storage_isPinCorrect_impl(const char* pin, uint8_t wrapped_key[64],
   if (memcmp_s(fp, fingerprint, 32) == 0) ret = PIN_GOOD;
 
   if (ret == PIN_GOOD) {
-    /* The v19 rewrap is gated because the flag that records it only survives a
-     * round trip in storage version 19, and this firmware writes version 17.
+    /* V21 uses the V20 writer, which omits the experimental pin_kdf_v2 flag.
      * Rewrapping without persisting the flag would wrap the key with v19
      * parameters and then read it back as v15/v16 on the next boot -- a silent,
      * permanent lockout of a wallet whose flash is otherwise intact. Whichever
@@ -2732,7 +2731,7 @@ void storage_setPin_impl(SessionState* ss, Storage* storage, const char* pin) {
   // Derive the wrapping key for the new pin
   /* THIS is the function that creates the wrap, so it -- not just the rewrap
    * path in storage_isPinCorrect_impl -- must honour STORAGE_PIN_KDF_V19.
-   * Hardcoding v19 here while the record is written as V17 wraps the storage
+   * Hardcoding v19 here while the record is written as V21 wraps the storage
    * key with parameters the persisted flag cannot describe, and the next boot
    * derives v15/v16 and fails every PIN: an intact but permanently unopenable
    * wallet. Every path that CREATES or REWRAPS a wrap must agree with

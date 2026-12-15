@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from check_stack_depth import (Failure, analyse, instruction_test,
-                               parse_disassembly, report)
+                               parse_disassembly, report, stored_pointers)
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((ROOT / "tools" / "stack-depth.json").read_text())
@@ -400,6 +400,20 @@ class CallGraph(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
             run(CHAIN, config(indirect={"handle_usb_rx": {
                 "targets": ["fsm_msgSignTx"]}}, flags=GUARD), HANDLERS)
+
+    def test_pointer_must_be_entirely_data(self):
+        # A literal followed by ldr r1, [sp, #32]. The window at +1
+        # resembles a pointer, but its high byte belongs to the instruction.
+        blob = bytes.fromhex("37 85 0d 08 08 99")
+        code = instruction_test([(0x1000, "$d"), (0x1004, "$t")],
+                                [(0x1000, 0x1006)])
+        self.assertEqual([0x080d8536], list(stored_pointers(blob, 0x1000, code)))
+        # Preserve the same unaligned word in a packed data object.
+        self.assertIn(0x08080d84, stored_pointers(blob, 0x2000, code))
+        # A two-byte instruction can also lie between data bytes.
+        middle = instruction_test([(0x1000, "$t"), (0x1002, "$d")],
+                                  [(0x1000, 0x1004)])
+        self.assertEqual([], list(stored_pointers(blob[:4], 0x0fff, middle)))
 
     def test_an_instruction_is_not_a_stored_pointer(self):
         is_code = instruction_test(

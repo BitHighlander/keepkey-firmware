@@ -9,10 +9,10 @@ export REPORT_ROOT
 
 # Require the independent contract reports after transfer, even for suites
 # that don't have their own entry in the general report catalog.
-for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts cosmos-memos; do
+for suite in screenshots stack06-contracts stack07 stack09-integration stack10 stack12 stack13 safe-incident native-contacts isolated-reviews cosmos-memos; do
     if [ "$suite" = screenshots ] && [ "${KK_CI_REHEARSAL:-}" = 1 ]; then continue; fi
     case "$KK_FIRMWARE_VARIANT:$suite" in
-        bitcoin-only:safe-incident|bitcoin-only:native-contacts|bitcoin-only:cosmos-memos) continue ;;
+        bitcoin-only:safe-incident|bitcoin-only:native-contacts|bitcoin-only:isolated-reviews|bitcoin-only:cosmos-memos) continue ;;
     esac
     if [ ! -s "$REPORT_ROOT/python-keepkey/junit-$suite.xml" ]; then
         echo "Missing integration evidence for $suite" >&2
@@ -32,8 +32,17 @@ os.chdir(os.environ["REPORT_ROOT"])
 files = ["python-keepkey/junit.xml"]
 if os.environ["KK_FIRMWARE_VARIANT"] == "full":
     report["require_cosmos"]("python-keepkey/junit-cosmos-memos.xml")
-    files.extend("python-keepkey/junit-" + name + ".xml"
-                 for name in ("cosmos-memos", "native-contacts", "safe-incident"))
+    files.append("python-keepkey/junit-cosmos-memos.xml")
+    # Isolated roots can turn a broad skip into a pass. Validate separately.
+    for name, variants in report["contracts"]("full"):
+        if name in ("junit-native-contacts.xml", "junit-safe-incident.xml", "junit-isolated-reviews.xml"):
+            cases = report["read_junit_cases"]("python-keepkey/" + name)
+            expected = variants["full"]
+            if len(cases) != len(expected) or any(
+                [v[0] for k, v in cases.items() if k == key or k.endswith("." + key)] != [status]
+                for key, status in expected.items()
+            ):
+                raise SystemExit("Unexpected isolated-root cases in " + name)
 native = report["require_native_junit"](".", ".", os.environ["KK_FIRMWARE_VARIANT"])
 if not native or not files:
     raise SystemExit("Missing native or Python XML")
@@ -60,7 +69,12 @@ python3 ../scripts/generate-test-report.py \
 if [ "${KK_CI_REHEARSAL:-}" = 1 ]; then exit "$CATALOG_RC"; fi
 echo "=== Phase 2: Generate test report ==="
 REPORT_RC=0
-python3 ../scripts/generate-test-report.py \
+set --
+if [ "$KK_FIRMWARE_VARIANT" = full ]; then
+  set -- "--isolated-junit=$REPORT_ROOT/python-keepkey/junit-isolated-reviews.xml" \
+         "--safe-junit=$REPORT_ROOT/python-keepkey/junit-safe-incident.xml"
+fi
+python3 ../scripts/generate-test-report.py "$@" \
   --junit="$MERGED" \
   --fw-version="$FW_VERSION" \
   --screenshots="$REPORT_ROOT/screenshots" \

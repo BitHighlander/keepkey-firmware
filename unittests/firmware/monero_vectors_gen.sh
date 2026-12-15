@@ -11,6 +11,7 @@
 #                      hidapi (default: /opt/homebrew/opt, macOS Homebrew)
 # The header is only replaced when Core agrees with every record.
 set -eu
+unset CDPATH
 OUT=$1
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 SRC=$(cd "$HERE/../.." && pwd)

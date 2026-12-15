@@ -185,16 +185,25 @@ self_test() {
     rm -rf "$e"; fail "signed image without the alpha root was refused"
   }
   app="$e/firmware.keepkey.v0.0.0"
+  echo invalid > "$app.elf"
+  sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "invalid full ELF accepted"
+  rm "$app.elf"
   mv "$app.bin" "$app-bitcoin-only.bin"
   sh "$0" --require-signed "$e" 0.0.0 bitcoin-only >/dev/null 2>&1 && fail "missing BTC marker accepted"
-  printf KeepKeyBTC | dd of="$app-bitcoin-only.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
+  cp "$app-bitcoin-only.bin" "$d/no-marker"
+  for marker in KeepKeyBTCX EmulatorBTC 'KeepKeyBTC\000Emulator\000' 'KeepKeyBTC\000EmulatorBTC'; do
+    printf '%b' "$marker" | dd of="$app-bitcoin-only.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
+    sh "$0" --require-signed "$e" 0.0.0 bitcoin-only >/dev/null 2>&1 && fail "$marker accepted as BTC"
+  done
+  cp "$d/no-marker" "$app-bitcoin-only.bin"
+  printf 'KeepKeyBTC\000' | dd of="$app-bitcoin-only.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
   sh "$0" --require-signed "$e" 0.0.0 bitcoin-only >/dev/null || fail "BTC marker refused"
   echo invalid > "$app-bitcoin-only.elf"
   sh "$0" --require-signed "$e" 0.0.0 bitcoin-only >/dev/null 2>&1 && fail "invalid BTC ELF accepted"
   rm "$app-bitcoin-only.elf"
   mv "$app-bitcoin-only.bin" "$app.bin"
-  for marker in KeepKeyBTC EmulatorBTC; do
-    printf %s "$marker" | dd of="$app.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
+  for marker in 'Emulator\000' KeepKeyBTC EmulatorBTC; do
+    printf '%b' "$marker" | dd of="$app.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
     sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "$marker accepted as full"
   done
   printf KeepKeyFull | dd of="$app.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
@@ -348,7 +357,7 @@ for f in "${artifacts[@]}"; do
   if ! is_kpky "$f"; then
     if [ "$REQUIRE_SIGNED" -eq 1 ]; then
       [ "$f" = "${EXPECTED_APP%.bin}.elf" ] || { echo "Unexpected artifact: $f" >&2; exit 1; }
-      [ "$VARIANT" = full ] || python3 "$CHECKER" --artifact "$EXPECTED_APP" --elf "$f" --variant "$VARIANT" >&2
+      python3 -I "$CHECKER" --artifact "$EXPECTED_APP" --elf "$f" --variant "$VARIANT" >&2
     fi
     # No KPKY descriptor: a bootloader image or a build product. The
     # device-image and payload framings below simply do not apply to it, and
@@ -382,9 +391,15 @@ for f in "${artifacts[@]}"; do
   DEVICE=$(digest < "$PART")
   tail -c +257 "$f" > "$PART"
   if [ "$REQUIRE_SIGNED" -eq 1 ]; then
-    product=bitcoin-only
-    LC_ALL=C grep -aE 'KeepKeyBTC|EmulatorBTC' "$PART" >/dev/null || { [ "$?" -eq 1 ] || exit 1; product=full; }
-    [ "$product" = "$VARIANT" ] || { echo "Payload identifies as $product: $f" >&2; exit 1; }
+    # Key holders may have only the signed binary. Apply the release workflow's
+    # marker checks to the exact payload being hashed, even without an ELF.
+    python3 -I - "$CHECKER" "$PART" "$VARIANT" <<'PY'
+import runpy
+import sys
+from pathlib import Path
+
+runpy.run_path(sys.argv[1])["check_payload"](Path(sys.argv[2]).read_bytes(), sys.argv[3])
+PY
   fi
   PAYLOAD=$(digest < "$PART")
 

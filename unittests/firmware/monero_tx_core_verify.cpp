@@ -41,13 +41,24 @@
 #include "device/device.hpp"
 #include "ringct/rctOps.h"
 #include "ringct/rctSigs.h"
+#include <cstdlib>
+#include <iostream>
 #include "version.h"
 #include "monero_tx_fixture.h"
 
 static std::vector<unsigned char> buf;
 static size_t pos = 0;
 
-static unsigned U8() { return buf.at(pos++); }
+static const unsigned char *take(size_t count) {
+  if (pos > buf.size() || count > buf.size() - pos) {
+    std::cerr << "Truncated fixture at byte " << pos << std::endl;
+    std::exit(2);
+  }
+  const auto *start = buf.data() + pos;
+  pos += count;
+  return start;
+}
+static unsigned U8() { return *take(1); }
 static uint64_t U(int bytes) {
   uint64_t v = 0;
   for (int b = 0; b < bytes; b++) v |= (uint64_t)U8() << (8 * b);
@@ -55,8 +66,7 @@ static uint64_t U(int bytes) {
 }
 static rct::key K() {
   rct::key k;
-  memcpy(k.bytes, &buf.at(pos), 32);
-  pos += 32;
+  memcpy(k.bytes, take(32), 32);
   return k;
 }
 
@@ -224,17 +234,14 @@ int main(int argc, char **argv) {
     if (record == 'A') {
       const bool expect = U8() != 0;
       const size_t name_size = U8();
-      const std::string name((const char *)&buf.at(pos), name_size);
-      pos += name_size;
+      const std::string name((const char *)take(name_size), name_size);
       const unsigned network = U8();
       const size_t length = U8();
-      const std::string address((const char *)&buf.at(pos), length);
-      pos += length;
+      const std::string address((const char *)take(length), length);
       const rct::key spend = K(), view = K();
       const bool subaddress = U8() != 0, integrated = U8() != 0;
       crypto::hash8 payment_id;
-      memcpy(&payment_id, &buf.at(pos), 8);
-      pos += 8;
+      memcpy(&payment_id, take(8), 8);
       const cryptonote::network_type nets[] = {
           cryptonote::MAINNET, cryptonote::TESTNET, cryptonote::STAGENET};
       cryptonote::address_parse_info info;
@@ -272,11 +279,9 @@ int main(int argc, char **argv) {
     }
     const bool expect = U8() != 0;
     const size_t name_size = U8();
-    const std::string name((const char *)&buf.at(pos), name_size);
-    pos += name_size;
+    const std::string name((const char *)take(name_size), name_size);
     const size_t size = (size_t)U(4);
-    const std::string blob((const char *)&buf.at(pos), size);
-    pos += size;
+    const std::string blob((const char *)take(size), size);
     const rct::key prefix_hash = K(), message = K();
     const uint64_t fee = U(8);
     std::vector<Input> inputs(U8());
@@ -296,8 +301,7 @@ int main(int argc, char **argv) {
       out.spend_public = K();
     }
     crypto::hash8 payment_id;
-    memcpy(&payment_id, &buf.at(pos), 8);
-    pos += 8;
+    memcpy(&payment_id, take(8), 8);
     const rct::key pid_view_secret = K();
 
     bool ok = false;

@@ -148,15 +148,8 @@ static void attestor_certifyContacts(const ClearsignAttestorSign* msg) {
       "Contact certification exceeds the wire payload bound");
   ContactBookEntry entries[CONTACT_BOOK_MAX_ENTRIES];
   ContactBookManifest manifest;
-  bool ok = contact_book_parse_request(msg->payload.bytes, msg->payload.size,
-                                       &manifest, entries, NULL);
-  for (uint8_t i = 0; ok && i < manifest.count; i++) {
-    ok = (entries[i].destination_type == CONTACT_BOOK_DEST_EVM_ADDRESS &&
-          entries[i].destination_len == 20 &&
-          strncmp(entries[i].network, "eip155:", 7) == 0) ||
-         entries[i].destination_type == CONTACT_BOOK_DEST_ADDRESS_TEXT;
-  }
-  if (!ok) {
+  if (!contact_book_parse_request(msg->payload.bytes, msg->payload.size,
+                                  &manifest, entries, NULL)) {
     memzero(entries, sizeof(entries));
     fsm_sendFailure(FailureType_Failure_SyntaxError, "Invalid address book");
     layoutHome();

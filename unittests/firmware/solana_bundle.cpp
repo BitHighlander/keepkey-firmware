@@ -248,7 +248,9 @@ TEST(SolanaV4, CertifiedReviewShowsEveryStringInFull) {
                                        &got));
   std::string all;
   for (const Screen& sc : got) all += sc.title + "|" + sc.body + "\n";
-  EXPECT_NE(all.find("Name|\"Cat Coin\""), std::string::npos) << all;
+  EXPECT_NE(all.find("Name|Cat Coin"), std::string::npos) << all;
+  for (const auto& sc : got)
+    if (sc.title == "Name") EXPECT_TRUE(sc.paged);
   EXPECT_NE(all.find("Symbol|\"CAT\""), std::string::npos) << all;
   EXPECT_NE(all.find("URI|\"https://x.io/cat.json\""), std::string::npos)
       << all;
@@ -300,7 +302,8 @@ TEST(SolanaV4, HostStringNeverInsideTheCertifiedSentence) {
   size_t named = 0;
   for (const Screen& sc : got) {
     if (sc.title == "Name") {
-      EXPECT_EQ(sc.body, "\"" + evil + "\"");
+      EXPECT_TRUE(sc.paged);
+      EXPECT_EQ(sc.body, evil);
       named++;
     } else {
       EXPECT_EQ(sc.body.find("You receive 1000"), std::string::npos)
@@ -508,14 +511,52 @@ TEST(SolanaV4, CertifiedCreateAccountNamesFunderAccountAndOwner) {
                                          "Test", "abcd1234", true, collect, &got));
     std::vector<std::string> funding;
     for (const auto& sc : got)
-      if (sc.title == "New account" || sc.title == "Funded by" ||
-          sc.title == "Funding" || sc.title == "Owned by program")
+      if (sc.title == "Account space" || sc.title == "New account" ||
+          sc.title == "Funded by" || sc.title == "Funding" ||
+          sc.title == "Owned by program")
         funding.push_back(sc.title + "|" + sc.body);
     std::vector<std::string> want = {"New account|4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4"};
+    want.push_back("Account space|512 bytes");
     if (payer) want.push_back("Funded by|3JF3sEqM796hk5WFqA6EtmEwJQ9quALszsfJyvXNQKy3");
     want.push_back(payer ? "Funding|1.000000000 SOL" : "Funding|You pay 1.000000000 SOL");
     want.push_back("Owned by program|5bV6jUfhDHCQVA1WfKBUnXUsboJgoKgkzkKcxr3joew5");
     EXPECT_EQ(want, funding);
+  }
+}
+
+TEST(SolanaBundle, ReusedAddressLettersStayWithTheirInstruction) {
+  auto entry = schema(3, kProg, {9}, "Sample", "Link", {}, {"Peer"});
+  const std::string sentence =
+      "{a0} to {a0} via {a0} from {a0} to {a0} via {a0} with {a0}";
+  entry.back() = (uint8_t)sentence.size();
+  entry.insert(entry.end(), sentence.begin(), sentence.end());
+  const auto payload = bundle({entry});
+  const auto raw = message({key(0x11), key(0x22), key(0x33), key(kProg)}, 1,
+                           {Ix{3, {1}, {9}}, Ix{3, {2}, {9}}});
+  auto tx = inspect(raw);
+  SolanaInstrSchema scratch;
+  SolanaBundleMatch m;
+  ASSERT_TRUE(solana_schemaBundleAppliesCertified(
+      payload.data(), payload.size(), &tx, tx.accounts[0], &scratch, &m));
+  std::vector<Screen> got;
+  ASSERT_TRUE(solana_buildBundleReview(
+      &msg0, &tx, payload.data(), payload.size(), &m, &scratch, tx.accounts[0],
+      "Test", "abcd1234", collect, &got));
+  std::vector<std::string> details;
+  for (const auto& page : got) {
+    if (page.title == "Sample") {
+      EXPECT_NE(std::string::npos, page.body.find("address A"));
+      details.push_back("summary");
+    }
+    if (page.title == "Peer") details.push_back(page.body);
+  }
+  ASSERT_EQ(4u, details.size());
+  for (size_t i = 0; i < 2; ++i) {
+    char address[64];
+    size_t n = sizeof(address);
+    ASSERT_TRUE(b58enc(address, &n, tx.accounts[i + 1], 32));
+    EXPECT_EQ("summary", details[i * 2]);
+    EXPECT_EQ(std::string("Address A\n") + address, details[i * 2 + 1]);
   }
 }
 

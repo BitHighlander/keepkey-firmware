@@ -1478,6 +1478,20 @@ TEST(Erc7730Catalog, CalldataIdentityMatchesExactLookupTuple) {
       &identity, 1, identity.contract_address, selector));
 }
 
+TEST(Erc7730Catalog, CertifiedWildcardRemainsAnAnnotation) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  TestRoot root(fixture.root_pubkey);
+  auto program = minimalProgram();
+  program[18] = 0;
+  memcpy(program.data() + 38, "\x6a\x76\x12\x02", 4);
+  auto e = certifiedEnvelope(
+      fixture, program, rootCert(fixture.root_key, fixture.delegate.pubkey));
+  Erc7730CatalogIdentity identity{};
+  ASSERT_EQ(feedIdentity(e, &identity), ERC7730_CATALOG_COMPLETE);
+  EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
+}
+
 /* A zero header contract describes a call at any address, but only for the
  * Safe's own functions and the ERC-4626 four.
  * setDomainVerifier(bytes32,address) is the extensible fallback handler's,

@@ -44,6 +44,8 @@ TEST(Nano, UnrenderableAmountCannotBeSigned) {
   ASSERT_TRUE(nano_sanityCheck(&msg));
   EXPECT_FALSE(nano_signTx(&msg, &node, &resp));
   EXPECT_FALSE(resp.has_signature);
+  // The amount failed before review. Remove the queued approval and sentinel.
+  EXPECT_EQ(2, kkconfirm_drain());
   nano_signingAbort();
 }
 

@@ -343,6 +343,34 @@ TEST_F(RecoveryCipher, InvalidDecodedWordRejectedAfterMultiBoundaryBackspace) {
                fsm_test_lastFailureMessage());
 }
 
+TEST_F(RecoveryCipher, RawValidPrefixesRejectedBeforeFifthSeparator) {
+  recovery_debugLinkStart(0);
+  TypeViaCipher("aban");
+  TypeSpace();
+  TypeViaCipher("abil");
+  TypeSpace();
+  Backspace(10);
+  ASSERT_STREQ("", recovery_get_decoded_mnemonic());
+  for (int word = 0; word < 5; ++word) {
+    // Pin only the current key in each fresh permutation.
+    for (char raw : std::string("aban")) {
+      char* cipher = const_cast<char*>(recovery_get_cipher());
+      char* pos = strchr(cipher, raw);
+      ASSERT_NE(nullptr, pos);
+      std::swap(*pos, cipher[raw - 'a']);
+      const char key[] = {raw, 0};
+      TypeRaw(key);
+    }
+    if (word < 4) {
+      ASSERT_TRUE(setup_isArmedAs(SETUP_RECOVERY));
+      TypeSpace();
+    }
+  }
+  EXPECT_FALSE(setup_isArmedAs(SETUP_RECOVERY));
+  EXPECT_NE(nullptr, strstr(fsm_test_lastFailureMessage(),
+                            "Words were not entered correctly"));
+}
+
 /* A cipher-recovery ceremony driven entirely with separators: words_entered
  * counts separators, but strtok() collapses runs of them, so the count gate
  * passes while the phrase that reaches the commit has no words in it at all.

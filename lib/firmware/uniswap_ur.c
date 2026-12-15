@@ -540,12 +540,8 @@ static bool v4_param_start(UrStream* s) {
 }
 
 static bool v4_done(UrStream* s) {
+  if (s->v4.settle_only) return input_done(s);
   UrStep* st = current_step(s);
-  if (s->v4.settle_only) {
-    memset(st, 0, sizeof(*st));
-    s->nsteps--;
-    return input_done(s);
-  }
   /* SETTLE pays the swap's input, TAKE takes its output. */
   if (memcmp(s->v4.settle_cur, st->token_in, 20) != 0 ||
       memcmp(s->v4.take_cur, st->token_out, 20) != 0 ||
@@ -577,10 +573,13 @@ static bool v4_action_byte(UrStream* s, uint8_t b) {
     s->state = S4_PARAMS_LEN;
     return next_in_input(s, s->v4.heads);
   }
+  // A validated SETTLE-only input consumes no review slot.
+  if (!add_step(s)) return false;
   if (n == 3 && a[0] == ACT_SWAP_EXACT_IN_SINGLE && a[1] == ACT_SETTLE_ALL &&
       a[2] == ACT_TAKE_ALL && !(s->v4_layout & V4_MIN_HOP)) {
     UrStep* st = current_step(s);
     st->kind = UR_V4_SWAP_EXACT_IN;
+    st->settle_actual_debt = true;
     st->payer_is_user = true; /* SETTLE_ALL: msgSender pays */
     st->recipient[19] = UR_RECIPIENT_MSG_SENDER; /* TAKE_ALL: to msgSender */
     s->v4.single = true;
@@ -598,6 +597,9 @@ static bool v4_action_byte(UrStream* s, uint8_t b) {
   UrStep* st = current_step(s);
   st->kind =
       (a[0] == ACT_SWAP_EXACT_OUT) ? UR_V4_SWAP_EXACT_OUT : UR_V4_SWAP_EXACT_IN;
+  /* After an exact-input swap, SETTLE(OPEN_DELTA) pays only the filled
+   * amount. SETTLE before the swap pays the specified amount up front. */
+  st->settle_actual_debt = a[0] == ACT_SWAP_EXACT_IN;
   if (portion) {
     UrStep* fee = add_step(s);
     if (!fee) return false;
@@ -611,7 +613,7 @@ static bool v4_action_byte(UrStream* s, uint8_t b) {
  * amount), TAKE_PORTION (currency, recipient, bips), SETTLE_ALL (currency,
  * maxAmount), TAKE_ALL (currency, minAmount). */
 static bool v4_arg(UrStream* s) {
-  UrStep* st = current_step(s);
+  UrStep* st = s->v4.settle_only ? NULL : current_step(s);
   const uint8_t a = s->v4.acts[s->v4.act];
   /* TAKE_PORTION's own step, allocated with the action list. */
   UrStep* fee = a == ACT_TAKE_PORTION ? &s->plan->steps[s->pstep + 1] : NULL;
@@ -638,8 +640,8 @@ static bool v4_arg(UrStream* s) {
         memcpy(st->recipient, w + 12, 20);
       } else if (a == ACT_TAKE_PORTION) {
         memcpy(fee->recipient, w + 12, 20);
-      } else if (s->v4.settle_only && !is_balance_word(w)) {
-        return fail(s);
+      } else if (s->v4.settle_only) {
+        if (!is_balance_word(w)) return fail(s);
       } else if (!s->v4.swap_done) {
         /* SETTLE first pays what the swap then spends (OPEN_DELTA): an
          * amount, or the router's whole balance. Nothing owed yet, so
@@ -656,6 +658,7 @@ static bool v4_arg(UrStream* s) {
         if (!narrow(w, 1, &v) || v > 1 || (s->v4.settle_only && v)) {
           return fail(s);
         }
+        if (s->v4.settle_only) break;
         st->payer_is_user = v == 1;
         /* The user paying the router's own balance: refused. */
         if (!s->v4.swap_done && st->payer_is_user &&
@@ -962,9 +965,6 @@ static bool on_word(UrStream* s) {
       if (s->len > s->total - s->pos) return fail(s);
       s->base = s->pos;
       s->pstep = s->nsteps;
-      UrStep* st = add_step(s);
-      if (!st) return false;
-      st->kind = (UrKind)current(s)->kind;
       s->field = 0;
       s->state = S_FIELD;
       if (s->cmds[s->step] == CMD_V4_SWAP) {
@@ -972,6 +972,10 @@ static bool on_word(UrStream* s) {
         if (!(s->v4_layout & V4_DECODED)) return fail(s);
         memset(&s->v4, 0, sizeof(s->v4));
         s->state = S4_HEAD;
+      } else {
+        UrStep* st = add_step(s);
+        if (!st) return false;
+        st->kind = (UrKind)current(s)->kind;
       }
       return next_in_input(s, 0);
     }
@@ -1225,12 +1229,14 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
         last_swap = s;
         const bool v4 =
             s->kind == UR_V4_SWAP_EXACT_IN || s->kind == UR_V4_SWAP_EXACT_OUT;
-        /* A V4 swap only on a listed router; an exact output only where
-         * it is delivered in full, or kept in the router for a SWEEP whose
-         * minimum is then all that is shown. */
         if (v4 && !(v4f & V4_DECODED)) return false;
         if (s->kind == UR_V4_SWAP_EXACT_OUT && !(v4f & V4_EXACT_OUT)) {
-          if (!is_router(s->recipient, router)) return false;
+          /* An intermediate underfill on a path that revisits the input
+           * currency can leave the user owing more than the swap limit.
+           * A later SWEEP bounds only the output. */
+          if (s->payer_is_user || !is_router(s->recipient, router)) {
+            return false;
+          }
           swept_only = true;
         }
         /* Only a V4 swap moves native ETH. */
@@ -1244,6 +1250,7 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
               (payer_token && memcmp(payer_token, s->token_in, 20) != 0)) {
             return false;
           }
+          if (s->settle_actual_debt) out->maximum_in = true;
           payer_token = s->token_in;
           if (!add32(spent, exact_in ? s->amount : s->limit)) return false;
         } else if (v4 && is_zero(s->token_in, 20)) {
@@ -1471,6 +1478,7 @@ bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
   if (!add32(direct, from_router)) return false;
 
   out->exact_in = exact_in;
+  if (!exact_in) out->maximum_in = true;
   out->minimum_out = exact_in || from_router_step;
   out->out_is_eth = z.eth;
   memcpy(out->token_out, z.eth ? last_swap->token_out : z.token, 20);

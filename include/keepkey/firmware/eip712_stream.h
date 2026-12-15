@@ -290,6 +290,7 @@ void eip712_stream_leaf_covered(void);
  * walk must hash what the field walks hashed. True with nothing to walk when
  * every value was shown; false if no field walk has finished. */
 bool eip712_stream_show_rest(void);
+bool eip712_stream_show_raw(void);
 
 /* False = session torn down and EIP712_REQ_FAIL or EIP712_REQ_CANCELLED
  * staged; the caller must still pump it to send the terminal response. */

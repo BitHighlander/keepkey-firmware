@@ -308,7 +308,8 @@ void fsm_msgTronSignTx(TronSignTx* msg) {
       return;
     }
 
-    bool confirmed = tron_confirmParsed(&parsed, token);
+    bool confirmed = (!trc20 || token || confirm_unverified_tx()) &&
+                     tron_confirmParsed(&parsed, token);
 
     if (confirmed && parsed.has_fee_limit) {
       /* fee_limit caps smart-contract energy only: bandwidth is charged on

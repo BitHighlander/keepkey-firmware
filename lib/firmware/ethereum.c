@@ -81,7 +81,8 @@ bool ethereum_eip712_is_domain_primary_type(const char* primary_type) {
  * on UINT32_MAX, and with v == 1 it reports a recovery id of 0 for a signature
  * the device really made. A verifier recovers the wrong address from that, so
  * the signature is silently unverifiable rather than refused. */
-#define MAX_CHAIN_ID 2147483629
+_Static_assert(ETHEREUM_MAX_CHAIN_ID == (UINT32_MAX - 36u) / 2u,
+               "EIP-155 chain ID bound must match the recovery ID width");
 
 #define ETHEREUM_TX_TYPE_LEGACY 0UL
 #define ETHEREUM_TX_TYPE_EIP_2930 1UL
@@ -114,7 +115,7 @@ struct SHA3_CTX keccak_ctx;
 
 bool ethereum_chainIdIsValid(const EthereumSignTx* msg) {
   return msg && msg->has_chain_id && msg->chain_id >= 1 &&
-         msg->chain_id <= MAX_CHAIN_ID;
+         msg->chain_id <= ETHEREUM_MAX_CHAIN_ID;
 }
 
 /* Classification can run before signing_init canonicalizes the RLP value. */
@@ -617,7 +618,7 @@ static void send_signature(void) {
   msg_tx_request.has_data_length = false;
 
   msg_tx_request.has_signature_v = true;
-  if (chain_id > MAX_CHAIN_ID ||
+  if (chain_id > ETHEREUM_MAX_CHAIN_ID ||
       ethereum_tx_type == ETHEREUM_TX_TYPE_EIP_1559) {
     msg_tx_request.signature_v = v;
   } else if (chain_id) {
@@ -1068,20 +1069,13 @@ static void confirm_deferred_fee_and_sign(void) {
 /* execTransaction and the module and Roles execs: `operation` is argument 3.
  * Nonzero runs the callee's code as the Safe (the Bybit drain). */
 static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
-  static const uint8_t exec[][4] = {{0x6a, 0x76, 0x12, 0x02},
-                                    {0x46, 0x87, 0x21, 0xa7},
-                                    {0x52, 0x29, 0x07, 0x3f},
-                                    {0xc6, 0xfe, 0x87, 0x47}};
   static const uint8_t zero[32] = {0};
   const uint8_t* data = msg->data_initial_chunk.bytes;
-  for (size_t i = 0; i < sizeof(exec) / sizeof(exec[0]); i++) {
-    if (memcmp(data, exec[i], 4) != 0) continue;
-    if (memcmp(data + 100, zero, 32) == 0) return true;
-    return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
-                   "Runs other code as your Safe. It can take everything the "
-                   "Safe holds.");
-  }
-  return true;
+  if (!erc7730_safe_exec_selector(data) || !memcmp(data + 100, zero, 32))
+    return true;
+  return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
+                 "Runs other code as your Safe. It can take everything the "
+                 "Safe holds.");
 }
 
 static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
@@ -1472,7 +1466,12 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                                       sizeof(confirm_body_message),
                                       &call_title)) {
       data_needs_confirm = false;
+      if (ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes, 4)) {
+        recipient = msg->data_initial_chunk.bytes + 16;
+        is_approve = true;
+      }
     } else if (token == UnknownToken) {
+      recipient = msg->data_initial_chunk.bytes + 16;
       if (!ethereumFormatUnknownTokenReview(msg, confirm_body_message,
                                             sizeof(confirm_body_message))) {
         fsm_sendFailure(FailureType_Failure_SyntaxError,

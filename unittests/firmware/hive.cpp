@@ -440,6 +440,7 @@ TEST(Hive, VscSwapDecodesTheOnChainShape) {
                                   "hive:kkplayer", "", "6.000", "hbd"),
                          "kkplayer", &sw));
   EXPECT_EQ(0, sw.dest_chain.n);
+  EXPECT_EQ(nullptr, sw.dest_chain.p);
 }
 
 TEST(Hive, VscSwapDecodesBtcAndReferralInAnyOrder) {
@@ -1836,6 +1837,7 @@ TEST_F(HiveScreens, MagiSwapRefusalStopsBeforeSigning) {
              HIVE_ROLE_ACTIVE, 0);
   });
   EXPECT_EQ("Sell 10.000 HBD\nfrom @alice\nRC limit 2400", body("Magi Swap"));
+  EXPECT_EQ("Receive at least\n276.198 HIVE\non HIVE", body("Magi Minimum"));
 }
 
 TEST_F(HiveScreens, MagiSwapOffTemplateKeepsTheRawJsonScreens) {

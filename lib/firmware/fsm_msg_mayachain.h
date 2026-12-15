@@ -247,12 +247,8 @@ void fsm_msgMayachainMsgAck(const MayachainMsgAck* msg) {
   } else if (msg->has_deposit) {
     const char* const signer_prefix =
         sign_tx->has_testnet && sign_tx->testnet ? "smaya" : "maya";
-    /* The signer must be THIS session's account, not merely a well-formed
-       address on the right network. MsgDeposit serializes `signer` verbatim as
-       the message authority, so a valid-but-foreign address produced a signed
-       document the device's key cannot authorize -- and the confirmation below
-       labels that address as though it were a destination, so the screen would
-       not have given it away. */
+    /* MsgDeposit names the account authorizing the deposit. The memo
+       carries the operation and any separate destination. */
     if (!mayachain_isValidAsset(msg->deposit.asset) ||
         !tendermint_validateBech32Address(msg->deposit.signer, signer_prefix) ||
         !mayachain_addressIsSigner(msg->deposit.signer)) {
@@ -274,9 +270,11 @@ void fsm_msgMayachainMsgAck(const MayachainMsgAck* msg) {
       layoutHome();
       return;
     }
-    if (!confirm_transaction_output(
-            ButtonRequestType_ButtonRequest_ConfirmOutput, amount_str,
-            msg->deposit.signer)) {
+    const char* units =
+        mayachain_decimalsForDenom(msg->deposit.asset) ? "" : "Base units ";
+    if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Deposit signer", "%s%s\n%s", units, amount_str,
+                 msg->deposit.signer)) {
       mayachain_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -356,10 +354,10 @@ void fsm_msgMayachainMsgAck(const MayachainMsgAck* msg) {
     return;
   }
 
+  const char* asset = msg->has_deposit ? msg->deposit.asset : coin_denom;
   if (!confirm(ButtonRequestType_ButtonRequest_SignTx, node_str,
-               "Sign %s on %s? Fee: %s. Gas: %" PRIu32 ".",
-               msg->has_send ? coin_denom : "CACAO", sign_tx->chain_id, fee_str,
-               sign_tx->gas)) {
+               "Sign %s on %s? Fee: %s. Gas: %" PRIu32 ".", asset,
+               sign_tx->chain_id, fee_str, sign_tx->gas)) {
     mayachain_signAbort();
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();

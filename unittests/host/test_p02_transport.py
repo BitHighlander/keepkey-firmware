@@ -14,8 +14,9 @@ class TestP02Transport(common.KeepKeyTest):
         self.assertIsInstance(response, proto.Failure)
         self.assertEqual(response.code, types.Failure_UnexpectedMessage)
         # An unwinding handler must not enqueue another Failure or Success.
-        response = self.client.call_raw(proto.GetFeatures())
-        self.assertIsInstance(response, proto.Features)
+        response = self.client.call_raw(proto.Ping(message="after-rejection"))
+        self.assertIsInstance(response, proto.Success)
+        self.assertEqual(response.message, "after-rejection")
 
     def test_pin_wait_rejects_button_ack(self):
         self.assert_terminal_rejection(

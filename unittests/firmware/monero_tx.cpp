@@ -2519,6 +2519,115 @@ TEST_F(MoneroTxHandlers, DecliningAnyReviewScreenOpensNoSession) {
   }
 }
 
+TEST_F(MoneroTxHandlers, ViewKeyRequiresBothPromptsAndScrubsResponse) {
+  MoneroGetWatchKey request{};
+  request.address_n_count = 3;
+  request.address_n[0] = 0x8000002c;
+  request.address_n[1] = 0x80000080;
+  request.address_n[2] = 0x80000000;
+  MoneroWatchKey out{};
+  auto run = [&] {
+    written.clear();
+    out = {};
+    return reply(MessageType_MessageType_MoneroWatchKey, &out,
+                 [&] { fsm_msgMoneroGetWatchKey(&request); });
+  };
+  auto expect_reply = [&](size_t pages, MessageType terminal) {
+    std::vector<MessageType> expected(pages,
+                                      MessageType_MessageType_ButtonRequest);
+    expected.push_back(terminal);
+    EXPECT_EQ(expected, written);
+  };
+  auto approve = [&] {
+    ASSERT_TRUE(kkconfirm_preload(12, 0));
+    kkconfirm_capture_start();
+    const bool exported = run();
+    titles = kkconfirm_captured_titles();
+    bodies = kkconfirm_capture_finish();
+    kkconfirm_drain();
+    ASSERT_TRUE(exported);
+    expect_reply(titles.size(), MessageType_MessageType_MoneroWatchKey);
+    ASSERT_TRUE(out.has_watch_key);
+    ASSERT_EQ(32u, out.watch_key.size);
+    EXPECT_EQ(0, memcmp(out.watch_key.bytes, signer_wallet().view_secret, 32));
+    size_t size = 0;
+    const auto* arena = fsm_test_responseArena(&size);
+    ASSERT_GE(size, sizeof(out));
+    for (size_t i = 0; i < sizeof(out); ++i) ASSERT_EQ(0, arena[i]);
+  };
+  ASSERT_NO_FATAL_FAILURE(approve());
+  const auto prompts = titles;
+  const auto disclosure = bodies;
+  ASSERT_GE(prompts.size(), 2u);
+  EXPECT_EQ("Export view key 1/2", prompts.front());
+  EXPECT_EQ("Selected address", prompts.back());
+  EXPECT_EQ(std::string(signer_wallet().address),
+            joined(prompts, disclosure, "Selected address"));
+  for (const auto stop :
+       {MessageType_MessageType_Cancel, MessageType_MessageType_Initialize}) {
+    SCOPED_TRACE(stop);
+    for (size_t i = 0; i < prompts.size(); ++i) {
+      SCOPED_TRACE(i);
+      fsm_test_clearLastFailure();
+      ASSERT_TRUE(kkconfirm_preload_no_sentinel(i, 0));
+      ASSERT_TRUE(kkconfirm_sendTiny(stop, nullptr, 0));
+      EXPECT_FALSE(run());
+      kkconfirm_drain();
+      EXPECT_FALSE(out.has_watch_key);
+      if (stop == MessageType_MessageType_Cancel) {
+        expect_reply(i + 1, MessageType_MessageType_Failure);
+        EXPECT_EQ(FailureType_Failure_ActionCancelled,
+                  fsm_test_lastFailureCode());
+      } else {
+        expect_reply(i + 1, MessageType_MessageType_Features);
+      }
+      expect_wiped();
+
+      // An interrupted export cannot carry consent into the next request.
+      ASSERT_NO_FATAL_FAILURE(approve());
+      EXPECT_EQ(prompts, titles);
+      EXPECT_EQ(disclosure, bodies);
+    }
+  }
+}
+
+TEST_F(MoneroTxHandlers, KeyImageSessionRequiresConsent) {
+  MoneroKeyImageExportInitRequest request{};
+  request.has_num = request.has_hash = true;
+  request.num = 1;
+  request.hash.size = 32;
+  request.address_n_count = 3;
+  request.address_n[0] = 0x8000002c;
+  request.address_n[1] = 0x80000080;
+  request.address_n[2] = 0x80000000;
+  MoneroKeyImageExportInitAck ack{};
+  auto run = [&] {
+    return reply(MessageType_MessageType_MoneroKeyImageExportInitAck, &ack,
+                 [&] { fsm_msgMoneroKeyImageExportInit(&request); });
+  };
+  ASSERT_TRUE(kkconfirm_preload(10, 0));
+  kkconfirm_capture_start();
+  ASSERT_TRUE(run());
+  const auto titles = kkconfirm_captured_titles();
+  kkconfirm_capture_finish();
+  kkconfirm_drain();
+  ASSERT_FALSE(titles.empty());
+  EXPECT_EQ("Sync key images 1/2", titles.front());
+  ASSERT_TRUE(monero_key_image_active());
+  monero_session_abort();
+  for (const auto stop :
+       {MessageType_MessageType_Cancel, MessageType_MessageType_Initialize}) {
+    for (size_t i = 0; i < titles.size(); ++i) {
+      ASSERT_TRUE(kkconfirm_preload_no_sentinel(i, 0));
+      ASSERT_TRUE(kkconfirm_sendTiny(stop, nullptr, 0));
+      EXPECT_FALSE(run());
+      EXPECT_FALSE(monero_key_image_active());
+      EXPECT_TRUE(signing_session_is_zero());
+      kkconfirm_drain();
+    }
+  }
+}
+
 TEST_F(MoneroTxHandlers, RefusalsAreClearFailuresBeforeAnyScreen) {
   Plan plan = simple_plan();
   plan.init.tsx_data.outputs_count = 3;

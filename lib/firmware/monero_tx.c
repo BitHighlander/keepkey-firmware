@@ -208,7 +208,7 @@ static void put_le64(uint8_t* out, uint64_t v) {
   for (unsigned i = 0; i < 8; ++i) out[i] = (uint8_t)(v >> (8 * i));
 }
 
-static bool ct_equal(const uint8_t* a, const uint8_t* b, size_t n) {
+static bool monero_ct_equal(const uint8_t* a, const uint8_t* b, size_t n) {
   uint8_t d = 0;
   for (size_t i = 0; i < n; ++i) d |= (uint8_t)(a[i] ^ b[i]);
   return d == 0;
@@ -269,7 +269,7 @@ static bool mac_matches(const TxSession* s, const char* purpose, uint32_t index,
                         const uint8_t expected[32]) {
   uint8_t tag[32];
   mac(tag, s, purpose, index, source_bound, data, size);
-  const bool ok = ct_equal(tag, expected, 32);
+  const bool ok = monero_ct_equal(tag, expected, 32);
   memzero(tag, sizeof(tag));
   return ok;
 }
@@ -657,7 +657,7 @@ MoneroTxResult monero_tx_begin(const uint8_t node_key[32],
   result = plan_build(spend, view, request, &plan);
   if (result != MONERO_TX_OK) goto done;
   result = MONERO_TX_ERR_APPROVAL;
-  if (!ct_equal(plan.digest, approved_digest, 32)) goto done;
+  if (!monero_ct_equal(plan.digest, approved_digest, 32)) goto done;
 
   result = MONERO_TX_ERR_INTERNAL;
   s = signing_session_prepare(SIGNING_SESSION_MONERO_TX);
@@ -984,7 +984,7 @@ static bool bpp_matches_commitments(const xmr_bpp_proof* proof,
     if (!ok) break;
     ge25519_mul8(&c, &v);
     ge25519_pack(packed, &c);
-    ok = ct_equal(packed, s->outputs.out_commit[j], 32);
+    ok = monero_ct_equal(packed, s->outputs.out_commit[j], 32);
   }
   return ok;
 }
@@ -1236,14 +1236,15 @@ MoneroTxResult monero_tx_sign_input(const MoneroTxSignInputRequest* request,
   if (result != MONERO_TX_OK) goto fail;
   result = MONERO_TX_ERR_MAC;
   if (tmp.in.vini_size != request->vini.size ||
-      !ct_equal(tmp.in.vini, request->vini.bytes, tmp.in.vini_size))
+      !monero_ct_equal(tmp.in.vini, request->vini.bytes, tmp.in.vini_size))
     goto fail;
   input_mask(s, index, &request->src, &tmp.in, tmp.pseudo, tmp.secret);
-  if (!ct_equal(s->source_tags[index], tmp.secret,
-                sizeof(s->source_tags[index])))
+  if (!monero_ct_equal(s->source_tags[index], tmp.secret,
+                       sizeof(s->source_tags[index])))
     goto fail;
   commit(tmp.pseudo_out, tmp.pseudo, tmp.in.amount);
-  if (!ct_equal(tmp.pseudo_out, request->pseudo_out.bytes, 32)) goto fail;
+  if (!monero_ct_equal(tmp.pseudo_out, request->pseudo_out.bytes, 32))
+    goto fail;
   if (position + 1u == s->n_inputs) {
     /* Last input: move its mask so the pseudo-output masks sum to the
      * output masks, as the RingCT balance needs. */
@@ -1271,7 +1272,8 @@ MoneroTxResult monero_tx_sign_input(const MoneroTxSignInputRequest* request,
     goto fail;
   if (session() != s || s->step != STEP_SIGN) goto fail;
   result = MONERO_TX_ERR_INTERNAL;
-  if (!ct_equal(tmp.sig.I, tmp.in.vini + tmp.in.vini_size - 32u, 32)) goto fail;
+  if (!monero_ct_equal(tmp.sig.I, tmp.in.vini + tmp.in.vini_size - 32u, 32))
+    goto fail;
 
   /* s[16] | c1 | D, sealed until final releases Kopen. The nonce is the
    * position, used once per session key. */

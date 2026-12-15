@@ -707,7 +707,8 @@ static void hive_copy_slice(char* out, size_t out_len, const uint8_t* s,
   if (out_len == 0) return;
   size_t take = len;
   if (take >= out_len) take = out_len - 1;
-  memcpy(out, s, take);
+  // An absent optional field has a null pointer and zero length.
+  if (take != 0) memcpy(out, s, take);
   out[take] = '\0';
 }
 

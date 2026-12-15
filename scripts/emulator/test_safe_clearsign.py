@@ -7,12 +7,15 @@ The normal alpha-root suite remains on its own emulator.
 import argparse
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 import xml.etree.ElementTree as ET
+
+if __package__:
+    from .owned_emulator import owned_emulator
+else:
+    from owned_emulator import owned_emulator
 
 
 def main():
@@ -36,23 +39,7 @@ def main():
     env["PYTHONPATH"] = str(pyk)
     with tempfile.TemporaryDirectory(prefix="kk-safe-incident-") as state:
         with open(report.with_suffix(".emulator.log"), "w") as log:
-            process = subprocess.Popen([str(emulator)], cwd=state, env=env,
-                                       stdout=log, stderr=subprocess.STDOUT)
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                    probe.settimeout(0.2)
-                    for _ in range(25):
-                        if process.poll() is not None:
-                            raise RuntimeError("Safe emulator exited before readiness")
-                        probe.sendto(b"PINGPING", ("127.0.0.1", 11964))
-                        try:
-                            if probe.recv(64) == b"PONGPONG":
-                                break
-                        except socket.timeout:
-                            pass
-                        time.sleep(0.05)
-                    else:
-                        raise RuntimeError("Safe emulator did not become ready")
+            with owned_emulator(emulator, state, env, log, 11964):
                 subprocess.run([
                     sys.executable, "-m", "pytest", "-q", "--tb=short",
                     "test_msg_ethereum_erc7730_safe.py",
@@ -61,13 +48,6 @@ def main():
                 cases = list(ET.parse(report).iter("testcase"))
                 if len(cases) < 15 or any(c.find("skipped") is not None for c in cases):
                     raise RuntimeError("Safe regression evidence is missing or skipped")
-            finally:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
 
 
 if __name__ == "__main__":

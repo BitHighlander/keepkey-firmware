@@ -2692,6 +2692,9 @@ static bool review_limit_rest(const SolanaParsedTx* tx,
      * address needs two. */
     snprintf(body, sizeof(body), "%s", to);
     if (!emit(ctx, "New account", body, NULL, 0)) return false;
+    snprintf(body, sizeof(body), "%llu bytes",
+             (unsigned long long)pi->extra_value);
+    if (!emit(ctx, "Account space", body, NULL, 0)) return false;
     if (memcmp(pi->from, signer, SOL_PUBKEY_SIZE) == 0) {
       snprintf(body, sizeof(body), "You pay %s", amount);
     } else {
@@ -2892,6 +2895,12 @@ static bool review_details(const SolanaSignTx* msg, const SolanaParsedTx* tx,
         !(address_markers && arg->type == SOL_SCHEMA_ARG_PUBKEY))
       continue;
     const uint8_t* data = review_arg_data(s, ix, a);
+    // Page original bytes when wrapping or font substitution would lose data.
+    if (arg->type == SOL_SCHEMA_ARG_STRING &&
+        (memchr(data + 4, ' ', data[0]) || memchr(data + 4, '~', data[0]))) {
+      if (!emit(ctx, arg->label, NULL, data + 4, data[0])) return false;
+      continue;
+    }
     if (arg->type == SOL_SCHEMA_ARG_OPAQUE32 ||
         arg->type == SOL_SCHEMA_ARG_OPAQUE_FIXED) {
       if (!emit(ctx, arg->label, NULL, data,
@@ -2983,7 +2992,10 @@ bool solana_buildBundleReview(const SolanaSignTx* msg, const SolanaParsedTx* tx,
         !solana_fillIntent(msg, tx, scratch, i, true, intent, sizeof(intent),
                            &address_markers[i]) ||
         !emit(ctx, scratch->program_name, intent, NULL, 0) ||
-        !review_limit_roles(msg, tx, scratch, i, true, emit, ctx)) {
+        !review_limit_roles(msg, tx, scratch, i, true, emit, ctx) ||
+        // Resolve local address letters before another instruction reuses them.
+        (address_markers[i] &&
+         !review_details(msg, tx, scratch, i, true, emit, ctx))) {
       return false;
     }
   }
@@ -2992,7 +3004,7 @@ bool solana_buildBundleReview(const SolanaSignTx* msg, const SolanaParsedTx* tx,
     return false;
   }
   for (uint8_t i = 0; i < tx->num_instructions; i++) {
-    if (skip[i] &&
+    if (skip[i] && !address_markers[i] &&
         (!solana_parseBundleEntry(payload, len, match->entry[i], scratch) ||
          !review_details(msg, tx, scratch, i, address_markers[i], emit, ctx))) {
       return false;

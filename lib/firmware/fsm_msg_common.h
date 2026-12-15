@@ -484,9 +484,11 @@ void fsm_msgChangePin(ChangePin* msg) {
 
   if (removal) {
     if (storage_hasPin()) {
+      // Use the same disclosure whether or not either erase setting is active.
       confirmed =
           confirm(ButtonRequestType_ButtonRequest_RemovePin, "Remove PIN",
-                  "Do you want to remove PIN protection?");
+                  "Remove PIN and disable the duress PIN (wipe code) "
+                  "and failed PIN limit?");
     } else {
       fsm_sendSuccess("PIN removed");
       return;

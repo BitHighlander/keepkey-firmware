@@ -965,8 +965,12 @@ static void abort_signing_engines(void) {
   signing_abort();
 #if !BITCOIN_ONLY
   solana_review_abort();
+  // Check before abort resets the pre-signing calldata workflow.
+  if (eip712_stream_waiting() != EIP712_IDLE ||
+      erc7730_workflow_active(erc7730_workflow_state()) ||
+      erc7730_workflow_complete(erc7730_workflow_state()))
+    signed_metadata_tokens_clear();
   ethereum_signing_abort();
-  if (eip712_stream_waiting() != EIP712_IDLE) signed_metadata_tokens_clear();
   eip712_stream_abort();
   nano_signingAbort();
   tendermint_signAbort();

@@ -67,8 +67,18 @@ void control_hash(const std::vector<MoneroTransferDetails>& tds,
   std::vector<uint8_t> all;
   for (const auto& td : tds) {
     uint8_t item[32];
-    monero_probe_transcript_item(td.out_key.bytes, td.tx_pub_key.bytes,
-                                 td.internal_output_index, item);
+    std::vector<uint8_t> data(td.out_key.bytes, td.out_key.bytes + 32);
+    data.insert(data.end(), td.tx_pub_key.bytes, td.tx_pub_key.bytes + 32);
+    for (size_t i = 0; i < td.additional_tx_pub_keys_count; ++i) {
+      const auto* key = td.additional_tx_pub_keys[i].bytes;
+      data.insert(data.end(), key, key + 32);
+    }
+    uint64_t index = td.internal_output_index;
+    do {
+      data.push_back((index & 127) | (index > 127 ? 128 : 0));
+      index >>= 7;
+    } while (index);
+    monero_probe_keccak(data.data(), data.size(), item);
     all.insert(all.end(), item, item + 32);
   }
   monero_probe_keccak(all.data(), all.size(), out);
@@ -285,6 +295,61 @@ TEST_F(MoneroSession, ForeignOutputIsRefusedAndEndsTheSession) {
   EXPECT_FALSE(monero_key_image_step(&step, &ack, nullptr));
   EXPECT_FALSE(monero_key_image_active());
   EXPECT_TRUE(signing_session_is_zero());
+}
+
+TEST_F(MoneroSession, AdditionalKeysBindOwnershipAndTranscript) {
+  const auto cases = wallet_cases("abandon-account0");
+  const auto other = wallet_cases("trezor-account0");
+  const MoneroCoreCase* c = nullptr;
+  for (const auto* candidate : cases)
+    if (candidate->output_index > 0 && candidate->output_index < 16)
+      c = candidate;
+  ASSERT_NE(nullptr, c);
+  for (bool indexed : {false, true}) {
+    auto td = transfer(*c, true);
+    const auto owner = td.tx_pub_key;
+    td.tx_pub_key = transfer(*other[0], true).tx_pub_key;
+    const size_t slot = indexed ? c->output_index : 0;
+    td.additional_tx_pub_keys_count = slot + 1;
+    for (size_t i = 0; i <= slot; ++i) {
+      td.additional_tx_pub_keys[i].size = 32;
+      memcpy(td.additional_tx_pub_keys[i].bytes, td.tx_pub_key.bytes, 32);
+    }
+    memcpy(td.additional_tx_pub_keys[slot].bytes, owner.bytes, 32);
+    for (int mode = 0; mode < 5; ++mode) {
+      SCOPED_TRACE(mode);
+      auto committed = td;
+      if (mode == 1) committed.additional_tx_pub_keys_count = 0;
+      auto init = init_request({committed});
+      ASSERT_TRUE(monero_key_image_begin(c->key_seed, &init));
+      MoneroKeyImageSyncStepRequest step{};
+      step.tdis_count = 1;
+      auto& received = step.tdis[0];
+      received = td;
+      if (mode == 2) received.additional_tx_pub_keys[slot].size = 31;
+      if (mode == 3)
+        received.internal_output_index = indexed ? slot + 1 : UINT64_MAX;
+      if (mode == 4)
+        memcpy(received.additional_tx_pub_keys[slot].bytes, td.tx_pub_key.bytes,
+               32);
+      MoneroKeyImageSyncStepAck ack{};
+      uint32_t permil = 0;
+      const bool ok = monero_key_image_step(&step, &ack, &permil);
+      ASSERT_EQ(mode < 2, ok);
+      if (ok) {
+        uint8_t key[32];
+        ASSERT_EQ(mode == 0, monero_key_image_finish(key));
+        if (mode == 0) {
+          ASSERT_EQ(1u, ack.kis_count);
+          uint8_t plain[96];
+          ASSERT_TRUE(monero_probe_decrypt(key, ack.kis[0].iv.bytes,
+                                           ack.kis[0].blob.bytes, plain));
+          EXPECT_EQ(0, memcmp(plain, c->key_image, 32));
+        }
+      }
+      EXPECT_TRUE(signing_session_is_zero());
+    }
+  }
 }
 
 TEST_F(MoneroSession, TorsionedOrNoncanonicalKeysAreRefused) {

@@ -14,6 +14,50 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BuildEntrypoints(unittest.TestCase):
+    def test_product_identity_needs_hardware_marker_and_handlers(self):
+        core = set(identity.REQUIRED_BITCOIN_SYMBOLS)
+        full = core.union(identity.REQUIRED_FULL_SYMBOLS)
+
+        def check(variant, payload, handlers):
+            with patch.object(identity, "functions", return_value=handlers), \
+                 patch.object(Path, "read_bytes", return_value=payload), \
+                 patch("sys.argv", ["check", "--artifact", "a", "--elf", "e", "--variant", variant]):
+                identity.main()
+
+        marker = b"KeepKeyBTC\0"
+        check("full", b"KeepKey\0", full)
+        check("bitcoin-only", marker, core)
+        for payload in (b"EmulatorBTC\0", marker + b"EmulatorBTC\0", b"KeepKeyBTCX"):
+            with self.subTest(payload=payload), self.assertRaisesRegex(SystemExit, "artifact"):
+                check("bitcoin-only", payload, core)
+        for variant, payload, required in (("full", b"KeepKey\0", full),
+                                           ("bitcoin-only", marker, core)):
+            # An otherwise valid handler set must not mask an emulator image.
+            for prefix in (b"", b"KPKY".ljust(256, b"\0")):
+                for emulator in (b"Emulator\0", b"EmulatorBTC\0"):
+                    with self.subTest(product=variant, emulator=emulator, header=bool(prefix)):
+                        with self.assertRaisesRegex(SystemExit, "emulator marker"):
+                            check(variant, prefix + payload + emulator, required)
+            check(variant, b"KPKYEmulator\0".ljust(256, b"\0") + payload, required)
+            for name in required:
+                with self.subTest(variant=variant, name=name), self.assertRaisesRegex(SystemExit, name.decode()):
+                    check(variant, payload, required - {name})
+
+    def test_release_body_warns_before_variants(self):
+        import textwrap
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        body = script.split("      - name: Generate release body\n        run: |\n")[1]
+        snippet = textwrap.dedent(body.split("          ### Variants")[0] + "          ### Variants\n          EOF\n")
+        snippet = snippet.replace("${{ needs.validate.outputs.fw_version }}", "7.17.0")
+        snippet = snippet.replace("${{ needs.validate.outputs.tag_name }}", "v7.17.0")
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["bash", "-ec", snippet.replace("release-body.md", '"$1"'),
+                            "generate", str(Path(d, "body"))], cwd=ROOT, check=True)
+            warning = Path(d, "body").read_text().split("### Variants")[0]
+            self.assertIn("EOS", warning)
+            self.assertIn("Groestlcoin", warning)
+            self.assertIn("Before upgrading", warning)
+
     def test_token_rows(self):
         with tempfile.TemporaryDirectory() as d:
             a, b = Path(d, "a"), Path(d, "b")
@@ -43,6 +87,69 @@ class BuildEntrypoints(unittest.TestCase):
                          'grep(){ if [ "$1" = -v ]; then return 2; fi; command grep "$@"; }'):
                 with self.subTest(stub=stub):
                     self.assertNotEqual(0, subprocess.call(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d))
+
+    def test_release_stages_only_verified_evidence(self):
+        import hashlib
+        import textwrap
+
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        prepare = script.split("- name: Prepare the audited binaries")[1]
+        stage = textwrap.dedent(prepare.split("python3 - <<'PY'\n")[1].split("\n          PY")[0])
+        assets = script.split("- name: Prepare release assets")[1].split("run: |")[1]
+        copy = textwrap.dedent(assets.split("ls -lh release-assets/")[0])
+        self.assertIn("EXPECTED_REPORT: ${{ needs.validate.outputs.report_sha256 }}", prepare)
+        self.assertIn("report_sha256: ${{ steps.presign.outputs.report_sha256 }}", script)
+        for product in ("full", "bitcoin-only"):
+            with self.subTest(product=product), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                report, arm = root / "audited-report", root / "audited-arm"
+                report.mkdir()
+                arm.mkdir()
+
+                def record(path):
+                    path.write_bytes(path.name.encode())
+                    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+                files = []
+                for ext in ("bin", "elf"):
+                    src = arm / ("build-firmware.keepkey." + ext)
+                    files.append({"name": src.name, "sha256": record(src)})
+                info = {"arm": {"variants": {product: {"files": files}}}}
+                html = report / "test-evidence.html"
+                pdf = report / "test-report.pdf"
+                for key, path in (("pdf", pdf), ("html", html)):
+                    info[key] = {"path": path.name, "sha256": record(path)}
+                manifest = report / "test-report-manifest.json"
+                manifest.write_text(json.dumps(info))
+                env = dict(os.environ, PRODUCT=product,
+                           EXPECTED_REPORT=hashlib.sha256(manifest.read_bytes()).hexdigest())
+
+                def run():
+                    shutil.rmtree(root / "release", ignore_errors=True)
+                    return subprocess.run(["python3", "-c", stage], cwd=root, env=env,
+                                          capture_output=True)
+
+                for path in (manifest, src, pdf, html):
+                    data = path.read_bytes()
+                    path.write_bytes(data + b" ")
+                    self.assertNotEqual(run().returncode, 0, path)
+                    path.write_bytes(data)
+                html.unlink()
+                self.assertNotEqual(run().returncode, 0)
+                record(html)
+                result = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                artifacts = root / "artifacts"
+                (root / "release").rename(artifacts)
+                for name in ("HASHES.txt", "PROVENANCE.txt", "unrelated.html"):
+                    (artifacts / name).touch()
+                subprocess.check_call(["bash", "-ec", copy], cwd=root)
+                published = root / "release-assets"
+                self.assertEqual((published / html.name).read_bytes(), html.read_bytes())
+                self.assertFalse((published / "unrelated.html").exists())
+                self.assertEqual((published / "presign-test-report.pdf").read_bytes(), pdf.read_bytes())
+                self.assertEqual((published / "presign-evidence-manifest.json").read_bytes(),
+                                 manifest.read_bytes())
 
     def test_bootloader_inspection(self):
         script = (ROOT / ".github/workflows/release.yml").read_text()
@@ -89,6 +196,22 @@ class BuildEntrypoints(unittest.TestCase):
         loop = "".join(f"{i}:\t00\tbl\t<{fn}>\n" for i, fn in enumerate(
             ("ct_point_double", "ct_point_add_internal", "ct_point_select"))) + "4:\t00\tbne\t0\n"
         code = "".join(f"0 <pallas_ct_point_mult{suffix}>:\n{loop}" for suffix in ("", "_progress"))
+        linked = code.replace("_progress>", "_progress.constprop.0>")
+        for name in ("double", "add_internal", "select"):
+            linked = linked.replace("ct_point_" + name + ">", "ct_point_" + name + ".lto_priv.0>")
+        verify_full(linked)
+        from tools.check_pallas_ct_disassembly import verify_bitcoin_only
+        for suffix in ("isra.1", "part.2", "isra.3.part.4"):
+            verify_full(linked.replace("constprop.0", suffix))
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                verify_full(code + f"400 <pallas_ct_point_mult.{suffix}>:\n")
+        for name in ("pallas_group_hash", "pallas_sinsemilla_commit_ivk"):
+            with self.assertRaisesRegex(ValueError, "privacy symbols"):
+                verify_bitcoin_only(f"0 <{name}>:\n0:\t00\tbne\t0\n")
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            verify_full(linked + "400 <pallas_ct_point_mult_progress>:\n")
+        with self.assertRaisesRegex(ValueError, "missing fixed-round"):
+            verify_full(linked.replace("ct_point_select.lto_priv.0>", "ct_point_select.lto_priv.0+0x4>"))
         for branch in ("bhs.n", "blo", "beq"):
             with self.assertRaisesRegex(ValueError, "non-loop"):
                 verify_full(code + f"400 <ct_point_select>:\n400:\t00\t{branch}\t404\n402:\t00\tbl\t<__stack_chk_fail>")

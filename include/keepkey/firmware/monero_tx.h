@@ -37,19 +37,30 @@
  * output masks and pseudo-output masks never leave the device. Only final,
  * after every input is signed, releases the per-transaction secret r and
  * additional transaction keys for payment proofs. Wallet keys never leave
- * through signing. Everything secret is derived from K:
+ * through signing. The device derives session secrets as follows.
  *
- *   K     = Keccak(pad32("KKXMR-K") || b || T || rng32)   (xmr_hedge_key)
- *   r     = Hs("KKXMR-r" || K)
- *   r_j   = Hs("KKXMR-ra" || K || j)       additional tx key when needed
- *   Kmac  = Keccak("KKXMR-mac" || K), Kopen = Keccak("KKXMR-open" || K)
- *   p_i   = Hs("KKXMR-pa" || K || i)        pseudo-output mask of input i
- *   tag   = HMAC-SHA256(Kmac, purpose[12] || le32(index) || canonical data)
+ * H is HMAC-SHA256 with the key first. padN right-pads with zeroes.
+ * D(label, k, i) = Keccak(pad16(label) || k || le32(i)).
+ * S reduces D modulo the scalar order. T is the reviewed plan digest.
  *
- * T is the digest of the reviewed plan. K is fresh for every begin, so no
- * MAC from another session ever verifies. The CLSAGs are returned encrypted
- * (ChaCha20-Poly1305 under Kopen, nonce = position); Kopen is released only
- * by final, after every input was signed in order.
+ * K0 = Keccak(pad32("KKXMR-K") || le32(32) || b || le32(32) || T || rng32).
+ * Init derives Kmac = D("KKXMR-mac", K0, 0) before issuing tickets.
+ * SetInput authenticates each source in plan order. For source i,
+ *   digest_i = Keccak(le64(amount) || real_index_byte || vini ||
+ *                     each ring member's destination and commitment in order)
+ *   B_i = H(Kmac, pad12("tx-source") || le32(i) || digest_i)
+ *   K[i+1] = H(K[i], B_i), starting at K[0] = K0.
+ * The initial pseudo-output mask is S("KKXMR-pa", B_i, i). The balancing
+ * input adjusts its mask when signing. Wire tags use H(Kmac, pad12(purpose)
+ * || le32(index) || optional first 16 bytes of B_i || canonical data).
+ * Only source-bound tags include those 16 bytes.
+ *
+ * After the last source, K = K[input_count]. The transaction key is
+ * S("KKXMR-r", K, 0) and additional keys are S("KKXMR-ra", K, j).
+ * M = Keccak(prefix hash || rctSigBase hash || proof hash) is the CLSAG
+ * message. Kopen = H(D("KKXMR-open", K, 0), M). Each CLSAG is sealed with
+ * ChaCha20-Poly1305 using le32(position) followed by eight zero bytes as
+ * the nonce. Only final releases Kopen after signing every input in order.
  *
  * FAILURE. Every function that fails ends the session and wipes it; the
  * host restarts from review. There is no half state. The session lives in

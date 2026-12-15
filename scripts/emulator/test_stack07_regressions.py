@@ -33,14 +33,10 @@ BITCOIN_ONLY_SKIP = "Stack 07 EVM contracts are intentionally absent from bitcoi
 MAIL_UNCERTIFIED_BUTTONS = 10
 MAIL_DOMAIN_BUTTONS = 6
 MAIL_FINAL_BUTTONS = 2
-# Certified order (7.17, each message leaf shown once): domain (1-6), runtime
-# signer (7), unverified-data warning (8), contract action (9), first field
-# (10), second field (11), final screen (12-13). The definition's fields show
-# both leaves, so none is shown raw. Through 7.16 every field walk showed
-# every leaf again: message pass one (7-8) before the signer, and the replayed
-# leaves (13-14) before the second field, 17 requests in all.
+# Runtime order: domain (1-6), signer, warning and action (7-9),
+# annotated fields (10-11), raw values (12-13), final consent (14-15).
 MAIL_CERTIFIED_REVIEW = 3  # runtime signer, unverified-data warning, intent
-MAIL_CERTIFIED_DECLINABLE = (7, 8, 9, 10, 11)
+MAIL_CERTIFIED_DECLINABLE = (7, 8, 9, 10, 11, 12, 13)
 # Empty Mail: six domain requests, then the final screen (two requests).
 EMPTY_MAIL_FINAL_SCREEN = 7
 EMPTY_MAIL_BUTTONS = 8
@@ -135,17 +131,19 @@ class TestStack07Regressions(Erc7730Harness, common.KeepKeyTest):
         result, buttons, _, passes = self._walk(self._typed_start(), envelope, doc)
         self.assertIsInstance(result, eth.EthereumTypedDataSignature)
         self.assertEqual(result.signature, baseline.signature)
-        self.assertEqual(passes, 2)
+        self.assertEqual(passes, 3)
         self.assertEqual(baseline_buttons, MAIL_UNCERTIFIED_BUTTONS)
-        # Every leaf reviewed exactly once: two by their fields, none raw.
-        covered_fields, uncovered_leaves = 2, 0
+        # The runtime signer adds two annotations and both raw leaves remain.
+        covered_fields, uncovered_leaves = 2, 2
         self.assertEqual(buttons, MAIL_DOMAIN_BUTTONS + MAIL_CERTIFIED_REVIEW +
                          covered_fields + uncovered_leaves + MAIL_FINAL_BUTTONS)
         self.assertEqual(
             [screen for screen in self.screens
              if screen[0] in ("Signer field", "EIP-712 Message")],
             [("Signer field", "First value:\n42"),
-             ("Signer field", "Second value:\n7")])
+             ("Signer field", "Second value:\n7"),
+             ("EIP-712 Message", "first\nuint256: 42"),
+             ("EIP-712 Message", "second\nuint256: 7")])
         assert_single_final_sign_screen(self)
 
     def test_typed_replay_change_is_refused(self):
@@ -163,7 +161,7 @@ class TestStack07Regressions(Erc7730Harness, common.KeepKeyTest):
             result, buttons, _, _ = self._walk(
                 self._typed_start(), envelope, doc, cancel_button=declined)
             assert_failure(self, result, types.Failure_ActionCancelled,
-                           "Signing cancelled by user")
+                           "EIP-712 cancelled" if declined >= 12 else "Signing cancelled by user")
             self.assertEqual(buttons, declined)
             self.client.init_device()
             result, buttons, _, _ = self._walk(self._typed_start(), doc=doc)

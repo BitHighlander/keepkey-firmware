@@ -7,12 +7,15 @@ The normal alpha-root suite remains on its own emulator.
 import argparse
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 import xml.etree.ElementTree as ET
+
+if __package__:
+    from .owned_emulator import owned_emulator
+else:
+    from owned_emulator import owned_emulator
 
 
 def check_cases(cases, tests, minimum, allow_skips):
@@ -37,6 +40,7 @@ def main():
                         help="Record reviewed product-profile skips in a broader qualification run")
     parser.add_argument("--minimum-cases", type=int, default=27)
     parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument("--case-timeout", type=int, default=300)
     args = parser.parse_args()
     emulator = args.emulator.resolve()
     pyk = args.python_keepkey.resolve()
@@ -53,37 +57,14 @@ def main():
     env["KK_EMULATOR_BIN"] = str(emulator)
     with tempfile.TemporaryDirectory(prefix="kk-native-contacts-") as state:
         with open(report.with_suffix(".emulator.log"), "w") as log:
-            process = subprocess.Popen([str(emulator)], cwd=state, env=env,
-                                       stdout=log, stderr=subprocess.STDOUT)
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                    probe.settimeout(0.2)
-                    for _ in range(25):
-                        if process.poll() is not None:
-                            raise RuntimeError("Contact emulator exited before readiness")
-                        probe.sendto(b"PINGPING", ("127.0.0.1", 11984))
-                        try:
-                            if probe.recv(64) == b"PONGPONG":
-                                break
-                        except socket.timeout:
-                            pass
-                        time.sleep(0.05)
-                    else:
-                        raise RuntimeError("Contact emulator did not become ready")
+            with owned_emulator(emulator, state, env, log, 11984):
                 subprocess.run([
                     sys.executable, "-m", "pytest", "-q", "--tb=short",
-                    "--timeout=300", "--timeout-method=signal",
+                    "--timeout=%d" % args.case_timeout, "--timeout-method=signal",
                     "--junitxml=" + str(report)] + args.tests, cwd=pyk / "tests", env=env,
                     check=True, timeout=args.timeout)
                 cases = list(ET.parse(report).iter("testcase"))
                 check_cases(cases, args.tests, args.minimum_cases, args.allow_skips)
-            finally:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
 
 
 if __name__ == "__main__":
