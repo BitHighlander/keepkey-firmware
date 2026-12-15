@@ -7,13 +7,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-typedef struct _CoinType CoinType;
+typedef struct CoinInfo CoinInfo;
 typedef struct _SHA256_CTX SHA256_CTX;
 
 /**
  * \returns false iff the provided bip32 derivation path matches the given coin.
  */
-bool tendermint_pathMismatched(const CoinType* coin, const uint32_t* address_n,
+bool tendermint_pathMismatched(const CoinInfo* coin, const uint32_t* address_n,
                                const uint32_t address_n_count);
 
 /**

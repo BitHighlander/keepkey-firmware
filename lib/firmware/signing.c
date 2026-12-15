@@ -56,7 +56,7 @@
 
 static uint32_t inputs_count;
 static uint32_t outputs_count;
-static const CoinType* coin;
+static const CoinInfo* coin;
 static const curve_info* curve;
 /* The signer's OWN copy of the signing root, not the caller's node.
  *
@@ -85,7 +85,7 @@ enum {
   STAGE_REQUEST_DECRED_WITNESS
 } signing_stage;
 static uint32_t idx1, idx2;
-static uint32_t signatures;
+static uint32_t signatures, released_signatures;
 static TxRequest resp;
 static TxInputType input;
 static TxOutputBinType bin_output;
@@ -280,11 +280,31 @@ scriptSig Compute hash_witness
     Return witness
 */
 
-/* Reached only after accepting a signing stage (or initializing one).
- * Fragments and rejected TxAck payloads never reach this continuation. */
+static void update_payment_history(void) {
+  // Progress includes empty witnesses. Only count replies carrying a signature.
+  if (resp.has_serialized && resp.serialized.has_signature &&
+      ++released_signatures == inputs_count)
+    txin_dgst_commit();
+}
+
+#if DEBUG_LINK
+void signing_test_reply(bool segwit, bool signed_input, bool empty_witness,
+                        bool finished) {
+  inputs_count = 2;
+  to.is_segwit = segwit;
+  resp.has_serialized = true;
+  resp.serialized.has_signature = signed_input;
+  resp.request_type = finished ? RequestType_TXFINISHED : RequestType_TXINPUT;
+  if (signed_input || empty_witness) signatures++;
+  update_payment_history();
+}
+#endif
+
+/* A validated signing stage renews the idle deadline before its response. */
 static void send_signing_request(void) {
   note_workflow_progress();
-  msg_write(MessageType_MessageType_TxRequest, &resp);
+  if (msg_write(MessageType_MessageType_TxRequest, &resp))
+    update_payment_history();
 }
 
 void send_req_1_input(void) {
@@ -682,7 +702,7 @@ bool compile_input_script_sig(TxInputType* tinput) {
   return tinput->script_sig.size > 0;
 }
 
-void signing_init(const SignTx* msg, const CoinType* _coin,
+void signing_init(const SignTx* msg, const CoinInfo* _coin,
                   const HDNode* _root) {
   inputs_count = msg->inputs_count;
   outputs_count = msg->outputs_count;
@@ -717,7 +737,7 @@ void signing_init(const SignTx* msg, const CoinType* _coin,
 
   tx_weight = 4 * size;
 
-  signatures = 0;
+  signatures = released_signatures = 0;
   idx1 = 0;
   to_spend = 0;
   spending = 0;
@@ -820,17 +840,21 @@ static bool is_multisig_output_script_type(const TxOutputType* txoutput) {
 }
 
 bool signing_output_multisig_quorum_is_valid(const TxOutputType* txoutput) {
-  return txoutput != NULL && (!txoutput->has_multisig ||
-                              multisig_quorum_is_valid(&txoutput->multisig));
+  return txoutput != NULL &&
+         (!txoutput->has_multisig ||
+          transaction_multisig_quorum_is_valid(&txoutput->multisig));
+}
+
+/// Exposed for unit tests: pure predicate, no signing state involved.
+bool signing_input_multisig_quorum_is_valid(const TxInputType* txinput) {
+  return txinput != NULL &&
+         (!txinput->has_multisig ||
+          transaction_multisig_quorum_is_valid(&txinput->multisig));
 }
 
 void signing_checksum_script_type_bytes(InputScriptType script_type,
                                         uint8_t out[4]) {
-  const uint32_t value = (uint32_t)script_type;
-  out[0] = (uint8_t)value;
-  out[1] = (uint8_t)(value >> 8);
-  out[2] = (uint8_t)(value >> 16);
-  out[3] = (uint8_t)(value >> 24);
+  signing_encode_script_type(script_type, out);
 }
 
 static bool is_internal_input_script_type(const TxInputType* txinput) {
@@ -864,6 +888,14 @@ static bool is_segwit_input_script_type(const TxInputType* txinput) {
   return false;
 }
 
+void signing_encode_script_type(InputScriptType script_type, uint8_t out[4]) {
+  const uint32_t value = (uint32_t)script_type;
+  out[0] = (uint8_t)value;
+  out[1] = (uint8_t)(value >> 8);
+  out[2] = (uint8_t)(value >> 16);
+  out[3] = (uint8_t)(value >> 24);
+}
+
 static bool signing_validate_input(const TxInputType* txinput) {
   if (txinput->prev_hash.size != 32) {
     fsm_sendFailure(FailureType_Failure_Other,
@@ -878,21 +910,30 @@ static bool signing_validate_input(const TxInputType* txinput) {
     return false;
   }
   if (txinput->has_multisig) {
-    /* Validate before tx_input_script_size() uses m for fee accounting. The
-     * mixed single-sig/multisig path can stop comparing a common fingerprint,
-     * so the later fingerprint validation is not a sufficient boundary. */
-    if (!multisig_quorum_is_valid(&txinput->multisig)) {
+    /* Validate before tx_input_script_size() uses m for fee accounting: it
+     * computes m * (1 + TXSIZE_DER_SIGNATURE) from this uint32 with no bound
+     * of its own, so an absurd m inflates tx_weight and lifts the excessive-fee
+     * threshold out of reach, silently suppressing that confirmation screen.
+     * The mixed single-sig/multisig path can stop comparing a common
+     * fingerprint, so the later fingerprint validation is not a sufficient
+     * boundary. The outputs are already guarded the same way below. */
+    if (!signing_input_multisig_quorum_is_valid(txinput)) {
       fsm_sendFailure(FailureType_Failure_SyntaxError,
                       _("Invalid multisig quorum"));
       signing_abort();
       return false;
     }
 
-    /* DER-encoded secp256k1 signatures are at most 72 bytes. The generated
-     * field is bytes[73], but the legacy nanopb decoder can accept size 74
-     * because its static repeated-element stride includes padding. Bound the
-     * host-controlled length before any copy, append, hash, or serialization.
-     */
+    /* A DER-encoded ECDSA signature is at most 72 bytes: 0x30 len, then two
+     * 0x02-tagged integers of at most 33 bytes each. The wire field is sized
+     * max_size:73, so the decoder accepts 73 -- and the witness path writes
+     * the sighash byte AT signatures[i].size, which at 73 is one past the end
+     * of bytes[73]. For i < 14 that lands on signatures[i+1].size and can
+     * revive a slot the host left empty, changing the witness stack after the
+     * user has reviewed it; at i == 14 it lands on has_m.
+     *
+     * The declared max_size is a DECODER bound, never a runtime one. Bound it
+     * here, once, before anything indexes with it. */
     for (uint32_t i = 0; i < txinput->multisig.signatures_count; i++) {
       if (txinput->multisig.signatures[i].size > 72) {
         fsm_sendFailure(FailureType_Failure_SyntaxError,
@@ -1110,10 +1151,24 @@ static bool signing_check_input(TxInputType* txinput) {
   // computation)
   tx_prevout_hash(&hasher_check, txinput);
   uint8_t script_type_bytes[4];
-  signing_checksum_script_type_bytes(txinput->script_type, script_type_bytes);
+  signing_encode_script_type(txinput->script_type, script_type_bytes);
   hasher_Update(&hasher_check, script_type_bytes, sizeof(script_type_bytes));
   memzero(script_type_bytes, sizeof(script_type_bytes));
   return true;
+}
+
+/* A single BIP143 input commits to its own amount. With multiple inputs,
+ * fee approval needs independent evidence for every amount, even if some
+ * inputs are Taproot and others are signed by a different participant. */
+static void request_amount_proof(const TxInputType* txinput) {
+  if (inputs_count == 1) {
+    to_spend = txinput->amount;
+    authorized_bip143_in = txinput->amount;
+    phase1_request_next_input();
+    return;
+  }
+  memcpy(&input, txinput, sizeof(input));
+  send_req_2_prev_meta();
 }
 
 // check if the hash of the prevtx matches
@@ -1218,13 +1273,13 @@ static bool signing_check_fee(void) {
   char total_amount_str[32];
   char fee_str[32];
   coin_amnt_to_str(coin, fee, fee_str, sizeof(fee_str));
-  if (fee > ((uint64_t)tx_weight * coin->maxfee_kb) / 4000) {
+  if (fee > ((uint64_t)tx_weight * coin->network->maxfee_kb) / 4000) {
     if (!confirm(ButtonRequestType_ButtonRequest_FeeOverThreshold,
                  "Confirm Fee",
                  "Really spend %s on fees? Except in times of high "
                  "network congestion, fees should be less than %" PRIu64
                  " sat/byte.",
-                 fee_str, coin->maxfee_kb / 1000)) {
+                 fee_str, coin->network->maxfee_kb / 1000)) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Fee over threshold. Signing cancelled.");
       signing_abort();
@@ -1250,7 +1305,7 @@ static uint32_t signing_hash_type(void) {
   uint32_t hash_type = SIGHASH_ALL;
 
   if (coin->has_forkid) {
-    hash_type |= (coin->forkid << 8) | SIGHASH_FORKID;
+    hash_type |= (coin->network->forkid << 8) | SIGHASH_FORKID;
   }
 
   return hash_type;
@@ -1570,8 +1625,14 @@ static bool signing_sign_segwit_input(TxInputType* txinput) {
           continue;
         }
         nwitnesses++;
-        /* Never append the sighash inside the decoded protobuf field. Even a
-         * nominal 73-byte value has no spare byte there. */
+        /* Build the witness element in a local rather than appending the
+         * sighash byte in place. The wire field is bytes[73] and the write
+         * went to bytes[size], so a host-supplied size of 73 wrote one past
+         * the end -- landing on signatures[i+1].size for i < 14, which can
+         * revive a slot the host deliberately left empty and change the
+         * witness stack after the user reviewed it, or on has_m at i == 14.
+         * signing_validate_input() now caps size at 72; this removes the
+         * out-of-bounds write itself rather than relying on that cap. */
         /* One byte larger than the field it copies, so the sighash
          * append below is in bounds for every size nanopb can decode
          * (bytes[73]) -- the cap above is then a policy check, not the
@@ -1671,6 +1732,14 @@ void signing_txack(TransactionType* tx) {
         return;
       }
 
+      // Fixed-width outpoints for every input. Preserve the claimed amount
+      // for witness inputs, which may skip prevout lookup.
+      txin_dgst_addto(tx->inputs[0].prev_hash.bytes, 32);
+      txin_dgst_addto((const uint8_t*)&tx->inputs[0].prev_index, 4);
+      const uint64_t witness_amount =
+          is_segwit_input_script_type(tx->inputs) ? tx->inputs[0].amount : 0;
+      txin_dgst_addto((const uint8_t*)&witness_amount, sizeof(witness_amount));
+
       tx_weight += tx_input_weight(coin, &tx->inputs[0]);
       if (coin->decred) {
         tx_weight += tx_decred_witness_weight(&tx->inputs[0]);
@@ -1678,7 +1747,6 @@ void signing_txack(TransactionType* tx) {
 
       if (tx->inputs[0].script_type == InputScriptType_SPENDMULTISIG ||
           tx->inputs[0].script_type == InputScriptType_SPENDADDRESS) {
-        memcpy(&input, tx->inputs, sizeof(TxInputType));
 #if !ENABLE_SEGWIT_NONSEGWIT_MIXING
         // don't mix segwit and non-segwit inputs
         if (idx1 > 0 && to.is_segwit == true) {
@@ -1691,24 +1759,11 @@ void signing_txack(TransactionType* tx) {
 #endif
 
         if (coin->force_bip143 || overwintered) {
-          if (!tx->inputs[0].has_amount) {
-            fsm_sendFailure(FailureType_Failure_SyntaxError,
-                            _("Expected input with amount"));
-            signing_abort();
-            return;
-          }
-          if (to_spend + tx->inputs[0].amount < to_spend) {
-            fsm_sendFailure(FailureType_Failure_SyntaxError,
-                            _("Value overflow"));
-            signing_abort();
-            return;
-          }
-          to_spend += tx->inputs[0].amount;
-          authorized_bip143_in += tx->inputs[0].amount;
-          phase1_request_next_input();
+          request_amount_proof(&tx->inputs[0]);
         } else {
           // remember the first non-segwit input -- this is the first input
           // we need to sign during phase2
+          memcpy(&input, tx->inputs, sizeof(input));
           if (next_nonsegwit_input == 0xffffffff) next_nonsegwit_input = idx1;
           send_req_2_prev_meta();
         }
@@ -1734,11 +1789,6 @@ void signing_txack(TransactionType* tx) {
           signing_abort();
           return;
         }
-        if (to_spend + tx->inputs[0].amount < to_spend) {
-          fsm_sendFailure(FailureType_Failure_SyntaxError, _("Value overflow"));
-          signing_abort();
-          return;
-        }
         if (!to.is_segwit) {
           tx_weight += TXSIZE_SEGWIT_OVERHEAD + to.inputs_len;
         }
@@ -1756,20 +1806,8 @@ void signing_txack(TransactionType* tx) {
 #else
         to.is_segwit = true;
 #endif
-        to_spend += tx->inputs[0].amount;
-        authorized_bip143_in += tx->inputs[0].amount;
 
-        /* The amount is not checked against a previous transaction for this
-         * script type, so it belongs in the digest: two requests over the
-         * same outpoints that claim different amounts are different inputs. */
-        txin_dgst_addto(tx->inputs[0].prev_hash.bytes,
-                        sizeof(tx->inputs[0].prev_hash.bytes));
-        txin_dgst_addto((const uint8_t*)&tx->inputs[0].prev_index,
-                        sizeof(tx->inputs[0].prev_index));
-        txin_dgst_addto((const uint8_t*)&tx->inputs[0].amount,
-                        sizeof(tx->inputs[0].amount));
-
-        phase1_request_next_input();
+        request_amount_proof(&tx->inputs[0]);
       } else {
         fsm_sendFailure(FailureType_Failure_SyntaxError,
                         _("Wrong input script type"));
@@ -1791,9 +1829,31 @@ void signing_txack(TransactionType* tx) {
         signing_abort();
         return;
       }
-      tx_init(&tp, tx->inputs_cnt, tx->outputs_cnt, tx->version, tx->lock_time,
-              tx->expiry, tx->extra_data_len, curve->hasher_sign, overwintered,
-              version_group_id);
+      /* Decode the funding transaction in its own format. Its version can
+       * differ from the transaction being signed. ZIP-244 txids require a
+       * different digest and cannot be authenticated by this serializer. */
+      const bool zcash_format = strcmp(coin->coin_name, "Komodo") == 0 ||
+                                strcmp(coin->coin_name, "Zcash") == 0 ||
+                                strcmp(coin->coin_name, "Zcash Testnet") == 0;
+      const uint32_t prev_version =
+          zcash_format ? tx->version & 0x7fffffffU : tx->version;
+      const bool prev_overwintered =
+          zcash_format && (prev_version == 3 || prev_version == 4);
+      if (zcash_format && !prev_overwintered &&
+          (prev_version > 4 || tx->overwintered ||
+           (tx->version & 0x80000000U))) {
+        fsm_sendFailure(FailureType_Failure_SyntaxError,
+                        _("Unsupported previous transaction format"));
+        signing_abort();
+        return;
+      }
+      uint32_t prev_group = tx->version_group_id;
+      if (prev_overwintered && !tx->has_version_group_id) {
+        prev_group = prev_version == 3 ? 0x03c48270U : 0x892f2085U;
+      }
+      tx_init(&tp, tx->inputs_cnt, tx->outputs_cnt, prev_version, tx->lock_time,
+              tx->expiry, tx->extra_data_len, curve->hasher_sign,
+              prev_overwintered, prev_group);
       if (coin->decred) {
         tp.version |= (DECRED_SERIALIZE_NO_WITNESS << 16);
         tp.is_decred = true;
@@ -1808,7 +1868,11 @@ void signing_txack(TransactionType* tx) {
       }
       return;
     case STAGE_REQUEST_2_PREV_INPUT:
-      if (!signing_validate_input(&tx->inputs[0])) {
+      /* Historical inputs are serialized, never signed or fee-accounted. */
+      if (tx->inputs_count != 1 || tx->inputs[0].prev_hash.size != 32) {
+        fsm_sendFailure(FailureType_Failure_SyntaxError,
+                        _("Invalid previous transaction input"));
+        signing_abort();
         return;
       }
       progress = (idx1 * progress_step + idx2 * progress_meta_step) >>
@@ -1828,6 +1892,12 @@ void signing_txack(TransactionType* tx) {
       }
       return;
     case STAGE_REQUEST_2_PREV_OUTPUT:
+      if (tx->bin_outputs_count != 1) {
+        fsm_sendFailure(FailureType_Failure_SyntaxError,
+                        _("Expected previous output"));
+        signing_abort();
+        return;
+      }
       if (!signing_validate_bin_output(&tx->bin_outputs[0])) {
         return;
       }
@@ -1853,6 +1923,12 @@ void signing_txack(TransactionType* tx) {
           signing_abort();
           return;
         }
+        if (input.has_amount && input.amount != tx->bin_outputs[0].amount) {
+          fsm_sendFailure(FailureType_Failure_SyntaxError,
+                          _("Input amount does not match prevout"));
+          signing_abort();
+          return;
+        }
         /* BIP-341 commits to every input's amount and scriptPubKey. For a
            mixed legacy+Taproot transaction the host must provide the legacy
            amount, and it must describe the actual prevout rather than an
@@ -1860,8 +1936,7 @@ void signing_txack(TransactionType* tx) {
         if (coin->has_taproot && coin->taproot && input.has_amount) {
           uint8_t expected_script[64];
           size_t expected_script_len = 0;
-          if (input.amount != tx->bin_outputs[0].amount ||
-              !fill_input_script_pubkey(coin, &root, &input, expected_script,
+          if (!fill_input_script_pubkey(coin, &root, &input, expected_script,
                                         &expected_script_len,
                                         sizeof(expected_script)) ||
               expected_script_len != tx->bin_outputs[0].script_pubkey.size ||
@@ -1872,6 +1947,10 @@ void signing_txack(TransactionType* tx) {
             signing_abort();
             return;
           }
+        }
+        if (coin->force_bip143 || overwintered ||
+            is_segwit_input_script_type(&input)) {
+          authorized_bip143_in += tx->bin_outputs[0].amount;
         }
         to_spend += tx->bin_outputs[0].amount;
       }
@@ -1929,8 +2008,7 @@ void signing_txack(TransactionType* tx) {
       // check prevouts and script type
       tx_prevout_hash(&hasher_check, tx->inputs);
       uint8_t script_type_bytes[4];
-      signing_checksum_script_type_bytes(tx->inputs[0].script_type,
-                                         script_type_bytes);
+      signing_encode_script_type(tx->inputs[0].script_type, script_type_bytes);
       hasher_Update(&hasher_check, script_type_bytes,
                     sizeof(script_type_bytes));
       memzero(script_type_bytes, sizeof(script_type_bytes));
@@ -2236,6 +2314,8 @@ void signing_txack(TransactionType* tx) {
   signing_abort();
 }
 
+bool signing_is_active(void) { return signing; }
+
 void signing_abort(void) {
   if (signing) {
     layoutHome();
@@ -2255,6 +2335,7 @@ void signing_abort(void) {
   memzero(&idx1, sizeof(idx1));
   memzero(&idx2, sizeof(idx2));
   memzero(&signatures, sizeof(signatures));
+  memzero(&released_signatures, sizeof(released_signatures));
   memzero(&resp, sizeof(resp));
   memzero(&input, sizeof(input));
   memzero(&bin_output, sizeof(bin_output));
@@ -2310,10 +2391,8 @@ void signing_abort(void) {
   memzero(&signing_update_ctr, sizeof(signing_update_ctr));
 }
 
-bool signing_is_active(void) { return signing; }
-
 #if DEBUG_LINK
-static CoinType signing_test_coin;
+static CoinInfo signing_test_coin;
 static curve_info signing_test_curve;
 static bool signing_test_bytes_are_zero(const void* ptr, size_t len) {
   const uint8_t* bytes = (const uint8_t*)ptr;
@@ -2359,6 +2438,7 @@ void signing_test_seed_state(void) {
   memset(hash_check, 0xA5, sizeof(hash_check));
   memset(multisig_fp, 0xA5, sizeof(multisig_fp));
   memset(in_address_n, 0xA5, sizeof(in_address_n));
+  released_signatures = 1;
   inputs_count = outputs_count = idx1 = idx2 = signatures = 1;
   to_spend = authorized_bip143_in = spending = change_spend = 1;
   version = lock_time = expiry = version_group_id = branch_id = 1;
@@ -2397,7 +2477,8 @@ bool signing_test_state_is_cleared(void) {
          tx_weight == 0 && in_address_n_count == 0 && !has_taproot_input &&
          !missing_bip341_input_amount && !taproot_transaction_confirmed &&
          !overwintered && !multisig_fp_set && !multisig_fp_mismatch &&
-         signing_update_ctr == 0 && fsm_test_derivedNodeIsZero();
+         released_signatures == 0 && signing_update_ctr == 0 &&
+         fsm_test_derivedNodeIsZero();
 #undef IS_ZERO
 }
 #endif
