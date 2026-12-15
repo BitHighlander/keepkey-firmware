@@ -13,6 +13,7 @@ extern "C" {
 #include "keepkey/board/font.h"
 #include "keepkey/board/keepkey_board.h"
 #include "keepkey/board/memory.h"
+#include "keepkey/board/messages.h"
 #include "keepkey/board/util.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/timer.h"
@@ -26,6 +27,46 @@ static void count_progress_refresh(const uint8_t*) { ++progress_refreshes; }
 
 TEST(Board, Shutdown) {
   EXPECT_EXIT(shutdown(), ::testing::ExitedWithCode(1), "");
+}
+
+TEST(Board, TransportResetDropsPartialFrameWithoutReply) {
+  static const MessagesMap_t map[] = {
+      MSG_IN(MessageType_MessageType_Ping, Ping, NO_PROCESS_FUNC)};
+  static unsigned failures;
+  failures = 0;
+  msg_map_init(map, 1);
+  set_msg_failure_handler([](FailureType code, const char* text) {
+    ++failures;
+    EXPECT_EQ(FailureType_Failure_UnexpectedMessage, code);
+    EXPECT_STREQ("Malformed packet", text);
+  });
+
+  // Both continuations fit within 190 bytes. Only the second arrives after
+  // the reset and must now be rejected for lacking a fresh message header.
+  const uint8_t first[64] = {'?', '#', '#', 0,  MessageType_MessageType_Ping,
+                             0,   0,   0,   190};
+  const uint8_t tail[64] = {'?'};
+  handle_usb_rx(first, sizeof(first));
+  handle_usb_rx(tail, sizeof(tail));
+  EXPECT_EQ(0u, failures);
+  msg_transport_reset();
+  EXPECT_EQ(0u, failures);
+  handle_usb_rx(tail, sizeof(tail));
+  EXPECT_EQ(1u, failures);
+  msg_map_init(map, 0);
+  set_msg_failure_handler(nullptr);
+}
+
+TEST(Board, TransportResetPreservesUnrelatedHandlerScratch) {
+  auto* scratch = static_cast<uint8_t*>(frame_arena_scratch(32));
+  ASSERT_NE(nullptr, scratch);
+  memset(scratch, 0xa5, 32);
+  const bool previous = msg_set_tiny(true);
+  msg_transport_reset();
+  EXPECT_FALSE(msg_handler_rejected());
+  msg_set_tiny(previous);
+  for (size_t i = 0; i < 32; ++i) EXPECT_EQ(0xa5, scratch[i]);
+  frame_arena_scratch_wipe();
 }
 
 static void timer_test_callback(void*) {}

@@ -86,7 +86,7 @@
     "dwc_poll": {"_why": "endpoint callbacks from set_config() and the control endpoint; no suspend, resume or SOF callback is registered",
                  "targets": ["main_rx_callback", "u2f_rx_callback", "debug_rx_callback",
                              "_usbd_control_setup", "_usbd_control_in", "_usbd_control_out"]},
-    "_usbd_reset": {"_why": "driver set_address; no reset callback is registered", "targets": ["dwc_set_address"]},
+    "_usbd_reset": {"_why": "USB bus reset clears a partial receive and interrupts a pending Solana review", "targets": ["dwc_set_address", "msg_transport_reset"]},
     "_usbd_control_in": {"_why": "driver set_address, and a completion callback if a control handler set one",
                          "targets": ["dwc_set_address", "hid_control_request", "webusb_control_vendor_request",
                                      "winusb_control_vendor_request", "winusb_descriptor_request",

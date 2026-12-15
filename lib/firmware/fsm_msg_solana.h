@@ -994,7 +994,33 @@ void fsm_msgSolanaGetAddress(const SolanaGetAddress* msg) {
   layoutHome();
 }
 
-void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
+typedef enum { SOL_SIGN_ONCE, SOL_REVIEW_START, SOL_REVIEW_FINISH } SolanaStep;
+
+static void solana_request_refresh(const uint8_t digest[32],
+                                   const uint8_t blockhash[32]) {
+  RESP_INIT(SolanaRefreshRequest);
+  resp->challenge.size = 32;
+  if (solana_review_interrupted() ||
+      !random_buffer_checked(resp->challenge.bytes, 32) ||
+      !solana_review_arm(digest, resp->challenge.bytes, blockhash,
+                         home_clock_ms())) {
+    memzero(resp, sizeof(*resp));
+    fsm_sendFailure(FailureType_Failure_Other, _("Solana challenge failed"));
+    layoutHome();
+    return;
+  }
+  layoutProgress(_("Refreshing Solana"), 0);
+  if (!msg_write(MessageType_MessageType_SolanaRefreshRequest, resp)) {
+    solana_review_abort();
+    layoutHome();
+  }
+  memzero(resp, sizeof(*resp));
+}
+
+/* All three requests take the same device parser, signer and certificate
+ * checks. Only a matched, one-use Finish may skip an already shown review. */
+static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
+                                const uint8_t* genesis) {
   RESP_INIT(SolanaSignedTx);
 
   CHECK_INITIALIZED
@@ -1036,6 +1062,20 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
        msg->lut_signer_key_id == METADATA_KEYID_DELEGATE) ||
       (msg->has_schema_signer_key_id &&
        msg->schema_signer_key_id == METADATA_KEYID_DELEGATE);
+
+  if (step != SOL_SIGN_ONCE &&
+      (parsed.is_v1 ||
+       !solana_pathIsStandard(msg->address_n, msg->address_n_count) ||
+       (!certified_request &&
+        (tx_review != SOL_TX_REVIEW_VERIFIED || msg->has_schema_payload ||
+         msg->has_schema_signature || msg->has_schema_signer_key_id ||
+         msg->lut_account_count || msg->has_lut_signature ||
+         msg->has_lut_signer_key_id)))) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Solana review requires verified transaction"));
+    layoutHome();
+    return;
+  }
 
   /* 7.17: lookup accounts with no proof at all are the host's word (D-018: no
    * online signer vouches for them). They let the review decode, and the
@@ -1239,17 +1279,39 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
     schema_verified = true;
   }
 
-  if (certified_request) {
+  uint8_t digest[32] = {0};
+  if (step != SOL_SIGN_ONCE) {
+    const bool eligible =
+        solana_review_commitment(msg, &parsed, tx_review, certified_request,
+                                 node->public_key + 1, genesis, digest);
+    /* The validated signer is now parsed.accounts[0]. Do not keep any
+     * private key during the review, refresh or final confirmation. */
+    memzero(node, sizeof(*node));
+    if (!eligible || (step == SOL_REVIEW_FINISH &&
+                      !solana_review_matches(digest, parsed.recent_blockhash,
+                                             home_clock_ms()))) {
+      fsm_sendFailure(FailureType_Failure_SyntaxError,
+                      _("Ineligible or changed Solana transaction"));
+      layoutHome();
+      return;
+    }
+  }
+
+  if (step == SOL_REVIEW_FINISH) {
+    /* The original Start completed every applicable screen below. */
+  } else if (certified_request) {
     /* Root-certified describer: its decode replaces the blind-sign warning. */
     /* Summary, limits, side effects, details, provenance (SRS-7.16 §3.7). */
+    const uint8_t* reviewed_signer =
+        step == SOL_REVIEW_START ? parsed.accounts[0] : node->public_key + 1;
     if (!(bundle
               ? solana_buildBundleReview(
                     msg, &parsed, msg->schema_payload.bytes,
                     msg->schema_payload.size, &bundle_match, &schema,
-                    node->public_key + 1, signer_alias, signer_fp,
+                    reviewed_signer, signer_alias, signer_fp,
                     solana_review_emit, NULL)
               : solana_buildIntentReview(
-                    msg, &parsed, &schema, schema_ix, node->public_key + 1,
+                    msg, &parsed, &schema, schema_ix, reviewed_signer,
                     signer_alias, signer_fp, true, solana_review_emit, NULL))) {
       memzero(node, sizeof(*node));
       memzero(&schema, sizeof(schema));
@@ -1375,14 +1437,47 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
     return;
   }
 
-  /* Final confirmation */
+  if (step == SOL_REVIEW_START) {
+    solana_request_refresh(digest, parsed.recent_blockhash);
+    memzero(digest, sizeof(digest));
+    return;
+  }
+
+  /* Final physical confirmation, including after a verified refresh. */
   if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "Solana",
-               "Sign this Solana transaction?")) {
+               step == SOL_REVIEW_FINISH ? "Sign reviewed Solana transaction?"
+                                         : "Sign this Solana transaction?")) {
     memzero(node, sizeof(*node));
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     _("Signing cancelled"));
     layoutHome();
     return;
+  }
+
+  if (step == SOL_REVIEW_FINISH) {
+    if (!solana_review_matches(digest, parsed.recent_blockhash,
+                               home_clock_ms())) {
+      fsm_sendFailure(FailureType_Failure_ActionCancelled, _("Review expired"));
+      layoutHome();
+      return;
+    }
+    node = fsm_getDerivedNode(ED25519_NAME, msg->address_n,
+                              msg->address_n_count, NULL);
+    if (!node) return;
+    hdnode_fill_public_key(node);
+    /* Check the actual signing key and bytes once more AFTER the blocking
+     * wait. A session change, lock or abort can never revive this review. */
+    if (!solana_review_commitment(msg, &parsed, tx_review, certified_request,
+                                  node->public_key + 1, genesis, digest) ||
+        !solana_review_matches(digest, parsed.recent_blockhash,
+                               home_clock_ms())) {
+      memzero(node, sizeof(*node));
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      _("Solana review changed or expired"));
+      layoutHome();
+      return;
+    }
+    solana_review_abort();
   }
 
   if (!solana_signTx(node, msg, resp)) {
@@ -1395,6 +1490,43 @@ void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
   memzero(node, sizeof(*node));
   msg_write(MessageType_MessageType_SolanaSignedTx, resp);
   layoutHome();
+}
+
+void fsm_msgSolanaSignTx(const SolanaSignTx* msg) {
+  solana_sign_request(msg, SOL_SIGN_ONCE, NULL);
+}
+
+void fsm_msgSolanaReviewStart(const SolanaReviewStart* msg) {
+  solana_review_abort();
+  if (msg->genesis_hash.size != 32) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError, _("Invalid genesis hash"));
+    layoutHome();
+    return;
+  }
+  solana_review_begin_handler();
+  solana_sign_request(&msg->transaction, SOL_REVIEW_START,
+                      msg->genesis_hash.bytes);
+  solana_review_end_handler();
+}
+
+void fsm_msgSolanaReviewFinish(const SolanaReviewFinish* msg) {
+  /* Consume before any possible early return, including a failed validation
+   * or PIN check. Never reopen an expired session to satisfy a Finish. */
+  if (!solana_review_take(msg->challenge.bytes, msg->challenge.size,
+                          home_clock_ms()) ||
+      msg->genesis_hash.size != 32 ||
+      (storage_hasPin() && !session_isPinCached())) {
+    solana_review_abort();
+    fsm_sendFailure(FailureType_Failure_UnexpectedMessage,
+                    _("Invalid or expired Solana review"));
+    layoutHome();
+    return;
+  }
+  solana_review_begin_handler();
+  solana_sign_request(&msg->transaction, SOL_REVIEW_FINISH,
+                      msg->genesis_hash.bytes);
+  solana_review_end_handler();
+  solana_review_abort();
 }
 
 void fsm_msgSolanaSignMessage(const SolanaSignMessage* msg) {

@@ -63,6 +63,7 @@
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/solana.h"
+#include "keepkey/firmware/solana_review.h"
 #include "keepkey/firmware/zcash.h"
 #include "keepkey/firmware/hive.h"
 #include "keepkey/firmware/storage.h"
@@ -512,7 +513,7 @@ bool fsm_workflowInProgress(void) {
 #endif
   if (setup_isArmed() || signing_is_active()) return true;
 #if !BITCOIN_ONLY
-  if (ethereum_signing_isInProgress() ||
+  if (solana_review_active() || ethereum_signing_isInProgress() ||
       eip712_stream_waiting() != EIP712_IDLE ||
       erc7730_workflow_active(erc7730_workflow_state()) ||
       tendermint_signingIsInited(TENDERMINT_SIGNING_COSMOS) ||
@@ -546,6 +547,9 @@ void fsm_init(void) {
 #if MONERO_SIGNING
   monero_session_abort();
 #endif
+#if !BITCOIN_ONLY
+  solana_review_abort();
+#endif
   entropy_audit_approved_remaining = 0;
   msg_map_init(MessagesMap, sizeof(MessagesMap) / sizeof(MessagesMap_t));
   set_msg_failure_handler(&sendFailureWrapper);
@@ -577,6 +581,13 @@ static bool reject_stale_continuation(const char* text) {
   if (!setup_isArmed()) layoutHome();
   return false;
 }
+
+#if !BITCOIN_ONLY
+bool keepkey_transport_interrupted(void) {
+  solana_review_interrupt();
+  return solana_review_interrupted();
+}
+#endif
 
 static bool fsm_dispatchGate(MessageType msg_id) {
 #ifdef KK_MONERO_KEY_IMAGE_PROTOCOL
@@ -642,6 +653,10 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         return reject_stale_continuation("Not in Recovery mode");
       return true;
 #if !BITCOIN_ONLY
+    case MessageType_MessageType_SolanaReviewFinish:
+      if (!solana_review_active())
+        return reject_stale_continuation("No pending Solana review");
+      return true;
     case MessageType_MessageType_EthereumTxMetadata:
       /* Metadata must arrive before signing starts: signed_metadata_process()
        * clears the tx<->metadata binding, so accepting it mid-signing would
@@ -742,6 +757,7 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_TronSignTypedHash:
         case MessageType_MessageType_TonSignTx:
         case MessageType_MessageType_TonSignMessage:
+        case MessageType_MessageType_SolanaReviewStart:
         case MessageType_MessageType_SolanaSignTx:
         case MessageType_MessageType_SolanaSignMessage:
         case MessageType_MessageType_SolanaSignOffchainMessage:
@@ -799,6 +815,7 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_MayachainSignTx:
         case MessageType_MessageType_RippleSignTx:
         case MessageType_MessageType_NanoSignTx:
+        case MessageType_MessageType_SolanaReviewStart:
         case MessageType_MessageType_SolanaSignTx:
         case MessageType_MessageType_TronSignTx:
         case MessageType_MessageType_TonSignTx:
@@ -849,6 +866,13 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
   }
   auto_lock_if_due();
   const bool signing = !setup_isArmed() && fsm_workflowInProgress();
+#if !BITCOIN_ONLY
+  /* This exchange is exclusive. Even a status poll between Start and Finish
+   * invalidates the challenge. Never let a new host resume the old review. */
+  if (msg_id != MessageType_MessageType_SolanaReviewFinish) {
+    solana_review_abort();
+  }
+#endif
   if (!fsm_dispatchGate(msg_id)) return false;
   if (signing && !fsm_workflowInProgress()) layoutHome();
   auto_lock_if_due();
@@ -940,6 +964,7 @@ static void abort_signing_engines(void) {
 #endif
   signing_abort();
 #if !BITCOIN_ONLY
+  solana_review_abort();
   ethereum_signing_abort();
   if (eip712_stream_waiting() != EIP712_IDLE) signed_metadata_tokens_clear();
   eip712_stream_abort();

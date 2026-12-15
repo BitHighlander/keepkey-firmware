@@ -430,7 +430,8 @@ KNOWN_CAPABILITIES = frozenset((
     "osmosis-wire-guards",
     "permit2-review", "prompt-workflow-unwind", "protected-ping-presence",
     "ripple-memo-policy", "session-trust-lifetime", "solana-certified-review",
-    "solana-lut-attestation", "solana-runtime-review", "storage-v19-kdf",
+    "solana-lut-attestation", "solana-runtime-review", "solana-two-step-signing",
+    "storage-v19-kdf",
     "tendermint-progress", "safe-reset-ceremony", "thor-deposit-review",
     "safe-typed-calls", "tron-trc20-review", "unverified-tx-confirm",
 ))
@@ -494,6 +495,7 @@ RELEASE_CAPABILITIES["7.17.0"] = {
         "erc7730-typed-iteration", "erc7730-typed-settlement",
         "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
         "unverified-tx-confirm", "evm-signed-token-identity",
+        "solana-two-step-signing",
     },
 }
 
