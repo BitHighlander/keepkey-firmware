@@ -1,4 +1,5 @@
 set(sources
+    confirming.cpp
     font.cpp
     hw_entropy.cpp
     hw_entropy_probe.c
@@ -13,7 +14,7 @@ set_source_files_properties(hw_entropy_probe.c PROPERTIES
 include_directories(
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_BINARY_DIR}/include
-    ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-crypto)
+    ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-firmware/crypto)
 
 add_executable(board-unit ${sources})
 target_link_libraries(board-unit

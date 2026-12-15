@@ -280,10 +280,8 @@ class NativeContractEvidence(unittest.TestCase):
             self.paths[variant] = path
 
     def test_complete_product_contracts_pass_and_bind_both_files(self):
-        # 50: the five Binance block-13 progress cases left with the Binance
-        # signing path.
-        self.assertEqual(50, len(report.BLOCK13_NATIVE_CASES["full"]))
-        self.assertEqual(18, len(report.BLOCK13_NATIVE_CASES["bitcoin-only"]))
+        self.assertEqual(51, len(report.BLOCK13_NATIVE_CASES["full"]))
+        self.assertEqual(19, len(report.BLOCK13_NATIVE_CASES["bitcoin-only"]))
         evidence = report.validate_native_contract_junit(self.root)
         self.assertEqual({"full", "bitcoin-only"},
                          {item["variant"] for item in evidence})
@@ -426,16 +424,17 @@ class CapabilitySkips(unittest.TestCase):
 
 
 class NativeContractNames(unittest.TestCase):
-    def test_coin_progress_controls_name_existing_native_tests(self):
+    def test_progress_controls_cover_every_native_case(self):
         source = (report.ROOT / "unittests/firmware/block13_progress.cpp").read_text()
-        declared = set(re.findall(
-            r"TEST_P\(\s*Block13CoinProgress,\s*(\w+)\s*\)", source))
-        prefix = "Chains/Block13CoinProgress."
-        required = {name[len(prefix):].split("/", 1)[0]
-                    for name in report._BLOCK13_NATIVE_FULL_ONLY
-                    if name.startswith(prefix)}
-        self.assertTrue(required)
-        self.assertLessEqual(required, declared)
+        declared = {f"{suite}.{method}" for suite, method in re.findall(
+            r"^TEST_F\(\s*(Block13\w+),\s*(\w+)\s*\)", source, re.M)}
+        for method in re.findall(r"^TEST_P\(\s*Block13CoinProgress,\s*(\w+)\s*\)", source, re.M):
+            for chain in ("Cosmos", "Osmosis", "Thorchain", "Mayachain", "TendermintDirectHandler"):
+                declared.add(f"Chains/Block13CoinProgress.{method}/{chain}")
+        required = {name for name in report.BLOCK13_NATIVE_CASES["full"]
+                    if name.startswith(("Block13ResetProgress.", "Block13OsmosisWire.",
+                                        "Chains/Block13CoinProgress."))}
+        self.assertEqual(declared, required)
 
 
 class RequiredCaseMatching(unittest.TestCase):

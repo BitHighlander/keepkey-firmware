@@ -192,7 +192,9 @@ jobs:
 
   static-analysis:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # A full configuration scan of the combined firmware can exceed 30
+    # minutes even with a restored cache (alpha run 49554779264).
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -200,8 +202,22 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: false
 
+      - name: Initialize analyzer input headers
+        # Without crypto's array typedefs, output parameters are misread as
+        # uninitialized scalar inputs. Use the same pinned headers as builds.
+        run: git submodule update --init -- deps/crypto/trezor-firmware deps/device-protocol
+
       - name: Install cppcheck
-        run: sudo apt-get update && sudo apt-get install -y "cppcheck=$(cat scripts/cppcheck-version)"
+        shell: bash
+        run: |
+          # The analyzer and its dependencies are Ubuntu packages. An outage
+          # on an unrelated runner feed must not block the pinned analysis.
+          opts=()
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y "cppcheck=$(cat scripts/cppcheck-version)"
 
       - name: Cache cppcheck analysis
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -308,6 +324,22 @@ jobs:
             fi
           done
           [ "$FAILED" = "0" ] || exit 1
+
+      - name: Pinned submodules sit on their declared branches
+        shell: bash
+        run: |
+          repo=$(mktemp -d)
+          git -C "$repo" init -q
+          git config -f .gitmodules --get-regexp '\.branch$' | while read -r key branch; do
+            name=${key#submodule.}; name=${name%.branch}
+            path=$(git config -f .gitmodules "submodule.$name.path")
+            url=$(git config -f .gitmodules "submodule.$name.url")
+            pin=$(git rev-parse "HEAD:$path")
+            git -C "$repo" fetch -q --filter=tree:0 "$url" "refs/heads/$branch"
+            git -C "$repo" merge-base --is-ancestor "$pin" FETCH_HEAD ||
+              { echo "::error::$path pin $pin is not on $url $branch"; exit 1; }
+            echo "  ✓ $path on $branch"
+          done
 
       - name: Enforce RNG source invariants
         run: |
@@ -522,6 +554,7 @@ jobs:
               make; \
               mkdir -p /root/keepkey-firmware/bin; \
               cp bin/*.bin /root/keepkey-firmware/bin/; \
+              python3 /root/keepkey-firmware/tools/check_pallas_ct_disassembly.py --elf bin/firmware.keepkey.elf --variant ${{ matrix.variant }}; \
               cp bin/*.elf /root/keepkey-firmware/bin/; \
               if ls bin/*.map >/dev/null 2>&1; then \
                 cp bin/*.map /root/keepkey-firmware/bin/; \
@@ -558,6 +591,7 @@ jobs:
           pip install --quiet --require-hashes -r tools/requirements-sram.txt
           python3 tools/check_sram_budget.py \
             --elf bin/firmware.keepkey.elf \
+            --lto-map bin/firmware.keepkey.map \
             --su-tar bin/stack-usage.tgz \
             --budgets tools/sram-budgets.json \
             --variant "${{ matrix.variant }}"
@@ -766,8 +800,7 @@ jobs:
 
       # Official ERC-7730 registry, pinned to an exact commit (never a moving
       # branch). 9f37816a is the registry revision whose bounded-include
-      # expansion yields the 1,450 calldata formats asserted by
-      # test_official_registry_all_calldata_formats_reach_firmware. It lands in
+      # expansion yields 1,450 calldata formats. It lands in
       # the build context, so the python-keepkey image carries it. Bitcoin-only
       # has no ERC-7730 engine and neither fetches nor needs it.
       - name: Fetch pinned ERC-7730 registry
@@ -1272,7 +1305,6 @@ jobs:
           KK_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           KK_WORKFLOW_EVENT: ${{ github.event_name }}
           KK_FIRMWARE_PR: ${{ github.event.pull_request.html_url }}
-          KK_PYTHON_PR: https://github.com/keepkey/python-keepkey/pull/197
         run: python3 scripts/generate-test-report.py
 
       - name: Upload test report

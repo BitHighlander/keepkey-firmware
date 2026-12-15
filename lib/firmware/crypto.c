@@ -135,15 +135,15 @@ int cryptoGetECDHSessionKey(const HDNode* node, const uint8_t* peer_public_key,
 _Static_assert(sizeof(((CoinType*)0)->signed_message_header) < 256,
                "Message header too long");
 
-static void cryptoMessageHash(const CoinType* coin, const curve_info* curve,
+static void cryptoMessageHash(const CoinInfo* coin, const curve_info* curve,
                               const uint8_t* message, size_t message_len,
                               uint8_t hash[HASHER_DIGEST_LENGTH]) {
   Hasher hasher;
   hasher_Init(&hasher, curve->hasher_sign);
-  uint8_t header_len = strlen(coin->signed_message_header);
+  uint8_t header_len = strlen(coin->network->signed_message_header);
   hasher_Update(&hasher, &header_len, 1);
-  hasher_Update(&hasher, (const uint8_t*)coin->signed_message_header,
-                strlen(coin->signed_message_header));
+  hasher_Update(&hasher, (const uint8_t*)coin->network->signed_message_header,
+                strlen(coin->network->signed_message_header));
   uint8_t varint[5];
   uint32_t l = ser_length(message_len, varint);
   hasher_Update(&hasher, varint, l);
@@ -151,7 +151,7 @@ static void cryptoMessageHash(const CoinType* coin, const curve_info* curve,
   hasher_Final(&hasher, hash);
 }
 
-int cryptoMessageSign(const CoinType* coin, HDNode* node,
+int cryptoMessageSign(const CoinInfo* coin, HDNode* node,
                       InputScriptType script_type, const uint8_t* message,
                       size_t message_len, uint8_t* signature) {
   const curve_info* curve = get_curve_by_name(coin->curve_name);
@@ -184,7 +184,7 @@ int cryptoMessageSign(const CoinType* coin, HDNode* node,
   return result;
 }
 
-int cryptoMessageVerify(const CoinType* coin, const uint8_t* message,
+int cryptoMessageVerify(const CoinInfo* coin, const uint8_t* message,
                         size_t message_len, const char* address,
                         const uint8_t* signature) {
   // check for invalid signature prefix
@@ -223,7 +223,8 @@ int cryptoMessageVerify(const CoinType* coin, const uint8_t* message,
   if (signature[0] >= 27 && signature[0] <= 34) {
     size_t len;
     if (coin->has_cashaddr_prefix) {
-      if (!cash_addr_decode(addr_raw, &len, coin->cashaddr_prefix, address)) {
+      if (!cash_addr_decode(addr_raw, &len, coin->network->cashaddr_prefix,
+                            address)) {
         return 2;
       }
     } else {
@@ -269,7 +270,7 @@ int cryptoMessageVerify(const CoinType* coin, const uint8_t* message,
   return 0;
 }
 
-uint8_t* cryptoHDNodePathToPubkey(const CoinType* coin,
+uint8_t* cryptoHDNodePathToPubkey(const CoinInfo* coin,
                                   const HDNodePathType* hdnodepath) {
   if (!hdnodepath || !hdnodepath->node.has_public_key ||
       hdnodepath->node.public_key.size != 33) {
@@ -294,7 +295,7 @@ uint8_t* cryptoHDNodePathToPubkey(const CoinType* coin,
   return node.public_key;
 }
 
-int cryptoMultisigPubkeyIndex(const CoinType* coin,
+int cryptoMultisigPubkeyIndex(const CoinInfo* coin,
                               const MultisigRedeemScriptType* multisig,
                               const uint8_t* pubkey) {
   for (size_t i = 0; i < multisig->pubkeys_count; i++) {

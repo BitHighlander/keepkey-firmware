@@ -2006,9 +2006,22 @@ TEST(Eip712Stream, StringsDifferingByOneSpaceNeverShareAScreen) {
 
     EXPECT_TRUE(noteScreens(spaced) != noteScreens(joined));
   }
-  // The sweep reached both kinds of dropped space.
-  EXPECT_TRUE(wrap_covered);
-  EXPECT_TRUE(page_covered);
+  // With this long tail, word-boundary paging avoids both collisions.
+  EXPECT_FALSE(page_covered);
+  EXPECT_FALSE(wrap_covered);
+
+  for (size_t k : {37, 74}) {
+    SCOPED_TRACE(k);
+    // A second space at the page edge, or one at an internal line wrap.
+    const std::string left = std::string(k, 'X') + (k == 37 ? " " : "");
+    const std::string spaced = left + " X", joined = left + "X";
+    std::vector<std::string> pages, unused;
+    ASSERT_TRUE(rawScreens(prefix + spaced, &pages) ==
+                rawScreens(prefix + joined, &unused));
+    ASSERT_EQ(2u, pages.size());
+    EXPECT_EQ(k == 37 ? "X" : spaced, pages.back());
+    EXPECT_TRUE(noteScreens(spaced) != noteScreens(joined));
+  }
 }
 
 // A control byte draws as an escape, and a backslash is escaped too, so the
@@ -3606,7 +3619,8 @@ TEST(Eip712Stream, NonCanonicalPermit2ShowsQueuedDomainScreensInOrder) {
     EXPECT_EQ(screens[2] + screens[3],
               "verifyingContract\naddress: "
               "0x000000000022D473030F116dDEE9F6B43aC78BA3");
-    EXPECT_EQ(screens[4].rfind("spender\naddress: 0x3333", 0), 0u) << name;
+    EXPECT_EQ(screens[4], "spender\naddress: ") << name;
+    EXPECT_EQ(screens[5], "0x" + std::string(40, '3')) << name;
     eip712_stream_abort();
   }
 }

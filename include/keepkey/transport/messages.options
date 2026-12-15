@@ -6,7 +6,7 @@ Features.coins				max_count:0
 Features.revision			max_size:41
 Features.bootloader_hash		max_size:32
 Features.policies			max_count:4
-Features.capabilities		max_count:32
+Features.capabilities		max_count:34
 Features.model              max_size:32
 Features.firmware_variant    max_size:32
 Features.firmware_hash		max_size:32
@@ -142,10 +142,17 @@ FlashHashResponse.data max_size:32
 
 Bip85Mnemonic.mnemonic max_size:241
 
-# Keep attestor fields bounded; callbacks are forbidden by this build.
-# KKABREQ1 certification: 14-byte header plus 16 EVM contacts, each with
-# 4 framing bytes, a 63-byte network, a 20-byte address and a 24-byte label.
+# ClearSign attestor. SolanaSignTx.schema_payload has a 768-byte firmware
+# wire limit in messages-solana.options. KKSOLSC1 version rules and any
+# smaller Vault serializer limit apply separately.
+# These stay sized even in the KK_BITCOIN_ONLY build, where the attestor
+# handlers are compiled out but nanopb still generates the structs: a
+# bytes/string field with no size here becomes a pb_callback_t, which this
+# build forbids.
+# KKABREQ1 maximum = 14 header bytes + 16 entries * (4 + 63 + 255 + 24) = 5,550.
+# Each entry uses 4 framing bytes and up to 63 network bytes, 255 text
+# destination bytes and 24 label bytes. A raw EVM address uses 20 bytes.
 ClearsignAttestorPublicKey.public_key   max_size:33
-ClearsignAttestorSign.payload           max_size:1790
+ClearsignAttestorSign.payload           max_size:5550
 ClearsignAttestorSignature.signature    max_size:64
 ClearsignAttestorSignature.public_key   max_size:33
