@@ -21,7 +21,6 @@
 
 #include <string.h>
 
-#include "keepkey/firmware/crypto.h"
 #include "trezor/crypto/aes/aes.h"
 #include "trezor/crypto/bignum.h"
 #include "trezor/crypto/blake2b.h"
@@ -985,6 +984,36 @@ static void zcash_write_u64_le(uint64_t value, uint8_t out[8]) {
   }
 }
 
+static size_t zcash_write_compact_size(size_t value, uint8_t out[9]) {
+  if (value < 253) {
+    out[0] = (uint8_t)value;
+    return 1;
+  }
+
+  if (value <= 0xffff) {
+    out[0] = 0xfd;
+    out[1] = (uint8_t)(value & 0xff);
+    out[2] = (uint8_t)((value >> 8) & 0xff);
+    return 3;
+  }
+
+  if (value <= 0xffffffff) {
+    out[0] = 0xfe;
+    out[1] = (uint8_t)(value & 0xff);
+    out[2] = (uint8_t)((value >> 8) & 0xff);
+    out[3] = (uint8_t)((value >> 16) & 0xff);
+    out[4] = (uint8_t)((value >> 24) & 0xff);
+    return 5;
+  }
+
+  out[0] = 0xff;
+  uint64_t v = (uint64_t)value;
+  for (size_t i = 0; i < 8; i++) {
+    out[i + 1] = (uint8_t)((v >> (8 * i)) & 0xff);
+  }
+  return 9;
+}
+
 static void zcash_blake2b_personal_256(const char personal[16],
                                        const uint8_t* data, size_t data_len,
                                        uint8_t digest_out[32]) {
@@ -999,6 +1028,16 @@ static void zcash_blake2b_personal_256(const char personal[16],
 bool zcash_tx_version_supported(uint32_t version, uint32_t version_group_id) {
   return (version == 5 && version_group_id == 0x26A7270A) ||
          (version == 6 && version_group_id == 0xD884B698);
+}
+
+bool zcash_branch_has_ironwood(uint32_t branch_id) {
+  return branch_id == 0x37A5165B || branch_id == 0x77190AD9;
+}
+
+bool zcash_branch_supported(uint32_t branch_id) {
+  return branch_id == 0xC2D6D0B4 || branch_id == 0xC8E71055 ||
+         branch_id == 0x4DEC4DF0 || branch_id == 0x5437F330 ||
+         zcash_branch_has_ironwood(branch_id);
 }
 
 bool zcash_v6_orchard_ironwood_digest_valid(bool present, size_t size,
@@ -1139,7 +1178,7 @@ static void zcash_hash_transparent_scripts(
   blake2b_InitPersonal(&ctx, 32, "ZTxTrScriptsHash", 16);
   for (size_t i = 0; i < n_inputs; i++) {
     size_t compact_size_len =
-        ser_length(inputs[i].script_pubkey_size, compact_size);
+        zcash_write_compact_size(inputs[i].script_pubkey_size, compact_size);
     blake2b_Update(&ctx, compact_size, compact_size_len);
     if (inputs[i].script_pubkey_size > 0) {
       blake2b_Update(&ctx, inputs[i].script_pubkey,
@@ -1161,7 +1200,7 @@ static void zcash_hash_transparent_outputs(
     zcash_write_u64_le(outputs[i].value, le);
     blake2b_Update(&ctx, le, sizeof(le));
     size_t compact_size_len =
-        ser_length(outputs[i].script_pubkey_size, compact_size);
+        zcash_write_compact_size(outputs[i].script_pubkey_size, compact_size);
     blake2b_Update(&ctx, compact_size, compact_size_len);
     if (outputs[i].script_pubkey_size > 0) {
       blake2b_Update(&ctx, outputs[i].script_pubkey,
@@ -1187,7 +1226,8 @@ static bool zcash_hash_transparent_input(
   blake2b_Update(&ctx, le4, sizeof(le4));
   zcash_write_u64_le(input->value, le8);
   blake2b_Update(&ctx, le8, sizeof(le8));
-  size_t compact_size_len = ser_length(input->script_pubkey_size, compact_size);
+  size_t compact_size_len =
+      zcash_write_compact_size(input->script_pubkey_size, compact_size);
   blake2b_Update(&ctx, compact_size, compact_size_len);
   if (input->script_pubkey_size > 0) {
     blake2b_Update(&ctx, input->script_pubkey, input->script_pubkey_size);
