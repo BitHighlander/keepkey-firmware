@@ -125,18 +125,19 @@ void fsm_msgEthereumTxAck(EthereumTxAck* msg);
 void fsm_msgEthereumSignMessage(EthereumSignMessage* msg);
 void fsm_msgEthereumVerifyMessage(const EthereumVerifyMessage* msg);
 void fsm_msgEthereumSignTypedHash(const EthereumSignTypedHash* msg);
-void fsm_msgEthereum712TypesValues(Ethereum712TypesValues* msg);
-void fsm_msgClearsignAttestorGetPublicKey(
-    const ClearsignAttestorGetPublicKey* msg);
-void fsm_msgClearsignAttestorSign(const ClearsignAttestorSign* msg);
 void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg);
 void fsm_msgEthereumTypedDataStructAck(const EthereumTypedDataStructAck* msg);
 void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg);
+void fsm_msgEthereum712TypesValues(Ethereum712TypesValues* msg);
 void fsm_msgEthereumTxMetadata(const EthereumTxMetadata* msg);
 void fsm_msgEthereumClearSignDefinition(const EthereumClearSignDefinition* msg);
 void fsm_msgEthereumClearSignDefinitionChunk(
     const EthereumClearSignDefinitionChunk* msg);
 void fsm_msgLoadClearsignSigner(const LoadClearsignSigner* msg);
+
+void fsm_msgClearsignAttestorGetPublicKey(
+    const ClearsignAttestorGetPublicKey* msg);
+void fsm_msgClearsignAttestorSign(const ClearsignAttestorSign* msg);
 
 void fsm_msgNanoGetAddress(NanoGetAddress* msg);
 void fsm_msgNanoSignTx(NanoSignTx* msg);
@@ -145,10 +146,6 @@ void fsm_msgNanoSignTx(NanoSignTx* msg);
 /// that the ECDSA sig is canonical.
 void fsm_msgRippleSignTx(RippleSignTx* msg);
 void fsm_msgRippleGetAddress(const RippleGetAddress* msg);
-
-void fsm_msgEosGetPublicKey(const EosGetPublicKey* msg);
-void fsm_msgEosSignTx(const EosSignTx* msg);
-void fsm_msgEosTxActionAck(const EosTxActionAck* msg);
 
 void fsm_msgCosmosGetAddress(const CosmosGetAddress* msg);
 void fsm_msgCosmosSignTx(const CosmosSignTx* msg);

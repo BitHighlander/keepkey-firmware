@@ -31,7 +31,9 @@
 #include "keepkey/board/u2f_hid.h"
 #include "keepkey/board/usb.h"
 #include "keepkey/board/util.h"
+#include "trezor/crypto/sha2.h"
 #include "keepkey/firmware/app_layout.h"
+#include "keepkey/firmware/bip39_words.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/ctap2.h"
 #include "keepkey/firmware/home_sm.h"
@@ -41,8 +43,6 @@
 #include "keepkey/firmware/u2f/u2f.h"
 #include "keepkey/firmware/u2f/u2f_keys.h"
 #include "keepkey/rand/rng_health.h"
-#include "trezor/crypto/bip39.h"
-#include "trezor/crypto/bip39_english.h"
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/hmac.h"
 #include "trezor/crypto/memzero.h"
@@ -146,8 +146,10 @@ uint32_t next_cid(void) {
 // With a packet size of 64 bytes (max for full-speed devices), this means that
 // the maximum message payload length is 64 - 7 + 128 * (64 - 5) = 7609 bytes.
 #define U2F_MAXIMUM_PAYLOAD_LENGTH 7609
+_Static_assert(U2F_MAXIMUM_PAYLOAD_LENGTH <= MAX_DECODE_SIZE,
+               "U2F HID payload must fit in the shared decode buffer");
 typedef struct {
-  uint8_t buf[U2F_MAXIMUM_PAYLOAD_LENGTH];
+  uint8_t* buf;
   uint8_t* buf_ptr;
   uint32_t len;
   uint8_t seq;
@@ -241,8 +243,8 @@ void u2fhid_read(char tiny, const U2FHID_FRAME* f) {
 
     // check out of bounds
     if ((reader->buf_ptr - reader->buf) >= (signed)reader->len ||
-        (reader->buf_ptr + sizeof(f->cont.data) - reader->buf) >
-            (signed)sizeof(reader->buf))
+        (size_t)(reader->buf_ptr - reader->buf) >
+            U2F_MAXIMUM_PAYLOAD_LENGTH - sizeof(f->cont.data))
       return;
     reader->seq++;
     memcpy(reader->buf_ptr, f->cont.data, sizeof(f->cont.data));
@@ -273,6 +275,7 @@ static void u2fhid_session_end(bool msg_tiny) {
   dialog_timeout = 0;
   cid = 0;
   reader = 0;
+  msg_release_decode_buffer();
   usbTiny(0);
   msg_set_tiny(msg_tiny);
   /* As fsm_msgPing(): never leave an armed recovery behind the home screen. */
@@ -327,9 +330,6 @@ static bool hostEndedSession(bool msg_tiny) {
 }
 
 void u2fhid_read_start(const U2FHID_FRAME* f) {
-  U2F_ReadBuffer readbuffer;
-  memzero(&readbuffer, sizeof(readbuffer));
-
   if (!(f->type & TYPE_INIT)) {
     return;
   }
@@ -340,11 +340,16 @@ void u2fhid_read_start(const U2FHID_FRAME* f) {
     return;
   }
 
-  if ((unsigned)MSG_LEN(*f) > sizeof(reader->buf)) {
+  if ((unsigned)MSG_LEN(*f) > U2F_MAXIMUM_PAYLOAD_LENGTH) {
     send_u2fhid_error(f->cid, ERR_INVALID_LEN);
     return;
   }
 
+  U2F_ReadBuffer readbuffer = {.buf = msg_acquire_decode_buffer()};
+  if (readbuffer.buf == NULL) {
+    send_u2fhid_error(f->cid, ERR_CHANNEL_BUSY);
+    return;
+  }
   reader = &readbuffer;
   u2fhid_init_cmd(f);
 
@@ -404,6 +409,7 @@ void u2fhid_read_start(const U2FHID_FRAME* f) {
          * type has interleaved. */
         last_req_state = INIT;
         u2fhid_cbor(reader->buf, reader->len);
+        if (hostEndedSession(msg_tiny)) return;
         break;
       case U2FHID_CANCEL:
         /* Nothing in flight; u2fhid_read() flags in-flight cancels. */
@@ -646,8 +652,8 @@ const char* words_from_data(const uint8_t* data, int len) {
       idx <<= 1;
       idx += (data[(i * 11 + j) / 8] & (1 << (7 - ((i * 11 + j) % 8)))) > 0;
     }
-    strcpy(p, wordlist[idx]);
-    p += strlen(wordlist[idx]);
+    strcpy(p, kk_bip39_words[idx]);
+    p += strlen(kk_bip39_words[idx]);
     *p = (i < mlen - 1) ? ' ' : 0;
     p++;
   }
@@ -854,6 +860,7 @@ bool ctap2_request_user_presence(const char* rp_id, bool registration) {
   }
   bool saw_button_up = false;
   for (uint32_t remaining = 10 * U2F_TIMEOUT; remaining > 0; --remaining) {
+    if (msg_session_end_pending()) ctap_cancelled = true;
     if (ctap_cancelled) {
       layoutHome();
       return false;
@@ -897,7 +904,8 @@ static void promptRegister(bool request, const U2F_REGISTER_REQ* req) {
   }
 }
 
-void u2f_register(const APDU* a) {
+/* Keep this frame out of the USB dispatcher under LTO. */
+__attribute__((noinline)) void u2f_register(const APDU* a) {
   static U2F_REGISTER_REQ last_req;
   const U2F_REGISTER_REQ* req = (U2F_REGISTER_REQ*)a->data;
 

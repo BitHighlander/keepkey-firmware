@@ -39,6 +39,22 @@ static msg_failure_t msg_failure;
 static bool tiny_handler_rejected;
 static uint8_t decode_buffer[MAX_DECODE_SIZE] __attribute__((aligned(8)));
 
+/* A normal protobuf dispatch and a U2F HID session can each need several
+ * KiB. Only their owner may use this buffer, including across nested polls.
+ * Tiny messages and failure/DebugLink replies have separate storage. */
+static bool decode_buffer_in_use;
+
+uint8_t* msg_acquire_decode_buffer(void) {
+  if (decode_buffer_in_use) return NULL;
+  decode_buffer_in_use = true;
+  return decode_buffer;
+}
+
+void msg_release_decode_buffer(void) {
+  memzero(decode_buffer, sizeof(decode_buffer));
+  decode_buffer_in_use = false;
+}
+
 void* msg_decoded_request_response_scratch(void) { return decode_buffer; }
 
 bool msg_handler_rejected(void) { return tiny_handler_rejected; }
@@ -64,19 +80,40 @@ static msg_debug_link_get_state_t msg_debug_link_get_state;
  */
 bool reset_msg_stack = false;
 
-/* One buffer shared by RX reassembly, TX encode (keeps the 12 KB frame off
- * the msg_write stack) and transient scratch. Safe because there is no USB
- * ISR: usbd_poll() runs only from explicit usbPoll() sites, and tiny/RAW
- * reads use their own 64-byte buffers. Acquiring it for TX or scratch DROPS a
- * partial inbound frame; only a pipelining host can hit that, and it gets a
- * Failure instead of silent corruption. */
+/* ── Shared frame arena ──────────────────────────────────────────────────
+ * One MAX_FRAME_SIZE-class buffer shared by three mutually-exclusive users:
+ *
+ *   1. Inbound frame reassembly (usb_rx_helper writes frame_arena.rx).
+ *   2. Outbound wire encode (msg_write / msg_debug_write encode into
+ *      frame_arena.tx via frame_arena_tx()) — previously a 12 KB automatic
+ *      TrezorFrameBuffer on the msg_write stack, which is what overflowed
+ *      the zcash-privacy variant's 11 KB stack gap on the STM32F205.
+ *   3. Large transient in-handler scratch (frame_arena_scratch2049 for the
+ *      recovery-cipher wordlist permutation).
+ *
+ * Why this is safe: the transport is strictly cooperative/single-threaded.
+ * usbd_poll() runs only from explicit usbPoll() call sites (main loop, the
+ *  tiny-message pump, u2f) — there is no USB ISR — so RX can never preempt
+ * a TX encode or an executing handler. Tiny-mode RX (button/pin/cancel
+ * during a handler wait) goes through msg_read_tiny's own 64-byte buffer
+ * and never touches this arena. RAW dispatch hands handlers the 64-byte
+ * packet buffer, not the arena.
+ *
+ * Contract: acquiring the arena for TX or scratch DROPS any partially
+ * reassembled inbound frame. Only a host that pipelines a second request
+ * before reading the first response can hit this; it gets a Failure on its
+ * next continuation frame instead of silent corruption (the protocol is
+ * strict request-response).
+ */
 typedef union {
   uint8_t rx[MAX_FRAME_SIZE];
   TrezorFrameBuffer tx;
   uint16_t scratch_u16[2049];
 } FrameArena;
 
-static FrameArena frame_arena;
+/* 8-byte aligned for frame_arena_scratch(): its users lay curve points and
+ * hash states over the arena. */
+static FrameArena frame_arena __attribute__((aligned(8)));
 
 /* Inbound reassembly state — file scope so arena acquisition can reset it. */
 static bool rxFirstFrame = true;
@@ -103,6 +140,30 @@ TrezorFrameBuffer* frame_arena_tx(void) {
 uint16_t* frame_arena_scratch2049(void) {
   frame_arena_rx_reset();
   return frame_arena.scratch_u16;
+}
+
+/* User 3 again, for a handler's long computation (the Monero range proof and
+ * ring signature). The handler runs between the inbound decode and its own
+ * reply, so the arena is idle: dispatch() has decoded the request out of
+ * frame_arena.rx, and nothing is encoded until the handler calls msg_write.
+ * While the handler computes it may poll for a cancel with
+ * check_for_tiny_msg(); tiny-mode receive never lands here, but a rejected
+ * tiny packet does reset or overwrite the arena (msg_reject_short_tiny_packet,
+ * reject_tiny_message -> msg_write). The handler must therefore stop using
+ * the scratch as soon as a poll returns anything but "nothing" or
+ * msg_handler_rejected() is set. */
+void* frame_arena_scratch(size_t size) {
+  if (size > sizeof(frame_arena)) return NULL;
+  frame_arena_rx_reset();
+  return &frame_arena;
+}
+
+/* Zero the whole arena once the scratch user is done or has aborted. Only
+ * for handler context: no receive is in progress there and every reply was
+ * sent synchronously, so nothing live is lost. */
+void frame_arena_scratch_wipe(void) {
+  frame_arena_rx_reset();
+  memzero(&frame_arena, sizeof(frame_arena));
 }
 
 /*
@@ -185,8 +246,10 @@ __attribute__((weak)) void keepkey_after_message_dispatch(void) {}
  */
 static void dispatch(const MessagesMap_t* entry, const uint8_t* msg,
                      uint32_t msg_size) {
-  memzero(decode_buffer, sizeof(decode_buffer));
-
+  if (!msg_acquire_decode_buffer()) {
+    (*msg_failure)(FailureType_Failure_UnexpectedMessage, "Device busy");
+    return;
+  }
   if (!pb_parse(entry, msg, msg_size, decode_buffer)) {
     (*msg_failure)(FailureType_Failure_UnexpectedMessage,
                    "Could not parse protocol buffer message");
@@ -209,7 +272,7 @@ cleanup:
    * other credentials.  Handlers must copy any state they retain; do not keep
    * the source message resident until the next dispatch. */
   if (entry->type == NORMAL_MSG) keepkey_after_message_dispatch();
-  memzero(decode_buffer, sizeof(decode_buffer));
+  msg_release_decode_buffer();
 }
 
 /*
@@ -272,7 +335,9 @@ static void raw_dispatch(const MessagesMap_t* entry, const uint8_t* msg,
 
 /// Common helper that handles USB messages from host
 void usb_rx_helper(const uint8_t* buf, size_t length, MessageMapType type) {
-  /* File-scope so arena acquisition can drop a partial frame (see above). */
+  /* Reassembly state + buffer live at file scope (frame_arena.rx) so that
+   * frame_arena_tx()/frame_arena_scratch2049() can invalidate a partial
+   * inbound frame — see the FrameArena contract above. */
   if (rxFirstFrame) {
     rxMsgId = 0xffff;
     rxMsgSize = 0;
@@ -497,6 +562,11 @@ bool msg_take_tiny_rejection(void) {
   return rejected;
 }
 
+bool msg_session_end_pending(void) {
+  return msg_tiny_id == MessageType_MessageType_Initialize ||
+         msg_tiny_id == MessageType_MessageType_Cancel;
+}
+
 MessageType msg_take_tiny_id(void) {
   const MessageType id = msg_tiny_id;
   if (id != MSG_TINY_TYPE_ERROR) {
@@ -541,6 +611,9 @@ static MessageType tiny_msg_poll_and_buffer(bool block, uint8_t* buf) {
 
   while (msg_tiny_id == MSG_TINY_TYPE_ERROR && !tiny_handler_rejected) {
     usbPoll();
+#ifdef EMULATOR
+    timer_wait_ticks(); /* hardware's timer interrupt keeps running here */
+#endif
     keepkey_idle_clock_sample();
 
     if (!block) {

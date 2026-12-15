@@ -1,7 +1,7 @@
 /*
  * This file is part of the KeepKey project.
  *
- * Copyright (C) 2018 KeepKey
+ * Copyright (C) 2026 KeepKey
  *
  * This library is free software: you can redistribute it and/or modify
  * it under the terms of the GNU Lesser General Public License as published by
@@ -17,16 +17,16 @@
  * along with this library.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef KEEPKEY_FIRMWARE_EOS_CONTRACTS_EOSIOTOKEN_H
-#define KEEPKEY_FIRMWARE_EOS_CONTRACTS_EOSIOTOKEN_H
+/* The Monero crypto module's only source of randomness. It lives alone in
+ * this file on purpose: firmware-unit defines its own xmr_crypto_rng32() to
+ * replay recorded vectors, and the static-archive link then never pulls this
+ * object into the test binary. Firmware and the emulator always link this
+ * one; there is no hook to reach from a running device. */
 
-#include <stdbool.h>
+#include "keepkey/firmware/monero/crypto.h"
 
-typedef struct _EosActionCommon EosActionCommon;
-typedef struct _EosActionTransfer EosActionTransfer;
+#include "keepkey/rand/rng_health.h"
 
-/// \returns true iff successful.
-bool eos_compileActionTransfer(const EosActionCommon* common,
-                               const EosActionTransfer* action);
-
-#endif
+bool xmr_crypto_rng32(uint8_t out[32]) {
+  return random_buffer_checked(out, 32);
+}

@@ -28,7 +28,11 @@
 #define SECP256K1_STRING "secp256k1"
 #define ED25519_BLAKE2B_NANO_STRING "ed25519-blake2b-nano"
 
-const CoinType coins[COINS_COUNT] = {
+/* Enforce wire bounds at compilation; a name, an address type or a
+ * decimal count must never silently truncate in the compact table. */
+#define FITS(field, value)                                       \
+  _Static_assert(sizeof(value) <= sizeof(((CoinType*)0)->field), \
+                 #field " exceeds CoinType")
 #define X(HAS_COIN_NAME, COIN_NAME, HAS_COIN_SHORTCUT, COIN_SHORTCUT,          \
           HAS_ADDRESS_TYPE, ADDRESS_TYPE, HAS_MAXFEE_KB, MAXFEE_KB,            \
           HAS_ADDRESS_TYPE_P2SH, ADDRESS_TYPE_P2SH, HAS_SIGNED_MESSAGE_HEADER, \
@@ -41,106 +45,162 @@ const CoinType coins[COINS_COUNT] = {
           XPUB_MAGIC_SEGWIT_P2SH, HAS_XPUB_MAGIC_SEGWIT_NATIVE,                \
           XPUB_MAGIC_SEGWIT_NATIVE, HAS_NANOADDR_PREFIX, NANOADDR_PREFIX,      \
           HAS_TAPROOT, TAPROOT)                                                \
-  {HAS_COIN_NAME,                                                              \
-   COIN_NAME,                                                                  \
-   HAS_COIN_SHORTCUT,                                                          \
-   COIN_SHORTCUT,                                                              \
-   HAS_ADDRESS_TYPE,                                                           \
-   ADDRESS_TYPE,                                                               \
-   HAS_MAXFEE_KB,                                                              \
-   MAXFEE_KB,                                                                  \
-   HAS_ADDRESS_TYPE_P2SH,                                                      \
-   ADDRESS_TYPE_P2SH,                                                          \
-   HAS_SIGNED_MESSAGE_HEADER,                                                  \
-   SIGNED_MESSAGE_HEADER,                                                      \
-   HAS_BIP44_ACCOUNT_PATH,                                                     \
-   BIP44_ACCOUNT_PATH,                                                         \
-   HAS_FORKID,                                                                 \
-   FORKID,                                                                     \
-   HAS_DECIMALS,                                                               \
-   DECIMALS,                                                                   \
-   HAS_CONTRACT_ADDRESS,                                                       \
-   CONTRACT_ADDRESS,                                                           \
-   HAS_XPUB_MAGIC,                                                             \
-   XPUB_MAGIC,                                                                 \
-   HAS_SEGWIT,                                                                 \
-   SEGWIT,                                                                     \
-   HAS_FORCE_BIP143,                                                           \
-   FORCE_BIP143,                                                               \
-   HAS_CURVE_NAME,                                                             \
-   CURVE_NAME,                                                                 \
-   HAS_CASHADDR_PREFIX,                                                        \
-   CASHADDR_PREFIX,                                                            \
-   HAS_BECH32_PREFIX,                                                          \
-   BECH32_PREFIX,                                                              \
-   HAS_DECRED,                                                                 \
-   DECRED,                                                                     \
-   HAS_XPUB_MAGIC_SEGWIT_P2SH,                                                 \
-   XPUB_MAGIC_SEGWIT_P2SH,                                                     \
-   HAS_XPUB_MAGIC_SEGWIT_NATIVE,                                               \
-   XPUB_MAGIC_SEGWIT_NATIVE,                                                   \
-   HAS_NANOADDR_PREFIX,                                                        \
-   NANOADDR_PREFIX,                                                            \
-   HAS_TAPROOT,                                                                \
-   TAPROOT},
+  FITS(coin_name, COIN_NAME);                                                  \
+  FITS(coin_shortcut, COIN_SHORTCUT);                                          \
+  FITS(signed_message_header, SIGNED_MESSAGE_HEADER);                          \
+  FITS(curve_name, CURVE_NAME);                                                \
+  FITS(cashaddr_prefix, CASHADDR_PREFIX);                                      \
+  FITS(bech32_prefix, BECH32_PREFIX);                                          \
+  FITS(nanoaddr_prefix, NANOADDR_PREFIX);                                      \
+  _Static_assert((uint64_t)(ADDRESS_TYPE) <= UINT16_MAX &&                     \
+                     (uint64_t)(ADDRESS_TYPE_P2SH) <= UINT16_MAX &&            \
+                     (uint64_t)(DECIMALS) <= UINT8_MAX,                        \
+                 "CoinInfo field too small");                                  \
+  _Static_assert(!(HAS_CONTRACT_ADDRESS), "contracts belong in tokens.def");
 #include "keepkey/firmware/coins.def"
-
 #if !BITCOIN_ONLY
-#define X(INDEX, NAME, SYMBOL, DECIMALS, CONTRACT_ADDRESS)                    \
-  {                                                                           \
-      true,                                                                   \
-      (#NAME), /* has_coin_name, coin_name*/                                  \
-      true,                                                                   \
-      (#SYMBOL), /* has_coin_shortcut, coin_shortcut*/                        \
-      false,                                                                  \
-      NA, /* has_address_type, address_type*/                                 \
-      true,                                                                   \
-      100000, /* has_maxfee_kb, maxfee_kb*/                                   \
-      false,                                                                  \
-      NA, /* has_address_type_p2sh, address_type_p2sh*/                       \
-      false,                                                                  \
-      "", /* has_signed_message_header, signed_message_header*/               \
-      true,                                                                   \
-      0x8000003C, /* has_bip44_account_path, bip44_account_path*/             \
-      true,                                                                   \
-      1, /* has_forkid, forkid*/                                              \
-      true,                                                                   \
-      (DECIMALS), /* has_decimals, decimals*/                                 \
-      true,                                                                   \
-      {20, {(CONTRACT_ADDRESS)}}, /* has_contract_address, contract_address*/ \
-      false,                                                                  \
-      0, /* has_xpub_magic, xpub_magic*/                                      \
-      false,                                                                  \
-      false, /* has_segwit, segwit */                                         \
-      false,                                                                  \
-      false, /* has_force_bip143, force_bip143*/                              \
-      true,                                                                   \
-      SECP256K1_STRING, /* has_curve_name, curve_name*/                       \
-      false,                                                                  \
-      "", /* has_cashaddr_prefix, cashaddr_prefix*/                           \
-      false,                                                                  \
-      "", /* has_bech32_prefix, bech32_prefix*/                               \
-      false,                                                                  \
-      false, /* has_decred, decred */                                         \
-      false,                                                                  \
-      0, /* has_xpub_magic_segwit_p2sh, xpub_magic_segwit_p2sh*/              \
-      false,                                                                  \
-      0, /* has_xpub_magic_segwit_native, xpub_magic_segwit_native*/          \
-      false,                                                                  \
-      "", /* has_nanoaddr_prefix, nanoaddr_prefix*/                           \
-      false,                                                                  \
-      false, /* has_taproot, taproot*/                                        \
-  },
+#define X(INDEX, NAME, SYMBOL, DECIMALS, CONTRACT_ADDRESS) \
+  FITS(coin_name, #NAME);                                  \
+  FITS(coin_shortcut, #SYMBOL);                            \
+  _Static_assert((uint64_t)(DECIMALS) <= UINT8_MAX,        \
+                 "token decimals out of range");           \
+  _Static_assert(sizeof(CONTRACT_ADDRESS) == 21,           \
+                 "expected 20-byte ERC20 address");
+#include "keepkey/firmware/tokens.def"
+static const CoinNetwork token_network = {.maxfee_kb = 100000,
+                                          .forkid = 1,
+                                          .signed_message_header = "",
+                                          .cashaddr_prefix = "",
+                                          .nanoaddr_prefix = ""};
+#endif
+#undef FITS
+
+const CoinInfo coins[] = {
+#define X(HAS_COIN_NAME, COIN_NAME, HAS_COIN_SHORTCUT, COIN_SHORTCUT,          \
+          HAS_ADDRESS_TYPE, ADDRESS_TYPE, HAS_MAXFEE_KB, MAXFEE_KB,            \
+          HAS_ADDRESS_TYPE_P2SH, ADDRESS_TYPE_P2SH, HAS_SIGNED_MESSAGE_HEADER, \
+          SIGNED_MESSAGE_HEADER, HAS_BIP44_ACCOUNT_PATH, BIP44_ACCOUNT_PATH,   \
+          HAS_FORKID, FORKID, HAS_DECIMALS, DECIMALS, HAS_CONTRACT_ADDRESS,    \
+          CONTRACT_ADDRESS, HAS_XPUB_MAGIC, XPUB_MAGIC, HAS_SEGWIT, SEGWIT,    \
+          HAS_FORCE_BIP143, FORCE_BIP143, HAS_CURVE_NAME, CURVE_NAME,          \
+          HAS_CASHADDR_PREFIX, CASHADDR_PREFIX, HAS_BECH32_PREFIX,             \
+          BECH32_PREFIX, HAS_DECRED, DECRED, HAS_XPUB_MAGIC_SEGWIT_P2SH,       \
+          XPUB_MAGIC_SEGWIT_P2SH, HAS_XPUB_MAGIC_SEGWIT_NATIVE,                \
+          XPUB_MAGIC_SEGWIT_NATIVE, HAS_NANOADDR_PREFIX, NANOADDR_PREFIX,      \
+          HAS_TAPROOT, TAPROOT)                                                \
+  {.coin_name = COIN_NAME,                                                     \
+   .coin_shortcut = COIN_SHORTCUT,                                             \
+   .curve_name = CURVE_NAME,                                                   \
+   .bech32_prefix = BECH32_PREFIX,                                             \
+   .network =                                                                  \
+       &(const CoinNetwork){                                                   \
+           .maxfee_kb = MAXFEE_KB,                                             \
+           .forkid = FORKID,                                                   \
+           .xpub_magic = XPUB_MAGIC,                                           \
+           .xpub_magic_segwit_p2sh = XPUB_MAGIC_SEGWIT_P2SH,                   \
+           .xpub_magic_segwit_native = XPUB_MAGIC_SEGWIT_NATIVE,               \
+           .signed_message_header = SIGNED_MESSAGE_HEADER,                     \
+           .cashaddr_prefix = CASHADDR_PREFIX,                                 \
+           .nanoaddr_prefix = NANOADDR_PREFIX},                                \
+   .bip44_account_path = BIP44_ACCOUNT_PATH,                                   \
+   .address_type = ADDRESS_TYPE,                                               \
+   .address_type_p2sh = ADDRESS_TYPE_P2SH,                                     \
+   .decimals = DECIMALS,                                                       \
+   .has_coin_name = HAS_COIN_NAME,                                             \
+   .has_coin_shortcut = HAS_COIN_SHORTCUT,                                     \
+   .has_address_type = HAS_ADDRESS_TYPE,                                       \
+   .has_maxfee_kb = HAS_MAXFEE_KB,                                             \
+   .has_address_type_p2sh = HAS_ADDRESS_TYPE_P2SH,                             \
+   .has_signed_message_header = HAS_SIGNED_MESSAGE_HEADER,                     \
+   .has_bip44_account_path = HAS_BIP44_ACCOUNT_PATH,                           \
+   .has_forkid = HAS_FORKID,                                                   \
+   .has_decimals = HAS_DECIMALS,                                               \
+   .has_xpub_magic = HAS_XPUB_MAGIC,                                           \
+   .has_segwit = HAS_SEGWIT,                                                   \
+   .segwit = SEGWIT,                                                           \
+   .has_force_bip143 = HAS_FORCE_BIP143,                                       \
+   .force_bip143 = FORCE_BIP143,                                               \
+   .has_curve_name = HAS_CURVE_NAME,                                           \
+   .has_cashaddr_prefix = HAS_CASHADDR_PREFIX,                                 \
+   .has_bech32_prefix = HAS_BECH32_PREFIX,                                     \
+   .has_decred = HAS_DECRED,                                                   \
+   .decred = DECRED,                                                           \
+   .has_xpub_magic_segwit_p2sh = HAS_XPUB_MAGIC_SEGWIT_P2SH,                   \
+   .has_xpub_magic_segwit_native = HAS_XPUB_MAGIC_SEGWIT_NATIVE,               \
+   .has_nanoaddr_prefix = HAS_NANOADDR_PREFIX,                                 \
+   .has_taproot = HAS_TAPROOT,                                                 \
+   .taproot = TAPROOT},
+#include "keepkey/firmware/coins.def"
+#if !BITCOIN_ONLY
+#define X(INDEX, NAME, SYMBOL, DECIMALS, CONTRACT_ADDRESS) \
+  {.coin_name = #NAME,                                     \
+   .coin_shortcut = #SYMBOL,                               \
+   .curve_name = SECP256K1_STRING,                         \
+   .bech32_prefix = "",                                    \
+   .contract_address = (const uint8_t*)(CONTRACT_ADDRESS), \
+   .network = &token_network,                              \
+   .bip44_account_path = 0x8000003C,                       \
+   .address_type = NA,                                     \
+   .address_type_p2sh = NA,                                \
+   .decimals = DECIMALS,                                   \
+   .has_coin_name = true,                                  \
+   .has_coin_shortcut = true,                              \
+   .has_maxfee_kb = true,                                  \
+   .has_bip44_account_path = true,                         \
+   .has_forkid = true,                                     \
+   .has_decimals = true,                                   \
+   .has_contract_address = true,                           \
+   .has_curve_name = true},
 #include "keepkey/firmware/tokens.def"
 #endif
 };
+
+void coinToProto(CoinType* out, const CoinInfo* coin) {
+  const CoinNetwork* net = coin->network;
+  memset(out, 0, sizeof(*out));
+#define COPY_NUMBER(source, field)      \
+  out->has_##field = coin->has_##field; \
+  out->field = source->field
+#define COPY_STRING(source, field)      \
+  out->has_##field = coin->has_##field; \
+  strlcpy(out->field, source->field, sizeof(out->field))
+  COPY_STRING(coin, coin_name);
+  COPY_STRING(coin, coin_shortcut);
+  COPY_NUMBER(coin, address_type);
+  COPY_NUMBER(net, maxfee_kb);
+  COPY_NUMBER(coin, address_type_p2sh);
+  COPY_STRING(net, signed_message_header);
+  COPY_NUMBER(coin, bip44_account_path);
+  COPY_NUMBER(net, forkid);
+  COPY_NUMBER(coin, decimals);
+  if (coin->has_contract_address) {
+    _Static_assert(sizeof(out->contract_address.bytes) >= 20,
+                   "contract address");
+    out->has_contract_address = true;
+    out->contract_address.size = 20;
+    memcpy(out->contract_address.bytes, coin->contract_address, 20);
+  }
+  COPY_NUMBER(net, xpub_magic);
+  COPY_NUMBER(coin, segwit);
+  COPY_NUMBER(coin, force_bip143);
+  COPY_STRING(coin, curve_name);
+  COPY_STRING(net, cashaddr_prefix);
+  COPY_STRING(coin, bech32_prefix);
+  COPY_NUMBER(coin, decred);
+  COPY_NUMBER(net, xpub_magic_segwit_p2sh);
+  COPY_NUMBER(net, xpub_magic_segwit_native);
+  COPY_STRING(net, nanoaddr_prefix);
+  COPY_NUMBER(coin, taproot);
+#undef COPY_NUMBER
+#undef COPY_STRING
+}
 
 _Static_assert(sizeof(coins) / sizeof(coins[0]) == COINS_COUNT,
                "Update COINS_COUNT to match the size of the coin table");
 
 // Borrowed from fsm_msg_coin.h
 // PLEASE keep these in sync.
-static bool path_mismatched(const CoinType* coin, const uint32_t* address_n,
+static bool path_mismatched(const CoinInfo* coin, const uint32_t* address_n,
                             uint32_t address_n_count, bool whole_account) {
   bool mismatch = false;
 
@@ -273,7 +333,7 @@ bool bip32_path_to_string(char* str, size_t len, const uint32_t* address_n,
   return true;
 }
 
-const CoinType* coinByShortcut(const char* shortcut) {
+const CoinInfo* coinByShortcut(const char* shortcut) {
   if (!shortcut) {
     return 0;
   }
@@ -282,7 +342,7 @@ const CoinType* coinByShortcut(const char* shortcut) {
 
   for (i = 0; i < COINS_COUNT; i++) {
     if (strncasecmp(shortcut, coins[i].coin_shortcut,
-                    sizeof(coins[i].coin_shortcut)) == 0) {
+                    sizeof(((CoinType*)0)->coin_shortcut)) == 0) {
       return &coins[i];
     }
   }
@@ -290,7 +350,7 @@ const CoinType* coinByShortcut(const char* shortcut) {
   return 0;
 }
 
-const CoinType* coinByName(const char* name) {
+const CoinInfo* coinByName(const char* name) {
   if (!name) {
     return 0;
   }
@@ -298,8 +358,8 @@ const CoinType* coinByName(const char* name) {
   int i;
 
   for (i = 0; i < COINS_COUNT; i++) {
-    if (strncasecmp(name, coins[i].coin_name, sizeof(coins[i].coin_name)) ==
-        0) {
+    if (strncasecmp(name, coins[i].coin_name,
+                    sizeof(((CoinType*)0)->coin_name)) == 0) {
       return &coins[i];
     }
   }
@@ -307,31 +367,27 @@ const CoinType* coinByName(const char* name) {
   return 0;
 }
 
-const CoinType* coinByNameOrTicker(const char* name) {
-  const CoinType* coin = coinByName(name);
+const CoinInfo* coinByNameOrTicker(const char* name) {
+  const CoinInfo* coin = coinByName(name);
   if (coin) return coin;
 
   return coinByShortcut(name);
 }
 
-const CoinType* coinByChainAddress(uint32_t chain_id, const uint8_t* address) {
+const CoinInfo* coinByChainAddress(uint32_t chain_id, const uint8_t* address) {
   if (chain_id != 1) return NULL;
 
   if (!address) return NULL;
 
   for (int i = 0; i < COINS_COUNT; i++) {
     if (!coins[i].has_contract_address) continue;
-
-    if (coins[i].contract_address.size != 20) continue;
-
-    if (memcmp(address, coins[i].contract_address.bytes, 20) == 0)
-      return &coins[i];
+    if (memcmp(address, coins[i].contract_address, 20) == 0) return &coins[i];
   }
 
   return NULL;
 }
 
-const CoinType* coinByAddressType(uint32_t address_type) {
+const CoinInfo* coinByAddressType(uint32_t address_type) {
   int i;
 
   for (i = 0; i < COINS_COUNT; i++) {
@@ -343,7 +399,7 @@ const CoinType* coinByAddressType(uint32_t address_type) {
   return 0;
 }
 
-const CoinType* coinBySlip44(uint32_t bip44_account_path) {
+const CoinInfo* coinBySlip44(uint32_t bip44_account_path) {
   for (int i = 0; i < COINS_COUNT; i++) {
     if (bip44_account_path == coins[i].bip44_account_path) {
       return &coins[i];
@@ -364,7 +420,7 @@ const CoinType* coinBySlip44(uint32_t bip44_account_path) {
  *     none
  *
  */
-void coin_amnt_to_str(const CoinType* coin, uint64_t amnt, char* buf, int len) {
+void coin_amnt_to_str(const CoinInfo* coin, uint64_t amnt, char* buf, int len) {
   uint64_t coin_fraction_part, coin_whole_part;
   char buf_fract[10];
 
@@ -409,7 +465,7 @@ void coin_amnt_to_str(const CoinType* coin, uint64_t amnt, char* buf, int len) {
   }
 }
 
-static const char* account_prefix(const CoinType* coin,
+static const char* account_prefix(const CoinInfo* coin,
                                   const uint32_t* address_n,
                                   size_t address_n_count, bool whole_account) {
   if (!coin->has_segwit || !coin->segwit) return "";
@@ -457,12 +513,6 @@ bool isEthereumLike(const char* coin_name) {
   return false;
 }
 
-static bool isEOS(const char* coin_name) {
-  if (strcmp(coin_name, "EOS") == 0) return true;
-
-  return false;
-}
-
 static bool isRipple(const char* coin_name) {
   if (strcmp(coin_name, "Ripple") == 0) return true;
 
@@ -476,16 +526,13 @@ bool isAccountBased(const char* coin_name) {
   if (isEthereumLike(coin_name)) {
     return true;
   }
-  if (isEOS(coin_name)) {
-    return true;
-  }
   if (isRipple(coin_name)) {
     return true;
   }
   return false;
 }
 
-bool bip32_node_to_string(char* node_str, size_t len, const CoinType* coin,
+bool bip32_node_to_string(char* node_str, size_t len, const CoinInfo* coin,
                           const uint32_t* address_n, size_t address_n_count,
                           bool whole_account, bool show_addridx) {
   if (address_n_count != 3 && address_n_count != 5) return false;

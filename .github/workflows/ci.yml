@@ -192,7 +192,9 @@ jobs:
 
   static-analysis:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # A full configuration scan of the combined firmware can exceed 30
+    # minutes even with a restored cache (alpha run 49554779264).
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -200,8 +202,22 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: false
 
+      - name: Initialize analyzer input headers
+        # Without crypto's array typedefs, output parameters are misread as
+        # uninitialized scalar inputs. Use the same pinned headers as builds.
+        run: git submodule update --init -- deps/crypto/trezor-firmware deps/device-protocol
+
       - name: Install cppcheck
-        run: sudo apt-get update && sudo apt-get install -y "cppcheck=$(cat scripts/cppcheck-version)"
+        shell: bash
+        run: |
+          # The analyzer and its dependencies are Ubuntu packages. An outage
+          # on an unrelated runner feed must not block the pinned analysis.
+          opts=()
+          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          fi
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y "cppcheck=$(cat scripts/cppcheck-version)"
 
       - name: Cache cppcheck analysis
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -522,6 +538,7 @@ jobs:
               make; \
               mkdir -p /root/keepkey-firmware/bin; \
               cp bin/*.bin /root/keepkey-firmware/bin/; \
+              python3 /root/keepkey-firmware/tools/check_pallas_ct_disassembly.py --elf bin/firmware.keepkey.elf --variant ${{ matrix.variant }}; \
               cp bin/*.elf /root/keepkey-firmware/bin/; \
               if ls bin/*.map >/dev/null 2>&1; then \
                 cp bin/*.map /root/keepkey-firmware/bin/; \
@@ -558,6 +575,7 @@ jobs:
           pip install --quiet --require-hashes -r tools/requirements-sram.txt
           python3 tools/check_sram_budget.py \
             --elf bin/firmware.keepkey.elf \
+            --lto-map bin/firmware.keepkey.map \
             --su-tar bin/stack-usage.tgz \
             --budgets tools/sram-budgets.json \
             --variant "${{ matrix.variant }}"
@@ -1272,7 +1290,6 @@ jobs:
           KK_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           KK_WORKFLOW_EVENT: ${{ github.event_name }}
           KK_FIRMWARE_PR: ${{ github.event.pull_request.html_url }}
-          KK_PYTHON_PR: https://github.com/keepkey/python-keepkey/pull/197
         run: python3 scripts/generate-test-report.py
 
       - name: Upload test report
@@ -1310,6 +1327,17 @@ jobs:
   # A failed gate job SKIPS everything downstream, and skipped is not red.
   # This job runs always() and fails unless every required job is exactly
   # `success`. publish-emulator is dispatch-only, so it is not listed.
+  # Evidence for intermediate fork revisions only. Never substitutes for CI.
+  stack-staging:
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      startsWith(github.head_ref, 'stack-rc20/b') &&
+      contains(fromJSON('["stack-rc20/b1","stack-rc20/b2","stack-rc20/b3","stack-rc20/b4","stack-rc20/b5","stack-rc20/b6","stack-rc20/b7","stack-rc20/b8"]'), github.head_ref)
+    runs-on: ubuntu-latest
+    needs: [build-arm-firmware, unit-tests, lint-format, secret-scan, static-analysis, check-submodules]
+    steps:
+      - run: test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = false
+
   ci-gate:
     name: CI gate
     if: always()
