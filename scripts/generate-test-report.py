@@ -430,7 +430,8 @@ KNOWN_CAPABILITIES = frozenset((
     "osmosis-wire-guards",
     "permit2-review", "prompt-workflow-unwind", "protected-ping-presence",
     "ripple-memo-policy", "session-trust-lifetime", "solana-certified-review",
-    "solana-lut-attestation", "solana-runtime-review", "storage-v19-kdf",
+    "solana-lut-attestation", "solana-runtime-review", "solana-two-step-signing",
+    "storage-v19-kdf",
     "tendermint-progress", "safe-reset-ceremony", "thor-deposit-review",
     "safe-typed-calls", "tron-trc20-review", "unverified-tx-confirm",
 ))

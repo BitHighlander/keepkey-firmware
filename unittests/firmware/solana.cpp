@@ -8,6 +8,7 @@ extern "C" {
 #include "trezor/crypto/bip39.h"
 #include "keepkey/firmware/clearsign_root.h"
 #include "keepkey/firmware/solana.h"
+#include "keepkey/firmware/solana_review.h"
 #include "trezor/crypto/base58.h"
 #include "trezor/crypto/curves.h"
 #include "trezor/crypto/ecdsa.h"
@@ -24,6 +25,7 @@ extern "C" {
 #include "kkconfirm_driver.h"
 #include "test_board.h"
 #include "pb_decode.h"
+#include "pb_encode.h"
 #include "gtest/gtest.h"
 #include <algorithm>
 #include <cstring>
@@ -1365,6 +1367,225 @@ static std::vector<uint8_t> v0_transfer(uint8_t program, uint8_t to, int loaded,
     raw.push_back(0);
   }
   return raw;
+}
+
+namespace {
+SolanaSignTx review_request(bool v0, int loaded = -1) {
+  auto raw = v0_transfer(2, 1, loaded);
+  if (!v0) {
+    raw.erase(raw.begin());
+    raw.pop_back();
+  }
+  SolanaSignTx msg = {};
+  const uint32_t path[] = {0x8000002c, 0x800001f5, 0x80000000, 0x80000000};
+  msg.address_n_count = 4;
+  memcpy(msg.address_n, path, sizeof(path));
+  msg.has_raw_tx = true;
+  msg.raw_tx.size = raw.size();
+  memcpy(msg.raw_tx.bytes, raw.data(), raw.size());
+  return msg;
+}
+
+bool review_digest(const SolanaSignTx& msg, uint8_t* out, uint8_t cluster = 1,
+                   uint8_t key = 0x11) {
+  SolanaParsedTx parsed = {};
+  const auto classification =
+      solana_inspectTx(msg.raw_tx.bytes, msg.raw_tx.size, &parsed);
+  uint8_t signer[32], genesis[32] = {cluster};
+  memset(signer, key, sizeof(signer));
+  return solana_review_commitment(&msg, &parsed, classification, false, signer,
+                                  genesis, out);
+}
+}  // namespace
+
+TEST(SolanaReview, NanopbRoundTripPreservesCommitmentAcrossPhases) {
+  SolanaReviewStart start = {}, reviewed = {};
+  SolanaReviewFinish finish = {}, refreshed = {};
+  start.transaction = review_request(true);
+  start.genesis_hash.size = 32;
+  start.genesis_hash.bytes[0] = 1;
+  finish.transaction = start.transaction;
+  finish.transaction.raw_tx.bytes[101]++;
+  finish.genesis_hash.size = 32;
+  finish.genesis_hash.bytes[0] = 1;
+  finish.challenge.size = 32;
+  finish.challenge.bytes[0] = 0xab;
+
+  auto roundtrip = [](const pb_field_t* fields, const void* src, void* dst) {
+    uint8_t buf[SolanaReviewFinish_size] = {};
+    auto writer = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&writer, fields, src)) return false;
+    auto reader = pb_istream_from_buffer(buf, writer.bytes_written);
+    return pb_decode(&reader, fields, dst);
+  };
+  ASSERT_TRUE(roundtrip(SolanaReviewStart_fields, &start, &reviewed));
+  ASSERT_TRUE(roundtrip(SolanaReviewFinish_fields, &finish, &refreshed));
+  ASSERT_EQ(32u, refreshed.challenge.size);
+  EXPECT_EQ(0xab, refreshed.challenge.bytes[0]);
+  uint8_t first[32], second[32];
+  ASSERT_TRUE(review_digest(reviewed.transaction, first));
+  ASSERT_TRUE(review_digest(refreshed.transaction, second));
+  EXPECT_EQ(0, memcmp(first, second, 32));
+  ASSERT_TRUE(solana_review_arm(first, refreshed.challenge.bytes,
+                                reviewed.transaction.raw_tx.bytes + 101, 0));
+  ASSERT_TRUE(solana_review_take(refreshed.challenge.bytes, 32, 1));
+  EXPECT_TRUE(solana_review_matches(
+      second, refreshed.transaction.raw_tx.bytes + 101, 2));
+  solana_review_abort();
+}
+
+TEST(SolanaReview, BareLegacyAndV0BindEveryByteExceptParsedBlockhash) {
+  uint8_t expected[32], candidate[32];
+  for (const bool v0 : {false, true}) {
+    auto msg = review_request(v0);
+    const size_t hash = v0 ? 101 : 100;
+    ASSERT_TRUE(review_digest(msg, expected));
+    for (size_t i = 0; i < msg.raw_tx.size; ++i) {
+      SCOPED_TRACE(i);
+      msg.raw_tx.bytes[i] ^= 1;
+      const bool same =
+          review_digest(msg, candidate) && !memcmp(candidate, expected, 32);
+      EXPECT_EQ(i >= hash && i < hash + 32, same);
+      msg.raw_tx.bytes[i] ^= 1;
+    }
+    EXPECT_FALSE(review_digest(msg, candidate, 1, 0x22));
+    EXPECT_FALSE(review_digest(msg, candidate, 0));
+    ASSERT_TRUE(review_digest(msg, candidate, 2));
+    EXPECT_NE(0, memcmp(candidate, expected, 32));
+    msg.address_n[2]++;
+    ASSERT_TRUE(review_digest(msg, candidate));
+    EXPECT_NE(0, memcmp(candidate, expected, 32));
+    msg.address_n[2]--;
+    msg.token_recipient_owner_count = 1;
+    msg.token_recipient_owner[0].size = 32;
+    ASSERT_TRUE(review_digest(msg, candidate));
+    EXPECT_NE(0, memcmp(candidate, expected, 32));
+  }
+}
+
+TEST(SolanaReview, RejectsNonceWrappersOpaqueAndRuntimeMaterial) {
+  uint8_t digest[32];
+  auto msg = review_request(false);
+  msg.raw_tx.bytes[0] = 2;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(true);
+  msg.raw_tx.bytes[0] = 0x81;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(false);
+  memmove(msg.raw_tx.bytes + 1, msg.raw_tx.bytes, msg.raw_tx.size++);
+  msg.raw_tx.bytes[0] = 0;
+  EXPECT_FALSE(review_digest(msg, digest));
+
+  msg = review_request(false);
+  const uint8_t advance[] = {2, 3, 1, 2, 0, 4, 4, 0, 0, 0};
+  memcpy(msg.raw_tx.bytes + 133, advance, sizeof(advance));
+  msg.raw_tx.size = 133 + sizeof(advance);
+  SolanaParsedTx parsed = {};
+  ASSERT_TRUE(solana_parseTx(msg.raw_tx.bytes, msg.raw_tx.size, &parsed));
+  ASSERT_EQ(parsed.instructions[0].type, SOL_INSTR_SYSTEM_ADVANCE_NONCE);
+  EXPECT_FALSE(review_digest(msg, digest));
+
+  msg = review_request(false);
+  msg.raw_tx.bytes[68] = 0x77;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(false);
+  msg.has_schema_signer_key_id = true;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(false);
+  msg.token_info_count = 1;
+  msg.token_info[0].has_signer_key_id = true;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(true, 1);
+  msg.lut_account_count = 1;
+  msg.lut_account[0].size = 32;
+  EXPECT_FALSE(review_digest(msg, digest));
+}
+
+/* Tests only the comparison AFTER attestation verification. The separate
+ * CertifiedLookupProofBindsMessageKeysOrderAndScope test covers the verifier.
+ */
+TEST(SolanaReview, OnlyVerifiedLutSignatureMayChangeInCertifiedMetadata) {
+  uint8_t signer[32], genesis[32] = {1}, digest[32], updated[32];
+  memset(signer, 0x11, sizeof(signer));
+  auto msg = review_request(true, 1);
+  msg.has_clearsign_certificate = true;
+  msg.clearsign_certificate.size = 139;
+  msg.has_schema_payload = msg.has_schema_signature = true;
+  msg.schema_payload.size = 20;
+  msg.schema_signature.size = 64;
+  msg.has_schema_signer_key_id = msg.has_lut_signer_key_id = true;
+  msg.schema_signer_key_id = msg.lut_signer_key_id = METADATA_KEYID_DELEGATE;
+  msg.has_lut_signature = true;
+  msg.lut_signature.size = 64;
+  msg.lut_account_count = 1;
+  msg.lut_account[0].size = 32;
+  msg.lut_account[0].bytes[0] = 0x42;
+  SolanaParsedTx tx = {};
+  const auto unresolved =
+      solana_inspectTx(msg.raw_tx.bytes, msg.raw_tx.size, &tx);
+  EXPECT_FALSE(solana_review_commitment(&msg, &tx, unresolved, true, signer,
+                                        genesis, digest));
+  auto compute = [&](uint8_t* output) {
+    uint8_t keys[1][32];
+    memcpy(keys[0], msg.lut_account[0].bytes, 32);
+    auto review = solana_inspectTxWithTrustedLut(msg.raw_tx.bytes,
+                                                 msg.raw_tx.size, keys, 1, &tx);
+    return solana_review_commitment(&msg, &tx, review, true, signer, genesis,
+                                    output);
+  };
+  ASSERT_TRUE(compute(digest));
+  msg.raw_tx.bytes[101]++;
+  msg.lut_signature.bytes[63]++;
+  ASSERT_TRUE(compute(updated));
+  EXPECT_EQ(0, memcmp(updated, digest, 32));
+  for (auto* field :
+       {msg.lut_account[0].bytes, msg.schema_signature.bytes,
+        msg.schema_payload.bytes, msg.clearsign_certificate.bytes}) {
+    field[0]++;
+    ASSERT_TRUE(compute(updated));
+    EXPECT_NE(0, memcmp(updated, digest, 32));
+    field[0]--;
+  }
+  msg.lut_signature.size = 63;
+  EXPECT_FALSE(compute(updated));
+  msg.lut_signature.size = 64;
+  msg.has_lut_signature = false;
+  EXPECT_FALSE(compute(updated));
+  msg.has_lut_signature = true;
+  msg.has_clearsign_certificate = false;
+  EXPECT_FALSE(compute(updated));
+}
+
+TEST(SolanaReview, ChallengeIsOneUseEvenOnFailureAndClockWrap) {
+  const uint8_t zero[32] = {}, challenge[32] = {1}, digest[32] = {2};
+  const uint8_t old_hash[32] = {3}, new_hash[32] = {4};
+  const uint32_t start = UINT32_MAX - 100;
+  for (const uint8_t* invalid : {zero, old_hash}) {
+    ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+    ASSERT_TRUE(solana_review_take(challenge, 32, start));
+    EXPECT_FALSE(solana_review_matches(digest, invalid, start + 1));
+    EXPECT_FALSE(solana_review_active());
+  }
+  EXPECT_FALSE(solana_review_arm(digest, zero, old_hash, start));
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_FALSE(solana_review_take(challenge, 31, start));
+  EXPECT_FALSE(solana_review_take(challenge, 32, start));
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_FALSE(solana_review_take(digest, 32, start));
+  EXPECT_FALSE(solana_review_active());
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_TRUE(solana_review_take(challenge, 32, start + 101));
+  EXPECT_TRUE(solana_review_matches(digest, new_hash, start + 102));
+  EXPECT_FALSE(solana_review_take(challenge, 32, start + 103));
+  EXPECT_FALSE(solana_review_active());
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_TRUE(solana_review_take(challenge, 32, start));
+  EXPECT_FALSE(solana_review_matches(challenge, new_hash, start + 1));
+  EXPECT_FALSE(solana_review_matches(digest, new_hash, start + 2));
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_FALSE(
+      solana_review_take(challenge, 32, start + SOLANA_REVIEW_TIMEOUT_MS));
+  EXPECT_FALSE(solana_review_active());
 }
 
 // An operand may name a lookup-table account, but only one that a table

@@ -202,6 +202,8 @@ __attribute__((weak)) void emulator_confirm_screen(const char* title,
 }
 #endif
 
+__attribute__((weak)) bool keepkey_confirmation_expired(void) { return false; }
+
 static bool confirm_screen(const char* request_title_param,
                            const char* request_body,
                            layout_notification_t layout_notification_func,
@@ -263,6 +265,10 @@ static bool confirm_screen(const char* request_title_param,
   cur_layout = LAYOUT_INVALID;
 
   while (1) {
+    if (keepkey_confirmation_expired()) {
+      ret_stat = false;
+      break;
+    }
 #ifndef EMULATOR
     svc_disable_interrupts();
 #endif
@@ -324,6 +330,13 @@ static bool confirm_screen(const char* request_title_param,
       }
     }
 
+    /* The poll can pass the deadline or invalidate the review. Neither a
+     * sampled release nor a pending DebugLink decision may outlive it. */
+    if (keepkey_confirmation_expired()) {
+      ret_stat = false;
+      break;
+    }
+
     if (new_ds == FINISHED) {
       ret_stat = true;
       break; /* confirmation done.  Exiting function */
@@ -354,6 +367,8 @@ static bool confirm_screen(const char* request_title_param,
   }
 
 confirm_screen_exit:
+  /* A cancelled or expired hold must not write to a retired stack frame. */
+  remove_runnable(&handle_confirm_timeout);
   memzero(msg_tiny_buf, sizeof(msg_tiny_buf));
 
   keepkey_button_set_on_press_handler(NULL, NULL);

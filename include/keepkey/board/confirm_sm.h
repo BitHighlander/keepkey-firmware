@@ -54,6 +54,9 @@
 /* The number of milliseconds to wait for a confirmation */
 #define CONFIRM_TIMEOUT_MS 1200
 
+/* Stop a signing hold on its workflow deadline or transport interruption. */
+bool keepkey_confirmation_expired(void);
+
 typedef enum { HOME, CONFIRM_WAIT, CONFIRMED, FINISHED } DisplayState;
 
 typedef enum {
