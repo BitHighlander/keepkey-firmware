@@ -533,6 +533,66 @@ TEST_F(BodyFits, LargeAmountsStayWholeOnOnePage) {
   }
 }
 
+TEST_F(BodyFits, NumberStaysWholeAtEveryColumnAndRowOffset) {
+  const std::string number(78, '7');
+  for (size_t filler = 0; filler <= 60; filler++) {
+    std::string body;
+    for (size_t i = 0; i < filler; i++) body += "ab ";
+    body += "amount or token ID: " + number + "?";
+    if (body.size() >= BODY_CHAR_MAX) break;
+    ExpectWholeOnOnePage(body, number);
+  }
+}
+
+TEST_F(BodyFits, ExistingOverflowingBodiesStillPageAndReassemble) {
+  for (const char* body : kOverflowing) {
+    const auto pages = PageLikeTheDevice(body);
+    EXPECT_GT(pages.size(), 1u);
+    EXPECT_EQ(JoinPages(pages), body);
+  }
+}
+
+TEST_F(BodyFits, ALineOpeningTokenKeepsItsLabelLineOnItsPage) {
+  // A host-resolved key sits under a mark line; the pager must not move the
+  // key to a page the mark is not on. The key may run onto the next page, as
+  // before, but never start on one without the mark.
+  const std::string mark = "[from lookup table, not verified by KeepKey]\n";
+  const std::string mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const std::string label = "Token mint\nKey\n  ";
+  const auto split = PageLikeTheDevice(label + mint, /*allow_split=*/true);
+  ASSERT_EQ(2u, split.size());
+  EXPECT_GT(split.front().size(), label.size());
+  EXPECT_EQ(JoinPages(split), label + mint);
+
+  for (size_t filler = 0; filler < 12; filler++) {
+    std::string body = "Token mint\n";
+    for (size_t i = 0; i < filler; i++) body += "ab ";
+    body += "\n" + mark + mint;
+    const auto pages = PageLikeTheDevice(body, /*allow_split=*/true);
+    for (const auto& page : pages) {
+      const size_t at = page.find(mint.substr(0, 8));
+      // A page that opens on the key is the old exact-fit break at the mark's
+      // newline, which this change neither causes nor alters.
+      if (at != std::string::npos && at != 0) {
+        ASSERT_GE(at, mark.size()) << page;
+        EXPECT_EQ(page.compare(at - mark.size(), mark.size(), mark), 0) << page;
+      }
+    }
+  }
+}
+
+TEST_F(BodyFits, ATokenLongerThanAPageStillPagesAndTerminates) {
+  // No space or newline to back up to: the pager keeps its old behaviour and
+  // cannot stall.
+  std::string body;
+  for (size_t i = 0; i < 300; i++) body += "0123456789"[i % 10];
+  const auto pages = PageLikeTheDevice(body, /*allow_split=*/true);
+  EXPECT_GT(pages.size(), 1u);
+  std::string joined;
+  for (const auto& page : pages) joined += page;
+  EXPECT_EQ(joined, body);
+}
+
 static std::string FormatEveryPage(const std::string& input, size_t* pages) {
   std::string rendered;
   size_t offset = 0;

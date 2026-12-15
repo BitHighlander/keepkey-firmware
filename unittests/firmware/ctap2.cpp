@@ -45,6 +45,22 @@ TEST(CTAP2, RejectsUnknownAndMalformedCommands) {
   ASSERT_EQ(response[0], CTAP2_ERR_INVALID_CBOR);
 }
 
+TEST(CTAP2, ClientPinReturnsP256KeyAgreement) {
+  const uint8_t request[] = {
+      CTAP2_CMD_CLIENT_PIN, 0xa2, 0x01, 0x01, 0x02, 0x02};
+  uint8_t response[256];
+  size_t response_length = 0;
+  ctap2_handle(request, sizeof(request), response, sizeof(response),
+               &response_length);
+  ASSERT_GT(response_length, 1u);
+  ASSERT_EQ(response[0], CTAP2_OK);
+  CborValue value;
+  ASSERT_TRUE(cbor_map_find(response + 1, response_length - 1, NULL, 1, &value,
+                            NULL, NULL));
+  ASSERT_EQ(value.type, CBOR_TYPE_MAP);
+  ASSERT_EQ(value.value, 5u);
+}
+
 TEST(CTAP2, ClientPinKeyAgreementFailsClosedWithoutCheckedEntropy) {
   rng_health_force_verdict(false);
   ctap2_init();

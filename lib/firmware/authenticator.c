@@ -81,7 +81,7 @@ static unsigned authenticator_cancel(void) {
   /* A nested confirmation refusal does not pass through fsm_msgCancel(), so it
    * must revoke the decrypted authenticator cache itself. */
   authenticator_clear_cache();
-  return CANCELED;
+  return AUTH_CANCELLED;
 }
 
 static bool authDisplayFieldValid(const char* value, size_t max_len) {
@@ -239,13 +239,15 @@ unsigned addAuthAccount(char* accountWithSeed) {
     goto cleanup;
   }
 
-  // Secret on its own screen: appended, its tail could be stored unseen.
+  // Keep the secret on its own screen. A 32-character base32 secret appended
+  // after domain/account can wrap past the OLED's three body rows, leaving the
+  // tail signed into storage but invisible to the user.
   if (!confirm(ButtonRequestType_ButtonRequest_Other, "Add Auth Account",
                "Domain: %.*s\nAccount: %.*s", DOMAIN_SIZE, domain, ACCOUNT_SIZE,
                account) ||
       !confirm(ButtonRequestType_ButtonRequest_Other, "TOTP Secret", "%s",
                seedStr)) {
-    result = CANCELED;
+    result = AUTH_CANCELLED;
     goto cleanup;
   }
 
@@ -260,7 +262,7 @@ unsigned addAuthAccount(char* accountWithSeed) {
 cleanup:
   memzero(authSecret, sizeof(authSecret));
   memzero(accountWithSeed, sourceLen);
-  if (result == CANCELED) authenticator_clear_cache();
+  if (result == AUTH_CANCELLED) authenticator_clear_cache();
   return result;
 }
 
@@ -361,7 +363,7 @@ unsigned generateOTP(char* accountWithMsg, char otpStr[]) {
                "Account: %.*s:%.*s\nTime: %s UTC", DOMAIN_SIZE - 1,
                authData[slot].domain, ACCOUNT_SIZE - 1, authData[slot].account,
                step_display)) {
-    result = CANCELED;
+    result = AUTH_CANCELLED;
     goto cleanup;
   }
 
@@ -393,7 +395,7 @@ cleanup:
   memzero(otp_candidate, sizeof(otp_candidate));
   memzero(otp_display, sizeof(otp_display));
   memzero(account_display, sizeof(account_display));
-  if (result == CANCELED) authenticator_clear_cache();
+  if (result == AUTH_CANCELLED) authenticator_clear_cache();
   return result;
 }
 
@@ -435,7 +437,8 @@ unsigned removeAuthAccount(char* domAcc) {
     return BADPASS;  // fingerprint did not match, passphrase incorrect
   }
 
-  // Older firmware allowed duplicates: a deletion removes every copy.
+  // Find every matching slot. Older firmware allowed duplicate identities, so
+  // a confirmed deletion must remove all copies atomically.
   for (unsigned slot = 0; slot < AUTHDATA_SIZE; slot++) {
     if (authData[slot].secretSize != 0 &&
         strncmp(authData[slot].domain, domain, DOMAIN_SIZE) == 0 &&

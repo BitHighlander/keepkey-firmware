@@ -34,7 +34,8 @@ set(sources
     usb_callbacks.cpp
     u2f.cpp
     ctap2.cpp
-    ctap2_cbor.cpp)
+    ctap2_cbor.cpp
+    seed_display.cpp)
 
 # Coin/token unit tests exercise handlers/helpers that are compiled out of the
 # bitcoin-only firmware; they only build against a full-feature firmware.
@@ -93,6 +94,8 @@ else()
   list(APPEND sources bitcoin_only.cpp)
 endif()
 
+# zcash.cpp exercises the Orchard engine (lib/firmware/zcash.c), which is only
+# compiled into kkfirmware when the privacy flag is on.
 if(${KK_ZCASH_PRIVACY})
   list(APPEND sources zcash.cpp)
 endif()

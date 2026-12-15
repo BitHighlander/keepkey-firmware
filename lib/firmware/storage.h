@@ -25,6 +25,7 @@
 #include "keepkey/firmware/authenticator.h"
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/policy.h"
+#include "keepkey/firmware/passkey.h"
 
 // The length of the external salt in bytes.
 #define EXTERNAL_SALT_SIZE 32
@@ -50,6 +51,8 @@ typedef struct _Storage {
     bool has_pin;
     bool has_wipe_code;
     uint32_t pin_failed_attempts;
+    uint8_t pin_failure_limit;
+    uint8_t confirmed_failures;
     bool has_language;
     char language[16];
     bool has_label;
@@ -69,6 +72,7 @@ typedef struct _Storage {
     bool no_backup;
     bool sca_hardened;
     bool v15_16_trans;
+    bool pin_kdf_v2;
     bool authdata_initialized;
     bool authdata_encrypted;
     uint8_t random_salt[32];
@@ -117,13 +121,42 @@ typedef enum {
   PIN_REWRAP  // PIN correct but storage key rewrapped, requires storage update
 } pintest_t;
 
+typedef enum {
+  PIN_KDF_V15,
+  PIN_KDF_V16,
+  PIN_KDF_V19,
+} pin_kdf_version_t;
+
+/* Keep experimental PIN_KDF_V19 off. V21 and its Bitcoin-only variant
+ * (10021 for wallets created on Bitcoin-only) both use storage_writeV20().
+ * It omits pin_kdf_v2, so a v19 wrap would be unreadable after reboot.
+ * Only the retired V19 codec stores this flag. Never reuse versions 18 or 19.
+ *
+ * Prerequisites for a one-way migration
+ * - Allocate a fresh format in storage_versions.inc. Save and restore the
+ *   KDF flag with the wrapped key on setup, PIN change and rewrap.
+ * - Unlock old records with their original KDF before rewrapping.
+ * - Require a bootloader security epoch that blocks incompatible firmware.
+ * - Test both products for migration, wrong and correct PINs, PIN changes,
+ *   interrupted writes and unlock after reboot. Add new-format cases beside
+ *   Storage.PinKdfV2FlagIsVersionedInV19 in unittests/firmware/storage.cpp. */
+#define STORAGE_PIN_KDF_V19 0
+
+/* Single source of truth for KDF selection, so tests cannot drift from
+ * production by reimplementing the choice. Both the unlock path and the unit
+ * tests must call these rather than naming a PIN_KDF_* constant directly. */
+pin_kdf_version_t storage_activePinKdfVersion(bool v15_16_trans,
+                                              bool pin_kdf_v2);
+pin_kdf_version_t storage_rewrapPinKdfVersion(void);
+
 #define MAX_MNEMONIC_LEN 240
 
 void storage_loadNode(HDNode* dst, const HDNodeType* src);
 
 /// Derive the wrapping key from the user's pin.
 void storage_deriveWrappingKey(const char* pin, uint8_t wrapping_key[64],
-                               bool sca_hardened, bool v15_16_trans,
+                               bool sca_hardened,
+                               pin_kdf_version_t pin_kdf_version,
                                const uint8_t random_salt[RANDOM_SALT_LEN],
                                const char* message);
 
@@ -150,7 +183,7 @@ void storage_keyFingerprint(const uint8_t key[64], uint8_t fingerprint[32]);
 pintest_t storage_isPinCorrect_impl(const char* pin, uint8_t wrapped_key[64],
                                     const uint8_t fingerprint[32],
                                     bool* sca_hardened, bool* v15_16_trans,
-                                    uint8_t key[64],
+                                    bool* pin_kdf_v2, uint8_t key[64],
                                     uint8_t random_salt[RANDOM_SALT_LEN]);
 
 pintest_t storage_isWipeCodeCorrect_impl(const char* wipe_code,
@@ -215,12 +248,14 @@ void storage_readV2(SessionState* ss, ConfigFlash* dst, const char* flash,
                     size_t len);
 void storage_readV11(ConfigFlash* dst, const char* flash, size_t len);
 void storage_readV16(ConfigFlash* dst, const char* flash, size_t len);
+void storage_readV17(ConfigFlash* dst, const char* flash, size_t len);
+void storage_readV20(ConfigFlash* dst, const char* flash, size_t len);
+void storage_readV19(ConfigFlash* dst, const char* flash, size_t len);
 void storage_writeV11(char* flash, size_t len, const ConfigFlash* src);
 void storage_writeV16(char* flash, size_t len, const ConfigFlash* src);
-void storage_readV20(ConfigFlash* dst, const char* flash, size_t len);
+void storage_writeV17(char* flash, size_t len, const ConfigFlash* src);
 void storage_writeV20(char* flash, size_t len, const ConfigFlash* src);
-void storage_readStorageV20(Storage* storage, const char* ptr, size_t len);
-void storage_writeStorageV20(char* ptr, size_t len, const Storage* storage);
+void storage_writeV19(char* flash, size_t len, const ConfigFlash* src);
 
 void storage_readMeta(Metadata* meta, const char* ptr, size_t len);
 void storage_readPolicyV1(PolicyType* policy, const char* ptr, size_t len);
@@ -228,12 +263,14 @@ void storage_readHDNode(HDNodeType* node, const char* ptr, size_t len);
 void storage_readStorageV1(SessionState* ss, Storage* storage, const char* ptr,
                            size_t len);
 void storage_readStorageV11(Storage* storage, const char* ptr, size_t len);
+void storage_readStorageV20(Storage* storage, const char* ptr, size_t len);
 void storage_readCacheV1(Cache* cache, const char* ptr, size_t len);
 
 void storage_writeMeta(char* ptr, size_t len, const Metadata* meta);
 void storage_writePolicyV1(char* ptr, size_t len, const PolicyType* policy);
 void storage_writeHDNode(char* ptr, size_t len, const HDNodeType* node);
 void storage_writeStorageV11(char* ptr, size_t len, const Storage* storage);
+void storage_writeStorageV20(char* ptr, size_t len, const Storage* storage);
 void storage_writeCacheV1(char* ptr, size_t len, const Cache* cache);
 
 bool storage_setPolicy_impl(PolicyType ps[POLICY_COUNT],
