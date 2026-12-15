@@ -265,9 +265,14 @@ _BLOCK13_NATIVE_FULL_ONLY = {
     "Block13ResetProgress.GenericTendermintWireSurfaceRemainsUnmapped",
 } | {
     "Block13OsmosisWire." + name for name in (
+        "SendDisplaysFormattedAmount",
         "SendAcceptsCanonicalUint64BoundaryAndZero",
         "SendRejectsOverflowAndNoncanonicalBeforeReview",
         "MissingAmountAndInvalidDenomFailBeforeReview",
+        "StakingShowsAddressesAndAmountOrRewards",
+        "RedelegateShowsAmountAndValidators",
+        "IbcTransferShowsAmountAndRoute",
+        "PoolWithdrawalShowsBothMinimaAndShares",
         "SwapAndPoolAmountsRemainWiderThanUint64",
         "NonNativeDenominationsAreNotCappedAtUint64",
         "NativeDenominationStaysCappedForWideAmounts",
@@ -275,6 +280,7 @@ _BLOCK13_NATIVE_FULL_ONLY = {
 } | {
     "Chains/Block13CoinProgress.%s/%s" % (case, chain)
     for case in (
+        "ChangePinEndsProgress",
         "AcceptedInitialRequestRenewsDeadline",
         "InvalidInitialRequestCannotRenewDeadline",
         "AcceptedContinuationsDeferThenPollingExpires",

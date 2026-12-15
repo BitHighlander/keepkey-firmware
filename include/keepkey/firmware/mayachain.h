@@ -21,6 +21,13 @@
 typedef struct _MayachainSignTx MayachainSignTx;
 typedef struct _MayachainMsgDeposit MayachainMsgDeposit;
 
+// Returns true iff `denom` is a plausible MAYAChain denom: non-empty,
+// and contains only lowercase alpha, digits, '.', '/', or '-'.
+bool mayachain_isValidDenom(const char* denom);
+
+// Deposit asset grammar: also accepts uppercase letters and '~'.
+bool mayachain_isValidAsset(const char* asset);
+
 bool mayachain_signTxInit(const HDNode* _node, const MayachainSignTx* _msg);
 bool mayachain_signTxUpdateMsgSend(const uint64_t amount,
                                    const char* to_address, const char* denom);
@@ -68,5 +75,12 @@ typedef enum {
 //          see MayachainMemoResult
 MayachainMemoResult mayachain_parseConfirmMemo(const char* swapStr,
                                                size_t size);
+
+// True iff the memo's chain field (the text between the first ':' and the
+// following '.') names a chain only MAYAChain routes (MAYA, DASH, KUJI).
+// THORChain has none of these, so such a memo can only be a Maya memo. A memo
+// for a chain both networks serve (BTC.BTC, ETH.ETH) is NOT identifiable from
+// its bytes.
+bool mayachain_memoIsMayaOnly(const char* memo, size_t size);
 
 #endif

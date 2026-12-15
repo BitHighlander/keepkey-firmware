@@ -1,3 +1,4 @@
+
 void fsm_msgThorchainGetAddress(const ThorchainGetAddress* msg) {
   RESP_INIT(ThorchainAddress);
 
@@ -122,6 +123,13 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
   // Confirm transaction basics
   // supports only 1 message ack
   CHECK_PARAM(thorchain_signingIsInited(), "Signing not in progress");
+  if (msg->has_send == msg->has_deposit) {
+    thorchain_signAbort();
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Expected exactly one THORChain message"));
+    layoutHome();
+    return;
+  }
   if (msg->has_send && msg->send.has_to_address && msg->send.has_amount) {
     // pass
   } else if (msg->has_deposit && msg->deposit.has_asset &&
@@ -150,12 +158,14 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
           : "rune";
 
   if (msg->has_send) {
-    if (!tendermint_isValidDenom(coin_denom)) {
+    // Validate before any display so untrusted strings never reach the UI.
+    if (!thorchain_isValidDenom(coin_denom)) {
       thorchain_signAbort();
       fsm_sendFailure(FailureType_Failure_SyntaxError, "Invalid denom");
       layoutHome();
       return;
     }
+
     switch (msg->send.address_type) {
       case OutputAddressType_TRANSFER:
       default: {
@@ -165,8 +175,8 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
         if (!bn_format_uint64(msg->send.amount, NULL, NULL, 8, 0, false,
                               amount_str, sizeof(amount_str))) {
           thorchain_signAbort();
-          fsm_sendFailure(FailureType_Failure_SyntaxError,
-                          "Invalid THORChain send amount");
+          fsm_sendFailure(FailureType_Failure_FirmwareError,
+                          _("Failed to format amount"));
           layoutHome();
           return;
         }
@@ -186,7 +196,9 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
           layoutHome();
           return;
         }
-        if (!confirm_transaction_output(
+        if (!contact_book_confirm_chain("cosmos", sign_tx->chain_id,
+                                        msg->send.to_address) ||
+            !confirm_transaction_output(
                 ButtonRequestType_ButtonRequest_ConfirmOutput, amount_str,
                 msg->send.to_address)) {
           thorchain_signAbort();
@@ -194,6 +206,7 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
           layoutHome();
           return;
         }
+        // Confirm the asset denom on its own screen.
         if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Asset",
                      "%s", coin_denom)) {
           thorchain_signAbort();
@@ -217,13 +230,9 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
   } else if (msg->has_deposit) {
     const char* const signer_prefix =
         sign_tx->has_testnet && sign_tx->testnet ? "tthor" : "thor";
-    /* The signer must be THIS session's account, not merely a well-formed
-       address on the right network. MsgDeposit serializes `signer` verbatim as
-       the message authority, so a valid-but-foreign address produced a signed
-       document the device's key cannot authorize -- and the confirmation below
-       labels that address as though it were a destination, so the screen would
-       not have given it away. */
-    if (!tendermint_isValidAsset(msg->deposit.asset) ||
+    /* MsgDeposit names the account authorizing the deposit. The memo
+       carries the operation and any separate destination. */
+    if (!thorchain_isValidAsset(msg->deposit.asset) ||
         !tendermint_validateBech32Address(msg->deposit.signer, signer_prefix) ||
         !thorchain_addressIsSigner(msg->deposit.signer)) {
       thorchain_signAbort();
@@ -244,13 +253,12 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
                                 amount_str, sizeof(amount_str))) {
       thorchain_signAbort();
       fsm_sendFailure(FailureType_Failure_SyntaxError,
-                      "Invalid THORChain deposit amount");
+                      "Invalid or undisplayable deposit amount");
       layoutHome();
       return;
     }
-    if (!confirm_transaction_output(
-            ButtonRequestType_ButtonRequest_ConfirmOutput, amount_str,
-            msg->deposit.signer)) {
+    if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Deposit signer", "%s\n%s", amount_str, msg->deposit.signer)) {
       thorchain_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();
@@ -308,21 +316,15 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
     return;
   }
 
-  /* Review the OUTER transaction memo whenever it is present -- including when
-   * the deposit carries one of its own.
-   *
-   * These are two different strings in the signed document, not one superseding
-   * the other: thorchain_signTxInit() hashes sign_tx->memo into the StdSignDoc
-   * "memo" field, and the MsgDeposit value below hashes deposit.memo
-   * separately. Skipping this review when deposit.has_memo let a host show a
-   * benign deposit memo while a different outer memo was signed unseen -- the
-   * exact thing this release line exists to prevent. Both are signed, so both
-   * are shown. */
   if (sign_tx->has_memo) {
-    // See if we can parse the tx memo.
+    // See if we can parse the tx memo. The transaction and deposit memos are
+    // distinct signed fields, so both are reviewed when both are present.
     /* strnlen, not sizeof -- see the deposit path above. */
-    ThorchainMemoResult memo_result = thorchain_parseConfirmMemo(
-        sign_tx->memo, strnlen(sign_tx->memo, sizeof(sign_tx->memo)));
+    const size_t len = strnlen(sign_tx->memo, sizeof(sign_tx->memo));
+    const ThorchainMemoResult memo_result =
+        cosmos_single_send(msg->has_send, sign_tx->msg_count)
+            ? thorchain_parseConfirmMemo(sign_tx->memo, len)
+            : THORCHAIN_MEMO_UNPARSED;
     if (memo_result == THORCHAIN_MEMO_CANCELLED) {
       // A memo screen was refused: a refusal to sign, not a parse failure.
       thorchain_signAbort();
@@ -333,8 +335,7 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
     if (memo_result == THORCHAIN_MEMO_UNPARSED) {
       /* Memo not recognizable, ask to confirm it -- length-aware, see above. */
       if (!confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmMemo, _("Memo"),
-                         (const uint8_t*)sign_tx->memo,
-                         strnlen(sign_tx->memo, sizeof(sign_tx->memo)))) {
+                         (const uint8_t*)sign_tx->memo, len)) {
         thorchain_signAbort();
         fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
         layoutHome();
@@ -364,10 +365,10 @@ void fsm_msgThorchainMsgAck(const ThorchainMsgAck* msg) {
     return;
   }
 
+  const char* asset = msg->has_deposit ? msg->deposit.asset : coin_denom;
+  if (msg->has_send && strcmp(coin_denom, "rune") == 0) asset = "RUNE";
   if (!confirm(ButtonRequestType_ButtonRequest_SignTx, node_str,
-               "Sign %s on %s? Fee: %s. Gas: %" PRIu32 ".",
-               (msg->has_send && strcmp(coin_denom, "rune") != 0) ? coin_denom
-                                                                  : "RUNE",
+               "Sign %s on %s? Fee: %s. Gas: %" PRIu32 ".", asset,
                sign_tx->chain_id, fee_str, sign_tx->gas)) {
     thorchain_signAbort();
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);

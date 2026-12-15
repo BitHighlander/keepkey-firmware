@@ -18,6 +18,7 @@
  */
 
 #include "keepkey/firmware/thorchain.h"
+#include "keepkey/firmware/mayachain.h"
 #include "keepkey/board/confirm_sm.h"
 #include "keepkey/board/util.h"
 #include "keepkey/firmware/home_sm.h"
@@ -33,10 +34,12 @@
 #include <string.h>
 #include <time.h>
 
-bool thorchain_confirm_full_memo(const char* title, const char* memo,
-                                 size_t len) {
-  return confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                       (const uint8_t*)memo, len);
+bool thorchain_isValidDenom(const char* denom) {
+  return tendermint_isValidDenom(denom);
+}
+
+bool thorchain_isValidAsset(const char* asset) {
+  return tendermint_isValidAsset(asset);
 }
 
 static CONFIDENTIAL HDNode node;
@@ -62,6 +65,12 @@ bool thorchain_formatAmount(uint64_t amount, const char* asset, char* out,
 
 bool thorchain_signTxInit(const HDNode* _node, const ThorchainSignTx* _msg) {
   thorchain_signAbort();
+  /* Validate the envelope before any of it is hashed, the way
+     osmosis_signTxInit() does. msg_count drives the msgs_remaining countdown,
+     so an absent or zero count would underflow on the first approved message
+     and the session would never finish; chain_id is both serialized into the
+     sign doc and printed on the final approval sentence, so it has to be safe
+     text before either use. */
   if (!_node || !_msg || !_msg->has_msg_count || _msg->msg_count == 0 ||
       !_msg->has_chain_id || !tendermint_validateSafeText(_msg->chain_id)) {
     return false;
@@ -116,6 +125,8 @@ bool thorchain_signTxInit(const HDNode* _node, const ThorchainSignTx* _msg) {
   // 10
   sha256_Update(&ctx, (uint8_t*)"\",\"msgs\":[", 10);
 
+  /* Only arm the session once the prologue actually hashed: a half-written
+     sign doc must not accept messages. */
   if (!success) {
     thorchain_signAbort();
     return false;
@@ -156,9 +167,16 @@ bool thorchain_signTxUpdateMsgSend(const uint64_t amount,
     return false;
   }
 
+  // Default to "rune" for backward compatibility; validate all non-default
+  // denoms
   const char* coin_denom = (denom && denom[0]) ? denom : "rune";
-  if (!tendermint_isValidDenom(coin_denom)) return false;
+  if (!thorchain_isValidDenom(coin_denom)) {
+    return false;
+  }
 
+  /* msgs[] elements are comma-separated; without this the second approved
+     message concatenates onto the first and the signature covers non-JSON.
+     Same shape as binance.c and osmosis.c on this head. */
   if (has_message) {
     sha256_Update(&ctx, (uint8_t*)",", 1);
   }
@@ -168,11 +186,13 @@ bool thorchain_signTxUpdateMsgSend(const uint64_t amount,
   const char* const prelude = "{\"type\":\"thorchain/MsgSend\",\"value\":{";
   sha256_Update(&ctx, (uint8_t*)prelude, strlen(prelude));
 
-  // Serialize the host-provided denomination exactly as reviewed.
+  // Write amount prefix: 21 + ^20 = ^41
   success &= tendermint_snprintf(
       &ctx, buffer, sizeof(buffer),
       "\"amount\":[{\"amount\":\"%" PRIu64 "\",\"denom\":\"", amount);
+  // Use escaping as defense-in-depth; valid denoms have no escapable chars
   tendermint_sha256UpdateEscaped(&ctx, coin_denom, strlen(coin_denom));
+  // Close coins array: 3 bytes
   sha256_Update(&ctx, (uint8_t*)"\"}]", 3);
 
   // 17 + 45 + 1 = 63
@@ -192,14 +212,15 @@ bool thorchain_signTxUpdateMsgDeposit(const ThorchainMsgDeposit* depmsg) {
   if (!initialized || msgs_remaining == 0) return false;
 
   const char* const signer_prefix = testnet ? "tthor" : "thor";
-  if (!depmsg || !depmsg->has_asset ||
-      !tendermint_isValidAsset(depmsg->asset) || !depmsg->has_signer ||
+  if (!depmsg || !depmsg->has_asset || !thorchain_isValidAsset(depmsg->asset) ||
+      !depmsg->has_signer ||
       !tendermint_validateBech32Address(depmsg->signer, signer_prefix)) {
     return false;
   }
 
   char buffer[64 + 1];
 
+  // See the MsgSend path: msgs[] elements need the separator.
   if (has_message) {
     sha256_Update(&ctx, (uint8_t*)",", 1);
   }
@@ -269,6 +290,8 @@ bool thorchain_addressIsSigner(const char* address) {
 
 bool thorchain_signingIsInited(void) { return initialized; }
 
+/* msgs_remaining == 0 alone is also the pre-init state, so require that at
+   least one message actually hashed before the sign doc can be finalized. */
 bool thorchain_signingIsFinished(void) {
   return msgs_remaining == 0 && has_message;
 }
@@ -281,73 +304,47 @@ void thorchain_signAbort(void) {
   memzero(&node, sizeof(node));
 }
 
-/* strtok() discards empty delimiter-separated components. Empty memo fields
- * are positional and meaningful -- for example, an omitted swap limit before
- * an affiliate is encoded as `::`. Structured review cannot use a tokenizer
- * that turns that memo into the same token sequence as one with no empty
- * position, because it can label the affiliate as the limit or otherwise
- * shift every field that follows.
- *
- * Treat any empty `:` or `.` component as non-canonical for this legacy
- * parser. Callers either disclose the raw memo (UTXO) or refuse the structured
- * EVM path. This is deliberately fail-closed until the parser is replaced by
- * one that preserves and understands every position in the current grammar. */
-static bool thorchain_memo_has_empty_component(const char* memo, size_t size) {
-  if (!memo || size == 0) return true;
-
-  for (size_t i = 0; i < size; i++) {
-    if (memo[i] != ':' && memo[i] != '.') continue;
-
-    if (i == 0 || i + 1 == size || memo[i - 1] == ':' || memo[i - 1] == '.' ||
-        memo[i + 1] == ':' || memo[i + 1] == '.') {
-      return true;
-    }
-  }
-
-  return false;
+/* Page the COMPLETE raw memo so nothing is truncated behind confirm()'s body
+ * budget. THORChain memos are ASCII; a non-printable byte gets a hex page so
+ * even a malformed memo is fully disclosed rather than hidden. Shared with the
+ * MAYA path (mayachain memos use the same grammar) and the native signing
+ * handlers, which page this as the authoritative disclosure after any
+ * best-effort structured summary. */
+bool thorchain_confirm_full_memo(const char* title, const char* memo,
+                                 size_t len) {
+  return confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
+                       (const uint8_t*)memo, len);
 }
 
+/* Validate the chain/asset separator before the positional parser labels
+ * fields. Empty colon-delimited fields remain meaningful and supported. */
 static bool thorchain_memo_has_canonical_separators(const char* memo,
                                                     size_t size) {
-  /* The grammar is  OP:CHAIN.ASSET:DEST:LIMIT[:AFFILIATE:BPS]  -- ':' between
-     fields, '.' only inside the chain/asset pair.
-
-     The tokenizer below cannot tell the two apart. After splitting the
-     operation on ':' it calls strtok(NULL, ":.") three times, so ':' and '.'
-     are interchangeable for everything it reads. A memo that puts a colon
-     where the dot belongs,
-
-         SWAP:ETH:USDT:dest:limit
-
-     therefore produces exactly the same three tokens as SWAP:ETH.USDT:... and
-     is reviewed as "asset USDT on chain ETH", while THORChain/MAYAChain read
-     that same memo with USDT as the DESTINATION -- every field after the
-     operation shifts by one, including the address the funds go to. The screen
-     and the protocol disagree about a memo the signature covers.
-
-     Require the dot exactly once and only inside the second colon-delimited
-     field. Anything else is not this grammar, so it goes to the raw-byte path
-     rather than through a parser that would mislabel it. A destination that
-     legitimately contains a dot is refused here too; disclosure of the exact
-     bytes is the safe direction, and this parser is fail-closed by design. */
+  /* The grammar requires OP:CHAIN.ASSET. Dots in later positional fields are
+   * data (for example the THOR.RUNE asymmetric-withdrawal selector), so they
+   * must not be confused with the one separator required in field 1. */
   if (!memo || size == 0) return false;
 
   size_t field = 0;
-  size_t dots_total = 0;
   size_t dots_in_asset_field = 0;
+  bool has_chain = false;
+  bool has_asset = false;
 
   for (size_t i = 0; i < size; i++) {
     if (memo[i] == ':') {
       field++;
       continue;
     }
-    if (memo[i] == '.') {
-      dots_total++;
-      if (field == 1) dots_in_asset_field++;
-    }
+    if (field != 1) continue;
+    if (memo[i] == '.')
+      dots_in_asset_field++;
+    else if (dots_in_asset_field == 0)
+      has_chain = true;
+    else
+      has_asset = true;
   }
 
-  return dots_total == 1 && dots_in_asset_field == 1;
+  return dots_in_asset_field == 1 && has_chain && has_asset;
 }
 
 static bool thorchain_memo_is_structured_text(const char* memo, size_t size) {
@@ -376,168 +373,307 @@ static bool thorchain_parse_bps(const char* text, uint16_t* bps) {
   return true;
 }
 
-ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
-                                               size_t size) {
+/* Render a swap memo's limit in units of the output asset. THORChain
+ * states every asset's amount in 1e8 units, so "6074" swapping to BTC.BTC is
+ * 0.00006074 BTC. Only a canonical decimal integer is rendered; anything else
+ * returns false and the caller shows the raw text. Outputs on the MAYA chain
+ * are never rendered: CACAO uses 1e10, and the BTC OP_RETURN caller cannot
+ * tell a Maya memo from a THORChain one. */
+static bool thorchain_formatLimit(const char* limit, const char* chain,
+                                  const char* asset, char* out, size_t out_len,
+                                  const char* agg) {
+  if (!limit || !chain || !asset || limit[0] == '\0') return false;
+  if (strlen(chain) == 4 && (chain[0] | 0x20) == 'm' &&
+      (chain[1] | 0x20) == 'a' && (chain[2] | 0x20) == 'y' &&
+      (chain[3] | 0x20) == 'a') {
+    return false;
+  }
+  if (limit[0] == '0' && limit[1] != '\0') return false;
+
+  uint64_t value = 0;
+  for (const char* p = limit; *p; p++) {
+    if (*p < '0' || *p > '9') return false;
+    const uint64_t digit = (uint64_t)(*p - '0');
+    if (value > (UINT64_MAX - digit) / 10u) return false;
+    value = value * 10u + digit;
+  }
+
+  int n;
+  if (value == 0) {
+    n = snprintf(out, out_len,
+                 agg ? "Intermediate min 0" : "No minimum output (limit 0)");
+  } else {
+    /* CHAIN.SYMBOL, without a token's contract suffix: the asset screen just
+     * before this one already showed the full asset. */
+    const char* dash = strchr(asset, '-');
+    const size_t chain_len = strlen(chain);
+    const size_t sym_len = dash ? (size_t)(dash - asset) : strlen(asset);
+    char ticker[THORCHAIN_ASSET_SUFFIX_LEN + 1];
+    if (sym_len == 0 || chain_len + 1 + sym_len >= sizeof(ticker)) {
+      return false;
+    }
+    memcpy(ticker, chain, chain_len);
+    ticker[chain_len] = '.';
+    memcpy(ticker + chain_len + 1, asset, sym_len);
+    ticker[chain_len + 1 + sym_len] = '\0';
+
+    char amount[48];
+    if (!thorchain_formatAmount(value, ticker, amount, sizeof(amount))) {
+      return false;
+    }
+    n = snprintf(out, out_len, agg ? "Intermediate min %s" : "Swap limit %s",
+                 amount);
+  }
+  return n > 0 && (size_t)n < out_len;
+}
+
+static ThorchainMemoResult parse_memo(const char* swapStr, size_t size,
+                                      bool known_thor) {
   /*
     Input: swapStr is candidate thorchain data
            size is the size of swapStr (<= 256)
     Memos should be of the form:
-    transaction:chain.ticker-id:destination:limit[:affiliate:fee_bps...]
+    transaction:chain.ticker-id:destination:limit:affiliate:fee_bps
                 ^^^^^^^^^^^^^^----------asset
 
-    So, swap USDT to dest address 0x41e55..., limit 420
-    SWAP:ETH.USDT-0xdac17f958d2ee523a2206206994597c13d831ec7:0x41e5560054824ea6b0732e656e3ad64e20e94e45:420
+    So, swap USDT to dest address 0x41e55..., limit 420, affiliate "kk"
+    skimming 75 basis points:
+    SWAP:ETH.USDT-0xdac17f958d2ee523a2206206994597c13d831ec7:0x41e5560054824ea6b0732e656e3ad64e20e94e45:420:kk:75
 
     Swap transactions can be indicated by "SWAP" or "s" or "="
 
-    Fields past the ones labelled below (affiliate, affiliate fee, aggregator
-    routing) are executed by THORChain, so each branch pages whatever is left
-    rather than signing it unseen.
+    Fields are split on ':' PRESERVING empty fields so a blank field (e.g.
+    an empty limit in "=:ETH.ETH:0xdest::kk:75") can never shift a later
+    field (e.g. the affiliate) into an earlier display slot.
   */
 
-  // THORChain's memo maximum, and the largest `size` any caller can pass.
-  enum { THORCHAIN_MEMO_MAX = 256 };
-
-  char* parseTokPtrs[5] = {NULL, NULL, NULL, NULL,
-                           NULL};  // we can parse up to 5 labelled tokens
-  char* tok;
-  // One byte past the maximum, so a full-length memo is still NUL terminated
-  // by the memzero below.
-  char memoBuf[THORCHAIN_MEMO_MAX + 1];
-  uint16_t ctr;
+  /* Up to 9 fields for a DEX-aggregator swap
+   * (SWAP:ASSET:DEST:LIM:AFFILIATE:FEE:AGGREGATOR:FINALTOKEN:MINOUT); the 10th
+   * slot lets us detect (and reject) a memo with more fields than any known
+   * grammar rather than silently merging the tail into a displayed field. */
+  char* fields[10] = {NULL, NULL, NULL, NULL, NULL,
+                      NULL, NULL, NULL, NULL, NULL};
+  /* Memos are documented/accepted up to 256 bytes; memoBuf reserves one
+   * extra byte so a full 256-byte memo still leaves a guaranteed NUL
+   * terminator, instead of the copy silently dropping its last byte. */
+  enum { MEMO_MAX = 256 };
+  char memoBuf[MEMO_MAX + 1];
+  size_t nfields, i;
+  char *chain, *asset;
 
   // check if memo data is recognized
 
-  if (size > THORCHAIN_MEMO_MAX ||
-      thorchain_memo_has_empty_component(swapStr, size) ||
-      !thorchain_memo_is_structured_text(swapStr, size) ||
+  if (size > MEMO_MAX || !thorchain_memo_is_structured_text(swapStr, size) ||
       !thorchain_memo_has_canonical_separators(swapStr, size)) {
     return THORCHAIN_MEMO_UNPARSED;
   }
   memzero(memoBuf, sizeof(memoBuf));
-  /* `size` is a byte count and swapStr is NOT guaranteed to be NUL
-     terminated - the BTC OP_RETURN caller hands us raw script bytes. strlcpy
-     copies only size-1 of them, silently dropping the memo's last character
-     (an affiliate fee of "75" bps renders as "7"), and then walks past the end
-     of the source looking for a terminator. Copy exactly `size` bytes; the
-     memzero'd tail terminates them. */
+  /* size is a byte count, not necessarily including a NUL: the BTC
+   * OP_RETURN caller passes raw memo bytes with no terminator. strlcpy
+   * would copy only size-1 bytes and silently drop the memo's last
+   * character (turning an affiliate fee of "75" bps into "7"). Copy the
+   * bytes exactly (size <= MEMO_MAX < sizeof(memoBuf), so this never
+   * overflows and always leaves at least one zeroed terminator byte);
+   * the zeroed buffer provides termination. */
   memcpy(memoBuf, swapStr, size);
 
-  /* strtok below treats memoBuf as a C string, so it stops at the first NUL --
-     but `size` bytes were copied and ALL of them are covered by the signature.
-     A memo such as "=:ETH.ETH:<dest>:0\0:affiliate:75" would parse and confirm
-     as if it ended at the zero byte while the suffix stayed in the signed
-     calldata. The EVM caller passes the true ABI length, so those bytes are
-     real.
+  /* The field split below treats memoBuf as a C string, so it stops at the
+     first NUL -- but `size` bytes were copied and ALL of them are covered by
+     the signature. A memo such as "=:ETH.ETH:<dest>:0\0:affiliate:75" would
+     parse and confirm as if it ended at the zero byte while the suffix stayed
+     in the signed calldata. The EVM caller passes the true ABI length, so
+     those bytes are real.
 
-     Reject ANY NUL inside the declared length, including a trailing one.
-
-     An earlier version of this check exempted trailing NULs on the grounds
-     that nothing is hidden behind them. That was wrong twice over. It was
-     adopted to make two test fixtures pass -- fixtures that declare 59 bytes
-     for a 58-byte memo -- which is the one thing the release invariant forbids:
-     tests adapt to disclosure, disclosure never weakens for a test. And it
-     accepts a length word that does not describe its own content, which is the
-     same non-canonical ABI encoding that the offset-word validation already
-     refuses. A declaration the device cannot trust is not made trustworthy by
-     the bytes it misdescribes happening to be zero.
-
-     The caller's UNPARSED path discloses the raw bytes with a length-aware
-     writer, so nothing is lost by refusing to parse. */
-  for (uint16_t i = 0; i < size; i++) {
+     Reject ANY NUL inside the declared length, including a trailing one. A
+     length word that does not describe its own content is a non-canonical
+     encoding, and is not made trustworthy by the bytes it misdescribes
+     happening to be zero. The caller's UNPARSED path discloses the raw bytes
+     with a length-aware writer, so nothing is lost by refusing to parse. */
+  for (i = 0; i < size; i++) {
     if (memoBuf[i] == '\0') return THORCHAIN_MEMO_UNPARSED;
   }
 
-  tok = strtok(memoBuf, ":");
-
-  // get transaction and asset
-  for (ctr = 0; ctr < 3; ctr++) {
-    if (tok != NULL) {
-      parseTokPtrs[ctr] = tok;
-      tok = strtok(NULL, ":.");
-    } else {
-      break;
+  // Split on ':', keeping empty fields
+  nfields = 0;
+  fields[nfields++] = memoBuf;
+  for (i = 0; memoBuf[i] != '\0' && nfields < 10; i++) {
+    if (memoBuf[i] == ':') {
+      memoBuf[i] = '\0';
+      fields[nfields++] = &memoBuf[i + 1];
     }
   }
 
-  if (ctr != 3) {
-    // Must have three tokens at this point: transaction, chain, asset. If
-    // not, just confirm data
+  if (nfields < 2) {
+    // Must have at least transaction and chain.asset. If not, just confirm
+    // data
     return THORCHAIN_MEMO_UNPARSED;
   }
 
+  // Split chain.asset at the first '.'
+  chain = fields[1];
+  asset = strchr(chain, '.');
+  if (asset == NULL) {
+    // No chain.asset pair; not recognizable thorchain data, just confirm data
+    return THORCHAIN_MEMO_UNPARSED;
+  }
+  *asset = '\0';
+  asset++;
+
   // Check for swap
-  if (strcmp(parseTokPtrs[0], "SWAP") == 0 ||
-      strcmp(parseTokPtrs[0], "s") == 0 || strcmp(parseTokPtrs[0], "=") == 0) {
-    // This is a swap, set up destination and limit
-    // This is the dest, may be blank which means swap to self
-    parseTokPtrs[3] = "self";
-    parseTokPtrs[4] = "none";
-    if (tok != NULL) {
-      if ((uint32_t)(tok - (parseTokPtrs[2] + strlen(parseTokPtrs[2]))) == 1) {
-        // has dest address
-        parseTokPtrs[3] = tok;
-        tok = strtok(NULL, ":");
+  if (strcmp(fields[0], "SWAP") == 0 || strcmp(fields[0], "s") == 0 ||
+      strcmp(fields[0], "=") == 0) {
+    /* Aggregator outbound memo: field 8 is MinAmountOut|OUTBOUND_MEMO, and
+     * everything after '|' is forwarded to the outbound contract. That suffix
+     * can itself contain ':' which our ':'-split would scatter (or overflow
+     * past field 9), so a single confirm could truncate it. When a '|' is
+     * present, skip structured field display and page the COMPLETE raw memo so
+     * every signed byte is shown. */
+    if (memchr(swapStr, '|', size) != NULL) {
+      if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                   "Thorchain swap", "Confirm swap asset %s\n on chain %s",
+                   asset, chain)) {
+        return THORCHAIN_MEMO_CANCELLED;
       }
-      if (tok != NULL) {
-        // has limit
-        parseTokPtrs[4] = tok;
-      }
+      return thorchain_confirm_full_memo("Swap memo", swapStr, size)
+                 ? THORCHAIN_MEMO_CONFIRMED
+                 : THORCHAIN_MEMO_CANCELLED;
+    }
+    char* refund = nfields > 2 ? strchr(fields[2], '/') : NULL;
+    if (refund) *refund++ = 0;
+    const char* dest = nfields > 2 ? fields[2] : "";
+    const char* limit = nfields > 3 ? fields[3] : "";
+    const char* affiliate =
+        (nfields > 4 && fields[4][0] != '\0') ? fields[4] : NULL;
+    if (!known_thor && affiliate && strchr(affiliate, '/'))
+      return THORCHAIN_MEMO_UNPARSED;
+    const bool has_fee = (nfields > 5 && fields[5][0] != '\0');
+    const char* fee_bps = has_fee ? fields[5] : "unspecified";
+    uint16_t parsed_fee_bps = 0;
+    if (has_fee && !thorchain_parse_bps(fee_bps, &parsed_fee_bps)) {
+      return THORCHAIN_MEMO_UNPARSED;
+    }
+    /* DEX-aggregator swap-out fields — all router-executed, so all displayed.
+     */
+    const char* agg_addr =
+        (nfields > 6 && fields[6][0] != '\0') ? fields[6] : NULL;
+    const char* final_token =
+        (nfields > 7 && fields[7][0] != '\0') ? fields[7] : NULL;
+    const char* min_out =
+        (nfields > 8 && fields[8][0] != '\0') ? fields[8] : NULL;
+
+    /* Refuse only genuinely-unknown structure — more fields than any THORChain
+     * swap grammar defines (>9), which we cannot label and must not hide. */
+    if (nfields > 9) {
+      return THORCHAIN_MEMO_UNPARSED;
     }
 
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "Thorchain swap", "Confirm swap asset %s\n on chain %s",
-                 parseTokPtrs[2], parseTokPtrs[1])) {
+                 "Thorchain swap", "Confirm swap asset %s\n on chain %s", asset,
+                 chain)) {
       return THORCHAIN_MEMO_CANCELLED;
     }
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "Thorchain swap", "Confirm to %s", parseTokPtrs[3])) {
+                 "Thorchain swap", "%s%s",
+                 nfields <= 2
+                     ? "Destination field omitted"
+                     : (*dest ? "Confirm to " : "Destination field empty"),
+                 dest)) {
       return THORCHAIN_MEMO_CANCELLED;
     }
-    if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "Thorchain swap", "Confirm limit %s", parseTokPtrs[4])) {
+    if (refund && !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                           "Thorchain swap", "Refund to %s", refund))
+      return THORCHAIN_MEMO_CANCELLED;
+    /* A plain decimal limit is an amount of the output asset in THORChain's
+     * 1e8 units: show it as one. Anything else (streaming "LIM/INT/QTY",
+     * scientific notation, an empty field) is shown verbatim as before. */
+    char buf[64];
+    const bool ok =
+        thorchain_formatLimit(limit, chain, asset, buf, sizeof(buf), agg_addr)
+            ? confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                      "Thorchain swap", "%s", buf)
+            : confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                      "Thorchain swap", "%s%s",
+                      nfields <= 3
+                          ? "Limit field omitted"
+                          : (*limit ? "Confirm limit " : "Limit field empty"),
+                      limit);
+    if (!ok) {
       return THORCHAIN_MEMO_CANCELLED;
     }
-    /* Everything after the limit - affiliate, affiliate fee in basis points,
-       DEX-aggregator routing - is executed by THORChain but was never shown.
-       Page each remaining field rather than sign it unseen. */
-    while ((tok = strtok(NULL, ":")) != NULL) {
+    /* Never hide the affiliate fee skim. Gated on EITHER field being present,
+     * not on the affiliate alone: a memo may carry a fee with an empty
+     * affiliate slot ("=:ETH.ETH:0xdest:0::75"), and those bytes are inside
+     * the signed length whether or not the slot naming their recipient is
+     * filled in. Showing the fee against "(none given)" discloses what is
+     * actually signed; skipping the screen discloses nothing. */
+    if (affiliate != NULL || has_fee) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Thorchain swap", "Additional memo field\n%s", tok)) {
+                   "Thorchain swap", "Affiliate fee %s bps%s to %s", fee_bps,
+                   affiliate && strchr(affiliate, '/') ? " each" : "",
+                   affiliate ? affiliate : "(none given)")) {
         return THORCHAIN_MEMO_CANCELLED;
       }
+    }
+    // DEX-aggregator routing: the router forwards the output through this
+    // aggregator to a final token, so both must be visible.
+    if (agg_addr != NULL &&
+        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Thorchain swap", "DEX aggregator %s", agg_addr)) {
+      return THORCHAIN_MEMO_CANCELLED;
+    }
+    if (final_token != NULL &&
+        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Thorchain swap", "Final token %s", final_token)) {
+      return THORCHAIN_MEMO_CANCELLED;
+    }
+    if (min_out != NULL &&
+        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Thorchain swap", "Raw DEX min %s", min_out)) {
+      return THORCHAIN_MEMO_CANCELLED;
     }
     return THORCHAIN_MEMO_CONFIRMED;
   }
 
   // Check for add liquidity
-  else if (strcmp(parseTokPtrs[0], "ADD") == 0 ||
-           strcmp(parseTokPtrs[0], "a") == 0 ||
-           strcmp(parseTokPtrs[0], "+") == 0) {
-    if (tok != NULL) {
-      // add liquidity pool address
-      parseTokPtrs[3] = tok;
+  else if (strcmp(fields[0], "ADD") == 0 || strcmp(fields[0], "a") == 0 ||
+           strcmp(fields[0], "+") == 0) {
+    // ADD:POOL:PAIREDADDR:AFFILIATE:FEE — paired address, affiliate and fee are
+    // all optional but router-executed, so none may be hidden.
+    const char* pool = (nfields > 2 && fields[2][0] != '\0') ? fields[2] : NULL;
+    const char* affiliate =
+        (nfields > 3 && fields[3][0] != '\0') ? fields[3] : NULL;
+    if (!known_thor && affiliate && strchr(affiliate, '/'))
+      return THORCHAIN_MEMO_UNPARSED;
+    const bool has_fee = (nfields > 4 && fields[4][0] != '\0');
+    const char* fee_bps = has_fee ? fields[4] : "unspecified";
+    uint16_t parsed_fee_bps = 0;
+    if (has_fee && !thorchain_parse_bps(fee_bps, &parsed_fee_bps)) {
+      return THORCHAIN_MEMO_UNPARSED;
+    }
+
+    /* ADD grammar defines at most 5 fields; more than that is structure we
+     * cannot label and must not sign hidden, so refuse it. */
+    if (nfields > 5) {
+      return THORCHAIN_MEMO_UNPARSED;
     }
 
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "Thorchain add liquidity",
-                 "Confirm add asset %s\n on chain %s pool", parseTokPtrs[2],
-                 parseTokPtrs[1])) {
+                 "Confirm add asset %s\n on chain %s pool", asset, chain)) {
       return THORCHAIN_MEMO_CANCELLED;
     }
-    if (tok != NULL) {
+    if (pool != NULL) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Thorchain add liquidity", "Confirm to %s",
-                   parseTokPtrs[3])) {
+                   "Thorchain add liquidity", "Paired address %s", pool)) {
         return THORCHAIN_MEMO_CANCELLED;
       }
     }
-    /* ADD:POOL:PAIREDADDR:AFFILIATE:FEE - the affiliate and its fee are
-       optional but router-executed, so neither may be hidden. */
-    while ((tok = strtok(NULL, ":")) != NULL) {
+    /* Same as the SWAP branch: a fee in an otherwise-unnamed affiliate slot
+     * is still signed, so it is still shown. */
+    if (affiliate != NULL || has_fee) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Thorchain add liquidity", "Additional memo field\n%s",
-                   tok)) {
+                   "Thorchain add liquidity", "Affiliate fee %s bps to %s",
+                   fee_bps, affiliate ? affiliate : "(none given)")) {
         return THORCHAIN_MEMO_CANCELLED;
       }
     }
@@ -545,33 +681,39 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
   }
 
   // Check for withdraw liquidity
-  else if (strcmp(parseTokPtrs[0], "WITHDRAW") == 0 ||
-           strcmp(parseTokPtrs[0], "wd") == 0 ||
-           strcmp(parseTokPtrs[0], "-") == 0) {
-    if (tok != NULL) {
-      // add liquidity pool address
-      parseTokPtrs[3] = tok;
-    } else {
+  else if (strcmp(fields[0], "WITHDRAW") == 0 || strcmp(fields[0], "wd") == 0 ||
+           strcmp(fields[0], "-") == 0) {
+    if (nfields < 3 || fields[2][0] == '\0') {
       return THORCHAIN_MEMO_UNPARSED;  // malformed memo
     }
+    /* WD:POOL:BPS[:ASSET] — refuse only genuinely-unknown structure (>4
+     * fields), mirroring the SWAP (>9) and ADD (>5) caps. */
+    if (nfields > 4) {
+      return THORCHAIN_MEMO_UNPARSED;
+    }
+
+    /* BPS rendered with integer math: snprintf is the integer-only sniprintf
+     * on the device, so no float formats. Negative BPS is a malformed memo. */
     uint16_t bps = 0;
-    if (!thorchain_parse_bps(parseTokPtrs[3], &bps)) {
+    if (!thorchain_parse_bps(fields[2], &bps)) {
       return THORCHAIN_MEMO_UNPARSED;
     }
     if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "Thorchain withdraw liquidity",
                  "Confirm withdraw %u.%02u%% of asset %s on chain %s",
-                 (unsigned)(bps / 100u), (unsigned)(bps % 100u),
-                 parseTokPtrs[2], parseTokPtrs[1])) {
+                 (unsigned)(bps / 100u), (unsigned)(bps % 100u), asset,
+                 chain)) {
       return THORCHAIN_MEMO_CANCELLED;
     }
-    /* WD:POOL:BPS:ASSET - the optional 4th field pays the whole withdrawal
-       out single-sided in ASSET instead of the symmetric split. It directs
-       money and the screens are otherwise identical, so it must be shown. */
-    while ((tok = strtok(NULL, ":")) != NULL) {
+    /* Field 4 is the ASYMMETRIC-withdrawal asset selector: WD:POOL:BPS:ASSET
+     * pays the whole withdrawal out single-sided in ASSET instead of the
+     * symmetric split. It directs money, so it must never sign unseen —
+     * otherwise the screens for the asymmetric form are identical to the
+     * symmetric one. */
+    if (nfields > 3 && fields[3][0] != '\0') {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                   "Thorchain withdraw liquidity", "Additional memo field\n%s",
-                   tok)) {
+                   "Thorchain withdraw liquidity",
+                   "Withdraw single-sided as %s", fields[3])) {
         return THORCHAIN_MEMO_CANCELLED;
       }
     }
@@ -580,5 +722,50 @@ ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
   } else {
     // Just confirm whatever coin data if no thorchain intention data parsable
     return THORCHAIN_MEMO_UNPARSED;
+  }
+}
+
+ThorchainMemoResult thorchain_parseConfirmMemo(const char* swapStr,
+                                               size_t size) {
+  return parse_memo(swapStr, size, true);
+}
+
+ThorchainMemoResult thorchain_parseConfirmAnyMemo(const char* memo,
+                                                  size_t size) {
+  if (!memo || !size || size > 256) return THORCHAIN_MEMO_UNPARSED;
+  const bool swap = strchr("Ss=", *memo), add = strchr("Aa+", *memo);
+  bool maya = false, thor = false;
+  for (size_t i = 0, f = 0; i + 5 < size; i++) {
+    if (swap && memo[i] == '|') break;
+    if (memo[i] != ':' && !(swap && f == 2 && memo[i] == '/')) continue;
+    f += memo[i] == ':';
+    const char* p = memo + i + 1;
+    if (f == 1 || (swap ? f == 7 : !add && f == 3)) {
+      maya |= mayachain_memoIsMayaOnly(memo + i, size - i);
+      thor |= !strncasecmp(p, "THOR.", 5);
+    }
+    /* A name, or another chain's address, may begin like one of these: only
+     * a checksummed account address of the network is evidence. */
+    size_t n = 0;
+    while (i + 1 + n < size && !strchr(":/|", p[n])) n++;
+    if (n == 43 && (swap ? f == 2 || f == 4 || f == 6 || f == 7
+                         : add && (f == 2 || f == 3))) {
+      char address[44] = {0};
+      memcpy(address, p, 43);
+      maya |= tendermint_validateBech32Address(address, "maya");
+      thor |= tendermint_validateBech32Address(address, "thor");
+    }
+  }
+  if (maya && thor) return THORCHAIN_MEMO_UNPARSED;
+  if (!maya) {
+    return parse_memo(memo, size, false);
+  }
+  switch (mayachain_parseConfirmMemo(memo, size)) {
+    case MAYACHAIN_MEMO_CONFIRMED:
+      return THORCHAIN_MEMO_CONFIRMED;
+    case MAYACHAIN_MEMO_CANCELLED:
+      return THORCHAIN_MEMO_CANCELLED;
+    default:
+      return THORCHAIN_MEMO_UNPARSED;
   }
 }
