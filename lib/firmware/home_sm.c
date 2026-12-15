@@ -46,7 +46,13 @@ static uint32_t progress_age = UINT32_MAX;
 static uint32_t idle_clock = 0;
 
 /* Weak only so unit tests can drive the clock without the 1 ms tick. */
-__attribute__((weak)) uint32_t home_clock_ms(void) { return getSysTime(); }
+#ifndef _WIN32
+__attribute__((weak))
+#endif
+uint32_t
+home_clock_ms(void) {
+  return getSysTime();
+}
 
 /* Unit tests override these to model a button interrupt during a sample.
  * The device SVCs mask both user interrupts and preserve ISR entry masking. */

@@ -495,6 +495,7 @@ RELEASE_CAPABILITIES["7.17.0"] = {
         "erc7730-typed-iteration", "erc7730-typed-settlement",
         "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
         "unverified-tx-confirm", "evm-signed-token-identity",
+        "solana-two-step-signing",
     },
 }
 
