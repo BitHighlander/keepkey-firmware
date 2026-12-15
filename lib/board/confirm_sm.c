@@ -150,11 +150,7 @@ static void cancel_hold_timeout(void) {
 #endif
 }
 
-static void arm_hold(volatile StateInfo* si) {
-  /* Retire the previous press before allowing any timer to complete this
-   * one. The timer queue may enable interrupts, so protect the state change
-   * separately from the queue operation. */
-  cancel_hold_timeout();
+static bool claim_pending_press(volatile StateInfo* si) {
 #ifndef EMULATOR
   svc_disable_interrupts();
 #endif
@@ -163,7 +159,15 @@ static void arm_hold(volatile StateInfo* si) {
 #ifndef EMULATOR
   svc_enable_interrupts();
 #endif
-  if (pending) {
+  return pending;
+}
+
+static void arm_hold(volatile StateInfo* si) {
+  /* Retire the previous press before allowing any timer to complete this
+   * one. The timer queue may enable interrupts, so protect the state change
+   * separately from the queue operation. */
+  cancel_hold_timeout();
+  if (claim_pending_press(si)) {
     post_delayed(&handle_confirm_timeout, (void*)si,
                  si->immediate ? 1 : CONFIRM_TIMEOUT_MS);
   }
