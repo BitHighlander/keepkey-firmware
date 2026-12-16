@@ -40,6 +40,7 @@ def main():
                         help="Record reviewed product-profile skips in a broader qualification run")
     parser.add_argument("--minimum-cases", type=int, default=27)
     parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument("--case-timeout", type=int, default=300)
     args = parser.parse_args()
     emulator = args.emulator.resolve()
     pyk = args.python_keepkey.resolve()
@@ -59,7 +60,7 @@ def main():
             with owned_emulator(emulator, state, env, log, 11984):
                 subprocess.run([
                     sys.executable, "-m", "pytest", "-q", "--tb=short",
-                    "--timeout=300", "--timeout-method=signal",
+                    "--timeout=%d" % args.case_timeout, "--timeout-method=signal",
                     "--junitxml=" + str(report)] + args.tests, cwd=pyk / "tests", env=env,
                     check=True, timeout=args.timeout)
                 cases = list(ET.parse(report).iter("testcase"))

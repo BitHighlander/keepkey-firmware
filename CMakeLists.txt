@@ -25,7 +25,14 @@ else()
   option(KK_ZCASH_PRIVACY "Build Zcash privacy support" ON)
 endif()
 
+# The full device and emulator expose the streamed Monero signer; never in
+# Bitcoin-only builds.
+if(KK_BITCOIN_ONLY)
   set(KK_MONERO OFF)
+else()
+  option(KK_MONERO "Build the Monero on-device signer" ON)
+endif()
+
 # When building the dylib, every static lib it links (kkfirmware, kkboard,
 # trezorcrypto, kkrand, kktransport, qrcodegenerator, SecAESSTM32, ...) must
 # itself be compiled with -fPIC. macOS happens to be lenient and will produce
@@ -121,7 +128,12 @@ endif()
 add_definitions(-DUSE_KECCAK=1)
 add_definitions(-DUSE_GRAPHENE=0)
 add_definitions(-DUSE_CARDANO=0)
-add_definitions(-DUSE_MONERO=0)
+# trezor-crypto's Monero primitives (monero/xmr.c) back the on-device signer.
+if(KK_MONERO)
+  add_definitions(-DUSE_MONERO=1)
+else()
+  add_definitions(-DUSE_MONERO=0)
+endif()
 add_definitions(-DUSE_NEM=0)
 # Groestlcoin was dropped in 7.17: no coin uses Groestl hashing any more.
 add_definitions(-DUSE_GROESTL=0)
