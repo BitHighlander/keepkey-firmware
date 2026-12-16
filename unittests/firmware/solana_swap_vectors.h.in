@@ -1,0 +1,29 @@
+#pragma once
+
+// Synthetic v0 messages for SolanaNativeReview's "all" x12 test wallet,
+// m/44'/501'/0'/0'. No live orders. Regenerate with the offline Solana
+// fixtures using the derived public key as taker/payer. The first Raydium
+// vector includes the test certificate and v2 schema for both directions.
+
+// test_jupiter_rfq.extended_order(pub)
+static const char kJupiterSetup[] = "@kJupiterSetup@";
+
+// test_jupiter_rfq.extended_order(pub, existing=True)
+static const char kJupiterExisting[] = "@kJupiterExisting@";
+
+// test_jupiter_rfq.extended_order(pub, reverse=True)
+static const char kJupiterReverse[] = "@kJupiterReverse@";
+
+// test_compact.request(pub).SerializeToString()
+static const char kRaydiumRequest[] = "@kRaydiumRequest@";
+
+// test_compact.request(pub, reverse=True).raw_tx
+static const char kRaydiumReverse[] = "@kRaydiumReverse@";
+
+// solana_schema_v4.TEST_ROOT_PUB
+static const char kSwapTestRoot[] =
+    "0288bbff17897c34aa5c0e92c2068f3396e3786fb0356f589417111db59016d147";
+
+// swap_fixture.GENESIS
+static const char kSwapGenesis[] =
+    "45296998a6f8e2a784db5d9f95e18fc23f70441a1039446801089879b08c7ef0";

@@ -57,6 +57,9 @@ if(NOT ${KK_BITCOIN_ONLY})
       ripple_base58.c
       signtx_tendermint.c
       solana.c
+      solana_review.c
+      solana_swap.c
+      solana_jupiter.c
       hive.c
       tron.c
       ton.c

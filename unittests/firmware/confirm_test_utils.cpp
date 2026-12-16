@@ -276,6 +276,21 @@ bool kkconfirm_preload_no_sentinel(int nYes, int nNo) {
   return kkconfirm_preload_impl(nYes, nNo, false);
 }
 
+// The unit-test poll hook runs before the nonblocking UDP read. Wait for
+// the expected packet without consuming it, so a simulated deadline tests
+// the same poll as the input, even on a busy loopback interface.
+bool kkconfirm_waitForTiny(uint16_t id) {
+  const int fd = kkconfirm_receive_socket();
+  pollfd ready = {fd, POLLIN, 0};
+  if (poll(&ready, 1, KKCONFIRM_DRAIN_GRACE_US / 1000) != 1 ||
+      !(ready.revents & POLLIN))
+    return false;
+  uint8_t frame[64];
+  return recv(fd, frame, sizeof(frame), MSG_PEEK | MSG_DONTWAIT) ==
+             sizeof(frame) &&
+         memcmp(frame, "?##", 3) == 0 && ((frame[3] << 8) | frame[4]) == id;
+}
+
 // Every frame still queued, through a marker, so none in flight is missed.
 int kkconfirm_drain(void) {
   // Some tests drain before the first preload has initialized USB.

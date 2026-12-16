@@ -19,6 +19,7 @@
 
 #include "variant.h"
 
+#include "keepkey/board/confirm_sm.h"
 #include "keepkey/board/keepkey_display.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/messages.h"
@@ -27,6 +28,9 @@
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/storage.h"
+#if !BITCOIN_ONLY
+#include "keepkey/firmware/solana_review.h"
+#endif
 
 /* Track state of home screen */
 static HomeState home_state = AT_HOME;
@@ -39,7 +43,13 @@ static uint32_t progress_age = UINT32_MAX;
 static uint32_t idle_clock = 0;
 
 /* Weak only so unit tests can drive the clock without the 1 ms tick. */
-__attribute__((weak)) uint32_t home_clock_ms(void) { return getSysTime(); }
+#ifndef _WIN32
+__attribute__((weak))
+#endif
+uint32_t
+home_clock_ms(void) {
+  return getSysTime();
+}
 
 /* Unit tests override these to model a button interrupt during a sample.
  * The device SVCs mask both user interrupts and preserve ISR entry masking. */
@@ -93,6 +103,15 @@ void keepkey_idle_clock_sample(void) {
 
 void keepkey_user_activity(void) { reset_idle_time(); }
 
+#if !BITCOIN_ONLY
+/* The ordinary idle lock waits for a blocking confirmation. A one-use
+ * review's shorter deadline must also run during its final physical hold. */
+bool keepkey_confirmation_expired(void) {
+  return solana_review_interrupted() ||
+         (solana_review_active() && solana_review_expire(home_clock_ms()));
+}
+#endif
+
 /* A workflow that is still accepting validated progress may finish after the
  * deadline: a large transaction can stream previous transactions long after
  * the user's last press. Deferring never renews idle_time, so the moment the
@@ -105,6 +124,12 @@ static bool lock_deferred(void) {
 
 bool auto_lock_if_due(void) {
   update_idle_time();
+#if !BITCOIN_ONLY
+  if (solana_review_take_redraw() ||
+      (solana_review_active() && solana_review_expire(home_clock_ms()))) {
+    layoutHome();
+  }
+#endif
   if (home_state == SCREENSAVER || idle_time < storage_getAutoLockDelayMs() ||
       lock_deferred()) {
     return false;

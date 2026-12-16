@@ -174,6 +174,8 @@ void fsm_msgTonSignTx(TonSignTx* msg);
 void fsm_msgTonSignMessage(const TonSignMessage* msg);
 void fsm_msgSolanaGetAddress(const SolanaGetAddress* msg);
 void fsm_msgSolanaSignTx(const SolanaSignTx* msg);
+void fsm_msgSolanaReviewStart(const SolanaReviewStart* msg);
+void fsm_msgSolanaReviewFinish(const SolanaReviewFinish* msg);
 void fsm_msgSolanaSignMessage(const SolanaSignMessage* msg);
 void fsm_msgSolanaSignOffchainMessage(const SolanaSignOffchainMessage* msg);
 
