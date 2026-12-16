@@ -58,12 +58,31 @@ bool ton_get_address(const ed25519_public_key public_key, bool bounceable,
 void ton_formatAmount(char* buf, size_t len, uint64_t amount);
 
 /**
+ * Network label for the address screen ("TON Account #a", or
+ * "TON Testnet Account #a") for m/44'/607'/a'/0'/0'/0' on workchain 0.
+ * Returns false for any other path shape or workchain; the caller then shows
+ * the BIP-32 path instead.
+ */
+bool ton_pathLabel(char* out, size_t len, const uint32_t* address_n,
+                   size_t address_n_count, bool testnet, int32_t workchain);
+
+/**
  * Sign a TON transaction
  * @param node HD node containing private key
  * @param msg TonSignTx request message
  * @param resp TonSignedTx response message (will be filled with signature)
  */
 bool ton_signTx(const HDNode* node, const TonSignTx* msg, TonSignedTx* resp);
+
+/* Rebuild the supported WalletV4R2 single-transfer signing cell from the
+ * transfer fields (mainnet friendly to_address, amount, seqno, expire_at,
+ * bounce, memo) and check that its hash is raw_tx. */
+bool ton_verify_transfer(const TonSignTx* msg);
+
+/* Contact-book key of a checksum-checked mainnet friendly address:
+ * "workchain:lowercase-account-hash" (both are in the signed cell). For
+ * lookup only; the screens show the friendly address in full. */
+bool ton_contact_address(const char* address, char out[70]);
 
 /**
  * Sign an arbitrary message with raw Ed25519 (no domain separation).
