@@ -58,6 +58,14 @@ static bool uint256_fits_u64(const uint8_t* word) {
   return true;
 }
 
+static bool tx_value_is_zero(const EthereumSignTx* msg) {
+  if (!msg->has_value && msg->value.size != 0) return false;
+  for (size_t i = 0; i < msg->value.size; i++) {
+    if (msg->value.bytes[i] != 0) return false;
+  }
+  return true;
+}
+
 static bool isAddLiquidityEthCall(const EthereumSignTx* msg) {
   return memcmp(msg->data_initial_chunk.bytes, "\xf3\x05\xd7\x19", 4) == 0;
 }
@@ -88,7 +96,7 @@ static bool liquidity_shape_is_clear_signable(const EthereumSignTx* msg) {
       !uint256_fits_u64(abi_word(msg, UNISWAP_DEADLINE_WORD)))
     return false;
   if (liquidity_token(msg) == NULL) return false;
-  if (isRemoveLiquidityEthCall(msg) && !ethereum_valueIsZero(msg)) return false;
+  if (isRemoveLiquidityEthCall(msg) && !tx_value_is_zero(msg)) return false;
   return true;
 }
 

@@ -818,7 +818,8 @@ jobs:
 
       # Official ERC-7730 registry, pinned to an exact commit (never a moving
       # branch). 9f37816a is the registry revision whose bounded-include
-      # expansion yields 1,450 calldata formats. It lands in
+      # expansion yields the 1,450 calldata formats asserted by
+      # test_official_registry_all_calldata_formats_reach_firmware. It lands in
       # the build context, so the python-keepkey image carries it. Bitcoin-only
       # has no ERC-7730 engine and neither fetches nor needs it.
       - name: Fetch pinned ERC-7730 registry

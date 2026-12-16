@@ -38,6 +38,7 @@ extern "C" {
 #include "keepkey/firmware/reset.h"
 #include "keepkey/firmware/txin_check.h"
 #include "keepkey/firmware/signing.h"
+#include "keepkey/firmware/signing_session.h"
 #include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
 #include "keepkey/firmware/solana_review.h"
@@ -2710,7 +2711,9 @@ TEST(Fsm, TypedDataContinuationAndSessionBoundariesAreExplicit) {
     ASSERT_TRUE(eip712_stream_begin(&start, false));
     EXPECT_TRUE(keepkey_before_message_dispatch(
         MessageType_MessageType_EthereumTypedDataStructAck));
+    leave_home();
     EXPECT_TRUE(keepkey_before_message_dispatch(boundary));
+    EXPECT_EQ(AT_HOME, home_get_state());
     EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
   }
   auto* workflow = erc7730_workflow_state();
@@ -2720,7 +2723,9 @@ TEST(Fsm, TypedDataContinuationAndSessionBoundariesAreExplicit) {
   workflow->phase = ERC7730_WORKFLOW_CALLDATA;
   EXPECT_TRUE(
       keepkey_before_message_dispatch(MessageType_MessageType_EthereumTxAck));
-  fsm_abort_workflows();
+  leave_home();
+  ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  EXPECT_EQ(AT_HOME, home_get_state());
   EXPECT_FALSE(keepkey_before_message_dispatch(
       MessageType_MessageType_EthereumClearSignDefinitionChunk));
 }
@@ -2732,6 +2737,15 @@ TEST(Fsm, TypedDataStreamRefusesMetadataAndSignerLoads) {
   fsm_init();
   for (auto load : {MessageType_MessageType_EthereumTxMetadata,
                     MessageType_MessageType_LoadClearsignSigner}) {
+#if MONERO_SIGNING
+    for (auto owner : {SIGNING_SESSION_MONERO_TX, SIGNING_SESSION_MONERO_KEY_IMAGE}) {
+      ASSERT_NE(nullptr, signing_session_claim(owner));
+      ASSERT_TRUE(fsm_workflowInProgress());
+      EXPECT_FALSE(keepkey_before_message_dispatch(load));
+      EXPECT_EQ(FailureType_Failure_UnexpectedMessage, fsm_test_lastFailureCode());
+      EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+    }
+#endif
     EthereumSignTypedData start{};
     std::strcpy(start.primary_type, "Mail");
     ASSERT_TRUE(eip712_stream_begin(&start, false));
@@ -3870,10 +3884,26 @@ TEST(Fsm, Erc7730PreloadEndsAtEverySessionBoundary) {
     EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE) << boundary;
   }
 
+  for (auto type : {MessageType_MessageType_EthereumSignTx,
+                    MessageType_MessageType_EthereumSignTypedData}) {
+    const uint8_t claim[256] = {METADATA_VERSION_CERTIFIED};
+    signed_metadata_process(claim, sizeof(claim), METADATA_KEYID_DELEGATE);
+    ASSERT_TRUE(signed_metadata_certified_claimed());
+    ASSERT_EQ(preload_head(), ERC7730_CATALOG_MORE);
+    const uint8_t empty[] = {0x12, 0};  // empty nonce or primary_type
+    receiveEncodedMessage(type, empty, sizeof(empty));
+    EXPECT_FALSE(signed_metadata_certified_claimed());
+    EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE) << type;
+  }
   ASSERT_EQ(preload_head(), ERC7730_CATALOG_MORE);
   session_clear(/*clear_pin=*/true);  // autolock and PIN revocation
   EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE);
 
+  EthereumSignTypedData start{0, {}, "Mail", false, true};
+  ASSERT_EQ(preload_head(), ERC7730_CATALOG_MORE);
+  ASSERT_TRUE(eip712_stream_begin(&start, true));
+  EXPECT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_EthereumSignTx));
+  EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE);
   // A new definition ends any older certified workflow, and with it the
   // preload that workflow was using, before its own chunks begin.
   erc7730_workflow_state()->phase = ERC7730_WORKFLOW_REPLAY;
@@ -5279,8 +5309,12 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_PERMIT2_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_CERTIFIED_REVIEW,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
-      Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS_ALL_CHAINS,
+      Features_Capability_CAPABILITY_ERC7730_TYPED_ITERATION,
+      Features_Capability_CAPABILITY_ERC7730_TYPED_SETTLEMENT,
+      Features_Capability_CAPABILITY_SAFE_TYPED_CALLS,
+      Features_Capability_CAPABILITY_UNVERIFIED_TX_CONFIRM,
+      Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
 #endif
   };

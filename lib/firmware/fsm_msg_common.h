@@ -175,8 +175,12 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
       Features_Capability_CAPABILITY_PERMIT2_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_CERTIFIED_REVIEW,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
-      Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS_ALL_CHAINS,
+      Features_Capability_CAPABILITY_ERC7730_TYPED_ITERATION,
+      Features_Capability_CAPABILITY_ERC7730_TYPED_SETTLEMENT,
+      Features_Capability_CAPABILITY_SAFE_TYPED_CALLS,
+      Features_Capability_CAPABILITY_UNVERIFIED_TX_CONFIRM,
+      Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
 #endif
   };
