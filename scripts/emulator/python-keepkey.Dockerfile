@@ -1,13 +1,8 @@
-# Split into a `deps` stage on purpose. The dependency layers below are
-# stable across commits and worth caching; the COPY layer beneath them ships
-# the whole build context and is invalidated by every commit, so exporting it
-# to a layer cache is pure cost with no possible hit. CI exports no layer
-# cache; the split keeps local rebuilds cheap.
 # Parameterised so CI can point FROM at the base it resolved (the GHCR
 # mirror, else Docker Hub). The default keeps plain `docker build` and local
 # use working unchanged.
 ARG BASE_IMAGE=kktech/firmware@sha256:7438e53933d47d53157ed6d96d864cb208597e62dce26235ace09d1063427fa2
-FROM ${BASE_IMAGE} AS deps
+FROM ${BASE_IMAGE}
 
 # Extra Python deps needed by tests that aren't in the shared base image.
 # - rlp + eth-keys + eth-utils: build the canonical EIP-1559 type-2 pre-image
@@ -17,9 +12,11 @@ FROM ${BASE_IMAGE} AS deps
 # compiles a C extension at install time and needs Python.h + a C toolchain
 # linked against musl. Verified locally against the pinned image.
 RUN apk add --no-cache python3-dev gcc musl-dev
-RUN python3 -m pip install --no-cache-dir rlp eth-keys eth-utils pycryptodome
-
-FROM deps
+# pytest-timeout: a protocol/UI mismatch between firmware and the pinned tests
+# deadlocks -- firmware waits for a ButtonAck the test never sends, the test waits
+# for a response that never comes -- and without a per-test bound that consumes the
+# entire 30-minute job budget and takes Phase 2 with it. See #466.
+RUN python3 -m pip install --no-cache-dir rlp eth-keys eth-utils pycryptodome pytest-timeout
 
 WORKDIR /kkemu
 COPY ./ /kkemu

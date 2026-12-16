@@ -8,6 +8,7 @@ services:
       # CI passes the base image it resolved (GHCR mirror, else Docker Hub);
       # unset, the Dockerfile's digest-pinned default applies.
       args:
+        - coinsupport=${COINSUPPORT:-}
         - BASE_IMAGE
     environment:
       # Certified test fixtures are signed by the alpha root (set by CI).
@@ -53,7 +54,9 @@ services:
     environment:
       KK_CI_REHEARSAL: ${KK_CI_REHEARSAL:-}
       # full | bitcoin-only, declared by the caller; the test script refuses
-      # to run without it rather than inferring it from the device.
+      # to run without it rather than inferring it from the device. The report
+      # gate reads the same variable, so the product CI intended to build is
+      # never inferred from Features (firmware identity is itself under test).
       KK_FIRMWARE_VARIANT: ${KK_FIRMWARE_VARIANT:-}
       KK_EMULATOR_BIN: /kkemu-emulator-bin/kkemu
       # Inherited by the emulators the storage tests restart.
@@ -63,6 +66,8 @@ services:
     depends_on:
       kkemu:
         condition: service_healthy
+      firmware-unit:
+        condition: service_completed_successfully
   firmware-unit:
     # CI's python-integration job runs this service for the native unit
     # reports and to publish the emulator binary the storage tests restart.
@@ -73,6 +78,7 @@ services:
       # CI passes the base image it resolved (GHCR mirror, else Docker Hub);
       # unset, the Dockerfile's digest-pinned default applies.
       args:
+        - coinsupport=${COINSUPPORT:-}
         - BASE_IMAGE
     volumes:
       - test-reports:/kkemu/test-reports:rw
