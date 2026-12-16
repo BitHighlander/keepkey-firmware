@@ -33,8 +33,8 @@
 static const MessagesMap_t* MessagesMap = NULL;
 static size_t map_size = 0;
 static msg_failure_t msg_failure;
-/* A tiny receive failure has already answered the suspended handler. Keep
- * its unwind from producing another reply or waiting for another prompt.
+/* A tiny receive failure already answered the suspended handler, or a USB
+ * reset invalidated its transport. Suppress further replies and prompts.
  * Cleared at the start of each tiny poll and around each normal frame. */
 static bool tiny_handler_rejected;
 static uint8_t decode_buffer[MAX_DECODE_SIZE] __attribute__((aligned(8)));
@@ -231,6 +231,7 @@ __attribute__((weak)) bool keepkey_before_message_dispatch(MessageType msg_id) {
 /* Firmware samples its auto-lock clock here; board-only targets have none. */
 __attribute__((weak)) void keepkey_idle_clock_sample(void) {}
 __attribute__((weak)) void keepkey_after_message_dispatch(void) {}
+__attribute__((weak)) bool keepkey_transport_interrupted(void) { return false; }
 
 /*
  * dispatch() - Process received message and jump to corresponding process
@@ -439,10 +440,21 @@ static bool msg_tiny_flag = false;
 static CONFIDENTIAL uint8_t msg_tiny[MSG_TINY_BFR_SZ];
 static uint16_t msg_tiny_id = MSG_TINY_TYPE_ERROR; /* Default to error type */
 
+void msg_transport_reset(void) {
+  /* Only a partial receive owns the arena. A handler polling for cancel may
+   * be using it as scratch and must keep that storage intact. */
+  if (!rxFirstFrame) frame_arena_rx_reset();
+  if (keepkey_transport_interrupted() && msg_tiny_flag) {
+    /* Unwind even a blocking PIN or passphrase poll. The endpoint is gone. */
+    tiny_handler_rejected = true;
+  }
+}
+
 void msg_reject_short_tiny_packet(void) {
   /* A short packet ends every receive in progress: drop any partly
    * reassembled message too, so the next request is not read as its tail. */
   frame_arena_rx_reset();
+  keepkey_transport_interrupted();
   if (msg_tiny_flag) {
     reject_tiny_message(FailureType_Failure_UnexpectedMessage,
                         "Malformed tiny packet");

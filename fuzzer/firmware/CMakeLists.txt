@@ -30,7 +30,8 @@ target_link_libraries(fuzz-ctap2_cbor ${libraries})
 # "-DCMAKE_C_FLAGS=-fsanitize=fuzzer-no-link,address,undefined" (same for
 # CMAKE_CXX_FLAGS), then: bin/fuzz-<parser> fuzzer/corpus/<parser>
 if(NOT ${KK_BITCOIN_ONLY})
-  foreach(parser hive_parseOperations)
+  foreach(parser hive_parseOperations tron_parseRawTx solana_inspectTx
+                 solana_inspectTxWithHostLut)
     add_executable(fuzz-${parser} ${parser}.cpp)
     target_link_libraries(fuzz-${parser} ${libraries})
     if(CMAKE_CXX_FLAGS MATCHES "fuzzer-no-link")

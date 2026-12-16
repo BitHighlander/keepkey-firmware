@@ -157,6 +157,9 @@
     /* Solana */
     MSG_IN(MessageType_MessageType_SolanaGetAddress,               SolanaGetAddress,            fsm_msgSolanaGetAddress)
     MSG_IN(MessageType_MessageType_SolanaSignTx,                   SolanaSignTx,                fsm_msgSolanaSignTx)
+    MSG_IN(MessageType_MessageType_SolanaReviewStart,              SolanaReviewStart,           fsm_msgSolanaReviewStart)
+    MSG_OUT(MessageType_MessageType_SolanaRefreshRequest,          SolanaRefreshRequest,        NO_PROCESS_FUNC)
+    MSG_IN(MessageType_MessageType_SolanaReviewFinish,             SolanaReviewFinish,          fsm_msgSolanaReviewFinish)
     MSG_IN(MessageType_MessageType_SolanaSignMessage,              SolanaSignMessage,           fsm_msgSolanaSignMessage)
     MSG_IN(MessageType_MessageType_SolanaSignOffchainMessage,      SolanaSignOffchainMessage,   fsm_msgSolanaSignOffchainMessage)
 
