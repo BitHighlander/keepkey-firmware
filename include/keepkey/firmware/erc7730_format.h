@@ -7,7 +7,8 @@
 
 #include "keepkey/firmware/erc7730_abi_stream.h"
 
-/* Widest rendering: every byte of a capture escaped to four characters. */
+/* Widest rendering of one capture: a string whose every byte is escaped to
+ * four characters. This also covers "0x" plus the hex of a full capture. */
 #define ERC7730_FORMATTED_VALUE_MAX (4u * ERC7730_ABI_CAPTURE_MAX)
 
 /* Render untrusted text one-to-one on the OLED (the font merges bytes >= 0x80
@@ -32,12 +33,15 @@ bool erc7730_format_text(const uint8_t* bytes, size_t length, char* output,
 bool erc7730_format_label(const uint8_t* bytes, size_t length, char* output,
                           size_t output_size);
 
-/* Exact decimal of a 256-bit big-endian value; two's complement when
- * `negative` (the caller has seen the sign bit of a signed integer). */
-bool erc7730_format_integer(const uint8_t value[32], bool negative,
-                            char* output, size_t output_size);
-
+/* "0x" and the bytes in lowercase hex. */
+bool erc7730_format_hex(const uint8_t* data, size_t length, char* output,
+                        size_t output_size);
 bool erc7730_format_raw(const Erc7730AbiProgram* program,
                         const Erc7730AbiCapture* capture, char* output,
                         size_t output_size);
+bool erc7730_format_amount(const Erc7730AbiProgram* program,
+                           const Erc7730AbiCapture* capture, uint8_t decimals,
+                           const char* ticker, char* output,
+                           size_t output_size);
+
 #endif

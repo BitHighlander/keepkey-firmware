@@ -44,8 +44,8 @@ inline const std::vector<Expect>& all() {
       for (size_t i = 0; i < n; i++) {
         in >> t;
         const size_t c = t.find(':');
-        e.edits.push_back({std::stoul(t.substr(0, c)),
-                           (uint8_t)std::stoul(t.substr(c + 1))});
+        e.edits.push_back(
+            {std::stoul(t.substr(0, c)), (uint8_t)std::stoul(t.substr(c + 1))});
       }
     }
     in >> t >> t;  // D x

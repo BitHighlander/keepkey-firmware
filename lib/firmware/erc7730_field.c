@@ -7,6 +7,7 @@
 
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
+#include "keepkey/firmware/signed_metadata.h"
 #include "trezor/crypto/address.h"
 #include "trezor/crypto/bignum.h"
 #include "trezor/crypto/memzero.h"
@@ -25,6 +26,39 @@ bool erc7730_format_address(const uint8_t address[20], bool this_wallet,
   return true;
 }
 
+bool erc7730_format_recipient(const uint8_t address[20], bool this_wallet,
+                              char* output, size_t output_size) {
+  if (this_wallet)
+    return erc7730_format_address(address, true, output, output_size);
+  static const char other[] = "\nNOT this wallet";
+  if (!erc7730_format_address(address, false, output, output_size) ||
+      output_size < 42u + sizeof(other)) {
+    if (output && output_size) output[0] = '\0';
+    return false;
+  }
+  memcpy(output + 42, other, sizeof(other));
+  return true;
+}
+
+/* The exact unsigned decimal of a 256-bit big-endian value. */
+static bool format_integer(const uint8_t amount[32], char* output,
+                           size_t output_size) {
+  bignum256 value;
+  bn_read_be(amount, &value);
+  const size_t written =
+      bn_format(&value, NULL, NULL, 0, 0, false, output, output_size);
+  memzero(&value, sizeof(value));
+  return written != 0;
+}
+
+static bool is_native_placeholder(const uint8_t token[20]) {
+  static const uint8_t eeee[20] = {0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee,
+                                   0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee,
+                                   0xee, 0xee, 0xee, 0xee, 0xee, 0xee};
+  static const uint8_t zero[20] = {0};
+  return memcmp(token, zero, 20) == 0 || memcmp(token, eeee, 20) == 0;
+}
+
 bool erc7730_format_token_amount(const uint8_t amount[32],
                                  const uint8_t token[20], bool native,
                                  uint64_t chain_id, const char* message,
@@ -37,22 +71,44 @@ bool erc7730_format_token_amount(const uint8_t amount[32],
     known = tokenByChainAddress((uint32_t)chain_id, token);
     if (known == UnknownToken) known = NULL;
   }
-  /* A signer alias never overrides the firmware token table. */
-  if (known) native = false;
+  /* Only where the table has no entry: a KeepKey-certified identity for this
+   * contract on this chain (signed_metadata_add_token_identity). */
+  uint8_t id_decimals = 0;
+  const char* id_symbol = NULL;
+  if (!known)
+    signed_metadata_token_identity(chain_id, token, &id_decimals, &id_symbol);
+  /* A signer's native-currency alias never overrides the firmware's token
+   * table or a certified identity: a named token keeps its own ticker and
+   * decimals. */
+  if (known || id_symbol) native = false;
 
   char value[160]; /* 78 digits + "\nunknown token\n0x" + 40 */
-  bool ok;
-  if (native || known) {
+  bool ok = false;
+  if (id_symbol) {
+    /* As a certified plain transfer reads: "1.5 USDC". */
+    char suffix[METADATA_MAX_TOKEN_SYMBOL_LEN + 2];
+    snprintf(suffix, sizeof(suffix), " %s", id_symbol);
     bignum256 amnt;
     bn_read_be(amount, &amnt);
-    /* Same rendering as the ordinary Ethereum review. */
+    ok = bn_format(&amnt, NULL, suffix, id_decimals, 0, false, value,
+                   sizeof(value)) != 0;
+    memzero(&amnt, sizeof(amnt));
+  }
+  if (!ok && (native || known)) {
+    bignum256 amnt;
+    bn_read_be(amount, &amnt);
+    /* The ordinary Ethereum review's own rendering: exact, with the ticker
+     * from the token table or the chain's native symbol. */
     ok = chain_id <= UINT32_MAX &&
          (native ? ethereumFormatNativeAmount(&amnt, (uint32_t)chain_id, value,
                                               sizeof(value))
                  : ethereumFormatAmount(&amnt, known, (uint32_t)chain_id, value,
                                         sizeof(value)));
     memzero(&amnt, sizeof(amnt));
-    if (ok && native) {
+    /* 0x00..00 and 0xEeee..EEeE are no token's contract: they are the usual
+     * stand-ins for the chain's own coin, so aliased they read "10 ETH". Any
+     * other aliased address keeps the signer's mapping visible. */
+    if (ok && native && !is_native_placeholder(token)) {
       char checksummed[41], disclosed[160];
       ethereum_address_checksum(token, checksummed, false, 0);
       const int length =
@@ -62,10 +118,10 @@ bool erc7730_format_token_amount(const uint8_t amount[32],
       if (ok) memcpy(value, disclosed, (size_t)length + 1u);
       memzero(disclosed, sizeof(disclosed));
     }
-  } else {
+  } else if (!ok) {
     char digits[80], checksummed[41];
     ethereum_address_checksum(token, checksummed, false, 0);
-    ok = erc7730_format_integer(amount, false, digits, sizeof(digits)) &&
+    ok = format_integer(amount, digits, sizeof(digits)) &&
          (size_t)snprintf(value, sizeof(value), "%s\nunknown token\n0x%s",
                           digits, checksummed) < sizeof(value);
     memzero(digits, sizeof(digits));
@@ -103,7 +159,7 @@ bool erc7730_format_nft(const uint8_t token_id[32],
   char id[80], address[43];
   const bool ok =
       token_id && collection && output && output_size &&
-      erc7730_format_integer(token_id, false, id, sizeof(id)) &&
+      format_integer(token_id, id, sizeof(id)) &&
       erc7730_format_address(collection, false, address, sizeof(address)) &&
       (size_t)snprintf(output, output_size, "Token ID %s\nCollection\n%s", id,
                        address) < output_size;
@@ -140,7 +196,7 @@ bool erc7730_format_date(const uint8_t value[32], bool block_height,
                          char* output, size_t output_size) {
   char raw[80];
   if (!value || !output || output_size == 0 ||
-      !erc7730_format_integer(value, false, raw, sizeof(raw)))
+      !format_integer(value, raw, sizeof(raw)))
     return false;
   int length;
   uint64_t seconds;
@@ -170,7 +226,7 @@ bool erc7730_format_duration(const uint8_t value[32], char* output,
                              size_t output_size) {
   char raw[80];
   if (!value || !output || output_size == 0 ||
-      !erc7730_format_integer(value, false, raw, sizeof(raw)))
+      !format_integer(value, raw, sizeof(raw)))
     return false;
   int length;
   uint64_t seconds;
@@ -203,25 +259,29 @@ bool erc7730_format_duration(const uint8_t value[32], char* output,
 bool erc7730_format_unit(const uint8_t value[32], uint8_t decimals,
                          const char* base, char* output, size_t output_size) {
   if (!value || !base || !output || output_size == 0) return false;
-  bignum256 amount;
-  bn_read_be(value, &amount);
+  static const Erc7730AbiNode uint256 = {ERC7730_ABI_UINT, 256, 0, 0, 0};
+  const Erc7730AbiProgram program = {&uint256, 1, 0};
+  Erc7730AbiCapture capture;
+  memcpy(capture.data, value, 32);
+  capture.length = 32;
+  capture.node = 0;
   /* scaled: up to 78 digits, '.', and up to 254 leading zeros (any uint8
-   * decimals); the length check below also reserves room for " base". */
+   * decimals); erc7730_format_amount() also bounds the " base" it appends. */
   char scaled[344], raw[80];
-  bool ok = bn_format(&amount, NULL, NULL, decimals, 0, false, scaled,
-                      sizeof(scaled)) != 0 &&
-            strlen(scaled) + 1u + strlen(base) < sizeof(scaled) &&
-            erc7730_format_integer(value, false, raw, sizeof(raw));
-  memzero(&amount, sizeof(amount));
+  bool ok = erc7730_format_amount(&program, &capture, decimals, base, scaled,
+                                  sizeof(scaled)) &&
+            format_integer(value, raw, sizeof(raw));
   if (ok) {
     const int length =
-        /* Signer-supplied unit: mark it first (same page as the value) and
-         * show the raw integer. */
-        snprintf(output, output_size, "unit set by signer\n%s%s%s\nraw %s",
-                 scaled, base[0] ? " " : "", base, raw);
+        /* The base is the signer's word, printed where a firmware ticker
+         * would be: say so first, so the mark is never on a later OLED page
+         * than the value, and always give the raw integer it came from. */
+        snprintf(output, output_size, "unit set by signer\n%s\nraw %s", scaled,
+                 raw);
     ok = length > 0 && (size_t)length < output_size;
   }
   if (!ok) output[0] = '\0';
+  memzero(&capture, sizeof(capture));
   memzero(scaled, sizeof(scaled));
   memzero(raw, sizeof(raw));
   return ok;
@@ -231,7 +291,8 @@ bool erc7730_format_enum(const char* value, const char* label, char* output,
                          size_t output_size) {
   if (!value || !output || output_size == 0) return false;
   const int length =
-      /* Signer's label: marked first, like a unit. */
+      /* The label is the signer's claim, marked as such first, like a
+       * unit. */
       label ? snprintf(output, output_size, "label set by signer\n%s (%s)",
                        label, value)
             : snprintf(output, output_size, "%s (unmapped)", value);

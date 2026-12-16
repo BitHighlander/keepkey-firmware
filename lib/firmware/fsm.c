@@ -42,6 +42,7 @@
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_workflow.h"
+#include "keepkey/firmware/uniswap_v3_path.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/fsm.h"
@@ -535,7 +536,11 @@ static bool fsm_dispatchGate(MessageType msg_id) {
        * typed-data stream waiting for its next ack counts as signing too. */
       if (fsm_workflowInProgress())
         return reject_stale_continuation("Metadata not allowed during signing");
-      fsm_abort_signing_workflows();
+      /* As fsm_abort_signing_workflows(), but token identities accumulate
+       * across the metadata messages ahead of one signing request. */
+      abort_signing_engines();
+      erc7730_catalog_clear_preload();
+      contact_book_clear();
       return true;
     case MessageType_MessageType_LoadClearsignSigner:
       /* Storing a signer clears the same binding (signed_metadata_clear()),
@@ -688,6 +693,7 @@ static bool fsm_dispatchGate(MessageType msg_id) {
 #endif
           abort_signing_engines();
           erc7730_catalog_clear_preload();
+          signed_metadata_tokens_clear();
           contact_book_begin();
           break;
 #endif
@@ -798,6 +804,11 @@ static void abort_signing_engines(void) {
   signing_abort();
 #if !BITCOIN_ONLY
   solana_review_abort();
+  // Check before abort resets the pre-signing calldata workflow.
+  if (eip712_stream_waiting() != EIP712_IDLE ||
+      erc7730_workflow_active(erc7730_workflow_state()) ||
+      erc7730_workflow_complete(erc7730_workflow_state()))
+    signed_metadata_tokens_clear();
   ethereum_signing_abort();
   eip712_stream_abort();
   nano_signingAbort();
@@ -830,6 +841,7 @@ void fsm_abort_signing_workflows(void) {
 #if !BITCOIN_ONLY
   erc7730_catalog_clear_preload();
   contact_book_clear(); /* as the preload: next signing request only */
+  signed_metadata_tokens_clear(); /* likewise */
 #endif
 }
 

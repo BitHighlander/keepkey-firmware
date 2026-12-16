@@ -13,7 +13,9 @@ extern "C" {
 
 #include "uniswap_ur_expected.h"
 #include "uniswap_ur_oracle.h"
+#include "uniswap_ur_realworld.h"
 #include "uniswap_ur_sample.h"
+#include "uniswap_ur_v4_routers.h"
 #include "uniswap_ur_vectors.h"
 
 namespace {
@@ -34,6 +36,26 @@ std::string hex(const uint8_t* p, size_t n) {
     s += d[p[i] & 15];
   }
   return s;
+}
+
+/* UR 2.1.2 on Base, the router the sample calls went to. */
+const std::vector<uint8_t>& base_router() {
+  static const std::vector<uint8_t> r =
+      unhex("d6145b2d3f379919e8cdeda7b97e37c4b2ca9c40");
+  return r;
+}
+
+/* The listed UR 2.0 routers (V4 swaps without minHopPriceX36). */
+bool is_ur20(const std::string& router) {
+  return router == "66a9893cc07d91d95644aedd05d03f95e1dba8af" ||
+         router == "6ff5693b99212da76ad316178a184ab56d299b43" ||
+         router == "a51afafe0263b40edaef0df8781ea9aa03e381a3";
+}
+
+/* A listed router with the other V4 layout. */
+std::vector<uint8_t> other_layout(const std::string& router) {
+  return unhex(is_ur20(router) ? "d6145b2d3f379919e8cdeda7b97e37c4b2ca9c40"
+                               : "6ff5693b99212da76ad316178a184ab56d299b43");
 }
 
 size_t word(const std::vector<uint8_t>& b, size_t off) {
@@ -76,7 +98,7 @@ TEST(UniswapUr, RealBaseSwapsDecodeAsTheIndependentDecoderSays) {
   for (const auto& v : urv::accepted()) {
     std::vector<uint8_t> cd = unhex(v.calldata);
     UrPlan plan;
-    ASSERT_TRUE(ur_decode(cd.data(), cd.size(), &plan)) << v.tx;
+    ASSERT_TRUE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan)) << v.tx;
     ASSERT_EQ(plan.n, v.steps.size()) << v.tx;
     for (size_t i = 0; i < plan.n; i++) {
       const UrStep& got = plan.steps[i];
@@ -104,7 +126,7 @@ TEST(UniswapUr, OlderRouterV4LayoutIsNotDecoded) {
   for (const auto& h : urv::v4_rejected()) {
     std::vector<uint8_t> cd = unhex(h);
     UrPlan plan;
-    EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+    EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
     EXPECT_EQ(plan.n, 0);  // never a partial plan
   }
 }
@@ -113,23 +135,23 @@ TEST(UniswapUr, AllowRevertFlagIsNotDecoded) {
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   ASSERT_FALSE(cd.empty());
   UrPlan plan;
-  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), &plan));
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
   cd[command_index(cd, 0)] |= 0x80;
-  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
 }
 
 TEST(UniswapUr, UnknownCommandIsNotDecoded) {
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   cd[command_index(cd, 0)] = 0x10;  // V4_SWAP
   UrPlan plan;
-  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
 }
 
 TEST(UniswapUr, TruncatedCalldataIsNotDecoded) {
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   UrPlan plan;
   for (size_t cut = 1; cut < cd.size(); cut += 31) {
-    EXPECT_FALSE(ur_decode(cd.data(), cd.size() - cut, &plan)) << cut;
+    EXPECT_FALSE(ur_decode(cd.data(), cd.size() - cut, base_router().data(), &plan)) << cut;
   }
 }
 
@@ -137,21 +159,21 @@ TEST(UniswapUr, DirtyRecipientWordIsNotDecoded) {
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   size_t step = 0;
   UrPlan plan;
-  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), &plan));
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
   while (plan.steps[step].kind != UR_V3_SWAP_EXACT_IN) step++;
   cd[input_data(cd, step)] = 0x01;  // high byte of the recipient word
-  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
 }
 
 TEST(UniswapUr, Permit2AmountWiderThanUint160IsNotDecoded) {
   std::vector<uint8_t> cd = sample(UR_PERMIT2_PERMIT);
   ASSERT_FALSE(cd.empty());
   UrPlan plan;
-  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), &plan));
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
   size_t step = 0;
   while (plan.steps[step].kind != UR_PERMIT2_PERMIT) step++;
   cd[input_data(cd, step) + 32] = 0x01;  // amount word, above 160 bits
-  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
 }
 
 TEST(UniswapUr, CommandAndInputCountsMustAgree) {
@@ -160,7 +182,7 @@ TEST(UniswapUr, CommandAndInputCountsMustAgree) {
   size_t len_word = 4 + word(cd, 4);
   cd[len_word + 31] -= 1;
   UrPlan plan;
-  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
 }
 
 TEST(UniswapUr, RecipientConstants) {
@@ -177,7 +199,7 @@ bool summarize_vec(const urv::Vec& v, UrSummary* s, UrPlan* plan) {
   std::vector<uint8_t> cd = unhex(v.calldata);
   std::vector<uint8_t> router = unhex(v.router);
   std::vector<uint8_t> value = unhex(v.value);
-  return ur_decode(cd.data(), cd.size(), plan) &&
+  return ur_decode(cd.data(), cd.size(), router.data(), plan) &&
          ur_summarize(plan, router.data(), value.data(), s);
 }
 bool has_kind(const urv::Vec& v, int kind) {
@@ -262,6 +284,43 @@ TEST(UniswapUr, AppShapedSwapsSummarize) {
   EXPECT_GE(wrap_swaps, 1u);  // the case is covered; counts vary by sample
   EXPECT_GE(splits, 1u);
   EXPECT_GE(cleanups, 1u);
+}
+
+/* A portion fee (PAY_PORTION, V4 TAKE_PORTION) to the MSG_SENDER
+ * placeholder goes back to the signer, but the Fee screen would show
+ * 0x..01: refused, not misdescribed. */
+TEST(UniswapUr, PortionFeeToThePayerIsRefused) {
+  std::vector<std::vector<uint8_t>> cds, routers, values;
+  for (const auto& v : urv::accepted()) {
+    cds.push_back(unhex(v.calldata));
+    routers.push_back(unhex(v.router));
+    values.push_back(unhex(v.value));
+  }
+  for (const auto& c : urs::calls()) {
+    cds.push_back(c.calldata);
+    routers.push_back(base_router());
+    values.push_back(c.value);
+  }
+  size_t pay = 0, take = 0;
+  for (size_t k = 0; k < cds.size(); k++) {
+    UrPlan plan;
+    UrSummary s;
+    const uint8_t *r = routers[k].data(), *value = values[k].data();
+    if (!ur_decode(cds[k].data(), cds[k].size(), r, &plan) ||
+        !ur_summarize(&plan, r, value, &s) || !s.has_fee)
+      continue;
+    for (size_t i = 0; i < plan.n; i++) {
+      const UrKind kind = plan.steps[i].kind;
+      if (kind != UR_PAY_PORTION && kind != UR_V4_TAKE_PORTION) continue;
+      UrPlan m = plan;
+      memset(m.steps[i].recipient, 0, 20);
+      m.steps[i].recipient[19] = UR_RECIPIENT_MSG_SENDER;
+      EXPECT_FALSE(ur_summarize(&m, r, value, &s)) << k;
+      (kind == UR_PAY_PORTION ? pay : take)++;
+    }
+  }
+  EXPECT_GE(pay, 1u);
+  EXPECT_GE(take, 1u);
 }
 
 /* The clean-up step returns ETH only to the recipient the review names. */
@@ -439,9 +498,9 @@ TEST(UniswapUr, OutputLeftInTheRouterAfterItsSweepIsRefused) {
 TEST(UniswapUr, OffsetsWiderThan32BitsAreNotDecoded) {
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   UrPlan plan;
-  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), &plan));
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
   cd[4 + 27] = 0x01;  // commands offset word: 2^32 + original
-  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
 }
 
 /* ---- Streaming decoder vs the buffered decoder it replaced (D-021) ----
@@ -457,11 +516,12 @@ struct Outcome {
 };
 
 Outcome stream_decode(const std::vector<uint8_t>& cd,
-                      const std::vector<size_t>& chunks) {
+                      const std::vector<size_t>& chunks,
+                      const uint8_t* router = base_router().data()) {
   Outcome o;
   memset(&o.plan, 0xa5, sizeof(o.plan));  // begin must clear it
   UrStream s;
-  ur_stream_begin(&s, &o.plan, cd.size());
+  ur_stream_begin(&s, &o.plan, cd.size(), router);
   size_t off = 0;
   for (size_t c : chunks) {
     c = std::min(c, cd.size() - off);
@@ -717,11 +777,11 @@ TEST(UniswapUrStream, InputsOutOfOrderAreRefused) {
   UroPlan abi;
   ASSERT_TRUE(ur_oracle_decode(cd.data(), cd.size(), &abi));  // abi-valid
   UrPlan plan;
-  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
   EXPECT_EQ(plan.n, 0);
   // The layout as sent decodes.
   std::vector<uint8_t> same = unhex(v->calldata);
-  EXPECT_TRUE(ur_decode(same.data(), same.size(), &plan));
+  EXPECT_TRUE(ur_decode(same.data(), same.size(), base_router().data(), &plan));
 }
 
 TEST(UniswapUrStream, OffsetIntoTheCommandsIsRefused) {
@@ -730,19 +790,19 @@ TEST(UniswapUrStream, OffsetIntoTheCommandsIsRefused) {
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   put_word(&cd, 4 + 32, word(cd, 4));
   UrPlan plan;
-  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), &plan));
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
 }
 
 TEST(UniswapUrStream, MoreBytesThanDeclaredAreRefused) {
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   UrPlan plan;
   UrStream s;
-  ur_stream_begin(&s, &plan, cd.size() - 1);
+  ur_stream_begin(&s, &plan, cd.size() - 1, base_router().data());
   EXPECT_FALSE(ur_stream_feed(&s, cd.data(), cd.size()));
   EXPECT_FALSE(ur_stream_finish(&s));
   EXPECT_EQ(plan.n, 0);
   // A refusal is final: the right bytes afterwards do not revive it.
-  ur_stream_begin(&s, &plan, cd.size());
+  ur_stream_begin(&s, &plan, cd.size(), base_router().data());
   std::vector<uint8_t> bad = cd;
   bad[0] ^= 1;  // selector
   EXPECT_FALSE(ur_stream_feed(&s, bad.data(), 4));
@@ -754,7 +814,7 @@ TEST(UniswapUrStream, ShortCallIsRefusedAtFinish) {
   std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
   UrPlan plan;
   UrStream s;
-  ur_stream_begin(&s, &plan, cd.size());
+  ur_stream_begin(&s, &plan, cd.size(), base_router().data());
   EXPECT_TRUE(ur_stream_feed(&s, cd.data(), cd.size() - 1));
   EXPECT_FALSE(ur_stream_finish(&s));
   EXPECT_EQ(plan.n, 0);
@@ -767,12 +827,6 @@ TEST(UniswapUrStream, ShortCallIsRefusedAtFinish) {
  * each call the same way in every chunking, and the summarizer must say
  * the same thing. */
 namespace {
-
-const std::vector<uint8_t>& base_router() {
-  static const std::vector<uint8_t> r =
-      unhex("d6145b2d3f379919e8cdeda7b97e37c4b2ca9c40");
-  return r;
-}
 
 const urs::Call* sample_call(const std::string& tx) {
   static std::map<std::string, const urs::Call*> by_tx;
@@ -800,6 +854,19 @@ bool case_for(const ure::Expect& e, Case* c) {
     c->cd = unhex(v.calldata);
     c->router = unhex(v.router);
     c->value = unhex(v.value);
+  } else if (key.compare(0, 3, "v4x") == 0 || key.compare(0, 3, "v4y") == 0) {
+    const urx::Call& x = urx::calls()[std::stoul(key.substr(3))];
+    c->cd = unhex(x.calldata);
+    c->router = key[2] == 'x' ? unhex(x.router) : other_layout(x.router);
+    c->value = unhex(x.value);
+  } else if (key.compare(0, 2, "rw") == 0) {
+    const urr::Call& x = urr::calls()[std::stoul(key.substr(2))];
+    c->cd = unhex(x.calldata);
+    c->router = unhex(x.router);
+    c->value = unhex(x.value);
+  } else if (key.compare(0, 3, "v4o") == 0) {
+    c->cd = unhex(urv::v4_rejected()[std::stoul(key.substr(3))]);
+    c->router = unhex("6ff5693b99212da76ad316178a184ab56d299b43");
   } else {
     c->cd = unhex(urv::v4_rejected()[std::stoul(key.substr(3))]);
   }
@@ -833,7 +900,7 @@ std::vector<std::string> review_fields(const UrSummary& s) {
           std::to_string(s.has_permit), hex(s.permit_token, 20),
           hex(s.permit_amount, 32), std::to_string(s.permit_expiration),
           std::to_string(s.has_fee), std::to_string(s.fee_bips),
-          hex(s.fee_recipient, 20)};
+          hex(s.fee_amount, 32), hex(s.fee_recipient, 20)};
 }
 
 std::string commands_hex(const std::vector<uint8_t>& cd) {
@@ -852,8 +919,12 @@ TEST(UniswapUrModel, EveryCallReadsAsThePythonModelReadsIt) {
     Case c;
     ASSERT_TRUE(case_for(e, &c)) << e.key;
     calls++;
+    /* A call read with the other V4 layout is not laid out in order for it:
+     * the forward-only decoder may refuse more, never read differently. */
+    const bool cross = e.key.compare(0, 3, "v4y") == 0;
     for (const auto& ch : chunkings(c.cd.size(), seed++)) {
-      Outcome got = stream_decode(c.cd, ch);
+      Outcome got = stream_decode(c.cd, ch, c.router.data());
+      if (cross && !got.ok) continue;
       ASSERT_EQ(got.ok, e.decoded) << e.key;
       if (!got.ok) continue;
       ASSERT_EQ(plan_diff(got.plan, e), "") << e.key;
@@ -875,8 +946,8 @@ TEST(UniswapUrModel, EveryCallReadsAsThePythonModelReadsIt) {
                 commands_hex(c.cd)]++;
     }
   }
-  printf("model: %zu calls x 6 chunkings, %zu decoded, %zu reviewed, all as "
-         "the Python model reads them\n", calls, decoded, reviewed);
+  printf("Python model: %zu calls, %zu decoded, %zu reviewed\n",
+         calls, decoded, reviewed);
   printf("D-021 sample: %zu of 1000 reviewed end to end; not reviewed:\n",
          sample_reviewed);
   for (const auto& r : refused) printf("  %zu  %s\n", r.second, r.first.c_str());
@@ -892,7 +963,8 @@ TEST(UniswapUrModel, MutatedV4CallsNeverReadDifferently) {
     Case c;
     ASSERT_TRUE(case_for(e, &c)) << e.key;
     tried++;
-    Outcome got = stream_decode(c.cd, chunkings(c.cd.size(), tried)[3]);
+    Outcome got =
+        stream_decode(c.cd, chunkings(c.cd.size(), tried)[3], c.router.data());
     if (!got.ok) {
       stricter += e.decoded;
       continue;
@@ -923,7 +995,7 @@ TEST(UniswapUrModel, SameReviewAsThe716SummarizerWhereItReviewed) {
     UroSummary os;
     UrPlan plan;
     UrSummary s;
-    const bool dec = ur_decode(cd.data(), cd.size(), &plan);
+    const bool dec = ur_decode(cd.data(), cd.size(), router.data(), &plan);
     const bool now = dec && ur_summarize(&plan, router.data(), value.data(), &s);
     if (!in_oracle_scope(cd) || !ur_oracle_decode(cd.data(), cd.size(), &op) ||
         !ur_oracle_summarize(&op, router.data(), value.data(), &os)) {
@@ -1001,7 +1073,7 @@ const urs::Call* v4_swap_call(bool hooked) {
     if (has_hook != hooked) continue;
     UrPlan plan;
     UrSummary s;
-    if (ur_decode(cd.data(), cd.size(), &plan) &&
+    if (ur_decode(cd.data(), cd.size(), base_router().data(), &plan) &&
         ur_summarize(&plan, base_router().data(), c.value.data(), &s))
       return &c;
   }
@@ -1010,14 +1082,14 @@ const urs::Call* v4_swap_call(bool hooked) {
 
 bool decodes(const std::vector<uint8_t>& cd) {
   UrPlan plan;
-  return ur_decode(cd.data(), cd.size(), &plan);
+  return ur_decode(cd.data(), cd.size(), base_router().data(), &plan);
 }
 
 bool reviews(const std::vector<uint8_t>& cd, const std::vector<uint8_t>& value,
              UrSummary* s = nullptr) {
   UrPlan plan;
   UrSummary tmp;
-  return ur_decode(cd.data(), cd.size(), &plan) &&
+  return ur_decode(cd.data(), cd.size(), base_router().data(), &plan) &&
          ur_summarize(&plan, base_router().data(), value.data(), s ? s : &tmp);
 }
 }  // namespace
@@ -1027,7 +1099,7 @@ TEST(UniswapUrV4, RealSwapReviewsWithItsLimits) {
   ASSERT_NE(c, nullptr);
   UrPlan plan;
   UrSummary s;
-  ASSERT_TRUE(ur_decode(c->calldata.data(), c->calldata.size(), &plan));
+  ASSERT_TRUE(ur_decode(c->calldata.data(), c->calldata.size(), base_router().data(), &plan));
   ASSERT_EQ(plan.n, 1);
   EXPECT_EQ(plan.steps[0].kind, UR_V4_SWAP_EXACT_IN);
   ASSERT_TRUE(ur_summarize(&plan, base_router().data(), c->value.data(), &s));
@@ -1151,4 +1223,713 @@ TEST(UniswapUrV4, NestedOffsetsMustPointForward) {
     std::vector<uint8_t> t(cd.begin(), cd.begin() + cut);
     EXPECT_FALSE(decodes(t)) << cut;
   }
+}
+
+/* ---- V4 on the other listed routers (uniswap_ur_v4_routers.h) ----
+ * Real calls to Ethereum, Base and Arbitrum routers. UniswapUrModel checks
+ * every one, in every chunking, field by field against the Python model,
+ * read with its own router's layout (v4x) and with the other one (v4y). */
+TEST(UniswapUrV4Routers, OnlySwapFirstTokenInputsPayActualDebt) {
+  // UR 2.0: Ethereum PERMIT + SWAP/SETTLE/TAKE and Arbitrum SETTLE/SWAP/TAKE.
+  size_t covered = 0;
+  for (const auto& x : urx::calls()) {
+    const bool swap_first = x.tx.rfind("0x2a00d7d0b905", 0) == 0;
+    if (!swap_first && x.tx.rfind("0x1029aee33e64", 0) != 0) continue;
+    SCOPED_TRACE(x.tx);
+    const auto cd = unhex(x.calldata), r = unhex(x.router),
+               value = unhex(x.value);
+    UrPlan plan;
+    UrSummary s;
+    ASSERT_TRUE(is_ur20(x.router));
+    ASSERT_TRUE(ur_decode(cd.data(), cd.size(), r.data(), &plan));
+    ASSERT_EQ(2u, plan.n);
+    const UrStep& swap = plan.steps[swap_first ? 1 : 0];
+    ASSERT_EQ(UR_V4_SWAP_EXACT_IN, swap.kind);
+    ASSERT_TRUE(swap.payer_is_user);
+    EXPECT_EQ(swap_first, swap.settle_actual_debt);
+    ASSERT_TRUE(ur_summarize(&plan, r.data(), value.data(), &s));
+    EXPECT_TRUE(s.exact_in);
+    EXPECT_TRUE(s.minimum_out);
+    EXPECT_EQ(swap_first, s.maximum_in);
+    EXPECT_EQ(hex(swap.amount, 32), hex(s.amount_in, 32));
+    ++covered;
+  }
+  EXPECT_EQ(2u, covered);
+}
+
+TEST(UniswapUrV4Routers, EachListedRouterReviewsRealV4Calls) {
+  std::map<std::string, size_t> reviewed;
+  for (const auto& x : urx::calls()) {
+    std::vector<uint8_t> cd = unhex(x.calldata), r = unhex(x.router),
+                         value = unhex(x.value);
+    UrPlan plan;
+    UrSummary s;
+    bool v4 = false;
+    if (!ur_decode(cd.data(), cd.size(), r.data(), &plan)) continue;
+    for (size_t i = 0; i < plan.n; i++)
+      v4 = v4 || plan.steps[i].kind == UR_V4_SWAP_EXACT_IN;
+    if (v4 && ur_summarize(&plan, r.data(), value.data(), &s))
+      reviewed[x.router]++;
+  }
+  for (const char* r : {"66a9893cc07d91d95644aedd05d03f95e1dba8af",   // ETH 2.0
+                        "4c82d1fbfe28c977cbb58d8c7ff8fcf9f70a2cca",   // ETH 2.1.1
+                        "23617e59a5925b2a4bf75d73ff6711cd0b29de85",   // ETH 2.1.2
+                        "6ff5693b99212da76ad316178a184ab56d299b43",   // Base 2.0
+                        "a51afafe0263b40edaef0df8781ea9aa03e381a3",   // Arb 2.0
+                        "2d01411773c8c24805306e89a41f7855c3c4fe65"})  // Arb 2.1.2
+    EXPECT_GE(reviewed[r], 1u) << r;
+}
+
+/* The V4 layout belongs to the router: read with the other one, a real
+ * call is refused or reads as another swap (minHopPriceX36's offset taken
+ * for the amount). Never the same review, so the table cannot be loosened
+ * to "any UR". */
+TEST(UniswapUrV4Routers, TheOtherLayoutNeverReadsTheSameSwap) {
+  size_t misread = 0, refused = 0;
+  for (const auto& x : urx::calls()) {
+    std::vector<uint8_t> cd = unhex(x.calldata), r = unhex(x.router),
+                         o = other_layout(x.router), value = unhex(x.value);
+    UrPlan own, other;
+    UrSummary a, b;
+    if (!ur_decode(cd.data(), cd.size(), r.data(), &own) ||
+        !ur_summarize(&own, r.data(), value.data(), &a))
+      continue;
+    if (!ur_decode(cd.data(), cd.size(), o.data(), &other) ||
+        !ur_summarize(&other, o.data(), value.data(), &b)) {
+      refused++;
+      continue;
+    }
+    EXPECT_NE(review_fields(a), review_fields(b)) << x.tx;
+    misread++;
+  }
+  printf("other layout: %zu refused, %zu read as another swap\n", refused,
+         misread);
+  EXPECT_GT(refused + misread, 0u);
+}
+
+/* User-paid exact-output V4 swaps require a router that reverts on any
+ * underfill (UR 2.1.2, V4ExactOutputUnfilled). UR 2.1.1 reads the same
+ * bytes the same way, but takes what the pool gave. */
+TEST(UniswapUrV4Routers, ExactOutputOnlyWhereDeliveredInFull) {
+  const std::vector<uint8_t> eth211 =
+      unhex("4c82d1fbfe28c977cbb58d8c7ff8fcf9f70a2cca");
+  const std::vector<uint8_t> eth212 =
+      unhex("23617e59a5925b2a4bf75d73ff6711cd0b29de85");
+  size_t n = 0;
+  for (const auto& c : urs::calls()) {
+    UrPlan plan, same;
+    UrSummary s, t;
+    if (!ur_decode(c.calldata.data(), c.calldata.size(), base_router().data(),
+                   &plan) ||
+        !ur_summarize(&plan, base_router().data(), c.value.data(), &s))
+      continue;
+    bool out = false;
+    for (size_t i = 0; i < plan.n; i++)
+      out = out || plan.steps[i].kind == UR_V4_SWAP_EXACT_OUT;
+    if (!out) continue;
+    ASSERT_TRUE(
+        ur_decode(c.calldata.data(), c.calldata.size(), eth211.data(), &same))
+        << c.tx;
+    EXPECT_EQ(memcmp(&plan, &same, sizeof(plan)), 0) << c.tx;
+    EXPECT_FALSE(ur_summarize(&same, eth211.data(), c.value.data(), &t))
+        << c.tx;
+    n++;
+  }
+  EXPECT_GT(n, 0u);
+  /* A built exact-output swap: refused on 2.0 and 2.1.1, reviewed on 2.1.2. */
+  UrPlan p = {};
+  p.n = 1;
+  UrStep& sw = p.steps[0];
+  sw.kind = UR_V4_SWAP_EXACT_OUT;
+  memset(sw.token_in, 0x11, 20);
+  memset(sw.token_out, 0x22, 20);
+  sw.recipient[19] = UR_RECIPIENT_MSG_SENDER;
+  sw.amount[31] = 100;
+  sw.limit[31] = 120;
+  sw.payer_is_user = true;
+  const uint8_t value[32] = {0};
+  UrSummary s;
+  ASSERT_TRUE(ur_summarize(&p, eth212.data(), value, &s));
+  EXPECT_FALSE(s.exact_in);
+  EXPECT_EQ(s.amount_out[31], 100);
+  EXPECT_FALSE(s.minimum_out);
+  EXPECT_FALSE(ur_summarize(&p, eth211.data(), value, &s));
+  EXPECT_FALSE(ur_summarize(
+      &p, unhex("66a9893cc07d91d95644aedd05d03f95e1dba8af").data(), value, &s));
+  sw.kind = UR_V4_SWAP_EXACT_IN;  // control: exact input is reviewed on both
+  EXPECT_TRUE(ur_summarize(&p, eth211.data(), value, &s));
+
+  /* UrStep retains only the endpoints, so A -> B -> A -> C and A -> C
+   * look alike here. A SWEEP of C cannot cap the user's debt in A if
+   * an intermediate hop underfills. */
+  p.n = 2;
+  sw.kind = UR_V4_SWAP_EXACT_OUT;
+  sw.recipient[19] = UR_RECIPIENT_ADDRESS_THIS;
+  UrStep& sweep = p.steps[1];
+  sweep.kind = UR_SWEEP;
+  memcpy(sweep.token_in, sw.token_out, 20);
+  sweep.recipient[19] = UR_RECIPIENT_MSG_SENDER;
+  sweep.amount[31] = 90;
+  EXPECT_FALSE(ur_summarize(&p, eth211.data(), value, &s));
+  EXPECT_FALSE(ur_summarize(
+      &p, unhex("66a9893cc07d91d95644aedd05d03f95e1dba8af").data(), value, &s));
+  ASSERT_TRUE(ur_summarize(&p, eth212.data(), value, &s));
+  EXPECT_TRUE(s.maximum_in);
+  EXPECT_EQ(120, s.amount_in[31]);
+  EXPECT_EQ(100, s.amount_out[31]);
+}
+
+/* A router not in V4_ROUTERS: V4_SWAP is not decoded at all (no layout to
+ * read it with); its V2/V3 commands still are. */
+TEST(UniswapUrV4Routers, UnlistedRouterDoesNotDecodeV4) {
+  const urs::Call* c = v4_swap_call(false);
+  ASSERT_NE(c, nullptr);
+  UrPlan plan;
+  std::vector<uint8_t> other = base_router();
+  other[19] ^= 1;
+  EXPECT_FALSE(
+      ur_decode(c->calldata.data(), c->calldata.size(), other.data(), &plan));
+  EXPECT_EQ(plan.n, 0);
+  for (const char* r : {"3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad",   // UR 1.2
+                        "8ac7bee993bb44dab564ea4bc9ea67bf9eb5e743",   // World Chain 2.0, not listed
+                        "fdf682f51fe81aa4898f0ae2163d8a55c127fbc7"}) {
+    EXPECT_FALSE(ur_decode(c->calldata.data(), c->calldata.size(),
+                           unhex(r).data(), &plan)) << r;
+  }
+  std::vector<uint8_t> cd = sample(UR_V3_SWAP_EXACT_IN);
+  EXPECT_TRUE(ur_decode(cd.data(), cd.size(), other.data(), &plan));
+}
+
+/* Deployments on Polygon, BNB Chain and Avalanche whose v4-periphery sources
+ * are file-for-file identical to the Base deployment of the same version
+ * (sourcify): each reads the same calls the Base router reads, and not the
+ * other layout's. */
+TEST(UniswapUrV4Routers, SourceIdenticalDeploymentsReadLikeTheirVersion) {
+  const urs::Call* c = v4_swap_call(false);  // UR 2.1.2 layout
+  ASSERT_NE(c, nullptr);
+  UrPlan want;
+  ASSERT_TRUE(ur_decode(c->calldata.data(), c->calldata.size(),
+                        base_router().data(), &want));
+  for (const char* r : {"dc264714f68d84cf29bc605589405e78bdbe7c9f",    // 2.1.2
+                        "661e93cca42afacb172121ef892830ca3b70f08d",    // 2.1.2
+                        "8b844f885672f333bc0042cb669255f93a4c1e6b"}) {  // 2.1.1
+    UrPlan got;
+    ASSERT_TRUE(ur_decode(c->calldata.data(), c->calldata.size(),
+                          unhex(r).data(), &got)) << r;
+    EXPECT_EQ(0, memcmp(&got, &want, sizeof(got))) << r;
+  }
+  /* UR 2.0 layout calls: the older routers read them, the 2.1.x never. */
+  size_t read = 0;
+  for (const auto& h : urv::v4_rejected()) {
+    std::vector<uint8_t> cd = unhex(h);
+    UrPlan plan;
+    for (const char* r : {"1095692a6237d83c6a72f3f5efedb9a670c49223",
+                          "1906c1d672b88cd1b9ac7593301ca990f94eae07"}) {
+      read += ur_decode(cd.data(), cd.size(), unhex(r).data(), &plan);
+    }
+    EXPECT_FALSE(ur_decode(cd.data(), cd.size(),
+                           unhex("dc264714f68d84cf29bc605589405e78bdbe7c9f").data(),
+                           &plan));
+  }
+  EXPECT_GT(read, 0u);
+}
+
+/* ---- Other wallets' public calls (uniswap_ur_realworld.h) ----
+ * Calls in the command shapes the Uniswap app sends, reverted ones
+ * included. UniswapUrModel checks each, in every chunking, against the
+ * Python model (rw lines). */
+
+#if __has_include("uniswap_ur_local.h")
+/* Opt-in, local only: a private wallet history in uniswap_ur_local.h
+ * (gitignored; gen_ur_vectors.py local FILE). Every call that succeeded
+ * on-chain is reviewed; the only refusals are calls that could not do what
+ * they say, and reverted. */
+#include "uniswap_ur_local.h"
+TEST(UniswapUrLocal, EverySuccessfulCallIsReviewed) {
+  size_t reviewed = 0, succeeded = 0, permit_misses = 0, wrap_unpaid = 0;
+  for (const auto& c : url::calls()) {
+    std::vector<uint8_t> cd = unhex(c.calldata), r = unhex(c.router),
+                         value = unhex(c.value);
+    UrPlan plan;
+    UrSummary s;
+    ASSERT_TRUE(ur_decode(cd.data(), cd.size(), r.data(), &plan)) << c.tx;
+    succeeded += c.ok;
+    if (ur_summarize(&plan, r.data(), value.data(), &s)) {
+      reviewed++;
+      continue;
+    }
+    ASSERT_FALSE(c.ok) << "a successful call is refused: " << c.tx;
+    const UrStep& first = plan.steps[0];
+    const bool no_value =
+        std::all_of(value.begin(), value.end(), [](uint8_t b) { return !b; });
+    const UrStep& swap = plan.steps[1];
+    if (plan.n == 2 && first.kind == UR_PERMIT2_PERMIT && swap.payer_is_user &&
+        (memcmp(first.token_out, r.data(), 20) != 0 ||
+         memcmp(first.token_in, swap.token_in, 20) != 0)) {
+      /* The permit is for another spender or another token than the one
+       * the swap pulls from the user: the swap has no allowance. */
+      permit_misses++;
+    } else if (first.kind == UR_WRAP_ETH && no_value) {
+      wrap_unpaid++;  // wraps ETH the call does not send
+    } else {
+      ADD_FAILURE() << "refused for another reason: " << c.tx;
+    }
+  }
+  EXPECT_GT(succeeded, 0u);
+  printf("local history: %zu calls, %zu succeeded, %zu reviewed; refused: "
+         "%zu permits that miss the swap, %zu wraps of unsent ETH\n",
+         url::calls().size(), succeeded, reviewed, permit_misses, wrap_unpaid);
+}
+#endif
+
+/* The app's fee on an exact-output swap: a TRANSFER of a fixed amount of
+ * the output token, then the SWEEP that delivers the rest, then leftover
+ * ETH back (real Ethereum and Optimism calls, ETH -> token). The review
+ * states the fee as that amount, and "You receive" is the SWEEP's minimum,
+ * after the fee, not the swap's output. */
+TEST(UniswapUr, ExactOutputTransferFeeIsReviewed) {
+  size_t n = 0;
+  for (const auto& c : urr::calls()) {
+    std::vector<uint8_t> cd = unhex(c.calldata), r = unhex(c.router),
+                         value = unhex(c.value);
+    UrPlan plan;
+    UrSummary s;
+    if (!ur_decode(cd.data(), cd.size(), r.data(), &plan) || plan.n != 5 ||
+        plan.steps[2].kind != UR_TRANSFER)
+      continue;
+    ASSERT_EQ(plan.steps[0].kind, UR_WRAP_ETH);
+    ASSERT_EQ(plan.steps[1].kind, UR_V3_SWAP_EXACT_OUT);
+    ASSERT_EQ(plan.steps[3].kind, UR_SWEEP);
+    ASSERT_EQ(plan.steps[4].kind, UR_UNWRAP_WETH);
+    const UrStep &swap = plan.steps[1], &fee = plan.steps[2],
+                 &sweep = plan.steps[3];
+    ASSERT_TRUE(ur_summarize(&plan, r.data(), value.data(), &s)) << c.tx;
+    EXPECT_FALSE(s.exact_in);
+    EXPECT_TRUE(s.in_is_eth);
+    EXPECT_FALSE(s.out_is_eth);
+    EXPECT_EQ(hex(s.amount_in, 32), c.value);
+    EXPECT_EQ(hex(s.token_out, 20), hex(swap.token_out, 20));
+    EXPECT_EQ(hex(s.amount_out, 32), hex(sweep.amount, 32));
+    EXPECT_NE(hex(s.amount_out, 32), hex(swap.amount, 32));
+    EXPECT_EQ(hex(s.recipient, 20), hex(sweep.recipient, 20));
+    EXPECT_TRUE(s.has_fee);
+    EXPECT_EQ(s.fee_bips, 0);
+    EXPECT_EQ(hex(s.fee_amount, 32), hex(fee.amount, 32));
+    EXPECT_EQ(hex(s.fee_recipient, 20), hex(fee.recipient, 20));
+
+    UrPlan m = plan;  // the fee after the SWEEP that delivers the token
+    std::swap(m.steps[2], m.steps[3]);
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    m = plan;  // another token
+    m.steps[2].token_in[19] ^= 1;
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    m = plan;  // everything the router holds
+    memset(m.steps[2].amount, 0, 32);
+    m.steps[2].amount[0] = 0x80;
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    m = plan;  // nothing
+    memset(m.steps[2].amount, 0, 32);
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    m = plan;  // kept in the router, by placeholder or by address
+    memset(m.steps[2].recipient, 0, 20);
+    m.steps[2].recipient[19] = UR_RECIPIENT_ADDRESS_THIS;
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    memcpy(m.steps[2].recipient, r.data(), 20);
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    m = plan;  // to the payer: the screen would read "to 0x..01"
+    memset(m.steps[2].recipient, 0, 20);
+    m.steps[2].recipient[19] = UR_RECIPIENT_MSG_SENDER;
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    m = plan;  // a second fee
+    m.steps[5] = m.steps[3];
+    m.steps[3] = fee;
+    m.steps[3].kind = UR_PAY_PORTION;
+    memset(m.steps[3].amount, 0, 32);
+    m.steps[3].amount[31] = 25;
+    std::swap(m.steps[4], m.steps[5]);  // ... TRANSFER, PAY_PORTION, SWEEP, UNWRAP
+    m.n = 6;
+    ASSERT_EQ(m.steps[4].kind, UR_SWEEP);
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    m = plan;  // no SWEEP: nothing reaches the user after the fee
+    m.steps[3] = m.steps[4];
+    m.n = 4;
+    EXPECT_FALSE(ur_summarize(&m, r.data(), value.data(), &s)) << c.tx;
+    n++;
+  }
+  EXPECT_EQ(n, 6u);
+}
+
+namespace {
+/* execute(bytes,bytes[],uint256) with `n` SWEEP commands. */
+std::vector<uint8_t> sweeps_call(size_t n) {
+  std::vector<uint8_t> b = {0x35, 0x93, 0x56, 0x4c};
+  auto w = [&b](uint64_t v) {
+    b.insert(b.end(), 24, 0);
+    for (int i = 7; i >= 0; i--) b.push_back((uint8_t)(v >> (8 * i)));
+  };
+  const size_t cmd_words = (n + 31) / 32;
+  w(0x60);
+  w(0x60 + 32 + 32 * cmd_words);
+  w(0xffffffff);
+  w(n);
+  for (size_t k = 0; k < 32 * cmd_words; k++) b.push_back(k < n ? 0x04 : 0);
+  w(n);
+  for (size_t k = 0; k < n; k++) w(32 * n + 128 * k);
+  for (size_t k = 0; k < n; k++) {
+    w(96);
+    w(0x1111111111111111ull);  // token
+    w(UR_RECIPIENT_MSG_SENDER);
+    w(1);  // minimum
+  }
+  return b;
+}
+}  // namespace
+
+/* UR_MAX_STEPS commands decode; one more is refused, not truncated. */
+TEST(UniswapUr, StepLimitIsExact) {
+  UrPlan plan;
+  std::vector<uint8_t> cd = sweeps_call(UR_MAX_STEPS);
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
+  EXPECT_EQ(plan.n, UR_MAX_STEPS);
+  cd = sweeps_call(UR_MAX_STEPS + 1);
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
+  EXPECT_EQ(plan.n, 0);
+}
+
+/* The routers read the SWEEP minimum as uint160: a wider word would show a
+ * floor they never enforce (2^200 reads as 0 on chain). */
+TEST(UniswapUr, SweepMinimumWiderThanUint160IsNotDecoded) {
+  UrPlan plan;
+  std::vector<uint8_t> cd = sweeps_call(1);
+  cd[cd.size() - 32 + 12] = 0x01;  // 2^152: still a uint160
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
+  cd[cd.size() - 32 + 11] = 0x01;  // bit 160: above it
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), base_router().data(), &plan));
+}
+
+/* A real Base call of seven commands (D-021 sample, 0xdb7e9fc6...): a wrap,
+ * three legs into one token (one V3, two V3 into USDC and on through V4),
+ * and the sweep that delivers it. */
+TEST(UniswapUr, SevenCommandSplitIsReviewed) {
+  const urs::Call* x = nullptr;
+  for (const auto& c : urs::calls())
+    if (c.tx.rfind("0xdb7e9fc6", 0) == 0) x = &c;
+  ASSERT_NE(x, nullptr);
+  const std::vector<uint8_t>& r = base_router();
+  UrPlan plan;
+  UrSummary s;
+  ASSERT_TRUE(ur_decode(x->calldata.data(), x->calldata.size(), r.data(),
+                        &plan));
+  EXPECT_EQ(plan.n, 7);
+  ASSERT_TRUE(ur_summarize(&plan, r.data(), x->value.data(), &s));
+  EXPECT_TRUE(s.exact_in);
+  EXPECT_TRUE(s.in_is_eth);
+  EXPECT_FALSE(s.out_is_eth);
+  EXPECT_EQ(hex(s.amount_out, 32), hex(plan.steps[6].amount, 32));
+}
+
+/* A real Polygon UR 2.1.1 call (0x2f395bc3...): USDC pulled by
+ * PERMIT2_TRANSFER_FROM, an exact-output split into a token through V3 and
+ * V4, the leftover WETH swapped back to USDC, two SETTLE-only V4 commands,
+ * then the SWEEPs of the token and of the USDC rest to the user. */
+namespace {
+const char kPolyXferExactOut[] =
+    "3593564c0000000000000000000000000000000000000000000000000000000000000060"
+    "00000000000000000000000000000000000000000000000000000000000000a000000000"
+    "0000000000000000000000000000000000000000000000006b19d7c90000000000000000"
+    "000000000000000000000000000000000000000000000008021001100010040400000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000080000000000000000000000000000000000000000"
+    "000000000000000000000100000000000000000000000000000000000000000000000000"
+    "000000000000018000000000000000000000000000000000000000000000000000000000"
+    "0000038000000000000000000000000000000000000000000000000000000000000004e0"
+    "000000000000000000000000000000000000000000000000000000000000090000000000"
+    "00000000000000000000000000000000000000000000000000000a600000000000000000"
+    "000000000000000000000000000000000000000000000bc0000000000000000000000000"
+    "0000000000000000000000000000000000000c4000000000000000000000000000000000"
+    "000000000000000000000000000000600000000000000000000000003c499c542cef5e38"
+    "11e1192ce70d8cc03d5c3359000000000000000000000000000000000000000000000000"
+    "000000000000000200000000000000000000000000000000000000000000000000000000"
+    "0020dbc300000000000000000000000000000000000000000000000000000000000001e0"
+    "000000000000000000000000000000000000000000000000000000000000004000000000"
+    "000000000000000000000000000000000000000000000000000000800000000000000000"
+    "0000000000000000000000000000000000000000000000020b0b00000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000020000000000000000000000000000000000000000"
+    "000000000000000000000040000000000000000000000000000000000000000000000000"
+    "00000000000000c000000000000000000000000000000000000000000000000000000000"
+    "000000600000000000000000000000007ceb23fd6bc0add59e62ac25578270cff1b9f619"
+    "800000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000060000000000000000000000000"
+    "7e13b43065380acdec1c2d138c579cbbbafa073180000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000014000000000000000000000000000000000000000000000000000000000"
+    "000000020000000000000000000000000000000000000000000000000004d7b77c7af5ba"
+    "000000000000000000000000000000000000000000000000000000000020dbc300000000"
+    "000000000000000000000000000000000000000000000000000000c00000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000012000000000000000000000000000000000"
+    "0000000000000000000000000000002b7ceb23fd6bc0add59e62ac25578270cff1b9f619"
+    "0001f43c499c542cef5e3811e1192ce70d8cc03d5c335900000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000400"
+    "000000000000000000000000000000000000000000000000000000000000004000000000"
+    "000000000000000000000000000000000000000000000000000000800000000000000000"
+    "000000000000000000000000000000000000000000000003090b0e000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000030000000000000000000000000000000000000000"
+    "000000000000000000000060000000000000000000000000000000000000000000000000"
+    "000000000000026000000000000000000000000000000000000000000000000000000000"
+    "000002e000000000000000000000000000000000000000000000000000000000000001e0"
+    "000000000000000000000000000000000000000000000000000000000000002000000000"
+    "00000000000000007e13b43065380acdec1c2d138c579cbbbafa07310000000000000000"
+    "0000000000000000000000000000000000000000000000a0000000000000000000000000"
+    "00000000000000000000000000000000000001a000000000000000000000000000000000"
+    "0000000000000036f813ab99061800000000000000000000000000000000000000000000"
+    "000000000004d7b77c7af5b9000000000000000000000000000000000000000000000000"
+    "000000000000000100000000000000000000000000000000000000000000000000000000"
+    "000000200000000000000000000000007ceb23fd6bc0add59e62ac25578270cff1b9f619"
+    "0000000000000000000000000000000000000000000000000000000000000bb800000000"
+    "0000000000000000000000000000000000000000000000000000003c0000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000000000a000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000600000000000000000000000007ceb23fd6bc0add59e62ac25578270cf"
+    "f1b9f6190000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000600000000000000000"
+    "000000007e13b43065380acdec1c2d138c579cbbbafa0731000000000000000000000000"
+    "000000000000000000000000000000000000000200000000000000000000000000000000"
+    "0000000000000036f813ab99061800000000000000000000000000000000000000000000"
+    "000000000000000000000140000000000000000000000000000000000000000000000000"
+    "000000000000000280000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000000000000000000000000000000000c000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000120000000000000000000000000"
+    "000000000000000000000000000000000000002b7ceb23fd6bc0add59e62ac25578270cf"
+    "f1b9f6190001f43c499c542cef5e3811e1192ce70d8cc03d5c3359000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000001400000000000000000000000000000000000000000000000000000000000000040"
+    "000000000000000000000000000000000000000000000000000000000000008000000000"
+    "000000000000000000000000000000000000000000000000000000010b00000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000100000000000000000000000000000000"
+    "000000000000000000000000000000200000000000000000000000000000000000000000"
+    "0000000000000000000000600000000000000000000000007ceb23fd6bc0add59e62ac25"
+    "578270cff1b9f61980000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000006000000000"
+    "00000000000000007e13b43065380acdec1c2d138c579cbbbafa07310000000000000000"
+    "000000000841e37760942d6a0842bd196d8f926c8abb3c9f000000000000000000000000"
+    "000000000000000000000036f813ab990618000000000000000000000000000000000000"
+    "000000000000000000000000000000600000000000000000000000003c499c542cef5e38"
+    "11e1192ce70d8cc03d5c33590000000000000000000000000841e37760942d6a0842bd19"
+    "6d8f926c8abb3c9f00000000000000000000000000000000000000000000000000000000"
+    "00000000";
+}  // namespace
+
+TEST(UniswapUr, SettleOnlyNeedsNoFreeSlot) {
+  const auto router = unhex("8b844f885672f333bc0042cb669255f93a4c1e6b");
+  const auto source = unhex(kPolyXferExactOut);
+  const size_t heads = 4 + word(source, 36) + 32;
+  const size_t offset = heads + word(source, heads + 32);
+  const size_t end = offset + 32 + word(source, offset);
+  ASSERT_LE(end, source.size());
+  // Isolate the first SETTLE-only command and exercise the streaming boundary
+  // with an already full plan, including an unchanged final slot.
+  std::vector<uint8_t> cd(source.begin(), source.begin() + heads + 32);
+  put_word(&cd, 4 + word(cd, 4), 1);
+  cd[4 + word(cd, 4) + 32] = 0x10;
+  put_word(&cd, heads - 32, 1);
+  put_word(&cd, heads, 32);
+  cd.insert(cd.end(), source.begin() + offset, source.begin() + end);
+  UrPlan plan{};
+  UrStream stream{};
+  ur_stream_begin(&stream, &plan, cd.size(), router.data());
+  ASSERT_TRUE(ur_stream_feed(&stream, cd.data(), heads + 32));
+  stream.nsteps = UR_MAX_STEPS;
+  plan.steps[UR_MAX_STEPS - 1].amount[31] = 42;
+  ASSERT_TRUE(
+      ur_stream_feed(&stream, cd.data() + heads + 32, cd.size() - heads - 32));
+  ASSERT_TRUE(ur_stream_finish(&stream));
+  EXPECT_EQ(UR_MAX_STEPS, plan.n);
+  EXPECT_EQ(42, plan.steps[UR_MAX_STEPS - 1].amount[31]);
+}
+
+TEST(UniswapUr, TransferFromExactOutputWithRefundIsReviewed) {
+  const std::vector<uint8_t> r211 =
+      unhex("8b844f885672f333bc0042cb669255f93a4c1e6b");
+  const std::vector<uint8_t> r212 =
+      unhex("dc264714f68d84cf29bc605589405e78bdbe7c9f");
+  const std::vector<uint8_t> cd = unhex(kPolyXferExactOut);
+  const uint8_t value[32] = {0};
+  UrPlan plan;
+  UrSummary s;
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), r211.data(), &plan));
+  ASSERT_EQ(plan.n, 6);  // the two SETTLE-only commands add no step
+  ASSERT_TRUE(ur_summarize(&plan, r211.data(), value, &s));
+  EXPECT_FALSE(s.exact_in);
+  EXPECT_FALSE(s.in_is_eth);
+  EXPECT_FALSE(s.out_is_eth);
+  EXPECT_EQ(hex(s.token_in, 20), "3c499c542cef5e3811e1192ce70d8cc03d5c3359");
+  EXPECT_EQ(hex(s.amount_in, 32), std::string(58, '0') + "20dbc3");
+  EXPECT_EQ(hex(s.token_out, 20), "7e13b43065380acdec1c2d138c579cbbbafa0731");
+  EXPECT_EQ(hex(s.amount_out, 32), std::string(46, '0') + "36f813ab9906180000");
+  EXPECT_EQ(hex(s.recipient, 20), "0841e37760942d6a0842bd196d8f926c8abb3c9f");
+  EXPECT_FALSE(s.has_fee);
+
+  UrPlan m = plan;  // the USDC rest to someone else
+  m.steps[5].recipient[0] ^= 1;
+  EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
+  m = plan;  // the refund leg delivered out of the router
+  m.steps[3].recipient[0] ^= 1;
+  EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
+  m = plan;  // ... paid by the user
+  m.steps[3].payer_is_user = true;
+  EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
+  m = plan;  // ... of a fixed amount
+  m.steps[3].amount[0] = 0;
+  m.steps[3].amount[31] = 1;
+  EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
+  m = plan;  // ... into another token
+  m.steps[3].token_out[0] ^= 1;
+  EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
+  m = plan;  // ... spending the delivered token: it would drain the output
+  memcpy(m.steps[3].token_in, m.steps[4].token_in, 20);
+  EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
+  m = plan;  // 2.1.1's V4 exact output straight to the user
+  memcpy(m.steps[2].recipient, m.steps[4].recipient, 20);
+  EXPECT_FALSE(ur_summarize(&m, r211.data(), value, &s));
+  /* 2.1.1 may deliver less than a V4 exact output: only the SWEEP minimum
+   * counts. 2.1.2 delivers it in full, so the swap's amount stands. */
+  m = plan;
+  memset(m.steps[4].amount, 0, 32);
+  m.steps[4].amount[31] = 1;
+  ASSERT_TRUE(ur_summarize(&m, r211.data(), value, &s));
+  EXPECT_TRUE(s.minimum_out);
+  EXPECT_EQ(hex(s.amount_out, 32), std::string(62, '0') + "01");
+  ASSERT_TRUE(ur_summarize(&m, r212.data(), value, &s));
+  EXPECT_EQ(hex(s.amount_out, 32), std::string(46, '0') + "36f813ab9906180000");
+
+  /* SETTLE-only commands: only the router's whole balance, by the router. */
+  for (size_t at : {900u, 3140u}) {  // a SETTLE amount: 1 instead
+    std::vector<uint8_t> x = cd;
+    x[at] = 0;
+    x[at + 31] = 1;
+    EXPECT_FALSE(ur_decode(x.data(), x.size(), r211.data(), &plan)) << at;
+  }
+  for (size_t at : {932u, 3172u}) {  // a SETTLE payer: the user
+    std::vector<uint8_t> x = cd;
+    x[at + 31] = 1;
+    EXPECT_FALSE(ur_decode(x.data(), x.size(), r211.data(), &plan)) << at;
+  }
+  std::vector<uint8_t> x = cd;  // SETTLE, TAKE: not SETTLE-only
+  ASSERT_EQ(x[709], 0x0b);
+  x[709] = 0x0e;
+  EXPECT_FALSE(ur_decode(x.data(), x.size(), r211.data(), &plan));
+}
+
+/* A real Base UR 2.0 call (0xc08b33ed...): a Zora coin (0xae411a0c..., its
+ * platformReferrer / protocolRewardRecipient / airlock getters answer)
+ * sold for ETH in one V4 pool: SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL.
+ * The app encodes the struct in place (its offset word is currency0, 0). */
+namespace {
+const char kBaseZoraSell[] =
+    "24856bc30000000000000000000000000000000000000000000000000000000000000040"
+    "000000000000000000000000000000000000000000000000000000000000008000000000"
+    "000000000000000000000000000000000000000000000000000000011000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000100000000000000000000000000000000"
+    "000000000000000000000000000000200000000000000000000000000000000000000000"
+    "000000000000000000000320000000000000000000000000000000000000000000000000"
+    "000000000000004000000000000000000000000000000000000000000000000000000000"
+    "000000800000000000000000000000000000000000000000000000000000000000000003"
+    "060c0f000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000030000000000000000"
+    "000000000000000000000000000000000000000000000060000000000000000000000000"
+    "00000000000000000000000000000000000001c000000000000000000000000000000000"
+    "000000000000000000000000000002200000000000000000000000000000000000000000"
+    "000000000000000000000140000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000ae411a0cd47e34ba4aad0a50e672425c"
+    "717ec8fe0000000000000000000000000000000000000000000000000000000000001388"
+    "000000000000000000000000000000000000000000000000000000000000006400000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000001b11d5e55ce406ebc2e52d00000000000000000000000000000000"
+    "0000000000000000000000e8d4a510000000000000000000000000000000000000000000"
+    "000000000000000000000120000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "00000040000000000000000000000000ae411a0cd47e34ba4aad0a50e672425c717ec8fe"
+    "0000000000000000000000000000000000000000001b11d5e55ce406ebc2e52d00000000"
+    "000000000000000000000000000000000000000000000000000000400000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000e8d4a51000";
+}  // namespace
+
+TEST(UniswapUrV4, SingleHopExactInputReviews) {
+  const std::vector<uint8_t> r20 =
+      unhex("6ff5693b99212da76ad316178a184ab56d299b43");
+  const std::vector<uint8_t> cd = unhex(kBaseZoraSell);
+  const uint8_t value[32] = {0};
+  UrPlan plan;
+  UrSummary s;
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), r20.data(), &plan));
+  ASSERT_EQ(plan.n, 1);
+  EXPECT_EQ(plan.steps[0].kind, UR_V4_SWAP_EXACT_IN);
+  EXPECT_TRUE(plan.steps[0].payer_is_user);
+  ASSERT_TRUE(ur_summarize(&plan, r20.data(), value, &s));
+  EXPECT_TRUE(s.exact_in);
+  EXPECT_TRUE(s.maximum_in);
+  EXPECT_TRUE(s.minimum_out);
+  EXPECT_TRUE(s.out_is_eth);
+  EXPECT_TRUE(s.recipient_is_sender);
+  EXPECT_EQ(hex(s.token_in, 20), "ae411a0cd47e34ba4aad0a50e672425c717ec8fe");
+  EXPECT_EQ(hex(s.amount_in, 32),
+            std::string(42, '0') + "1b11d5e55ce406ebc2e52d");
+  EXPECT_EQ(hex(s.amount_out, 32), std::string(54, '0') + "e8d4a51000");
+  EXPECT_EQ(s.n_hooks, 0);
+
+  /* Offsets into the call: selector + body offset. */
+  const size_t acts = 4 + 320, hooks = 4 + 640, zf = 4 + 672, in = 4 + 704,
+               hook_data = 4 + 800, take_cur = 4 + 960, take_min = 4 + 992;
+  auto refused = [&](std::vector<uint8_t> x) {
+    UrPlan p;
+    return !ur_decode(x.data(), x.size(), r20.data(), &p);
+  };
+  std::vector<uint8_t> x = cd;  // 2.1.x routers: layout not checked
+  EXPECT_FALSE(ur_decode(
+      x.data(), x.size(),
+      unhex("23617e59a5925b2a4bf75d73ff6711cd0b29de85").data(), &plan));
+  x = cd;  // TAKE_ALL before SETTLE_ALL
+  std::swap(x[acts + 1], x[acts + 2]);
+  EXPECT_TRUE(refused(x));
+  x = cd;  // zeroForOne flipped: the swap pays ETH, SETTLE_ALL the coin
+  x[zf + 31] = 1;
+  EXPECT_TRUE(refused(x));
+  x = cd;  // zeroForOne not a bool
+  x[zf + 31] = 2;
+  EXPECT_TRUE(refused(x));
+  x = cd;  // amountIn OPEN_DELTA
+  memset(&x[in], 0, 32);
+  EXPECT_TRUE(refused(x));
+  x = cd;  // TAKE_ALL of another currency
+  x[take_cur + 31] = 1;
+  EXPECT_TRUE(refused(x));
+  x = cd;  // hookData not empty
+  x[hook_data + 31] = 1;
+  EXPECT_TRUE(refused(x));
+  x = cd;  // a hook: always in the review
+  x[hooks + 31] = 0x40;
+  ASSERT_TRUE(ur_decode(x.data(), x.size(), r20.data(), &plan));
+  EXPECT_EQ(plan.n_hooks, 1);
+  x = cd;  // TAKE_ALL's floor above amountOutMinimum: the larger is shown
+  x[take_min + 20] = 1;
+  ASSERT_TRUE(ur_decode(x.data(), x.size(), r20.data(), &plan));
+  ASSERT_TRUE(ur_summarize(&plan, r20.data(), value, &s));
+  EXPECT_EQ(s.amount_out[20], 1);
 }
