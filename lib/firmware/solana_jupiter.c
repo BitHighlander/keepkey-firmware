@@ -85,56 +85,77 @@ static bool is_temporary_wsol(const uint8_t account[32],
          !memcmp(account, expected, sizeof(expected));
 }
 
-/* Both forms use one fixed static key ordering. Anchor's absent native
- * account is the program ID. Pin every instruction account, including the
- * extra writable account for an unwrap and both token program slots.
- * Source: jup-ag/rfq-webhook-toolkit@67cf7f3, instructions/fill.rs. */
+/* Allow reordering only within the writable non-signer group.
+ * Pin each account to its precise instruction role. All three ATAs, and the
+ * unwrap PDA when present, must occupy that entire group exactly once. Anchor
+ * uses the program ID for the absent native account. Source:
+ * jup-ag/rfq-webhook-toolkit@67cf7f3, instructions/fill.rs. */
 static bool accounts_match(const SolanaParsedTx* tx, bool pay_sol) {
-  static const uint8_t sol_in[] = {1, 0, 9, 4, 2, 3, 7, 8, 11, 8, 5};
-  static const uint8_t sol_out[] = {1, 0, 3, 5, 10, 4, 11, 9, 8, 9, 6, 2};
-  static const uint8_t create[] = {1, 2, 1, 11, 5, 8};
-  const SolanaParsedInstruction* fill = &tx->instructions[pay_sol ? 3 : 2];
+  const SolanaParsedInstruction* fill =
+      &tx->instructions[tx->num_instructions - 1];
+  if (fill->num_acct_indices != (pay_sol ? 11 : 12)) return false;
+  const uint8_t* a = fill->acct_indices;
   const uint8_t (*k)[32] = tx->accounts;
   const unsigned ro = pay_sol ? 5 : 6;
-  const uint8_t* mint = k[11];
+  const unsigned mint_slot = tx->num_static_accounts - 1;
+  const uint8_t* mint = k[mint_slot];
   const SolanaKnownToken* usdc = solana_findKnownToken(SOL_TOKEN_PROGRAM, mint);
   if (!usdc || usdc->decimals != 6 || strcmp(usdc->symbol, "USDC") ||
-      tx->num_readonly_unsigned != 12 - ro ||
+      tx->num_readonly_unsigned != tx->num_static_accounts - ro ||
       memcmp(k[ro], SOL_SYSTEM_PROGRAM, 32) ||
       memcmp(k[ro + 1], SOL_COMPUTE_BUDGET_PROGRAM, 32) ||
       memcmp(k[ro + 2], wsol_id, 32) ||
       memcmp(k[ro + 3], SOL_TOKEN_PROGRAM, 32) ||
       memcmp(k[ro + 4], order_engine, 32))
     return false;
-  for (unsigned i = 0; i < 12; ++i)
+  for (unsigned i = 0; i < tx->num_static_accounts; ++i)
     for (unsigned j = 0; j < i; ++j)
       if (!memcmp(k[i], k[j], 32)) return false;
 
-  if (pay_sol) {
+  /* Taker and maker are writable signers. Bind both token programs,
+   * both mints, the system program and the absent-account sentinel. */
+  if (a[0] != 1 || a[1] != 0 || a[pay_sol ? 2 : 4] != ro + 4 ||
+      a[pay_sol ? 6 : 8] != ro + 2 || a[pay_sol ? 8 : 6] != mint_slot ||
+      a[7] != ro + 3 || a[9] != ro + 3 || a[10] != ro)
+    return false;
+
+  const uint8_t taker_usdc = a[pay_sol ? 4 : 2];
+  const uint8_t maker_usdc = a[pay_sol ? 5 : 3];
+  const uint8_t maker_wsol = a[pay_sol ? 3 : 5];
+  const uint8_t temporary = pay_sol ? 0 : a[11];
+  const uint8_t roles[] = {taker_usdc, maker_usdc, maker_wsol, temporary};
+  unsigned used = 0;
+  for (unsigned i = 0; i < ro - 2; ++i) {
+    const unsigned slot = roles[i];
+    if (slot < 2 || slot >= ro || (used & (1u << slot))) return false;
+    used |= 1u << slot;
+  }
+
+  if (tx->num_instructions == 4) {
     const SolanaParsedInstruction* setup = &tx->instructions[2];
-    /* The wallet may pay rent for its own USDC ATA. The maker receives
-     * native SOL into its WSOL ATA via transfer and SyncNative. */
-    if (fill->num_acct_indices != sizeof(sol_in) ||
-        memcmp(fill->acct_indices, sol_in, sizeof(sol_in)) ||
-        memcmp(k[10], SOL_ATA_PROGRAM, 32) ||
+    const uint8_t create[] = {1, taker_usdc, 1, 11, 5, 8};
+    /* Only the taker can fund setup, and only for its exact Fill output. */
+    if (!pay_sol || memcmp(k[10], SOL_ATA_PROGRAM, 32) ||
         setup->type != SOL_INSTR_ATA_CREATE || setup->external ||
         setup->data_len != 1 || setup->data[0] != 1 ||
         setup->num_acct_indices != sizeof(create) ||
         memcmp(setup->acct_indices, create, sizeof(create)))
       return false;
-  } else if (fill->num_acct_indices != sizeof(sol_out) ||
-             memcmp(fill->acct_indices, sol_out, sizeof(sol_out)) ||
-             !is_temporary_wsol(k[2], k[0]))
-    return false;
-
-  /* Fill also enforces SPL authority and mint at execution. */
-  return is_ata(k[pay_sol ? 2 : 3], k[1], mint) &&
-         is_ata(k[pay_sol ? 3 : 5], k[0], mint) && is_ata(k[4], k[0], wsol_id);
+  }
+  return (pay_sol || is_temporary_wsol(k[temporary], k[0])) &&
+         is_ata(k[taker_usdc], k[1], mint) &&
+         is_ata(k[maker_usdc], k[0], mint) &&
+         is_ata(k[maker_wsol], k[0], wsol_id);
 }
 
 static bool eligible(const SolanaSignTx* msg, const SolanaParsedTx* tx,
                      const uint8_t signer[32], bool pay_sol) {
-  if (!msg->has_raw_tx || msg->raw_tx.size != (pay_sol ? 504 : 495) ||
+  /* Without USDC setup the ATA program and the entire setup instruction
+   * must both be absent. A three-instruction order can go either way. */
+  const bool setup = tx->num_instructions == 4;
+  const unsigned keys = pay_sol && !setup ? 11 : 12;
+  const unsigned bytes = pay_sol ? (setup ? 504 : 462) : 495;
+  if ((!pay_sol && setup) || !msg->has_raw_tx || msg->raw_tx.size != bytes ||
       msg->raw_tx.bytes[0] != SOL_VERSION_FLAG ||
       (msg->has_coin_name && strcmp(msg->coin_name, "Solana")) ||
       msg->token_info_count || msg->token_recipient_owner_count ||
@@ -142,15 +163,15 @@ static bool eligible(const SolanaSignTx* msg, const SolanaParsedTx* tx,
       msg->has_schema_signature || msg->has_schema_signer_key_id ||
       msg->lut_account_count || msg->has_lut_signature ||
       msg->has_lut_signer_key_id || tx->is_v1 || tx->num_required_sigs != 2 ||
-      tx->num_readonly_signed || tx->num_static_accounts != 12 ||
-      tx->num_accounts != 12 || tx->has_address_lookups ||
+      tx->num_readonly_signed || tx->num_static_accounts != keys ||
+      tx->num_accounts != keys || tx->has_address_lookups ||
       tx->has_lookup_tables || tx->lut_unverified || tx->num_loaded_accounts ||
-      tx->has_priority_fee || tx->num_instructions != (pay_sol ? 4 : 3) ||
-      memcmp(tx->accounts[1], signer, 32))
+      tx->has_priority_fee || memcmp(tx->accounts[1], signer, 32))
     return false;
   const SolanaParsedInstruction* price = &tx->instructions[0];
   const SolanaParsedInstruction* limit = &tx->instructions[1];
-  const SolanaParsedInstruction* fill = &tx->instructions[pay_sol ? 3 : 2];
+  const SolanaParsedInstruction* fill =
+      &tx->instructions[tx->num_instructions - 1];
   /* The native parser checks the budget program, exact widths and opcodes. */
   static const uint8_t discriminator[] = {0xa8, 0x60, 0xb7, 0xa3,
                                           0x5c, 0x0a, 0x28, 0xa0};
@@ -173,9 +194,13 @@ static bool eligible(const SolanaSignTx* msg, const SolanaParsedTx* tx,
 __attribute__((noinline)) bool solana_jupiterReview(
     const SolanaSignTx* msg, const SolanaParsedTx* tx, const uint8_t signer[32],
     SolanaJupiterReview* pages) {
-  const bool pay_sol = tx->num_instructions == 4;
+  if (tx->num_instructions != 3 && tx->num_instructions != 4) return false;
+  const SolanaParsedInstruction* fill =
+      &tx->instructions[tx->num_instructions - 1];
+  /* This selects a candidate. All roles and both mints are checked below. */
+  const bool pay_sol = fill->num_acct_indices == 11;
   if (!eligible(msg, tx, signer, pay_sol)) return false;
-  const uint8_t* data = tx->instructions[pay_sol ? 3 : 2].data;
+  const uint8_t* data = fill->data;
   const uint64_t pay = amount_le(data + 8), get = amount_le(data + 16);
   const uint64_t base = 5000ULL * tx->num_required_sigs;
   uint64_t priority;
@@ -198,8 +223,9 @@ __attribute__((noinline)) bool solana_jupiterReview(
       pages->terms, sizeof(pages->terms),
       "Pay %s, get %s\n%s\nMaker pays %llu (%llu priority) lamports", debit,
       credit,
-      pay_sol ? "+ SOL rent for my USDC account if new"
-              : "Maker unwraps WSOL for my payout",
+      !pay_sol                    ? "Maker unwraps WSOL for my payout"
+      : tx->num_instructions == 4 ? "+ SOL rent for my USDC account if new"
+                                  : "My USDC account, no setup",
       (unsigned long long)(base + priority), (unsigned long long)priority);
   int m = snprintf(pages->consent, sizeof(pages->consent),
                    "Maker co-signer: %.16s\n%s\nVerify maker and amounts",

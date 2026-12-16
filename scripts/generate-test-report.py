@@ -740,7 +740,7 @@ def contracts(variant):
     yield from CONTRACT_JUNIT.items()
     if variant == "full":
         jupiter = python_cases("test_jupiter_rfq", ROOT / "scripts/emulator/solana")
-        if len(jupiter) < 64:
+        if len(jupiter) < 99:
             fail("incomplete Jupiter RFQ control list")
         for suite, cases in (
                 ("jupiter-rfq", jupiter),
