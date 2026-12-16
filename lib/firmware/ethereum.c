@@ -96,6 +96,11 @@ static uint32_t data_total, data_left;
  * bind to every byte, not merely the first chunk or the whole RLP preimage. */
 static bool data_hash_pending = false;
 static struct SHA3_CTX data_keccak_ctx;
+/* A certified Uniswap call past the first chunk is reviewed at its last byte.
+ * The fee screen is the final confirm, so it waits here until then. */
+static bool fee_confirm_deferred = false;
+static char deferred_fee_title[24];
+static char deferred_fee_body[ETHEREUM_CONFIRM_BODY_SIZE];
 static EthereumTxRequest msg_tx_request;
 static CONFIDENTIAL uint8_t privkey[32];
 static uint32_t chain_id;
@@ -657,7 +662,7 @@ bool ethereumFormatAmount(const bignum256* amnt, const TokenType* token,
           break;  // Arbitrum One
         case 43114:
           suffix = " AVAX";
-          break;  // Avalanche C-Chain
+          break;  //  Avalanche C-Chain
       }
 
       /* No case matched: this chain's native asset has no name here.
@@ -703,7 +708,9 @@ bool ethereumFormatAmount(const bignum256* amnt, const TokenType* token,
 
 bool ethereumFormatNativeAmount(const bignum256* amnt, uint32_t cid, char* buf,
                                 int buflen) {
-  /* Stale wanchain_tx_type must never label this amount " WAN". */
+  /* ERC-7730 values name the chain's own asset. ethereumFormatAmount() keys
+   * " WAN" off the module's wanchain_tx_type, which may still hold a previous
+   * Wanchain transaction's type; never let that name this amount. */
   const uint32_t saved = wanchain_tx_type;
   wanchain_tx_type = 0;
   const bool ok = ethereumFormatAmount(amnt, NULL, cid, buf, buflen);
@@ -937,12 +944,28 @@ static bool ethereum_warnUnlimitedOrAbort(const EthereumSignTx* msg) {
   return false;
 }
 
+/* Every byte is in. A fee screen held for a review is the final confirm. */
+static void confirm_deferred_fee_and_sign(void) {
+  if (fee_confirm_deferred) {
+    fee_confirm_deferred = false;
+    if (!confirm(ButtonRequestType_ButtonRequest_SignTx, deferred_fee_title,
+                 "%s", deferred_fee_body)) {
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      "Signing cancelled by user");
+      ethereum_signing_abort();
+      return;
+    }
+  }
+  finalize_eip1559_and_send_signature();
+}
+
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                            bool needs_confirm) {
   char confirm_body_message[ETHEREUM_CONFIRM_BODY_SIZE] = {0};
 
   ethereum_signing = true;
   data_hash_pending = false;
+  fee_confirm_deferred = false;
   memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
   sha3_256_Init(&keccak_ctx);
 
@@ -1163,6 +1186,15 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     data_needs_confirm = false;
   }
 
+  /* A Uniswap review marks its recipient against the signing account. */
+  const SignedMetadata* decoder = signed_metadata_get();
+  if (decoder && decoder->version == METADATA_VERSION_DECODER) {
+    uint8_t account[20];
+    if (hdnode_get_ethereum_pubkeyhash(node, account))
+      signed_metadata_set_account(account);
+    memzero(account, sizeof(account));
+  }
+
   /* SRS R-1.4: a certified claim is honoured completely or refused, never
    * downgraded. Checked before any screen, so a failed claim never shows
    * "Verified by KeepKey". */
@@ -1171,8 +1203,8 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       !(signed_metadata_available() && signed_metadata_matches_tx(msg) &&
         signed_metadata_may_suppress(chain_id))) {
     /* A certified Uniswap swap past the first chunk: nothing is shown from
-     * a prefix. Its review follows the fee screen, once every byte is in.
-     * Pending implies a KeepKey-certified entry for this chain. */
+     * a prefix. It is reviewed once every byte is in, and the fee screen
+     * follows it. Pending implies a KeepKey-certified entry for this chain. */
     if (!signed_metadata_ur_pending()) {
       fsm_sendFailure(FailureType_Failure_Other,
                       _("Certified description invalid or not for this tx"));
@@ -1351,10 +1383,15 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     ethereum_signing_abort();
     return;
   }
-  char transaction_title[24];
+  char transaction_title[sizeof(deferred_fee_title)];
   ethereum_transactionTitle(msg, transaction_title, sizeof(transaction_title));
-  if (!confirm(ButtonRequestType_ButtonRequest_SignTx, transaction_title, "%s",
-               confirm_body_message)) {
+  if (signed_metadata_ur_pending()) {
+    /* The swap is not reviewed yet: confirm the fee after it, never before. */
+    memcpy(deferred_fee_title, transaction_title, sizeof(deferred_fee_title));
+    memcpy(deferred_fee_body, confirm_body_message, sizeof(deferred_fee_body));
+    fee_confirm_deferred = true;
+  } else if (!confirm(ButtonRequestType_ButtonRequest_SignTx, transaction_title,
+                      "%s", confirm_body_message)) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     "Signing cancelled by user");
     ethereum_signing_abort();
@@ -1478,7 +1515,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   if (data_left > 0) {
     send_request_chunk();
   } else {
-    finalize_eip1559_and_send_signature();
+    confirm_deferred_fee_and_sign();
   }
 }
 
@@ -1553,16 +1590,18 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
   if (data_left > 0) {
     send_request_chunk();
   } else {
-    finalize_eip1559_and_send_signature();
+    confirm_deferred_fee_and_sign();
   }
 }
 
 void ethereum_signing_abort(void) {
   if (ethereum_signing) {
     memzero(privkey, sizeof(privkey));
-    data_hash_pending = false;
-    memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
     signed_metadata_clear();
+    signed_metadata_tokens_clear();
+    data_hash_pending = false;
+    fee_confirm_deferred = false;
+    memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
     contact_book_clear();
     layoutHome();
     ethereum_signing = false;

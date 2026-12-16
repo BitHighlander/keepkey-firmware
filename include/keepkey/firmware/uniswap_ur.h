@@ -14,8 +14,9 @@
 #include <stdint.h>
 
 /* Plan steps per call (a V4 swap with a fee is two). 997 of the 1,000 calls
- * in the D-021 sample need at most 6. */
-#define UR_MAX_STEPS 6
+ * in the D-021 sample need at most 6; a real two-leg V3+V4 split with a
+ * permit, an unwrap and a clean-up sweep needs 7. */
+#define UR_MAX_STEPS 8
 /* Distinct non-zero V4 hook contracts per call; each is shown. */
 #define UR_MAX_HOOKS 3
 /* PathKeys per V4 swap. */
@@ -39,6 +40,9 @@ typedef enum {
   /* The V4 swap's TAKE_PORTION, right after it: token_in is the currency,
    * recipient the fee recipient, amount the bips. */
   UR_V4_TAKE_PORTION,
+  /* PERMIT2_TRANSFER_FROM (0x02): the user's token, pulled through Permit2
+   * into the router. token_in the token, recipient where it goes, amount. */
+  UR_PERMIT2_TRANSFER_FROM,
 } UrKind;
 
 /* Recipient constants the router substitutes (Constants.sol). */
@@ -63,6 +67,7 @@ typedef struct {
   /* PERMIT2_PERMIT only. */
   uint64_t expiration;
   bool payer_is_user;
+  bool settle_actual_debt;
 } UrStep;
 
 typedef struct {
@@ -106,6 +111,11 @@ typedef struct {
   uint8_t cmds[UR_MAX_STEPS];
   uint8_t nsteps; /* plan steps written (a V4 fee adds one) */
   uint8_t pstep;  /* the current input's plan step */
+  /* The router's V4Router layout (V4_ROUTERS in uniswap_ur.c). */
+  uint8_t v4_layout;
+  /* Velodrome-layout swaps: the current input's isUni word. */
+  bool is_uni;
+  bool short_head;
   bool failed;
   /* V4_SWAP: abi.encode(bytes actions, bytes[] params), one level down. */
   struct {
@@ -124,11 +134,16 @@ typedef struct {
     uint8_t settle_cur[20];
     uint8_t take_cur[20];
     bool swap_done;
+    bool settle_only; /* SETTLEs alone: no step (uniswap_ur.c) */
+    bool single;      /* SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL */
   } v4;
 } UrStream;
 
-/* Starts a decode of a `total`-byte call into `out` (cleared now). */
-void ur_stream_begin(UrStream* s, UrPlan* out, size_t total);
+/* Starts a decode of a `total`-byte call to `router` into `out` (cleared
+ * now). V4_SWAP is read with that router's V4Router layout, and refused for
+ * a router whose layout is not known. */
+void ur_stream_begin(UrStream* s, UrPlan* out, size_t total,
+                     const uint8_t router[20]);
 /* The next bytes of the call. False once anything was refused; a refusal is
  * final, and more bytes than `total` are refused. */
 bool ur_stream_feed(UrStream* s, const uint8_t* data, size_t len);
@@ -138,7 +153,8 @@ bool ur_stream_feed(UrStream* s, const uint8_t* data, size_t len);
 bool ur_stream_finish(UrStream* s);
 
 /* The whole call at once: begin, one feed, finish. */
-bool ur_decode(const uint8_t* calldata, size_t len, UrPlan* out);
+bool ur_decode(const uint8_t* calldata, size_t len, const uint8_t router[20],
+               UrPlan* out);
 
 /* True for the router's MSG_SENDER / ADDRESS_THIS placeholders. */
 bool ur_recipient_is_constant(const uint8_t recipient[20], uint8_t which);
@@ -147,12 +163,14 @@ bool ur_recipient_is_constant(const uint8_t recipient[20], uint8_t which);
  * output goes, and any Permit2 allowance or fee riding along. */
 typedef struct {
   bool exact_in;
+  bool maximum_in;
+  bool minimum_out;
   bool in_is_eth;  /* msg.value wrapped by the router */
   bool out_is_eth; /* output unwrapped to ETH */
   uint8_t token_in[20];
   uint8_t token_out[20];
-  /* exact_in: spend exactly amount_in, receive at least amount_out.
-   * !exact_in: spend at most amount_in, receive exactly amount_out. */
+  /* exact_in: receive at least amount_out. maximum_in allows a partial fill.
+   * !exact_in: spend at most amount_in, amount_out may be a SWEEP minimum. */
   uint8_t amount_in[32];
   uint8_t amount_out[32];
   bool recipient_is_sender;
@@ -162,7 +180,10 @@ typedef struct {
   uint8_t permit_amount[32];
   uint64_t permit_expiration;
   bool has_fee;
+  /* PAY_PORTION / TAKE_PORTION: a share of the output. 0 for a TRANSFER
+   * fee, which is fee_amount of the output token. */
   uint16_t fee_bips;
+  uint8_t fee_amount[32];
   uint8_t fee_recipient[20];
   /* V4 pool hooks the swap runs through; each is shown. */
   uint8_t n_hooks;
@@ -178,9 +199,17 @@ typedef struct {
  * may go back to the same recipient). Swaps paid by the router (splits,
  * multi-hop through V2/V3/V4 pools) are free to the user. amount_in is the
  * sum the user pays (msg.value with ETH), amount_out the sum of the
- * minimums every delivery enforces; all swaps exact-in, or all exact-out.
- * At most one fee (PAY_PORTION, or a V4 swap's TAKE_PORTION). `router` is
- * the contract being called; `value` is msg.value, big-endian. False for
+ * minimums every delivery enforces; all swaps exact-in, or all exact-out
+ * (but for the refund leg of an exact output paid by PERMIT2_TRANSFER_FROM,
+ * whose rest of the pulled token may go back to the same recipient).
+ * At most one fee: PAY_PORTION, a V4 swap's TAKE_PORTION, or a TRANSFER of
+ * a fixed amount of the output token before the SWEEP that delivers it
+ * (the app's fee on an exact-output swap). V4 swaps only
+ * on a router whose V4Router layout is known, and exact-output V4 swaps only
+ * where that router reverts unless the output is delivered in full (UR
+ * 2.1.2), or, on earlier versions, paid by the router and kept there for
+ * a SWEEP whose minimum sets the output floor. `router` is the contract
+ * the plan was decoded for. `value` is msg.value, big-endian. False for
  * anything else, so nothing partial is ever shown. */
 bool ur_summarize(const UrPlan* plan, const uint8_t router[20],
                   const uint8_t value[32], UrSummary* out);
