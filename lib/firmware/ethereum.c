@@ -78,7 +78,8 @@ bool ethereum_structured_eip712_enabled(void) { return false; }
  * on UINT32_MAX, and with v == 1 it reports a recovery id of 0 for a signature
  * the device really made. A verifier recovers the wrong address from that, so
  * the signature is silently unverifiable rather than refused. */
-#define MAX_CHAIN_ID 2147483629
+_Static_assert(ETHEREUM_MAX_CHAIN_ID == (UINT32_MAX - 36u) / 2u,
+               "EIP-155 chain ID bound must match the recovery ID width");
 
 #define ETHEREUM_TX_TYPE_LEGACY 0UL
 #define ETHEREUM_TX_TYPE_EIP_2930 1UL
@@ -105,7 +106,7 @@ struct SHA3_CTX keccak_ctx;
 
 bool ethereum_chainIdIsValid(const EthereumSignTx* msg) {
   return msg && msg->has_chain_id && msg->chain_id >= 1 &&
-         msg->chain_id <= MAX_CHAIN_ID;
+         msg->chain_id <= ETHEREUM_MAX_CHAIN_ID;
 }
 
 /* Classification can run before signing_init canonicalizes the RLP value. */
@@ -217,10 +218,10 @@ bool ethereum_getStandardERC20Recipient(const EthereumSignTx* msg,
 }
 
 bool ethereum_getStandardERC20Coin(const EthereumSignTx* msg, CoinType* coin) {
-  const CoinType* found =
+  const CoinInfo* found =
       coinByChainAddress(msg->has_chain_id ? msg->chain_id : 1, msg->to.bytes);
   if (found) {
-    memcpy(coin, found, sizeof(*coin));
+    coinToProto(coin, found);
     return true;
   }
 
@@ -530,7 +531,7 @@ static void send_signature(void) {
   msg_tx_request.has_data_length = false;
 
   msg_tx_request.has_signature_v = true;
-  if (chain_id > MAX_CHAIN_ID ||
+  if (chain_id > ETHEREUM_MAX_CHAIN_ID ||
       ethereum_tx_type == ETHEREUM_TX_TYPE_EIP_1559) {
     msg_tx_request.signature_v = v;
   } else if (chain_id) {

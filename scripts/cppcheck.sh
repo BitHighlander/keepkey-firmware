@@ -5,7 +5,8 @@ if [ "$#" -ne 1 ]; then
   echo 'usage: sh scripts/cppcheck.sh OUTPUT_FILE' >&2
   exit 2
 fi
-version=$(cat "$(dirname "$0")/cppcheck-version")
+version=$(cat scripts/cppcheck-version)
+jobs=$(getconf _NPROCESSORS_ONLN)
 installed=$(dpkg-query -W -f='${Version}' cppcheck)
 if [ "$installed" != "$version" ]; then
   echo "cppcheck package mismatch: expected $version, got $installed" >&2
@@ -17,9 +18,18 @@ if [ "$actual" != "$expected" ]; then
   echo "cppcheck executable mismatch: expected $expected, got $actual" >&2
   exit 1
 fi
+for header in \
+  deps/crypto/trezor-firmware/crypto/ed25519-donna/modm-donna-32bit.h \
+  deps/device-protocol/messages.proto
+do
+  if [ ! -r "$header" ]; then
+    echo "cppcheck input missing: $header; initialize pinned crypto and protocol submodules" >&2
+    exit 1
+  fi
+done
 mkdir -p .cppcheck-build
 exec cppcheck \
-  -j "$(getconf _NPROCESSORS_ONLN)" \
+  -j "$jobs" \
   --cppcheck-build-dir=.cppcheck-build \
   --enable=warning,style,performance,portability \
   --std=c11 --platform=unspecified --inconclusive --force --inline-suppr \

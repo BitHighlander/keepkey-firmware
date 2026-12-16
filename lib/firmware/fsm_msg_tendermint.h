@@ -6,7 +6,7 @@ void fsm_msgTendermintGetAddress(const TendermintGetAddress* msg) {
 
   CHECK_PIN
 
-  const CoinType* coin = fsm_getCoin(true, msg->chain_name);
+  const CoinInfo* coin = fsm_getCoin(true, msg->chain_name);
   if (!coin) {
     return;
   }
@@ -171,7 +171,7 @@ void fsm_msgTendermintMsgAck(const TendermintMsgAck* msg) {
     return;
   }
 
-  const CoinType* coin = fsm_getCoin(true, msg->chain_name);
+  const CoinInfo* coin = fsm_getCoin(true, msg->chain_name);
   if (!coin) {
     tendermint_signAbort();
     layoutHome();
