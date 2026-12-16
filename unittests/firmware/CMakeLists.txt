@@ -47,6 +47,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       ethereum.cpp
       hive_transfer.cpp
       eip712_stream.cpp
+      review_integer.cpp
       mayachain.cpp
       memo_property.cpp
       nano.cpp
@@ -70,8 +71,11 @@ if(NOT ${KK_BITCOIN_ONLY})
       erc7730_workflow.cpp
       safe_batch.cpp
       solana.cpp
+      solana_bundle.cpp
+      solana_replay.cpp
       thorchain.cpp
       tron.cpp
+      ton.cpp
       hive.cpp
       contact_book.cpp)
 

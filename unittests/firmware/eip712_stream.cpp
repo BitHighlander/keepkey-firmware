@@ -16,6 +16,7 @@ extern "C" {
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -3653,7 +3654,130 @@ TEST(Eip712Stream, DecliningADelegatecallWarningSignsNothing) {
   }
 }
 
+// ── Safe's own delegatecall targets, chain by chain ─────────────────
+// safe-global/safe-deployments 685f22be940739259cfc4148db3df7048f39a4e8,
+// src/assets/v1.x.x/<name>.json: each address variant and the chains, among
+// the EVM chains KeepKey supports (and zkSync Era), whose networkAddresses
+// list it. Elsewhere the address is not Safe's, and a delegatecall to it
+// keeps the full-authority warning.
 namespace {
+
+const std::vector<uint32_t> kSafeChains = {1,   10,   56,   100,   137,  143,
+                                           324, 4663, 8453, 42161, 43114};
+const std::vector<uint32_t> kEveryChain = kSafeChains;
+const std::vector<uint32_t> kZkSync = {324};
+
+struct SafeDeployment {
+  const char* address;
+  const char* what;
+  std::vector<uint32_t> chains;
+};
+
+const std::vector<SafeDeployment> kSafeMultiSendDeployments = {
+    {"8D29bE29923b68abfDD21e541b9374737B49cdAD", "1.1.1 MultiSend", {1, 100}},
+    {"A238CBeb142c10Ef7Ad8442C6D1f9E89e07e7761", "1.3.0 MultiSend",
+     kEveryChain},
+    {"998739BFdAAdde7C933B942a68053933098f9EDa", "1.3.0 MultiSend eip155",
+     kEveryChain},
+    {"0dFcccB95225ffB03c6FBB2559B530C2B7C8A912", "1.3.0 MultiSend zksync",
+     kZkSync},
+    {"40A2aCCbd92BCA938b02010E17A5b8929b49130D", "1.3.0 MultiSendCallOnly",
+     kEveryChain},
+    {"A1dabEF33b3B82c7814B6D82A79e50F4AC44102B",
+     "1.3.0 MultiSendCallOnly eip155", kEveryChain},
+    {"f220D3b4DFb23C4ade8C88E526C1353AbAcbC38F",
+     "1.3.0 MultiSendCallOnly zksync", kZkSync},
+    {"38869bf66a61cF6bDB996A6aE40D5853Fd43B526", "1.4.1 MultiSend",
+     kEveryChain},
+    {"309D0B190FeCCa8e1D5D8309a16F7e3CB133E885", "1.4.1 MultiSend zksync",
+     kZkSync},
+    {"9641d764fc13c8B624c04430C7356C1C7C8102e2", "1.4.1 MultiSendCallOnly",
+     kEveryChain},
+    {"0408EF011960d02349d50286D20531229BCef773",
+     "1.4.1 MultiSendCallOnly zksync", kZkSync},
+    {"218543288004CD07832472D464648173c77D7eB7", "1.5.0 MultiSend",
+     kEveryChain},
+    {"A83c336B20401Af773B6219BA5027174338D1836", "1.5.0 MultiSendCallOnly",
+     kEveryChain},
+};
+
+const std::vector<SafeDeployment> kSignMessageLibs = {
+    {"A65387F16B013cf2Af4605Ad8aA5ec25a2cbA3a2", "1.3.0", kEveryChain},
+    {"98FFBBF51bb33A056B08ddf711f289936AafF717", "1.3.0 eip155", kEveryChain},
+    {"357147caf9C0cCa67DfA0CF5369318d8193c8407", "1.3.0 zksync", kZkSync},
+    {"d53cd0aB83D845Ac265BE939c57F53AD838012c9", "1.4.1", kEveryChain},
+    {"Aca1ec0a1A575CDCCF1DC3d5d296202Eb6061888", "1.4.1 zksync", kZkSync},
+    {"4FfeF8222648872B3dE295Ba1e49110E61f5b5aa", "1.5.0", kEveryChain},
+};
+
+const std::vector<SafeDeployment> kSafeMigrations = {
+    {"526643F69b81B008F46d95CD5ced5eC0edFFDaC6", "1.4.1", kEveryChain},
+    {"817756C6c555A94BCEE39eB5a102AbC1678b09A7", "1.4.1 zksync", kZkSync},
+    {"6439e7ABD8Bb915A5263094784C5CF561c4172AC", "1.5.0", kEveryChain},
+};
+
+const std::vector<SafeDeployment> kSafeToL2Setups = {
+    {"BD89A1CE4DDe368FFAB0eC35506eEcE0b1fFdc54", "1.4.1", kEveryChain},
+    {"199A9df0224031c20Cc27083A4164c9c8F1Bcb39", "1.4.1 zksync", kZkSync},
+    {"900C7589200010D6C6eCaaE5B06EBe653bc2D82a", "1.5.0", kEveryChain},
+};
+
+const std::vector<SafeDeployment> kSafeToL2Migrations = {
+    {"fF83F6335d8930cBad1c0D439A841f01888D9f69", "1.4.1", kEveryChain},
+    {"a26620d1f8f1a2433F0D25027F141aaCAFB3E590", "1.4.1 zksync", kZkSync},
+};
+
+const std::vector<SafeDeployment> kSafeL2Singletons = {
+    {"3E5c63644E683549055b9Be8653de26E0B4CD36E", "1.3.0", kEveryChain},
+    {"fb1bffC9d739B8D520DaF37dF666da4C687191EA", "1.3.0 eip155", kEveryChain},
+    {"1727c2c531cf966f902E5927b98490fDFb3b2b70", "1.3.0 zksync", kZkSync},
+    {"29fcB43b46531BcA003ddC8FCB67FFE91900C762", "1.4.1", kEveryChain},
+    {"610fcA2e0279Fa1F8C00c8c2F71dF522AD469380", "1.4.1 zksync", kZkSync},
+    {"Edd160fEBBD92E350D4D398fb636302fccd67C7e", "1.5.0", kEveryChain},
+};
+
+const std::vector<SafeDeployment> kSafeFallbackHandlers = {
+    {"f48f2B2d2a534e402487b3ee7C18c33Aec0Fe5e4", "1.3.0", kEveryChain},
+    {"017062a1dE2FE6b99BE3d9d37841FeD19F573804", "1.3.0 eip155", kEveryChain},
+    {"2f870a80647BbC554F3a0EBD093f11B4d2a7492A", "1.3.0 zksync", kZkSync},
+    {"fd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99", "1.4.1", kEveryChain},
+    {"9301E98DD367135f21bdF66f342A249c9D5F9069", "1.4.1 zksync", kZkSync},
+    {"3EfCBb83A4A7AfcB4F68D501E2c2203a38be77f4", "1.5.0", kEveryChain},
+};
+
+// The 1.4.1 Safe singleton (not SafeL2): Safe's, but not an L2 singleton.
+const char* const kSafe141 = "41675C099F32341bf84BFc5382aF534df5C7461a";
+
+bool deployedOn(const SafeDeployment& d, uint32_t chain) {
+  return std::find(d.chains.begin(), d.chains.end(), chain) != d.chains.end();
+}
+
+// selector, then each 20-byte address as a word.
+Bytes abiCall(const char* selector, std::vector<const char*> addresses) {
+  Bytes b = fromHex(selector);
+  for (const char* a : addresses) {
+    append(&b, Bytes(12, 0));
+    append(&b, fromHex(a));
+  }
+  return b;
+}
+
+// signMessage(bytes) of a 32-byte message, as Safe{Wallet} sends it.
+Bytes signMessageCall() {
+  Bytes b = fromHex("85a5affe");
+  append(&b, be32(0x20));
+  append(&b, be32(32));
+  for (int i = 0; i < 32; i++) b.push_back((uint8_t)(0xa0 + i));
+  return b;
+}
+
+const char* const kMigrationText =
+    "moves your Safe to Safe's standard contracts, with Safe's "
+    "SafeMigration.";
+const char* const kToL2SetupText =
+    "calls SafeToL2Setup: switches to SafeL2 only off Ethereum.";
+const char* const kToL2MigrationText =
+    "moves your Safe to Safe's SafeL2, with Safe's SafeToL2Migration.";
 
 std::string squeezed(std::string s) {
   s.erase(std::remove_if(s.begin(), s.end(),
@@ -3662,7 +3786,359 @@ std::string squeezed(std::string s) {
   return s;
 }
 
+// Every screen titled `title`, its pages ("title 1/2", ...) joined, spaces
+// dropped (the pager drops one at a page break).
+std::vector<std::string> screensTitled(const std::vector<std::string>& titles,
+                                       const std::vector<std::string>& bodies,
+                                       const std::string& title) {
+  std::vector<std::string> out;
+  for (size_t i = 0; i < titles.size(); i++) {
+    const std::string& t = titles[i];
+    if (t == title || t.rfind(title + " 1/", 0) == 0)
+      out.push_back(squeezed(bodies[i]));
+    else if (t.rfind(title + " ", 0) == 0 && t.size() > title.size() + 1 &&
+             std::isdigit(static_cast<unsigned char>(t[title.size() + 1])) &&
+             !out.empty())
+      out.back() += squeezed(bodies[i]);
+  }
+  return out;
+}
+
+std::vector<std::string> squeezedAll(std::vector<std::string> v) {
+  for (std::string& s : v) s = squeezed(s);
+  return v;
+}
+
 }  // namespace
+
+// A clean batch to every pinned MultiSend reads calm on each chain its
+// deployment is listed for, and warns on every other chain.
+TEST(Eip712Stream, SafeTxMultiSendExemptOnEveryChainItIsDeployedOn) {
+  Bytes clean = packedCall(kDai, approveCall(0, 0x01));
+  append(&clean, packedCall(kUsdc, swapCall(100)));
+  const Bytes data = multiSendCall(clean);
+  size_t exempt = 0, warned = 0;
+  for (const SafeDeployment& d : kSafeMultiSendDeployments) {
+    for (uint32_t chain : kSafeChains) {
+      SCOPED_TRACE(d.what);
+      SCOPED_TRACE(chain);
+      const MsRun r =
+          signMultiSend(data, 400, 1, false, d.address, TO_FIRST, chain);
+      ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+      EXPECT_TRUE(r.unchecked.empty());
+      EXPECT_TRUE(
+          screensTitled(r.titles, r.bodies, "Delegatecall in batch").empty());
+      if (deployedOn(d, chain)) {
+        exempt++;
+        EXPECT_TRUE(r.safe_delegated.empty());
+      } else {
+        warned++;
+        ASSERT_EQ(r.safe_delegated.size(), 1u);
+        EXPECT_EQ(screensTitled(r.titles, r.bodies, "Delegatecall"),
+                  std::vector<std::string>{
+                      squeezed(delegateText("SafeTx", d.address))});
+      }
+    }
+  }
+  // 8 deployments on all 11 chains, 4 zkSync-only, 1.1.1 on Ethereum and
+  // Gnosis.
+  EXPECT_EQ(exempt, 8u * 11 + 4 + 2);
+  EXPECT_EQ(warned, kSafeMultiSendDeployments.size() * 11 - exempt);
+}
+
+// On Base, the owner's main chain: an address that is not one of Safe's
+// MultiSends warns whatever the batch, and declining that warning signs
+// nothing.
+TEST(Eip712Stream, SafeTxDelegatecallToANonPinnedAddressOnBaseWarns) {
+  const Bytes harmless = multiSendCall(packedCall(kUsdc, swapCall(100)));
+  // An attacker's contract, and a zkSync-only MultiSend address, not Safe's
+  // on Base.
+  for (const char* to :
+       {kAttacker, "0dFcccB95225ffB03c6FBB2559B530C2B7C8A912"}) {
+    for (const Bytes& data : {multiSendCall(Bytes{}), harmless}) {
+      for (bool operation_first : {false, true}) {
+        for (ToPlace place : {TO_FIRST, TO_LAST}) {
+          SCOPED_TRACE(to);
+          SCOPED_TRACE(data.size());
+          SCOPED_TRACE(operation_first);
+          SCOPED_TRACE(place);
+          const MsRun r =
+              signMultiSend(data, 400, 1, operation_first, to, place, 8453);
+          ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+          ASSERT_EQ(r.safe_delegated.size(), 1u);
+          EXPECT_EQ(
+              screensTitled(r.titles, r.bodies, "Delegatecall"),
+              std::vector<std::string>{squeezed(delegateText("SafeTx", to))});
+          const MsRun declined =
+              signMultiSend(data, (int)r.safe_delegated[0], 1, operation_first,
+                            to, place, 8453);
+          EXPECT_EQ(declined.kind, EIP712_REQ_CANCELLED);
+          EXPECT_EQ(declined.titles.size(), r.safe_delegated[0] + 1);
+          EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
+        }
+      }
+    }
+  }
+}
+
+// SafeMigration takes no address from its data: a delegatecall to it says
+// what it does, on each chain it is listed for, in any member order.
+// Anywhere else, the full-authority warning.
+TEST(Eip712Stream, SafeTxSafeLibrariesSayWhatTheyDo) {
+  struct Lib {
+    const std::vector<SafeDeployment>* deployments;
+    Bytes data;
+    const char* title;
+    const char* text;
+  };
+  const std::vector<Lib> libs = {
+      {&kSafeMigrations, fromHex("07f464a4"), "Safe migration", kMigrationText},
+      {&kSafeMigrations, fromHex("68cb3d94"), "Safe migration", kMigrationText},
+  };
+  for (const Lib& lib : libs) {
+    for (const SafeDeployment& d : *lib.deployments) {
+      for (uint32_t chain : kSafeChains) {
+        // Member order is covered on Base; one order elsewhere.
+        for (bool operation_first : {false, true}) {
+          for (ToPlace place : {TO_FIRST, TO_LAST}) {
+            if (chain != 8453 && (operation_first || place != TO_FIRST))
+              continue;
+            SCOPED_TRACE(d.address);
+            SCOPED_TRACE(chain);
+            SCOPED_TRACE(operation_first);
+            SCOPED_TRACE(place);
+            const MsRun r = signMultiSend(lib.data, 400, 1, operation_first,
+                                          d.address, place, chain);
+            ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+            const std::vector<std::string> said =
+                screensTitled(r.titles, r.bodies, lib.title);
+            if (deployedOn(d, chain) && !operation_first && place == TO_FIRST) {
+              EXPECT_TRUE(r.safe_delegated.empty());
+              ASSERT_EQ(said.size(), 1u);
+              EXPECT_EQ(said[0], squeezed(std::string("SafeTx ") + lib.text));
+            } else {
+              EXPECT_TRUE(said.empty());
+              ASSERT_EQ(r.safe_delegated.size(), 1u);
+            }
+          }
+        }
+      }
+      // A plain call (operation 0) runs nothing as the Safe: no screen.
+      const MsRun call = signMultiSend(lib.data, 400, 0, false, d.address,
+                                       TO_FIRST, d.chains[0]);
+      EXPECT_TRUE(screensTitled(call.titles, call.bodies, lib.title).empty());
+      EXPECT_TRUE(call.safe_delegated.empty());
+    }
+  }
+}
+
+// SafeToL2Setup and SafeToL2Migration set the Safe's singleton (and
+// fallback handler) from their data: only that exact call, naming Safe's
+// own SafeL2 (and handler) on this chain, reads calm.
+TEST(Eip712Stream, SafeTxL2MigrationNeedsSafesOwnArguments) {
+  const char* base_l2 = kSafeL2Singletons[3].address;  // 1.4.1 SafeL2
+  const char* base_handler = kSafeFallbackHandlers[3].address;
+  Bytes dirty = abiCall("ef2624ae", {base_l2});
+  dirty[4] = 0x01;
+  Bytes longer = abiCall("ef2624ae", {base_l2});
+  longer.push_back(0);
+  struct Case {
+    const char* what;
+    const std::vector<SafeDeployment>* lib;
+    Bytes data;
+    const char* text;  // nullptr: warned about
+  };
+  const std::vector<Case> cases = {
+      {"SafeMigration getter", &kSafeMigrations, fromHex("caa12add"), nullptr},
+      {"SafeMigration with trailing bytes", &kSafeMigrations,
+       fromHex("07f464a400"), nullptr},
+      {"migrateSingleton()", &kSafeMigrations, fromHex("f6682ab0"),
+       kMigrationText},
+      {"migrateWithFallbackHandler()", &kSafeMigrations, fromHex("ed007fc6"),
+       kMigrationText},
+      {"setupToL2(SafeL2)", &kSafeToL2Setups, abiCall("fe51f643", {base_l2}),
+       kToL2SetupText},
+      {"migrateToL2(SafeL2)", &kSafeToL2Migrations,
+       abiCall("ef2624ae", {base_l2}), kToL2MigrationText},
+      {"migrateFromV111(SafeL2, handler)", &kSafeToL2Migrations,
+       abiCall("d9a20812", {base_l2, base_handler}), kToL2MigrationText},
+      {"setupToL2(attacker)", &kSafeToL2Setups,
+       abiCall("fe51f643", {kAttacker}), nullptr},
+      {"migrateToL2(attacker)", &kSafeToL2Migrations,
+       abiCall("ef2624ae", {kAttacker}), nullptr},
+      {"migrateToL2(Safe, not SafeL2)", &kSafeToL2Migrations,
+       abiCall("ef2624ae", {kSafe141}), nullptr},
+      {"migrateToL2(a handler)", &kSafeToL2Migrations,
+       abiCall("ef2624ae", {base_handler}), nullptr},
+      {"migrateToL2(zkSync SafeL2)", &kSafeToL2Migrations,
+       abiCall("ef2624ae", {kSafeL2Singletons[4].address}), nullptr},
+      {"migrateFromV111(SafeL2, attacker)", &kSafeToL2Migrations,
+       abiCall("d9a20812", {base_l2, kAttacker}), nullptr},
+      {"migrateFromV111(attacker, handler)", &kSafeToL2Migrations,
+       abiCall("d9a20812", {kAttacker, base_handler}), nullptr},
+      {"migrateToL2, dirty word", &kSafeToL2Migrations, dirty, nullptr},
+      {"migrateToL2, one byte more", &kSafeToL2Migrations, longer, nullptr},
+      {"setupToL2 sent to SafeToL2Migration", &kSafeToL2Migrations,
+       abiCall("fe51f643", {base_l2}), nullptr},
+      {"migrateToL2 sent to SafeToL2Setup", &kSafeToL2Setups,
+       abiCall("ef2624ae", {base_l2}), nullptr},
+      {"no data", &kSafeToL2Migrations, Bytes{}, nullptr},
+  };
+  for (const Case& c : cases) {
+    for (bool operation_first : {false, true}) {
+      for (ToPlace place : {TO_FIRST, TO_LAST}) {
+        SCOPED_TRACE(c.what);
+        SCOPED_TRACE(operation_first);
+        SCOPED_TRACE(place);
+        const char* to = (*c.lib)[0].address;  // canonical, Base listed
+        const MsRun r =
+            signMultiSend(c.data, 400, 1, operation_first, to, place, 8453);
+        ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+        const std::vector<std::string> said =
+            screensTitled(r.titles, r.bodies, "Safe migration");
+        if (c.text && !operation_first && place == TO_FIRST) {
+          EXPECT_TRUE(r.safe_delegated.empty());
+          ASSERT_EQ(said.size(), 1u);
+          EXPECT_EQ(said[0], squeezed(std::string("SafeTx ") + c.text));
+        } else {
+          EXPECT_TRUE(said.empty());
+          ASSERT_EQ(r.safe_delegated.size(), 1u);
+          EXPECT_EQ(
+              screensTitled(r.titles, r.bodies, "Delegatecall"),
+              std::vector<std::string>{squeezed(delegateText("SafeTx", to))});
+        }
+      }
+    }
+  }
+  const auto eth = signMultiSend(abiCall("fe51f643", {base_l2}), 400, 1, false,
+                                 kSafeToL2Setups[0].address, TO_FIRST, 1);
+  EXPECT_EQ(screensTitled(eth.titles, eth.bodies, "Safe migration"),
+            std::vector<std::string>{squeezed(std::string("SafeTx ") + kToL2SetupText)});
+  // Each SafeL2 and handler counts only on the chains it is listed for.
+  for (const SafeDeployment& l2 : kSafeL2Singletons) {
+    for (const SafeDeployment& handler : kSafeFallbackHandlers) {
+      for (uint32_t chain : {8453u, 324u}) {
+        SCOPED_TRACE(l2.address);
+        SCOPED_TRACE(handler.address);
+        SCOPED_TRACE(chain);
+        const SafeDeployment& lib =
+            chain == 324 ? kSafeToL2Migrations[1] : kSafeToL2Migrations[0];
+        const MsRun r =
+            signMultiSend(abiCall("d9a20812", {l2.address, handler.address}),
+                          400, 1, false, lib.address, TO_FIRST, chain);
+        const bool calm = deployedOn(l2, chain) && deployedOn(handler, chain);
+        EXPECT_EQ(screensTitled(r.titles, r.bodies, "Safe migration").size(),
+                  calm ? 1u : 0u);
+        EXPECT_EQ(r.safe_delegated.size(), calm ? 0u : 1u);
+      }
+    }
+  }
+}
+
+// Permit2 stores expiration 0 as block.timestamp when the call runs, which
+// for a queued SafeTx may be long after it is signed.
+TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
+  const char* target = "000000000022d473030f116ddee9f6b43ac78ba3";
+  Bytes permit = fromHex("87517c45");
+  permit.resize(132, 0);
+  permit[35] = 1;
+  permit[67] = 2;
+  permit[99] = 3;
+  Bytes dated = permit;
+  dated[128] = 0x65;  // 0x65000000: 2023
+  char date[40];
+  eip712_format_utc(0x65000000, date, sizeof(date));
+  for (bool batched : {false, true}) {
+    for (bool zero : {true, false}) {
+      SCOPED_TRACE(batched);
+      SCOPED_TRACE(zero);
+      const Bytes& call = zero ? permit : dated;
+      std::vector<std::string> titles, bodies;
+      if (batched) {
+        const MsRun r = signMultiSend(multiSendCall(packedCall(target, call)));
+        ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+        titles = r.titles;
+        bodies = r.bodies;
+      } else {
+        ASSERT_EQ(walkSafeTx(call, false, 400, &titles, &bodies, -1, false, target),
+                  EIP712_REQ_DONE);
+      }
+      const std::vector<std::string> said =
+          screensTitled(titles, bodies, "Permit2 approval");
+      ASSERT_EQ(said.size(), 1u);
+      const std::string until =
+          squeezed(std::string("3 base units until ") +
+                   (zero ? "the end of the block that executes it" : date));
+      EXPECT_EQ(said[0], "Token0x0000000000000000000000000000000000000001"
+                         "Spender0x0000000000000000000000000000000000000002" + until);
+    }
+  }
+}
+
+// setApprovalForAll names its target: two in one batch with the same
+// operator read differently.
+TEST(Eip712Stream, OperatorApprovalNamesTheTarget) {
+  Bytes call = approveCall(0, 0);
+  const Bytes selector = fromHex("a22cb465");
+  std::copy(selector.begin(), selector.end(), call.begin());
+  call[67] = 1;
+  char op[41], dai[41], usdc[41];
+  ethereum_address_checksum(call.data() + 16, op, false, 1);
+  ethereum_address_checksum(fromHex(kDai).data(), dai, false, 1);
+  ethereum_address_checksum(fromHex(kUsdc).data(), usdc, false, 1);
+  const std::string lead =
+      squeezed(std::string("Authorize 0x") + op + " setApprovalForAll ");
+  const auto in_dai = lead + "0x" + dai, in_usdc = lead + "0x" + usdc;
+
+  Bytes calls = packedCall(kDai, call);
+  append(&calls, packedCall(kUsdc, call));
+  const MsRun r = signMultiSend(multiSendCall(calls));
+  ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+  EXPECT_EQ(screensTitled(r.titles, r.bodies, "Operator approval"),
+            (std::vector<std::string>{in_dai, in_usdc}));
+
+  std::vector<std::string> titles, bodies;
+  ASSERT_EQ(walkSafeTx(call, false, 400, &titles, &bodies, -1, false, kDai),
+            EIP712_REQ_DONE);
+  EXPECT_EQ(screensTitled(titles, bodies, "Operator approval"),
+            std::vector<std::string>{in_dai});
+
+  // `to` not read yet: pointed at, not guessed.
+  ASSERT_EQ(
+      walkSafeTx(call, false, 400, &titles, &bodies, -1, false, kDai, TO_LAST),
+      EIP712_REQ_DONE);
+  EXPECT_EQ(screensTitled(titles, bodies, "Operator approval"),
+            std::vector<std::string>{squeezed(lead + "this contract")});
+}
+
+TEST(Eip712Stream, DecliningASafeLibraryScreenSignsNothing) {
+  struct Case {
+    const char* to;
+    Bytes data;
+    const char* title;
+  };
+  const std::vector<Case> cases = {
+      {kSafeMigrations[2].address, fromHex("68cb3d94"), "Safe migration"},
+      {kSafeToL2Migrations[0].address,
+       abiCall("ef2624ae", {kSafeL2Singletons[3].address}), "Safe migration"},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.to);
+    const MsRun all =
+        signMultiSend(c.data, 400, 1, false, c.to, TO_FIRST, 8453);
+    ASSERT_EQ(all.kind, EIP712_REQ_DONE);
+    const auto at = std::find_if(
+        all.titles.begin(), all.titles.end(),
+        [&](const std::string& t) { return t.rfind(c.title, 0) == 0; });
+    ASSERT_NE(at, all.titles.end());
+    const int before = (int)(at - all.titles.begin());
+    const MsRun r =
+        signMultiSend(c.data, before, 1, false, c.to, TO_FIRST, 8453);
+    EXPECT_EQ(r.kind, EIP712_REQ_CANCELLED);
+    EXPECT_EQ(r.titles.size(), (size_t)before + 1);
+    EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
+  }
+}
 
 // Each approval page inside a SafeTx ends the walk when declined, before any
 // later screen: Permit2's approve to Permit2 and to another contract,
@@ -3748,6 +4224,348 @@ TEST(Eip712Stream, MultiSendZeroDestinationIsNotChecked) {
       EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
     }
   }
+}
+
+// Safe{Wallet}'s upgrade batch delegatecalls SafeMigration from inside a
+// MultiSend: said calmly in the batch, and the batch stays clean. A
+// SafeToL2Migration call there is not read (its data is not kept), so it
+// keeps the warning, as any other address does.
+TEST(Eip712Stream, MultiSendDelegatecallToSafeMigrationIsSaid) {
+  const char* const kSafeSelf = "5de41a160aeb1be70874a57fc5e22922cf4836f0";
+  const char* const multisend = kSafeMultiSendDeployments[1].address;
+  for (const SafeDeployment* lib : {&kSafeMigrations[0], &kSafeMigrations[2]}) {
+    SCOPED_TRACE(lib->address);
+    Bytes packed = packedCall(lib->address, fromHex("07f464a4"), -1, 1);
+    append(&packed, packedCall(kSafeSelf, abiCall("f08a0323", {kSafeSelf})));
+    const MsRun r = signMultiSend(multiSendCall(packed), 400, 1, false,
+                                  multisend, TO_FIRST, 100);
+    ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+    EXPECT_TRUE(
+        screensTitled(r.titles, r.bodies, "Delegatecall in batch").empty());
+    EXPECT_TRUE(r.safe_delegated.empty());
+    const std::vector<std::string> said =
+        screensTitled(r.titles, r.bodies, "Safe migration");
+    ASSERT_EQ(said.size(), 1u);
+    EXPECT_EQ(said[0], squeezed(std::string("Call #1 ") + kMigrationText));
+    // Declining it signs nothing.
+    const auto at = std::find_if(r.titles.begin(), r.titles.end(),
+                                 [&](const std::string& t) {
+                                   return t.rfind("Safe migration", 0) == 0;
+                                 });
+    const int before = (int)(at - r.titles.begin());
+    const MsRun declined = signMultiSend(multiSendCall(packed), before, 1,
+                                         false, multisend, TO_FIRST, 100);
+    EXPECT_EQ(declined.kind, EIP712_REQ_CANCELLED);
+    EXPECT_EQ(declined.titles.size(), (size_t)before + 1);
+  }
+  const Bytes getter = multiSendCall(
+      packedCall(kSafeMigrations[0].address, fromHex("caa12add"), -1, 1));
+  const MsRun read =
+      signMultiSend(getter, 400, 1, false, multisend, TO_FIRST, 100);
+  ASSERT_EQ(read.kind, EIP712_REQ_DONE);
+  EXPECT_TRUE(
+      screensTitled(read.titles, read.bodies, "Safe migration").empty());
+  EXPECT_EQ(screensTitled(read.titles, read.bodies, "Delegatecall in batch"),
+            std::vector<std::string>{
+                squeezed(delegateText("Call #1", kSafeMigrations[0].address))});
+  EXPECT_EQ(read.safe_delegated.size(), 1u);
+  const Bytes l2 = multiSendCall(
+      packedCall(kSafeToL2Migrations[0].address,
+                 abiCall("ef2624ae", {kSafeL2Singletons[3].address}), -1, 1));
+  const MsRun r = signMultiSend(l2, 400, 1, false, multisend, TO_FIRST, 100);
+  ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+  EXPECT_EQ(screensTitled(r.titles, r.bodies, "Delegatecall in batch"),
+            std::vector<std::string>{squeezed(
+                delegateText("Call #1", kSafeToL2Migrations[0].address))});
+  EXPECT_EQ(r.safe_delegated.size(), 1u);
+}
+
+// SignMessageLib's signMessage(h) makes the Safe accept h as its EIP-1271
+// signature for any app. h is an opaque digest (a Permit2 permit, say), so
+// a delegatecall to it keeps the full-authority warning on every chain, for
+// the SafeTx and inside a batch, and never reads calm.
+TEST(Eip712Stream, SafeTxSignMessageLibWarns) {
+  const char* const multisend = kSafeMultiSendDeployments[1].address;
+  for (const SafeDeployment& d : kSignMessageLibs) {
+    for (uint32_t chain : kSafeChains) {
+      SCOPED_TRACE(d.address);
+      SCOPED_TRACE(chain);
+      const MsRun r = signMultiSend(signMessageCall(), 400, 1, false, d.address,
+                                    TO_FIRST, chain);
+      ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+      EXPECT_TRUE(screensTitled(r.titles, r.bodies, "Safe message").empty());
+      EXPECT_EQ(screensTitled(r.titles, r.bodies, "Delegatecall"),
+                std::vector<std::string>{
+                    squeezed(delegateText("SafeTx", d.address))});
+      const Bytes batch =
+          multiSendCall(packedCall(d.address, signMessageCall(), -1, 1));
+      const MsRun b =
+          signMultiSend(batch, 400, 1, false, multisend, TO_FIRST, chain);
+      ASSERT_EQ(b.kind, EIP712_REQ_DONE);
+      EXPECT_TRUE(screensTitled(b.titles, b.bodies, "Safe message").empty());
+      EXPECT_EQ(screensTitled(b.titles, b.bodies, "Delegatecall in batch"),
+                std::vector<std::string>{
+                    squeezed(delegateText("Call #1", d.address))});
+      EXPECT_EQ(b.safe_delegated.size(), 1u);
+    }
+  }
+}
+
+// ── Real Safe transactions ───────────────────────────────────────────
+// Executed on chain (safe_chain_txs.inc links each): the device's digest is
+// the safeTxHash the Safe emitted, and each reads as expected.
+namespace {
+
+struct SafeChainTx {
+  CorpusDoc doc;
+  const char* safe_tx_hash;
+  const char* url;
+};
+
+const std::vector<SafeChainTx> kSafeChainTxs = {
+#include "safe_chain_txs.inc"
+};
+
+struct SafeTxScreens {
+  Eip712ReqKind kind;
+  std::string digest;
+  std::vector<std::string> titles, bodies;
+};
+
+SafeTxScreens walkDoc(const CorpusDoc& doc, int extra = 0) {
+  std::map<std::string, Struct> types;
+  for (const CorpusStruct& s : doc.types) {
+    Struct& ack = types[s.name];
+    for (const CorpusMember& m : s.members)
+      addMember(ack, m.name, corpusField(m.type));
+  }
+  g_doc = &doc;
+  g_missing_value = false;
+  g_bindable = -1;
+  size_t value_bytes = 0;
+  for (const CorpusValue& v : doc.values) value_bytes += strlen(v.hex) / 2;
+  SafeTxScreens out;
+  kkconfirm_capture_start();
+  walk(doc.primary, types, corpusValue,
+       4 * doc.leaves + 8 + (int)(value_bytes / 8) + extra);
+  out.bodies = kkconfirm_capture_finish();
+  out.titles = kkconfirm_captured_titles();
+  const Eip712Next* next = eip712_stream_next();
+  out.kind = next->kind;
+  if (next->kind == EIP712_REQ_DONE) {
+    uint8_t pre[66] = {0x19, 0x01};
+    memcpy(pre + 2, next->domain_separator, 32);
+    memcpy(pre + 34, next->message_hash, 32);
+    uint8_t digest[32];
+    keccak_256(pre, sizeof(pre), digest);
+    out.digest = hexOf(digest, 32);
+  }
+  EXPECT_FALSE(g_missing_value);
+  eip712_stream_abort();
+  return out;
+}
+
+size_t countTitle(const SafeTxScreens& s, const char* title) {
+  return screensTitled(s.titles, s.bodies, title).size();
+}
+
+}  // namespace
+
+TEST(Eip712Stream, SafeUpgradeNeedsSafesDomainAndPrimaryType) {
+  const auto real = std::find_if(
+      kSafeChainTxs.begin(), kSafeChainTxs.end(), [](const SafeChainTx& tx) {
+        return strcmp(tx.doc.id, "gnosis-safemigration150-l2") == 0;
+      });
+  ASSERT_NE(real, kSafeChainTxs.end());
+  for (bool change_domain : {false, true}) {
+    SCOPED_TRACE(change_domain);
+    CorpusDoc doc = real->doc;
+    if (change_domain) {
+      doc.types[0].members.pop_back();  // only chainId
+    } else {
+      doc.types[1].members[4].name = "customGas";
+    }
+    const SafeTxScreens screens = walkDoc(doc);
+    ASSERT_EQ(screens.kind, EIP712_REQ_DONE);
+    EXPECT_EQ(countTitle(screens, "Safe migration"), 0u);
+    EXPECT_EQ(countTitle(screens, "Delegatecall"), 1u);
+  }
+}
+
+TEST(Eip712Stream, RealSafeTxsHashAsOnChainAndReadCalm) {
+  // One canonical batch per chain (two on Base), then Safe's libraries.
+  const std::map<std::string, std::vector<std::string>> library = {
+      {"gnosis-safemigration150-l2",
+       {"Safe migration", std::string("SafeTx ") + kMigrationText}},
+      {"gnosis-safemigration150-l2-handler",
+       {"Safe migration", std::string("SafeTx ") + kMigrationText}},
+      {"polygon-safemigration150-l2-handler",
+       {"Safe migration", std::string("SafeTx ") + kMigrationText}},
+      {"gnosis-upgrade-batch",
+       {"Safe migration", std::string("Call #1 ") + kMigrationText}},
+  };
+  std::set<uint32_t> batch_chains;
+  EXPECT_EQ(kSafeChainTxs.size(), 17u);
+  for (const SafeChainTx& tx : kSafeChainTxs) {
+    SCOPED_TRACE(tx.doc.id);
+    SCOPED_TRACE(tx.url);
+    const SafeTxScreens s = walkDoc(tx.doc);
+    ASSERT_EQ(s.kind, EIP712_REQ_DONE);
+    EXPECT_EQ(s.digest, tx.safe_tx_hash);
+    EXPECT_EQ(countTitle(s, "Batch not checked"), 0u);
+    EXPECT_EQ(countTitle(s, "UNLIMITED approval"), 0u);
+    const std::string id = tx.doc.id;
+    if (id == "gnosis-upgrade-batch-unknown-delegatecall") {
+      // The same upgrade with a delegatecall to a contract that is not
+      // Safe's: warned about in the batch, and for the SafeTx.
+      EXPECT_EQ(
+          squeezedAll(screensTitled(s.titles, s.bodies, "Safe migration")),
+          std::vector<std::string>{
+              squeezed(std::string("Call #1 ") + kMigrationText)});
+      EXPECT_EQ(squeezedAll(
+                    screensTitled(s.titles, s.bodies, "Delegatecall in batch")),
+                std::vector<std::string>{squeezed(delegateText(
+                    "Call #4", "fd90fad33ee8b58f32c00aceead1358e4afc23f9"))});
+      EXPECT_EQ(squeezedAll(screensTitled(s.titles, s.bodies, "Delegatecall")),
+                std::vector<std::string>{squeezed(delegateText(
+                    "SafeTx", "a238cbeb142c10ef7ad8442c6d1f9e89e07e7761"))});
+      continue;
+    }
+    if (id.rfind("gnosis-signmessagelib", 0) == 0) {
+      // SignMessageLib signs an opaque digest the Safe then accepts for any
+      // app: warned about, with no calm screen.
+      EXPECT_EQ(squeezedAll(screensTitled(s.titles, s.bodies, "Delegatecall")),
+                std::vector<std::string>{
+                    squeezed(delegateText("SafeTx", tx.doc.values[2].hex))});
+      EXPECT_EQ(countTitle(s, "Safe message"), 0u);
+      EXPECT_EQ(countTitle(s, "Safe migration"), 0u);
+      continue;
+    }
+    EXPECT_EQ(countTitle(s, "Delegatecall"), 0u);
+    EXPECT_EQ(countTitle(s, "Delegatecall in batch"), 0u);
+    const auto lib = library.find(id);
+    if (lib != library.end()) {
+      EXPECT_EQ(screensTitled(s.titles, s.bodies, lib->second[0]),
+                std::vector<std::string>{squeezed(lib->second[1])});
+    } else {
+      EXPECT_EQ(countTitle(s, "Safe migration"), 0u);
+      EXPECT_EQ(countTitle(s, "Safe message"), 0u);
+    }
+    if (id.find("-ms") != std::string::npos) {
+      const std::string& chain = tx.doc.values[0].hex;
+      batch_chains.insert(
+          (uint32_t)strtoul(chain.substr(56).c_str(), nullptr, 16));
+    }
+  }
+  // A real batch on every chain with a public RPC; BNB Chain (56) and
+  // Robinhood Chain (4663) are covered by the tests above only.
+  EXPECT_EQ(batch_chains,
+            (std::set<uint32_t>{10, 100, 137, 143, 324, 8453, 42161, 43114}));
+}
+
+// ── SafeTx.value in the chain's coin ─────────────────────────────────
+// Safe's exact SafeTx type sends `value` of the chain's native coin.
+namespace {
+
+std::deque<std::string> g_hex_store;
+
+const char* keep(const std::string& s) {
+  g_hex_store.push_back(s);
+  return g_hex_store.back().c_str();
+}
+
+std::string word256(const char* decimal) {
+  // Big-endian 32 bytes of a decimal string.
+  uint8_t w[32] = {0};
+  for (const char* p = decimal; *p; p++) {
+    unsigned carry = (unsigned)(*p - '0');
+    for (int i = 31; i >= 0; i--) {
+      const unsigned v = w[i] * 10u + carry;
+      w[i] = (uint8_t)v;
+      carry = v >> 8;
+    }
+  }
+  return hexOf(w, 32);
+}
+
+// The real Base native send, on another chain and with another value.
+CorpusDoc safeSendOn(uint32_t chain, const char* value) {
+  const SafeChainTx& base = kSafeChainTxs.back();
+  EXPECT_STREQ(base.doc.id, "base-native-send");
+  CorpusDoc doc = base.doc;
+  char chain_hex[65];
+  snprintf(chain_hex, sizeof(chain_hex), "%064x", chain);
+  for (CorpusValue& v : doc.values) {
+    if (v.path == std::vector<uint32_t>{0, 0}) v.hex = keep(chain_hex);
+    if (v.path == std::vector<uint32_t>{1, 1}) v.hex = keep(word256(value));
+  }
+  return doc;
+}
+
+std::string valueScreen(const SafeTxScreens& s) {
+  for (const std::string& b : s.bodies)
+    if (b.rfind("value\n", 0) == 0) return b;
+  return "";
+}
+
+}  // namespace
+
+TEST(Eip712Stream, SafeTxValueIsShownInTheChainsCoin) {
+  // The real one: 0.85 ETH on Base.
+  const SafeChainTx& real = kSafeChainTxs.back();
+  ASSERT_STREQ(real.doc.id, "base-native-send");
+  const auto send = walkDoc(real.doc);
+  ASSERT_EQ(send.kind, EIP712_REQ_DONE);
+  EXPECT_EQ(squeezedAll({
+                "chainId\nuint256: 8453",
+                "verifyingContract\naddress: 0xA80fA74CcF66EaD317d6c432D1877Fa6b3764146"}),
+            screensTitled(send.titles, send.bodies, "EIP-712 Domain"));
+  EXPECT_EQ(squeezedAll({
+                "to\naddress: 0x957f996D64fD4aB8dC07140aE0fc1ebA281a7808",
+                "value\nuint256: 0.85 ETH", "data\nbytes: 0x", "operation\nuint8: 0",
+                "safeTxGas\nuint256: 0", "baseGas\nuint256: 0", "gasPrice\nuint256: 0",
+                "gasToken\naddress: 0x0000000000000000000000000000000000000000",
+                "refundReceiver\naddress: 0x0000000000000000000000000000000000000000",
+                "nonce\nuint256: 25"}),
+            screensTitled(send.titles, send.bodies, "EIP-712 Message"));
+  EXPECT_EQ(valueScreen(send), "value\nuint256: 0.85 ETH");
+  const std::vector<std::tuple<uint32_t, const char*, const char*>> cases = {
+      {1, "1500000000000000000", "1.5 ETH"},
+      {10, "1500000000000000000", "1.5 ETH"},
+      {56, "2000000000000000000", "2 BNB"},
+      {100, "1000000000000000000", "1 xDAI"},
+      {137, "1500000000000000000", "1.5 POL"},
+      {42161, "1", "1 Wei"},
+      {43114, "1000000000000000000000", "1000 AVAX"},
+      // No coin name here: the exact amount in wei.
+      {4663, "1500000000000000000", "1500000000000000000 Wei"},
+      {8453, "0", "0 Wei"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::get<0>(c));
+    SCOPED_TRACE(std::get<1>(c));
+    const CorpusDoc doc = safeSendOn(std::get<0>(c), std::get<1>(c));
+    const SafeTxScreens s = walkDoc(doc);
+    ASSERT_EQ(s.kind, EIP712_REQ_DONE);
+    EXPECT_EQ(valueScreen(s), std::string("value\nuint256: ") + std::get<2>(c));
+  }
+  // The maximum integer plus its unit still fits the formatter.
+  const char* maximum =
+      "115792089237316195423570985008687907853269984665640564039457584007913129"
+      "639935";
+  const SafeTxScreens largest = walkDoc(safeSendOn(4663, maximum));
+  ASSERT_EQ(largest.kind, EIP712_REQ_DONE);
+  std::string shown;
+  for (const auto& body : largest.bodies) shown += squeezed(body);
+  EXPECT_NE(shown.find(std::string(maximum) + "Wei"), std::string::npos);
+  // Any other SafeTx shape keeps the integer: its `value` need not be
+  // Safe's.
+  std::vector<std::string> titles, bodies;
+  ASSERT_EQ(walkSafeTx(swapCall(100), false, 40, &titles, &bodies, 0, false,
+                       nullptr, TO_FIRST, 8453),
+            EIP712_REQ_DONE);
+  EXPECT_NE(std::find(bodies.begin(), bodies.end(), "value\nuint256: 0"),
+            bodies.end());
 }
 
 // Identical leaf values do not imply identical EIP-712 schemas. Review must
@@ -4264,10 +5082,694 @@ TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
   liar.decimals = 18;
   strcpy(liar.symbol, "FAKE");
   g_review.clear();
-  ASSERT_TRUE(eip712_permit2_review(&u, &liar, NULL, NULL, NULL,
-                                    collect_review, NULL));
+  ASSERT_TRUE(
+      eip712_permit2_review(&u, &liar, NULL, NULL, NULL, collect_review, NULL));
   ASSERT_EQ(g_review.size(), 8u);
   EXPECT_EQ(g_review[1].second, "Spender may take\n250 USDC");
+}
+
+// ── Certified typed data: each field shown once (7.17) ─────────────────
+// The ERC-7730 runtime walks the message once per field value it needs
+// (eip712_stream_resume_for_field). Through 7.16 every walk showed every leaf
+// again. Each walk now hashes every leaf and shows none of them; the first
+// still shows its warnings and any value too long for a field to capture.
+namespace {
+
+Bytes text(const char* s) { return Bytes(s, s + strlen(s)); }
+
+// The message values the definition's fields capture: the runtime tells the
+// stream so (eip712_stream_leaf_covered) as each is read.
+std::set<std::vector<uint32_t>> g_covered;
+
+// Answer every request until the walk pauses or ends. False on a failure or
+// a cancel.
+bool pumpWalk(const std::map<std::string, Struct>& types,
+              Bytes (*value)(const std::vector<uint32_t>&)) {
+  for (;;) {
+    const Eip712Next* next = eip712_stream_next();
+    if (next->kind == EIP712_REQ_STRUCT) {
+      auto it = types.find(next->struct_name);
+      Struct empty{};
+      if (!eip712_stream_on_struct(it == types.end() ? &empty : &it->second))
+        return false;
+    } else if (next->kind == EIP712_REQ_VALUE) {
+      std::vector<uint32_t> path(next->member_path,
+                                 next->member_path + next->member_path_len);
+      EthereumTypedDataValueAck ack = valueAck(value(path), next);
+      if (!eip712_stream_on_value(&ack)) return false;
+      if (g_covered.count(path)) eip712_stream_leaf_covered();
+    } else {
+      return next->kind == EIP712_REQ_DEFINITION ||
+             next->kind == EIP712_REQ_DONE;
+    }
+  }
+}
+
+struct Phase {
+  std::vector<std::string> titles;
+  std::vector<std::string> bodies;
+  std::string message_hash;  // a field walk's, once it is done
+};
+
+// The domain (phase 0), then `walks` field walks, as the runtime drives
+// them. Every screen is accepted.
+std::vector<Phase> certifiedWalk(const char* primary,
+                                 const std::map<std::string, Struct>& types,
+                                 Bytes (*value)(const std::vector<uint32_t>&),
+                                 int walks) {
+  std::vector<Phase> phases;
+  EthereumSignTypedData begin{};
+  strcpy(begin.primary_type, primary);
+  EXPECT_TRUE(kkconfirm_preload(200, 0));
+  for (int i = 0; i <= walks; i++) {
+    Phase phase;
+    kkconfirm_capture_start();
+    const bool started = i == 0 ? eip712_stream_begin(&begin, true)
+                                : eip712_stream_resume_for_field();
+    const bool paused = started && pumpWalk(types, value);
+    phase.titles = kkconfirm_captured_titles();
+    phase.bodies = kkconfirm_capture_finish();
+    EXPECT_TRUE(paused) << "phase " << i;
+    EXPECT_EQ(eip712_stream_next()->kind,
+              i == 0 ? EIP712_REQ_DEFINITION : EIP712_REQ_DONE);
+    if (i > 0)
+      phase.message_hash = hexOf(eip712_stream_next()->message_hash, 32);
+    phases.push_back(phase);
+    if (!paused) break;
+  }
+  EXPECT_GE(kkconfirm_drain(), 0) << "a screen was declined";
+  return phases;
+}
+
+// A CoW Protocol GPv2 Order exactly as swaps.pro asked KeepKey Desktop to
+// sign it on 2026-10-29 (25,000 USDC for ETH; keepkey-vault
+// docs/clearsign-case-studies/swapspro-20261029/requests/order-cow-usdc.json).
+std::map<std::string, Struct> cowTypes() {
+  const Field address = mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS);
+  const Field string = mk(EthereumTypedDataStructAck_EthereumDataType_STRING);
+  const Field u256 =
+      mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+  std::map<std::string, Struct> types;
+  Struct& domain = types["EIP712Domain"];
+  addMember(domain, "name", string);
+  addMember(domain, "version", string);
+  addMember(domain, "chainId", u256);
+  addMember(domain, "verifyingContract", address);
+  Struct& order = types["Order"];
+  addMember(order, "sellToken", address);
+  addMember(order, "buyToken", address);
+  addMember(order, "receiver", address);
+  addMember(order, "sellAmount", u256);
+  addMember(order, "buyAmount", u256);
+  addMember(order, "validTo",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 4));
+  addMember(order, "appData",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_BYTES, 32));
+  addMember(order, "feeAmount", u256);
+  addMember(order, "kind", string);
+  addMember(order, "partiallyFillable",
+            mk(EthereumTypedDataStructAck_EthereumDataType_BOOL));
+  addMember(order, "sellTokenBalance", string);
+  addMember(order, "buyTokenBalance", string);
+  return types;
+}
+
+Bytes cowValue(const std::vector<uint32_t>& path) {
+  static const char* const domain[] = {
+      nullptr, nullptr,
+      "0000000000000000000000000000000000000000000000000000000000000001",
+      "9008d19f58aabd9ed0d60971565aa8510560ab41"};
+  static const char* const order[] = {
+      "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+      "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "9858effd232b4033e47d90003d41ec34ecaeda94",
+      "00000000000000000000000000000000000000000000000000000005d21dba00",
+      "00000000000000000000000000000000000000000000000083a995f764012111",
+      "6ae3b754",
+      "048680e79dfa12d06c2362b19faa34b7c754a3ed153d204656c48f82e84d4e60",
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      nullptr,
+      "00",
+      nullptr,
+      nullptr};
+  const uint32_t m = path[1];
+  if (path[0] == 0) {
+    if (m == 0) return text("Gnosis Protocol");
+    if (m == 1) return text("v2");
+    return fromHex(domain[m]);
+  }
+  if (m == 8) return text("sell");
+  if (m == 10 || m == 11) return text("erc20");
+  return fromHex(order[m]);
+}
+
+}  // namespace
+
+// Five fields of a CoW order take eight walks (two tokenAmounts read their
+// token too). The domain is shown as before; no walk shows a leaf, and every
+// walk hashes all twelve to the same digest the reference encoder gives.
+TEST(Eip712Stream, CertifiedCowOrderFieldWalksShowNoLeaf) {
+  const std::map<std::string, Struct> types = cowTypes();
+  const char* message =
+      "cbbead21fb30b68c4df989abc39812f18764cd9af35c8930992573650cd1cebb";
+
+  // Plain streaming: every leaf, once.
+  kkconfirm_capture_start();
+  ASSERT_GT(walk("Order", types, cowValue, 40), 12);
+  kkconfirm_capture_finish();
+  ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+  EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32), message);
+  eip712_stream_abort();
+
+  const std::vector<Phase> phases = certifiedWalk("Order", types, cowValue, 8);
+  ASSERT_EQ(phases.size(), 9u);
+  EXPECT_FALSE(phases[0].titles.empty());
+  for (const std::string& title : phases[0].titles)
+    EXPECT_EQ(title.rfind("EIP-712 Domain", 0), 0u) << title;
+  for (int i = 1; i <= 8; i++) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(phases[i].titles, std::vector<std::string>());
+    EXPECT_EQ(phases[i].message_hash, message);
+  }
+  EXPECT_EQ(hexOf(eip712_stream_next()->domain_separator, 32),
+            "c078f884a2676e1345748b1feace7b0abee5d00ecadb6e574dcdd109a63e8943");
+  eip712_stream_abort();
+}
+
+// What a field cannot show is still said, in the first walk only: an
+// embedded unlimited approve's warning, and a value longer than a field can
+// capture (a raw field then says it was shown above).
+namespace {
+Bytes warnedValue(const std::vector<uint32_t>& path) {
+  if (path[0] == 0)
+    return fromHex(
+        "0000000000000000000000000000000000000000000000000000000000000001");
+  if (path[1] == 0) {  // approve(0x1111...1111, 2^256 - 1)
+    Bytes approve = fromHex("095ea7b3");
+    approve.insert(approve.end(), 12, 0x00);
+    approve.insert(approve.end(), 20, 0x11);
+    approve.insert(approve.end(), 32, 0xff);
+    return approve;
+  }
+  Bytes blob(200);
+  for (size_t i = 0; i < blob.size(); i++) blob[i] = (uint8_t)i;
+  return blob;
+}
+}  // namespace
+
+TEST(Eip712Stream, CertifiedWalksWarnAndShowLongValuesOnce) {
+  std::map<std::string, Struct> types;
+  addMember(types["EIP712Domain"], "chainId",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  const Field bytes = mk(EthereumTypedDataStructAck_EthereumDataType_BYTES);
+  addMember(types["Call"], "data", bytes);
+  addMember(types["Call"], "blob", bytes);
+  const std::vector<Phase> phases =
+      certifiedWalk("Call", types, warnedValue, 3);
+  ASSERT_EQ(phases.size(), 4u);
+  ASSERT_GE(phases[1].titles.size(), 2u);
+  EXPECT_EQ(phases[1].titles[0], "UNLIMITED approval");
+  // The 68-byte approve fits a field; the 200-byte blob is shown in parts.
+  std::string shown;
+  for (size_t i = 1; i < phases[1].bodies.size(); i++) {
+    EXPECT_EQ(phases[1].titles[i].rfind("EIP-712 Message", 0), 0u);
+    shown += phases[1].bodies[i];
+  }
+  EXPECT_EQ(shown.rfind("blob (1/", 0), 0u) << shown;
+  EXPECT_EQ(shown.find("data"), std::string::npos) << shown;
+  EXPECT_EQ(phases[2].titles, std::vector<std::string>());
+  EXPECT_EQ(phases[3].titles, std::vector<std::string>());
+  EXPECT_EQ(phases[2].message_hash, phases[1].message_hash);
+  EXPECT_EQ(phases[3].message_hash, phases[1].message_hash);
+  eip712_stream_abort();
+}
+
+// An unlimited Permit2 amount has no native review once a definition is
+// required: its UNLIMITED leaf screen is the device's own warning. It is a
+// warning, not a value, so the first field walk shows it whatever its length.
+namespace {
+std::map<std::string, Struct> permit2Domain() {
+  std::map<std::string, Struct> types;
+  Struct& domain = types["EIP712Domain"];
+  addMember(domain, "name",
+            mk(EthereumTypedDataStructAck_EthereumDataType_STRING));
+  addMember(domain, "chainId",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  addMember(domain, "verifyingContract",
+            mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS));
+  return types;
+}
+
+Bytes permit2DomainValue(uint32_t member) {
+  if (member == 0) return text("Permit2");
+  if (member == 1) return word(1);
+  return fromHex("000000000022d473030f116ddee9f6b43ac78ba3");
+}
+
+// PermitBatch, one PermitDetails with amount 2^160 - 1.
+Bytes permitBatchValue(const std::vector<uint32_t>& path) {
+  if (path[0] == 0) return permit2DomainValue(path[1]);
+  if (path[1] == 0 && path.size() == 2) return Bytes{0, 1};  // details[]
+  if (path[1] == 0) {
+    switch (path[3]) {
+      case 0:
+        return fromHex("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+      case 1:
+        return Bytes(20, 0xff);
+      default:
+        return fromHex("00006ae3b754");
+    }
+  }
+  if (path[1] == 1) return Bytes(20, 0x22);  // spender
+  return word(9);                            // sigDeadline
+}
+
+// PermitTransferFrom (UniswapX), TokenPermissions.amount 2^256 - 1.
+Bytes permitTransferValue(const std::vector<uint32_t>& path) {
+  if (path[0] == 0) return permit2DomainValue(path[1]);
+  if (path[1] == 0)
+    return path[2] == 0 ? fromHex("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+                        : Bytes(32, 0xff);
+  if (path[1] == 1) return Bytes(20, 0x22);  // spender
+  return word(7);                            // nonce, deadline
+}
+
+void expectUnlimitedOnceIn(const std::vector<Phase>& phases, const char* body) {
+  ASSERT_EQ(phases.size(), 3u);
+  EXPECT_EQ(phases[1].titles, std::vector<std::string>{"UNLIMITED approval"});
+  EXPECT_EQ(phases[1].bodies, std::vector<std::string>{body});
+  EXPECT_EQ(phases[2].titles, std::vector<std::string>());
+  EXPECT_EQ(phases[2].message_hash, phases[1].message_hash);
+}
+}  // namespace
+
+TEST(Eip712Stream, CertifiedPermitBatchWarnsUnlimitedOnce) {
+  std::map<std::string, Struct> types = permit2Domain();
+  Struct& details = types["PermitDetails"];
+  addMember(details, "token",
+            mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS));
+  addMember(details, "amount",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 20));
+  addMember(details, "expiration",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 6));
+  addMember(details, "nonce",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 6));
+  Field list = structField("PermitDetails");
+  list.array_levels_count = 1;
+  list.array_levels[0] = 0;
+  Struct& batch = types["PermitBatch"];
+  addMember(batch, "details", list);
+  addMember(batch, "spender",
+            mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS));
+  addMember(batch, "sigDeadline",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  expectUnlimitedOnceIn(
+      certifiedWalk("PermitBatch", types, permitBatchValue, 2),
+      "details[0].amount\nuint160: UNLIMITED");
+  eip712_stream_abort();
+}
+
+TEST(Eip712Stream, CertifiedPermitTransferFromWarnsUnlimitedOnce) {
+  std::map<std::string, Struct> types = permit2Domain();
+  Struct& permissions = types["TokenPermissions"];
+  addMember(permissions, "token",
+            mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS));
+  addMember(permissions, "amount",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  Struct& transfer = types["PermitTransferFrom"];
+  addMember(transfer, "permitted", structField("TokenPermissions"));
+  addMember(transfer, "spender",
+            mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS));
+  addMember(transfer, "nonce",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  addMember(transfer, "deadline",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  expectUnlimitedOnceIn(
+      certifiedWalk("PermitTransferFrom", types, permitTransferValue, 2),
+      "permitted.amount\nuint256: UNLIMITED");
+  eip712_stream_abort();
+}
+
+// A definition whose display reads no message value never starts a field
+// walk: the runtime resumes the message itself at the end of the program,
+// and every leaf is shown, as plain streaming shows it.
+TEST(Eip712Stream, CertifiedMessageWithoutFieldWalksIsStreamed) {
+  const std::map<std::string, Struct> types = cowTypes();
+  std::vector<Phase> phases = certifiedWalk("Order", types, cowValue, 0);
+  ASSERT_EQ(phases.size(), 1u);
+  EXPECT_TRUE(kkconfirm_preload(40, 0));
+  kkconfirm_capture_start();
+  ASSERT_TRUE(eip712_stream_definition_accepted());
+  ASSERT_TRUE(pumpWalk(types, cowValue));
+  const std::vector<std::string> titles = kkconfirm_captured_titles();
+  kkconfirm_capture_finish();
+  EXPECT_GE(kkconfirm_drain(), 0);
+  EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+  EXPECT_GE(titles.size(), 12u);
+  for (const std::string& title : titles)
+    EXPECT_EQ(title.rfind("EIP-712 Message", 0), 0u) << title;
+  eip712_stream_abort();
+}
+
+// ── Certified typed data: every value shown once (7.17) ────────────────
+// A value a definition field captures is shown by that field. Every other
+// message value is shown raw once, in one last walk after the fields, in
+// message order; a value the first field walk already showed (a warning, or
+// one too long to capture) is not shown again. The last walk must hash what
+// the field walks hashed, and declining any of its screens cancels.
+namespace {
+
+std::map<std::string, Struct> mailTypes() {
+  std::map<std::string, Struct> types;
+  addMember(types["EIP712Domain"], "chainId",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  const Field u256 =
+      mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+  addMember(types["Mail"], "first", u256);
+  addMember(types["Mail"], "second", u256);
+  return types;
+}
+
+Bytes mailValue(const std::vector<uint32_t>& path) {
+  if (path[0] == 0) return word(1);
+  return word(path[1] == 0 ? 42 : 7);
+}
+
+Bytes mailValueChanged(const std::vector<uint32_t>& path) {
+  if (path[0] == 1 && path[1] == 1) return word(8);
+  return mailValue(path);
+}
+
+std::string plainHash(const char* primary,
+                      const std::map<std::string, Struct>& types,
+                      Bytes (*value)(const std::vector<uint32_t>&)) {
+  kkconfirm_capture_start();
+  EXPECT_GT(walk(primary, types, value, 60), 0);
+  kkconfirm_capture_finish();
+  EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+  const std::string hash = hexOf(eip712_stream_next()->message_hash, 32);
+  eip712_stream_abort();
+  return hash;
+}
+
+struct Rest {
+  bool walked;
+  std::vector<std::string> titles;
+  std::vector<std::string> bodies;
+};
+
+// After the definition's last field, as the runtime ends its display.
+// `accept` screens are accepted; the one after them is declined.
+Rest restWalk(const std::map<std::string, Struct>& types,
+              Bytes (*value)(const std::vector<uint32_t>&), int accept = 40) {
+  Rest rest{};
+  EXPECT_TRUE(kkconfirm_preload(accept, 0));
+  kkconfirm_capture_start();
+  EXPECT_TRUE(eip712_stream_show_rest());
+  rest.walked = eip712_stream_next()->kind != EIP712_REQ_DONE;
+  pumpWalk(types, value);
+  rest.titles = kkconfirm_captured_titles();
+  rest.bodies = kkconfirm_capture_finish();
+  kkconfirm_drain();
+  return rest;
+}
+
+}  // namespace
+
+TEST(Eip712Stream, RawWalkDisclosesNestedStructTypes) {
+  std::string previous;
+  for (const char* name : {"Sender", "Recipient"}) {
+    SCOPED_TRACE(name);
+    std::map<std::string, Struct> types;
+    const Field u256 =
+        mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+    addMember(types["EIP712Domain"], "chainId", u256);
+    addMember(types["Message"], "entry", structField(name));
+    addMember(types[name], "amount", u256);
+    const auto message = plainHash("Message", types, mailValue);
+    if (!previous.empty()) EXPECT_NE(previous, message);
+    previous = message;
+
+    // A trusted definition already binds the nested type.
+    certifiedWalk("Message", types, mailValue, 1);
+    const Rest trusted = restWalk(types, mailValue);
+    EXPECT_EQ(trusted.bodies,
+              std::vector<std::string>{"entry.amount\nuint256: 42"});
+    eip712_stream_abort();
+
+    // A downgrade must disclose both the type and the previously covered value.
+    g_covered = {{1, 0, 0}};
+    const auto phases = certifiedWalk("Message", types, mailValue, 1);
+    g_covered.clear();
+    ASSERT_EQ(2u, phases.size());
+    EXPECT_TRUE(phases[1].bodies.empty());
+    EXPECT_TRUE(kkconfirm_preload(40, 0));
+    kkconfirm_capture_start();
+    EXPECT_TRUE(eip712_stream_show_raw());
+    EXPECT_TRUE(pumpWalk(types, mailValue));
+    const auto titles = kkconfirm_captured_titles();
+    const auto bodies = kkconfirm_capture_finish();
+    kkconfirm_drain();
+    EXPECT_EQ(titles,
+              (std::vector<std::string>{"EIP-712 type", "EIP-712 Message"}));
+    EXPECT_EQ(bodies, (std::vector<std::string>{
+                          std::string("entry\n") + name + ": struct",
+                          "entry.amount\nuint256: 42"}));
+    ASSERT_EQ(EIP712_REQ_DONE, eip712_stream_next()->kind);
+    EXPECT_EQ(message, hexOf(eip712_stream_next()->message_hash, 32));
+    eip712_stream_abort();
+  }
+}
+
+TEST(Eip712Stream, RawWalkShowsTheSignedValueAfterAnUnlimitedPermitWarning) {
+  for (bool dai : {false, true}) {
+    SCOPED_TRACE(dai ? "DAI" : "EIP-2612");
+    const PermitDoc doc{dai, true, dai ? Bytes{1} : Bytes(32, 0xff),
+                        deadline_2026()};
+    const auto types = permit_types(doc);
+    const char* warning = dai ? "allowed\nbool: UNLIMITED (allowed)"
+                              : "value\nuint256: UNLIMITED";
+    const char* raw =
+        dai ? "allowed\nbool: true"
+            : "value\nuint256: "
+              "115792089237316195423570985008687907853269984665640"
+              "564039457584007913129639935";
+
+    // First accept the raw walk, then decline the signed value's last page.
+    std::vector<std::string> through_value;
+    for (bool decline : {false, true}) {
+      g_permit_doc = &doc;
+      const auto phases = certifiedWalk("Permit", types, permit_value, 2);
+      ASSERT_EQ(phases.size(), 3u);
+      ASSERT_FALSE(phases[1].titles.empty());
+      ASSERT_FALSE(phases[1].bodies.empty());
+      EXPECT_EQ(phases[1].titles.front(), "UNLIMITED approval");
+      EXPECT_EQ(phases[1].bodies.front(), warning);
+      EXPECT_TRUE(phases[2].bodies.empty());
+
+      const int accept =
+          decline ? static_cast<int>(through_value.size()) - 1 : 40;
+      ASSERT_TRUE(kkconfirm_preload(accept, 0));
+      kkconfirm_capture_start();
+      const bool done =
+          eip712_stream_show_raw() && pumpWalk(types, permit_value);
+      const auto titles = kkconfirm_captured_titles();
+      const auto bodies = kkconfirm_capture_finish();
+      kkconfirm_drain();
+      g_permit_doc = nullptr;
+      EXPECT_EQ(done, !decline);
+      if (decline) {
+        EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
+        EXPECT_EQ(bodies, through_value);
+      } else {
+        ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+        EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32),
+                  phases[1].message_hash);
+        const auto fields = screensTitled(titles, bodies, "EIP-712 Message");
+        ASSERT_EQ(fields.size(), 5u);
+        EXPECT_EQ(fields[dai ? 4 : 2], squeezed(raw));
+        EXPECT_EQ(join(bodies).find("UNLIMITED"), std::string::npos);
+        // EIP-2612 puts the nonce after the value. DAI ends with allowed.
+        const auto end =
+            dai ? bodies.end()
+                : std::find(bodies.begin(), bodies.end(), "nonce\nuint256: 0");
+        if (!dai) {
+          ASSERT_NE(end, bodies.end());
+        }
+        through_value.assign(bodies.begin(), end);
+        ASSERT_FALSE(through_value.empty());
+      }
+      eip712_stream_abort();
+    }
+  }
+}
+
+TEST(Eip712Stream, CertifiedRestWalkShowsAValueNoFieldShowsOnce) {
+  const std::map<std::string, Struct> types = mailTypes();
+  const std::string message = plainHash("Mail", types, mailValue);
+  g_covered = {{1, 0}};  // the definition shows `first` only
+  const std::vector<Phase> phases = certifiedWalk("Mail", types, mailValue, 1);
+  ASSERT_EQ(phases.size(), 2u);
+  EXPECT_EQ(phases[1].titles, std::vector<std::string>());
+  const Rest rest = restWalk(types, mailValue);
+  g_covered.clear();
+  EXPECT_TRUE(rest.walked);
+  EXPECT_EQ(rest.titles, std::vector<std::string>{"EIP-712 Message"});
+  EXPECT_EQ(rest.bodies, std::vector<std::string>{"second\nuint256: 7"});
+  ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+  // What is signed is what plain streaming signs.
+  EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32), message);
+  eip712_stream_abort();
+}
+
+TEST(Eip712Stream, CertifiedRestWalkIsSkippedWhenFieldsShowEveryValue) {
+  const std::map<std::string, Struct> types = mailTypes();
+  const std::string message = plainHash("Mail", types, mailValue);
+  g_covered = {{1, 0}, {1, 1}};
+  const std::vector<Phase> phases = certifiedWalk("Mail", types, mailValue, 2);
+  ASSERT_EQ(phases.size(), 3u);
+  const Rest rest = restWalk(types, mailValue);
+  g_covered.clear();
+  EXPECT_FALSE(rest.walked);
+  EXPECT_EQ(rest.bodies, std::vector<std::string>());
+  ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+  EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32), message);
+  eip712_stream_abort();
+}
+
+TEST(Eip712Stream, CertifiedRestWalkDeclinedCancels) {
+  const std::map<std::string, Struct> types = mailTypes();
+  g_covered = {{1, 0}};
+  certifiedWalk("Mail", types, mailValue, 1);
+  const Rest rest = restWalk(types, mailValue, 0);
+  g_covered.clear();
+  EXPECT_EQ(rest.bodies, std::vector<std::string>{"second\nuint256: 7"});
+  EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
+  eip712_stream_abort();
+}
+
+TEST(Eip712Stream, CertifiedRestWalkMustHashWhatTheFieldsHashed) {
+  const std::map<std::string, Struct> types = mailTypes();
+  g_covered = {{1, 0}};
+  certifiedWalk("Mail", types, mailValue, 1);
+  restWalk(types, mailValueChanged);
+  g_covered.clear();
+  ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_FAIL);
+  EXPECT_STREQ(eip712_stream_next()->error,
+               "Certified EIP-712 value was not found");
+  eip712_stream_abort();
+}
+
+// The CoW order's definition shows its amounts, tokens, receiver, expiry and
+// fee; the other five values are shown raw, once each, in message order.
+TEST(Eip712Stream, CertifiedCowOrderRestWalkShowsTheUnlabelledValues) {
+  const std::map<std::string, Struct> types = cowTypes();
+  const std::string message = plainHash("Order", types, cowValue);
+  g_covered = {{1, 0}, {1, 1}, {1, 2}, {1, 3}, {1, 4}, {1, 5}, {1, 7}};
+  certifiedWalk("Order", types, cowValue, 8);
+  const Rest rest = restWalk(types, cowValue);
+  g_covered.clear();
+  std::vector<std::string> paths;  // a continuation page names no path
+  for (const std::string& body : rest.bodies)
+    if (body.find('\n') != std::string::npos)
+      paths.push_back(body.substr(0, body.find('\n')));
+  EXPECT_EQ(paths,
+            (std::vector<std::string>{"appData", "kind", "partiallyFillable",
+                                      "sellTokenBalance", "buyTokenBalance"}));
+  ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+  EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32), message);
+  eip712_stream_abort();
+}
+
+// A warning and a long value were shown by the first field walk: the last
+// walk shows only what is left, here the approve's bytes, never the warning
+// or the blob again.
+TEST(Eip712Stream, CertifiedRestWalkRepeatsNothingTheFirstWalkShowed) {
+  std::map<std::string, Struct> types;
+  addMember(types["EIP712Domain"], "chainId",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  const Field bytes = mk(EthereumTypedDataStructAck_EthereumDataType_BYTES);
+  addMember(types["Call"], "data", bytes);
+  addMember(types["Call"], "blob", bytes);
+  const std::vector<Phase> phases =
+      certifiedWalk("Call", types, warnedValue, 1);
+  ASSERT_EQ(phases.size(), 2u);
+  ASSERT_FALSE(phases[1].titles.empty());
+  EXPECT_EQ(phases[1].titles[0], "UNLIMITED approval");
+  const Rest rest = restWalk(types, warnedValue);
+  ASSERT_FALSE(rest.bodies.empty());
+  EXPECT_EQ(rest.bodies[0].rfind("data", 0), 0u) << rest.bodies[0];
+  std::string shown;
+  for (size_t i = 0; i < rest.bodies.size(); i++) {
+    EXPECT_EQ(rest.titles[i].rfind("EIP-712 Message", 0), 0u);
+    shown += rest.bodies[i];
+  }
+  EXPECT_NE(shown.find("0x095ea7b3"), std::string::npos) << shown;
+  EXPECT_EQ(shown.find("blob"), std::string::npos) << shown;
+  ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+  EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32),
+            phases[1].message_hash);
+  eip712_stream_abort();
+}
+
+// setup()'s module call is recognised only as Safe's SafeToL2Setup calling
+// setupToL2 with Safe's SafeL2, each pinned on the transaction's chain
+// (safe-deployments 685f22be). zkSync's own deployments count only on 324.
+TEST(Eip712Stream, SafeToL2SetupIsPinnedPerChain) {
+  auto addr = [](const char* hex) {
+    std::vector<uint8_t> out(20);
+    for (size_t i = 0; i < 20; i++)
+      out[i] = (uint8_t)std::stoul(std::string(hex + 2 * i, 2), nullptr, 16);
+    return out;
+  };
+  auto call = [](const std::vector<uint8_t>& singleton) {
+    std::vector<uint8_t> out(36, 0);
+    const uint8_t selector[4] = {0xfe, 0x51, 0xf6, 0x43};
+    memcpy(out.data(), selector, 4);
+    memcpy(out.data() + 16, singleton.data(), 20);
+    return out;
+  };
+  const auto setup141 = addr("bd89a1ce4dde368ffab0ec35506eece0b1ffdc54");
+  const auto setup150 = addr("900c7589200010d6c6ecaae5b06ebe653bc2d82a");
+  const auto setup141zk = addr("199a9df0224031c20cc27083a4164c9c8f1bcb39");
+  const auto l2141 = addr("29fcb43b46531bca003ddc8fcb67ffe91900c762");
+  const auto l2150 = addr("edd160febbd92e350d4d398fb636302fccd67c7e");
+  const auto l2141zk = addr("610fca2e0279fa1f8c00c8c2f71df522ad469380");
+  const auto safe141 = addr("41675c099f32341bf84bfc5382af534df5c7461a");
+  for (uint64_t chain :
+       {1ull, 10ull, 56ull, 100ull, 137ull, 8453ull, 42161ull}) {
+    EXPECT_TRUE(
+        eip712_safe_setup_to_l2(chain, setup141.data(), call(l2141).data()))
+        << chain;
+    EXPECT_TRUE(
+        eip712_safe_setup_to_l2(chain, setup150.data(), call(l2150).data()))
+        << chain;
+    EXPECT_FALSE(
+        eip712_safe_setup_to_l2(chain, setup141zk.data(), call(l2141).data()))
+        << chain;
+    EXPECT_FALSE(
+        eip712_safe_setup_to_l2(chain, setup141.data(), call(safe141).data()))
+        << chain;
+    EXPECT_FALSE(
+        eip712_safe_setup_to_l2(chain, l2141.data(), call(l2141).data()))
+        << chain;
+  }
+  EXPECT_TRUE(
+      eip712_safe_setup_to_l2(324, setup141zk.data(), call(l2141zk).data()));
+  EXPECT_FALSE(
+      eip712_safe_setup_to_l2(1, setup141zk.data(), call(l2141zk).data()));
+  // A chain with no pinned deployment, and one that only aliases chain 1.
+  EXPECT_FALSE(eip712_safe_setup_to_l2(5, setup141.data(), call(l2141).data()));
+  EXPECT_FALSE(eip712_safe_setup_to_l2((1ull << 32) | 1, setup141.data(),
+                                       call(l2141).data()));
+  auto dirty = call(l2141);
+  dirty[4] = 1;
+  EXPECT_FALSE(eip712_safe_setup_to_l2(1, setup141.data(), dirty.data()));
+  auto other = call(l2141);
+  other[0] = 0xef;  // migrateToL2
+  EXPECT_FALSE(eip712_safe_setup_to_l2(1, setup141.data(), other.data()));
+  EXPECT_FALSE(eip712_safe_setup_to_l2(1, nullptr, call(l2141).data()));
+  EXPECT_FALSE(eip712_safe_setup_to_l2(1, setup141.data(), nullptr));
 }
 
 // Every fixed type hash the device compares is the Keccak-256 of its text.
