@@ -5800,6 +5800,9 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
 #endif
+#if MONERO_SIGNING
+      Features_Capability_CAPABILITY_MONERO_SIGNING,
+#endif
   };
   EXPECT_EQ(expected, std::vector<Features_Capability>(
                           features.capabilities,

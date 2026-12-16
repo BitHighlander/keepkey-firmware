@@ -90,8 +90,8 @@ if(${KK_MONERO})
       trezor-firmware/crypto/monero/xmr.c)
 endif()
 
-# AEAD_CHACHA20_POLY1305: the Orchard note-ciphertext check. Monero builds
-# compile it too, for the encrypted key images of the Monero signer (block 9).
+# AEAD_CHACHA20_POLY1305: the Orchard note-ciphertext check, and Monero's
+# encrypted key images.
 if(${KK_ZCASH_PRIVACY} OR ${KK_MONERO})
   list(APPEND sources
       trezor-firmware/crypto/chacha20poly1305/chacha_merged.c
