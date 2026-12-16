@@ -45,6 +45,8 @@ if(NOT ${KK_BITCOIN_ONLY})
       cosmos.cpp
       eip712.cpp
       ethereum.cpp
+      near_deposit.cpp
+      near_deposit_probe.c
       hive_transfer.cpp
       eip712_stream.cpp
       review_integer.cpp
