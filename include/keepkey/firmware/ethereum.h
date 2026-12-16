@@ -38,6 +38,8 @@ typedef struct _CoinType CoinType;
 
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                            bool needs_confirm);
+void ethereum_sign_near_deposit(EthereumSignNearDeposit* msg,
+                                const HDNode* node);
 bool ethereum_signing_isInProgress(void);
 void ethereum_signing_abort(void);
 /* Title of the last signing screen: names the chain unless it is mainnet. */
