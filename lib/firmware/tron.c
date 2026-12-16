@@ -27,10 +27,34 @@
 #include "trezor/crypto/secp256k1.h"
 #include "trezor/crypto/sha3.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
 #define TRON_ADDRESS_PREFIX 0x41  // Mainnet addresses start with 'T'
+
+/* TRON is not in coins.def, so bip32_node_to_string() cannot name it. Label
+ * the standard m/44'/195'/a'/0/0 path the way the coin table labels
+ * Ethereum accounts. Any other shape, including a non-zero address index,
+ * returns false so the caller shows the raw path: the address screen has a
+ * single title row, so an "Address #i" second line would overlap the
+ * address, and a non-standard derivation must keep showing its path. */
+bool tron_pathLabel(char* out, size_t len, const uint32_t* address_n,
+                    size_t address_n_count) {
+  if (!out || len == 0 || !address_n || address_n_count != 5) return false;
+  if (address_n[0] != (0x80000000 | 44) || address_n[1] != (0x80000000 | 195))
+    return false;
+  if ((address_n[2] & 0x80000000) == 0) return false;
+  if (address_n[3] != 0 || address_n[4] != 0) return false;
+
+  int n =
+      snprintf(out, len, "TRON Account #%" PRIu32, address_n[2] & 0x7fffffff);
+  if (n < 0 || (size_t)n >= len) {
+    out[0] = '\0';
+    return false;
+  }
+  return true;
+}
 
 /**
  * Generate TRON address from secp256k1 public key
@@ -138,10 +162,14 @@ bool tron_formatTrc20Amount(const uint8_t amount_be[32], const TronToken* token,
 
 /* protocol.Transaction.Contract.ContractType enum values */
 #define TRON_CT_TRANSFER_CONTRACT 1
+#define TRON_CT_VOTE_WITNESS_CONTRACT 4
 #define TRON_CT_TRIGGER_SMART_CONTRACT 31
+#define TRON_CT_FREEZE_BALANCE_V2_CONTRACT 54
+#define TRON_CT_UNFREEZE_BALANCE_V2_CONTRACT 55
 
-/* TRC-20 transfer(address,uint256) selector */
+/* TRC-20 transfer(address,uint256) and approve(address,uint256) selectors */
 static const uint8_t TRC20_TRANSFER_SELECTOR[4] = {0xa9, 0x05, 0x9c, 0xbb};
+static const uint8_t TRC20_APPROVE_SELECTOR[4] = {0x09, 0x5e, 0xa7, 0xb3};
 
 static bool pb_read_varint(const uint8_t* buf, size_t len, size_t* pos,
                            uint64_t* out) {
@@ -206,6 +234,10 @@ static bool pb_skip(const uint8_t* buf, size_t len, size_t* pos, uint8_t wire) {
   }
 }
 
+static bool tron_isRawAddress(const uint8_t* p, size_t len) {
+  return len == TRON_RAW_ADDRESS_SIZE && p[0] == TRON_ADDRESS_PREFIX;
+}
+
 /* One raw 0x41-prefixed address field; a repeat or a bad address refuses. */
 static bool tron_readAddress(const uint8_t* buf, size_t len, size_t* pos,
                              uint8_t out[TRON_RAW_ADDRESS_SIZE], bool* seen) {
@@ -249,14 +281,13 @@ static bool tron_parseTransferContract(const uint8_t* buf, size_t len,
   return has_owner && has_to && has_amount;
 }
 
-/* TriggerSmartContract: verified only as a plain TRC-20 transfer with zero
- * call_value and no TRC-10 tokens attached. */
-static bool tron_parseTriggerSmartContract(const uint8_t* buf, size_t len,
-                                           TronParsedTx* out) {
+/* Parse protocol.FreezeBalanceV2Contract / UnfreezeBalanceV2Contract
+ * { owner_address=1, frozen_balance|unfreeze_balance=2, resource=3 }.
+ * proto3 omits resource when it is BANDWIDTH (0). */
+static bool tron_parseStakeContract(const uint8_t* buf, size_t len,
+                                    TronParsedTx* out) {
   size_t pos = 0;
-  bool has_owner = false, has_contract = false, has_data = false;
-  const uint8_t* data = NULL;
-  size_t data_len = 0;
+  bool has_owner = false, has_amount = false, has_resource = false;
   while (pos < len) {
     uint32_t field;
     uint8_t wire;
@@ -265,39 +296,168 @@ static bool tron_parseTriggerSmartContract(const uint8_t* buf, size_t len,
     if (field == 1 && wire == 2) {
       if (!tron_readAddress(buf, len, &pos, out->owner, &has_owner))
         return false;
-    } else if (field == 2 && wire == 2) {
-      if (!tron_readAddress(buf, len, &pos, out->contract, &has_contract))
-        return false;
+    } else if (field == 2 && wire == 0) {
+      if (!pb_read_varint(buf, len, &pos, &v) || has_amount) return false;
+      if (v == 0 || v > INT64_MAX) return false;
+      out->amount = v;
+      has_amount = true;
     } else if (field == 3 && wire == 0) {
-      /* call_value: transfer() is non-payable; attached TRX is refused. */
-      if (!pb_read_varint(buf, len, &pos, &v)) return false;
-      if (v != 0) return false;
-    } else if (field == 4 && wire == 2) {
-      if (!pb_read_bytes(buf, len, &pos, &data, &data_len) || has_data)
-        return false;
-      has_data = true;
+      if (!pb_read_varint(buf, len, &pos, &v) || has_resource) return false;
+      if (v > TRON_RESOURCE_TRON_POWER) return false;
+      out->resource = (uint8_t)v;
+      has_resource = true;
     } else {
-      /* token_id / call_token_value / anything else: refuse. */
       return false;
     }
   }
-  if (!has_owner || !has_contract || !has_data) return false;
+  return has_owner && has_amount;
+}
+
+/* Parse VoteWitnessContract.Vote { vote_address=1, vote_count=2 }. */
+static bool tron_parseVote(const uint8_t* buf, size_t len,
+                           uint8_t address[TRON_RAW_ADDRESS_SIZE],
+                           uint64_t* count) {
+  size_t pos = 0;
+  bool has_address = false, has_count = false;
+  while (pos < len) {
+    uint32_t field;
+    uint8_t wire;
+    if (!pb_read_key(buf, len, &pos, &field, &wire)) return false;
+    const uint8_t* bp;
+    size_t bl;
+    if (field == 1 && wire == 2) {
+      if (!pb_read_bytes(buf, len, &pos, &bp, &bl)) return false;
+      if (!tron_isRawAddress(bp, bl) || has_address) return false;
+      memcpy(address, bp, TRON_RAW_ADDRESS_SIZE);
+      has_address = true;
+    } else if (field == 2 && wire == 0) {
+      if (!pb_read_varint(buf, len, &pos, count) || has_count) return false;
+      if (*count == 0 || *count > INT64_MAX) return false;
+      has_count = true;
+    } else {
+      return false;
+    }
+  }
+  return has_address && has_count;
+}
+
+/* Walk VoteWitnessContract { owner_address=1, votes=2 (repeated) }. With
+ * want < TRON_MAX_VOTES, stop at vote `want` and return it; otherwise
+ * check every field and record the owner and the vote count. The unused
+ * `support` field (3) is refused like any other. */
+static bool tron_walkVotes(const uint8_t* buf, size_t len, uint8_t want,
+                           TronParsedTx* out,
+                           uint8_t address[TRON_RAW_ADDRESS_SIZE],
+                           uint64_t* count) {
+  size_t pos = 0;
+  uint8_t votes = 0;
+  bool has_owner = false;
+  uint8_t vote_address[TRON_RAW_ADDRESS_SIZE];
+  uint64_t vote_count;
+  while (pos < len) {
+    uint32_t field;
+    uint8_t wire;
+    if (!pb_read_key(buf, len, &pos, &field, &wire)) return false;
+    const uint8_t* bp;
+    size_t bl;
+    if (wire != 2 || !pb_read_bytes(buf, len, &pos, &bp, &bl)) return false;
+    if (field == 1) {
+      if (!tron_isRawAddress(bp, bl) || has_owner) return false;
+      if (out) memcpy(out->owner, bp, TRON_RAW_ADDRESS_SIZE);
+      has_owner = true;
+    } else if (field == 2) {
+      if (votes == TRON_MAX_VOTES ||
+          !tron_parseVote(bp, bl, vote_address, &vote_count))
+        return false;
+      if (votes++ == want) {
+        memcpy(address, vote_address, TRON_RAW_ADDRESS_SIZE);
+        *count = vote_count;
+        return true;
+      }
+    } else {
+      return false;
+    }
+  }
+  if (!out || !has_owner || votes == 0) return false;
+  out->votes = buf;
+  out->votes_len = (uint16_t)len;
+  out->vote_count = votes;
+  return true;
+}
+
+bool tron_voteAt(const TronParsedTx* tx, uint8_t index,
+                 uint8_t address[TRON_RAW_ADDRESS_SIZE], uint64_t* count) {
+  return tx->type == TRON_TX_VOTE_WITNESS && index < tx->vote_count &&
+         tron_walkVotes(tx->votes, tx->votes_len, index, NULL, address, count);
+}
+
+/* Parse protocol.TriggerSmartContract:
+ *   owner_address=1, contract_address=2, call_value=3, data=4,
+ *   call_token_value=5, token_id=6
+ * Only a plain TRC-20 transfer(address,uint256) or approve(address,uint256)
+ * with zero call_value and no TRC-10 tokens attached is considered
+ * verified. */
+static TronTxType tron_parseTriggerSmartContract(const uint8_t* buf, size_t len,
+                                                 TronParsedTx* out) {
+  size_t pos = 0;
+  bool has_owner = false, has_contract = false, has_data = false;
+  const uint8_t* data = NULL;
+  size_t data_len = 0;
+  while (pos < len) {
+    uint32_t field;
+    uint8_t wire;
+    if (!pb_read_key(buf, len, &pos, &field, &wire)) return TRON_TX_UNVERIFIED;
+    const uint8_t* bp;
+    size_t bl;
+    uint64_t v;
+    if (field == 1 && wire == 2) {
+      if (!pb_read_bytes(buf, len, &pos, &bp, &bl)) return TRON_TX_UNVERIFIED;
+      if (!tron_isRawAddress(bp, bl) || has_owner) return TRON_TX_UNVERIFIED;
+      memcpy(out->owner, bp, TRON_RAW_ADDRESS_SIZE);
+      has_owner = true;
+    } else if (field == 2 && wire == 2) {
+      if (!pb_read_bytes(buf, len, &pos, &bp, &bl)) return TRON_TX_UNVERIFIED;
+      if (!tron_isRawAddress(bp, bl) || has_contract) return TRON_TX_UNVERIFIED;
+      memcpy(out->contract, bp, TRON_RAW_ADDRESS_SIZE);
+      has_contract = true;
+    } else if (field == 3 && wire == 0) {
+      /* call_value: transfer() is non-payable; attached TRX is refused. */
+      if (!pb_read_varint(buf, len, &pos, &v)) return TRON_TX_UNVERIFIED;
+      if (v != 0) return TRON_TX_UNVERIFIED;
+    } else if (field == 4 && wire == 2) {
+      if (!pb_read_bytes(buf, len, &pos, &data, &data_len) || has_data)
+        return TRON_TX_UNVERIFIED;
+      has_data = true;
+    } else {
+      /* token_id / call_token_value / anything else: refuse. */
+      return TRON_TX_UNVERIFIED;
+    }
+  }
+  if (!has_owner || !has_contract || !has_data) return TRON_TX_UNVERIFIED;
 
   /* data must be exactly selector + address word + amount word */
-  if (data_len != 4 + 32 + 32) return false;
-  if (memcmp(data, TRC20_TRANSFER_SELECTOR, 4) != 0) return false;
+  if (data_len != 4 + 32 + 32) return TRON_TX_UNVERIFIED;
+  TronTxType type;
+  if (memcmp(data, TRC20_TRANSFER_SELECTOR, 4) == 0) {
+    type = TRON_TX_TRC20_TRANSFER;
+  } else if (memcmp(data, TRC20_APPROVE_SELECTOR, 4) == 0) {
+    type = TRON_TX_TRC20_APPROVE;
+  } else {
+    return TRON_TX_UNVERIFIED;
+  }
 
   /* TVM reads the low 160 bits; tooling may put 0x41 at byte 11. */
   const uint8_t* word = data + 4;
   for (int i = 0; i < 11; i++) {
-    if (word[i] != 0) return false;
+    if (word[i] != 0) return TRON_TX_UNVERIFIED;
   }
-  if (word[11] != 0 && word[11] != TRON_ADDRESS_PREFIX) return false;
+  if (word[11] != 0 && word[11] != TRON_ADDRESS_PREFIX)
+    return TRON_TX_UNVERIFIED;
 
   out->to[0] = TRON_ADDRESS_PREFIX;
   memcpy(out->to + 1, word + 12, 20);
   memcpy(out->trc20_amount, data + 4 + 32, 32);
-  return true;
+  return type;
 }
 
 /* Parse Contract { type=1, parameter=2 (Any) }; enum type and the Any
@@ -352,12 +512,24 @@ static TronTxType tron_parseContract(const uint8_t* buf, size_t len,
 
   /* type_url ends with "/protocol.<Name>"; require agreement with enum */
   const char* expect_suffix;
-  if (ctype == TRON_CT_TRANSFER_CONTRACT) {
-    expect_suffix = "/protocol.TransferContract";
-  } else if (ctype == TRON_CT_TRIGGER_SMART_CONTRACT) {
-    expect_suffix = "/protocol.TriggerSmartContract";
-  } else {
-    return TRON_TX_UNVERIFIED;
+  switch (ctype) {
+    case TRON_CT_TRANSFER_CONTRACT:
+      expect_suffix = "/protocol.TransferContract";
+      break;
+    case TRON_CT_VOTE_WITNESS_CONTRACT:
+      expect_suffix = "/protocol.VoteWitnessContract";
+      break;
+    case TRON_CT_TRIGGER_SMART_CONTRACT:
+      expect_suffix = "/protocol.TriggerSmartContract";
+      break;
+    case TRON_CT_FREEZE_BALANCE_V2_CONTRACT:
+      expect_suffix = "/protocol.FreezeBalanceV2Contract";
+      break;
+    case TRON_CT_UNFREEZE_BALANCE_V2_CONTRACT:
+      expect_suffix = "/protocol.UnfreezeBalanceV2Contract";
+      break;
+    default:
+      return TRON_TX_UNVERIFIED;
   }
   size_t suffix_len = strlen(expect_suffix);
   if (type_url_len < suffix_len || memcmp(type_url + type_url_len - suffix_len,
@@ -365,14 +537,26 @@ static TronTxType tron_parseContract(const uint8_t* buf, size_t len,
     return TRON_TX_UNVERIFIED;
   }
 
-  if (ctype == TRON_CT_TRANSFER_CONTRACT) {
-    return tron_parseTransferContract(value, value_len, out)
-               ? TRON_TX_TRANSFER
-               : TRON_TX_UNVERIFIED;
+  switch (ctype) {
+    case TRON_CT_TRANSFER_CONTRACT:
+      return tron_parseTransferContract(value, value_len, out)
+                 ? TRON_TX_TRANSFER
+                 : TRON_TX_UNVERIFIED;
+    case TRON_CT_VOTE_WITNESS_CONTRACT:
+      return tron_walkVotes(value, value_len, TRON_MAX_VOTES, out, NULL, NULL)
+                 ? TRON_TX_VOTE_WITNESS
+                 : TRON_TX_UNVERIFIED;
+    case TRON_CT_FREEZE_BALANCE_V2_CONTRACT:
+      return tron_parseStakeContract(value, value_len, out)
+                 ? TRON_TX_FREEZE_V2
+                 : TRON_TX_UNVERIFIED;
+    case TRON_CT_UNFREEZE_BALANCE_V2_CONTRACT:
+      return tron_parseStakeContract(value, value_len, out)
+                 ? TRON_TX_UNFREEZE_V2
+                 : TRON_TX_UNVERIFIED;
+    default:
+      return tron_parseTriggerSmartContract(value, value_len, out);
   }
-  return tron_parseTriggerSmartContract(value, value_len, out)
-             ? TRON_TX_TRC20_TRANSFER
-             : TRON_TX_UNVERIFIED;
 }
 
 TronTxType tron_parseRawTx(const uint8_t* raw, size_t len, TronParsedTx* out) {
@@ -438,6 +622,123 @@ unverified:
   memset(out, 0, sizeof(*out));
   out->type = TRON_TX_UNVERIFIED;
   return TRON_TX_UNVERIFIED;
+}
+
+/* 1: `want` occurs once, with wire type `want_wire`, its value at *at.
+ * 0: absent. -1: the message does not parse, or the field is repeated or has
+ * another wire type (protobuf would take the last copy, or ignore it). */
+static int pb_find(const uint8_t* buf, size_t len, uint32_t want,
+                   uint8_t want_wire, size_t* at) {
+  size_t pos = 0;
+  int found = 0;
+  while (pos < len) {
+    uint32_t field;
+    uint8_t wire;
+    if (!pb_read_key(buf, len, &pos, &field, &wire)) return -1;
+    if (field == want) {
+      if (found || wire != want_wire) return -1;
+      found = 1;
+      *at = pos;
+    }
+    if (!pb_skip(buf, len, &pos, wire)) return -1;
+  }
+  return found;
+}
+
+#define TRON_CONTRACT_PERMISSION_ID 5
+/* Contract types by the field of their owner_address (java-tron protos):
+ * field 2 for TransferAssetContract (2), AccountUpdateContract (10) and
+ * SetAccountIdContract (19); field 1 for every other type that has one.
+ * CustomContract (20) and GetContract (32) have no message and
+ * ShieldedTransferContract (51) no owner_address; they and unknown types are
+ * refused rather than guessed. */
+#define TRON_OWNER_FIELD2_TYPES 0x80404ULL
+#define TRON_OWNER_FIELD1_TYPES 0xff37e02c007fb7bULL
+
+bool tron_parseEnvelope(const uint8_t* raw, size_t len, uint64_t* expiration,
+                        uint8_t owner[TRON_RAW_ADDRESS_SIZE],
+                        uint64_t* permission_id) {
+  size_t at = 0, cl, al, vl, ol;
+  const uint8_t *c, *any, *v, *o;
+  uint64_t type;
+  if (pb_find(raw, len, TRON_RAW_EXPIRATION, 0, &at) != 1 ||
+      !pb_read_varint(raw, len, &at, expiration) || *expiration > INT64_MAX ||
+      pb_find(raw, len, TRON_RAW_CONTRACT, 2, &at) != 1 ||
+      !pb_read_bytes(raw, len, &at, &c, &cl) ||
+      pb_find(c, cl, TRON_CONTRACT_PARAMETER, 2, &at) != 1 ||
+      !pb_read_bytes(c, cl, &at, &any, &al) ||
+      pb_find(any, al, TRON_ANY_VALUE, 2, &at) != 1 ||
+      !pb_read_bytes(any, al, &at, &v, &vl)) {
+    return false;
+  }
+  const int found = pb_find(c, cl, TRON_CONTRACT_TYPE, 0, &at);
+  if (!found) {
+    static const char name[] = "/protocol.AccountCreateContract";
+    if (pb_find(any, al, TRON_ANY_TYPE_URL, 2, &at) != 1 ||
+        !pb_read_bytes(any, al, &at, &o, &ol) || ol < strlen(name) ||
+        memcmp(o + ol - strlen(name), name, strlen(name)))
+      return false;
+    type = 0;
+  } else if (found < 0 || !pb_read_varint(c, cl, &at, &type))
+    return false;
+  const uint64_t bit = type < 64 ? 1ULL << type : 0;
+  const uint32_t owner_field = (bit & TRON_OWNER_FIELD2_TYPES)   ? 2
+                               : (bit & TRON_OWNER_FIELD1_TYPES) ? 1
+                                                                 : 0;
+  if (!owner_field || pb_find(v, vl, owner_field, 2, &at) != 1 ||
+      !pb_read_bytes(v, vl, &at, &o, &ol) || !tron_isRawAddress(o, ol)) {
+    return false;
+  }
+  memcpy(owner, o, TRON_RAW_ADDRESS_SIZE);
+  *permission_id = 0;
+  switch (pb_find(c, cl, TRON_CONTRACT_PERMISSION_ID, 0, &at)) {
+    case 0:
+      return true;
+    case 1:
+      return pb_read_varint(c, cl, &at, permission_id);
+    default:
+      return false;
+  }
+}
+
+/* An absent varint is 0; a repeated or malformed one fails. */
+static bool pb_optional_varint(const uint8_t* buf, size_t len, uint32_t want,
+                               uint64_t* out) {
+  size_t at = 0;
+  *out = 0;
+  const int found = pb_find(buf, len, want, 0, &at);
+  return found == 0 || (found == 1 && pb_read_varint(buf, len, &at, out) &&
+                        *out <= INT64_MAX);
+}
+
+bool tron_parseUnverifiedCall(const uint8_t* raw, size_t len,
+                              TronUnverifiedCall* out) {
+  size_t at = 0, cl, al, vl, bl;
+  const uint8_t *c, *any, *v, *b;
+  uint64_t type;
+  memset(out, 0, sizeof(*out));
+  if (pb_find(raw, len, TRON_RAW_CONTRACT, 2, &at) != 1 ||
+      !pb_read_bytes(raw, len, &at, &c, &cl) ||
+      pb_find(c, cl, TRON_CONTRACT_TYPE, 0, &at) != 1 ||
+      !pb_read_varint(c, cl, &at, &type) ||
+      type != TRON_CT_TRIGGER_SMART_CONTRACT ||
+      pb_find(c, cl, TRON_CONTRACT_PARAMETER, 2, &at) != 1 ||
+      !pb_read_bytes(c, cl, &at, &any, &al) ||
+      pb_find(any, al, TRON_ANY_VALUE, 2, &at) != 1 ||
+      !pb_read_bytes(any, al, &at, &v, &vl) || pb_find(v, vl, 2, 2, &at) != 1 ||
+      !pb_read_bytes(v, vl, &at, &b, &bl) || !tron_isRawAddress(b, bl)) {
+    return false;
+  }
+  memcpy(out->contract, b, TRON_RAW_ADDRESS_SIZE);
+  const int data = pb_find(v, vl, 4, 2, &at);
+  if (data < 0 ||
+      (data == 1 && !pb_read_bytes(v, vl, &at, &out->data, &out->data_len))) {
+    return false;
+  }
+  return pb_optional_varint(v, vl, 3, &out->call_value) &&
+         pb_optional_varint(v, vl, 5, &out->token_value) &&
+         pb_optional_varint(v, vl, 6, &out->token_id) &&
+         pb_optional_varint(raw, len, TRON_RAW_FEE_LIMIT, &out->fee_limit);
 }
 
 /**

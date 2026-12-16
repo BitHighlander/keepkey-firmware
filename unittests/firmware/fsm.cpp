@@ -1,6 +1,7 @@
 extern "C" {
 #include "keepkey/transport/interface.h"
 #include "keepkey/board/usb.h"
+#include "keepkey/board/messages.h"
 #include "keepkey/board/keepkey_display.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/board/keepkey_flash.h"
@@ -8,6 +9,8 @@ extern "C" {
 #include "trezor/crypto/sha2.h"
 #include "trezor/crypto/bip32.h"
 #include "trezor/crypto/bip39.h"
+#include "trezor/crypto/curves.h"
+#include "trezor/crypto/memzero.h"
 #include "keepkey/firmware/authenticator.h"
 #include "keepkey/firmware/ctap2.h"
 #include "keepkey/firmware/ctap2/cbor.h"
@@ -37,6 +40,7 @@ extern "C" {
 #include "keepkey/firmware/signing.h"
 #include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
+#include "keepkey/firmware/solana_review.h"
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/signtx_tendermint.h"
@@ -71,6 +75,8 @@ void kk_test_set_poll_hook(std::function<void()>);
 void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
 bool kkconfirm_preload(int nYes, int nNo);
 bool kkconfirm_preload_no_sentinel(int nYes, int nNo);
+bool kkconfirm_answerButtonRequest(bool accept);
+bool kkconfirm_waitForTiny(uint16_t id);
 int kkconfirm_drain(void);
 std::vector<uint16_t> kkconfirm_readResponseIds(void);
 bool kkconfirm_sendTiny(uint16_t msgId, const uint8_t* payload, uint8_t len);
@@ -3027,6 +3033,255 @@ static SolanaSignTx solana_fsm_request(void) {
   return msg;
 }
 
+TEST(Fsm, SolanaReviewDispatchIsExclusiveAndOneUse) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_abort_workflows();
+  keepkey_user_activity();
+  const auto finish = MessageType_MessageType_SolanaReviewFinish;
+  EXPECT_NE(nullptr, message_fields(NORMAL_MSG, finish, IN_MSG));
+  EXPECT_NE(nullptr,
+            message_fields(NORMAL_MSG,
+                           MessageType_MessageType_SolanaReviewStart, IN_MSG));
+  EXPECT_NE(
+      nullptr,
+      message_fields(NORMAL_MSG, MessageType_MessageType_SolanaRefreshRequest,
+                     OUT_MSG));
+  EXPECT_FALSE(keepkey_before_message_dispatch(finish));
+  const uint8_t digest[32] = {1}, challenge[32] = {2};
+  for (auto boundary :
+       {MessageType_MessageType_Initialize, MessageType_MessageType_Cancel,
+        MessageType_MessageType_ClearSession,
+        MessageType_MessageType_GetFeatures, MessageType_MessageType_Ping,
+        MessageType_MessageType_EthereumSignTx,
+        MessageType_MessageType_SolanaSignTx,
+        MessageType_MessageType_SolanaReviewStart}) {
+    ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
+    EXPECT_TRUE(fsm_workflowInProgress());
+    EXPECT_TRUE(keepkey_before_message_dispatch(finish));
+    EXPECT_TRUE(keepkey_before_message_dispatch(boundary));
+    EXPECT_FALSE(solana_review_active());
+    EXPECT_FALSE(keepkey_before_message_dispatch(finish));
+  }
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
+  session_clear(true);
+  EXPECT_FALSE(solana_review_active());
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
+  msg_reject_short_tiny_packet();
+  EXPECT_FALSE(solana_review_active());
+}
+
+static void exercise_solana_final_consent(bool expire_at_consent) {
+  ScopedFlash flash;
+  SolanaReviewStart start = {};
+  start.transaction = solana_fsm_request();
+  fsm_abort_workflows();
+  keepkey_user_activity();
+  start.genesis_hash.size = 32;
+  start.genesis_hash.bytes[0] = 1;
+
+  // Substitute the test wallet's payer in the legacy three-account transfer.
+  uint8_t seed[64];
+  HDNode payer = {};
+  mnemonic_to_seed("all all all all all all all all all all all all", "", seed,
+                   nullptr);
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), ED25519_NAME, &payer));
+  for (size_t i = 0; i < start.transaction.address_n_count; ++i)
+    ASSERT_TRUE(hdnode_private_ckd(&payer, start.transaction.address_n[i]));
+  hdnode_fill_public_key(&payer);
+  auto& original = start.transaction.raw_tx;
+  memcpy(original.bytes + 4, payer.public_key + 1, 32);
+  memzero(seed, sizeof(seed));
+  memzero(&payer, sizeof(payer));
+  original.bytes[original.size - 8] = 1;  // one lamport
+
+  SolanaReviewFinish finish = {};
+  SolanaSignedTx signed_tx = {};
+  const auto finish_id = MessageType_MessageType_SolanaReviewFinish;
+  unsigned final_polls = 0;
+  auto exchange = [&](MessageType id, const pb_field_t* fields, const void* msg,
+                      int screens, MessageType expected) {
+    if (id == finish_id && screens && expire_at_consent) {
+      ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+      // Exercise two idle polls first. Expire on the poll carrying the
+      // affirmative decision, before confirm can accept it.
+      kk_test_set_poll_hook([&] {
+        EXPECT_STREQ("Sign reviewed Solana transaction?", confirm_debug_body());
+        EXPECT_TRUE(solana_review_active());
+        if (++final_polls <= 2) return;
+        if (final_polls == 3) {
+          EXPECT_TRUE(kkconfirm_answerButtonRequest(true));
+          EXPECT_TRUE(kkconfirm_answerButtonRequest(false));  // drain sentinel
+          EXPECT_TRUE(kkconfirm_waitForTiny(MessageType_MessageType_ButtonAck));
+          advance_clock(SOLANA_REVIEW_TIMEOUT_MS - 1);
+        } else if (final_polls == 4) {
+          EXPECT_TRUE(
+              kkconfirm_waitForTiny(MessageType_MessageType_DebugLinkDecision));
+          advance_clock(1);
+        }
+      });
+    } else {
+      ASSERT_TRUE(kkconfirm_preload(screens, 0));
+    }
+    std::vector<MessageType> replies;
+    kk_test_set_message_hook([&](MessageType type, const void* reply) {
+      EXPECT_TRUE(fsm_test_derivedNodeIsZero());
+      if (type == MessageType_MessageType_ButtonRequest) return;
+      replies.push_back(type);
+      if (type == MessageType_MessageType_SolanaRefreshRequest) {
+        const auto& challenge =
+            static_cast<const SolanaRefreshRequest*>(reply)->challenge;
+        finish.challenge.size = challenge.size;
+        memcpy(finish.challenge.bytes, challenge.bytes, 32);
+      }
+      if (type == MessageType_MessageType_SolanaSignedTx)
+        signed_tx = *static_cast<const SolanaSignedTx*>(reply);
+    });
+    fsm_test_clearLastFailure();
+    kkconfirm_capture_start();
+    receiveMessage(id, fields, msg);
+    kk_test_set_poll_hook({});
+    kk_test_set_message_hook({});
+    EXPECT_EQ(0, kkconfirm_drain());
+    EXPECT_EQ(std::vector<MessageType>{expected}, replies)
+        << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(fsm_test_derivedNodeIsZero());
+  };
+
+  exchange(MessageType_MessageType_SolanaReviewStart, SolanaReviewStart_fields,
+           &start, 2, MessageType_MessageType_SolanaRefreshRequest);
+  const auto review = kkconfirm_capture_finish();
+  ASSERT_EQ(2u, review.size());
+  EXPECT_EQ(0u, review[0].find("Transfer from\n"));
+  EXPECT_EQ(0u, review[1].find("Send 0.000000001 SOL to "));
+  ASSERT_EQ(32u, finish.challenge.size);
+  ASSERT_TRUE(solana_review_active());
+
+  finish.transaction = start.transaction;
+  finish.genesis_hash.size = 32;
+  memcpy(finish.genesis_hash.bytes, start.genesis_hash.bytes, 32);
+  auto& refreshed = finish.transaction.raw_tx;
+  memset(refreshed.bytes + 4 + 3 * 32, 0xcc, 32);
+  exchange(finish_id, SolanaReviewFinish_fields, &finish, 1,
+           expire_at_consent ? MessageType_MessageType_Failure
+                             : MessageType_MessageType_SolanaSignedTx);
+  EXPECT_EQ(std::vector<std::string>{"Sign reviewed Solana transaction?"},
+            kkconfirm_capture_finish());
+  EXPECT_FALSE(solana_review_active());
+  if (expire_at_consent) {
+    EXPECT_EQ(4u, final_polls);
+    EXPECT_FALSE(signed_tx.has_signature);
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    // Distinguish rejection inside the prompt from the later digest recheck.
+    EXPECT_STREQ("Signing cancelled", fsm_test_lastFailureMessage());
+  } else {
+    ASSERT_TRUE(signed_tx.has_signature);
+    ASSERT_EQ(64u, signed_tx.signature.size);
+    const auto* signer = original.bytes + 4;
+    const auto* sig = signed_tx.signature.bytes;
+    EXPECT_EQ(0,
+              ed25519_sign_open(refreshed.bytes, refreshed.size, signer, sig));
+    EXPECT_NE(0, ed25519_sign_open(original.bytes, original.size, signer, sig));
+  }
+
+  exchange(finish_id, SolanaReviewFinish_fields, &finish, 0,
+           MessageType_MessageType_Failure);
+  EXPECT_TRUE(kkconfirm_capture_finish().empty());
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, fsm_test_lastFailureCode());
+}
+
+TEST(Fsm, SolanaReviewSignsOnlyRefreshedBytesOnceAfterFinalConsent) {
+  exercise_solana_final_consent(false);
+}
+
+TEST(Fsm, SolanaReviewExpiresWhileWaitingForFinalConsent) {
+  exercise_solana_final_consent(true);
+}
+
+TEST(Fsm, SolanaReviewUsbResetCancelsEachPhaseAndAllowsFreshStart) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_abort_workflows();
+  const uint8_t digest[32] = {1}, challenge[32] = {2}, refreshed[32] = {3};
+  const uint32_t now = home_clock_ms();
+  solana_review_take_redraw();
+  for (bool finishing : {false, true}) {
+    if (finishing) {
+      ASSERT_TRUE(solana_review_arm(digest, challenge, digest, now));
+      ASSERT_TRUE(solana_review_take(challenge, 32, now));
+    }
+    solana_review_begin_handler();
+    EXPECT_FALSE(solana_review_interrupted());
+    msg_set_tiny(true);
+    msg_transport_reset();
+    EXPECT_TRUE(msg_handler_rejected());
+    EXPECT_TRUE(keepkey_confirmation_expired());
+    EXPECT_FALSE(solana_review_active());
+    EXPECT_FALSE(solana_review_arm(digest, challenge, digest, now));
+    EXPECT_FALSE(solana_review_matches(digest, refreshed, now));
+    EXPECT_TRUE(keepkey_confirmation_expired());
+    msg_set_tiny(false);
+    solana_review_end_handler();
+    EXPECT_FALSE(keepkey_confirmation_expired());
+    EXPECT_FALSE(msg_handler_rejected());
+  }
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, now));
+  msg_transport_reset();
+  EXPECT_FALSE(solana_review_active());
+  EXPECT_TRUE(solana_review_take_redraw());
+  EXPECT_FALSE(solana_review_take_redraw());
+  EXPECT_FALSE(solana_review_take(challenge, 32, now));
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, now));
+  ASSERT_TRUE(solana_review_take(challenge, 32, now));
+  EXPECT_TRUE(solana_review_matches(digest, refreshed, now));
+  solana_review_abort();
+}
+
+TEST(Fsm, SolanaReviewExpiryRunsInMainLoopAndDuringFinalHold) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_abort_workflows();
+  keepkey_user_activity();
+  const uint8_t digest[32] = {1}, challenge[32] = {2};
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
+  // An interrupted refresh queued a home redraw. Start a replacement
+  // before the next idle tick, as when requests arrive back to back.
+  solana_review_interrupt();
+  ASSERT_FALSE(solana_review_active());
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
+  advance_clock(SOLANA_REVIEW_TIMEOUT_MS);
+  toggle_screensaver();
+  EXPECT_FALSE(solana_review_active());
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
+  ASSERT_TRUE(solana_review_take(challenge, 32, home_clock_ms()));
+  advance_clock(SOLANA_REVIEW_TIMEOUT_MS - 1);
+  EXPECT_FALSE(keepkey_confirmation_expired());
+  advance_clock(1);
+  EXPECT_TRUE(keepkey_confirmation_expired());
+  EXPECT_FALSE(solana_review_active());
+  keepkey_user_activity();
+}
+
+TEST(Fsm, SolanaReviewInvalidRequestRevokesContinuationBeforeConsent) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_abort_workflows();
+  const uint8_t digest[32] = {1}, challenge[32] = {2};
+  SolanaReviewFinish finish = {};
+  finish.challenge.size = 32;
+  memcpy(finish.challenge.bytes, challenge, 32);
+  finish.genesis_hash.size = 31;
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
+  fsm_test_clearLastFailure();
+  fsm_msgSolanaReviewFinish(&finish);
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, fsm_test_lastFailureCode());
+  EXPECT_FALSE(solana_review_active());
+  EXPECT_TRUE(fsm_test_derivedNodeIsZero());
+  finish.genesis_hash.size = 32;
+  fsm_msgSolanaReviewFinish(&finish);
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, fsm_test_lastFailureCode());
+}
+
 /* A request carrying certificate material is certified: incomplete material is
  * refused, never signed through the ordinary review. */
 TEST(Fsm, SolanaIncompleteCertificateIsRefusedNotDowngraded) {
@@ -5024,6 +5279,8 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_PERMIT2_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_CERTIFIED_REVIEW,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
+      Features_Capability_CAPABILITY_CERTIFIED_CONTACTS_ALL_CHAINS,
+      Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
 #endif
   };
   EXPECT_EQ(expected, std::vector<Features_Capability>(

@@ -24,7 +24,8 @@ set(libraries
 # CMAKE_CXX_FLAGS). Transaction parser seeds live in fuzzer/corpus/<parser>/.
 set(parsers ctap2_cbor)
 if(NOT KK_BITCOIN_ONLY)
-  list(APPEND parsers ripple_decode hive_parseOperations)
+  list(APPEND parsers ripple_decode hive_parseOperations tron_parseRawTx
+       solana_inspectTx solana_inspectTxWithHostLut)
 endif()
 
 foreach(parser IN LISTS parsers)

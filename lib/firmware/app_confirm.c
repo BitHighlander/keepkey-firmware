@@ -589,7 +589,7 @@ static size_t confirm_byte_token(uint8_t byte, bool hex, char token[5]) {
     snprintf(token, 5, "%02x", byte);
     return 2;
   }
-  if (byte >= 0x21 && byte <= 0x7e && byte != '\\') {
+  if (byte >= 0x21 && byte < 0x7e && byte != '\\') {
     token[0] = (char)byte;
     token[1] = '\0';
     return 1;

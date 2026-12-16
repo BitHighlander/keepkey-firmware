@@ -30,7 +30,8 @@
 #define MSG_TINY_BFR_SZ 64
 #define MSG_TINY_TYPE_ERROR 0xFFFF
 
-/* True while unwinding a handler already answered by a tiny receive Failure. */
+/* True while unwinding a handler already answered by a tiny receive Failure
+ * or interrupted during a protected wait by a USB reset. */
 bool msg_handler_rejected(void);
 /* Called from nested waits that never return to the main loop, so the
  * firmware's auto-lock clock is sampled at least about once a second. */
@@ -40,6 +41,11 @@ void msg_reject_unexpected_tiny(void);
 /* A short main/debug USB packet drops any partly reassembled message and,
  * inside a tiny wait, fails that wait. */
 void msg_reject_short_tiny_packet(void);
+/* USB reset and configuration callbacks must not send replies or draw. */
+void msg_transport_reset(void);
+/* Invalidate an exclusive workflow on a truncated receive or transport reset.
+ * Return true if a currently running handler must unwind its tiny wait. */
+bool keepkey_transport_interrupted(void);
 
 /* Dense table entries, looked up by linear scan (message_map_entry). The
  * previous [ID]-designated form sized the table by the highest message ID:
