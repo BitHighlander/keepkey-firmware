@@ -536,11 +536,11 @@ typedef struct {
   uint32_t need; /* inner data bytes left; dataLength while read */
   uint16_t call; /* the inner call being read, from 1 */
   uint8_t phase; /* MS_* */
-  uint8_t at;    /* position in the word or header, or in data (stops at 68) */
+  uint8_t
+      at; /* position in the word or header, or in the bounded data prefix */
   uint8_t seen;  /* MS_SEEN_* */
   uint8_t facts; /* MS_FACT_*, kept once the scan stops */
   uint8_t to[20];
-  uint8_t spender[20];
 } Eip712MultiSend;
 
 static struct {
@@ -559,6 +559,7 @@ static struct {
   uint8_t root;
   uint8_t domain_separator[32];
   bool have_domain_separator;
+  bool safe_schema; /* exact Safe domain and, once read, primary type */
   bool domain_value_confirmed;
   bool message_value_confirmed;
 
@@ -626,7 +627,12 @@ static struct {
    * moment that proof fails, so nothing is ever hidden. */
   uint8_t permit2;
   uint8_t queued;
-  char queue[EIP712_QUEUE_SLOTS][EIP712_QUEUE_BODY];
+  union {
+    char queue[EIP712_QUEUE_SLOTS][EIP712_QUEUE_BODY];
+    /* A canonical Permit2 domain and message have no dynamic bytes. Before
+     * a MultiSend uses this buffer, show any speculative domain screens. */
+    uint8_t approval_prefix[132];
+  };
   Eip712Permit2 p2;
 
   /* EIP-2612 / DAI Permit with the canonical type hash (ERC20_PERMIT_*). An
@@ -639,7 +645,70 @@ static struct {
   uint8_t requested; /* types index of the outstanding StructRequest */
   Eip712Closure closure;
   uint8_t closure_index;
+
+  /* SHOW_*: what this walk of the message shows. */
+  uint8_t show_once;
+  bool
+      safe_data_covered; /* a signed embedded formatter must review this leaf */
+  /* This walk's message values so far, leaves and array lengths in walk
+   * order; the one being read is number leaf - 1. */
+  uint16_t leaf;
+  /* Bit i: message value i has been shown, by the first field walk or by a
+   * definition field. The last walk shows every other one. */
+  uint8_t leaf_shown[EIP712_SHOWN_LEAVES / 8];
+  /* What the field walks hashed: the last walk must hash it too. */
+  uint8_t reviewed_hash[32];
 } e712;
+
+/* A certified definition's walks of the message (one per field value, see
+ * eip712_stream_resume_for_field) hash every leaf, but each message value is
+ * shown once: a value a definition field shows, in that field's format; any
+ * other, raw, in one last walk after the fields. Through 7.16 every walk
+ * showed every leaf again (4.2x the screens of plain streaming). The first
+ * field walk shows the walk's warnings, and any value too long for a field to
+ * capture, which a raw field then points back to. */
+#define SHOW_ALL 0 /* plain streaming, the domain, or no field walk */
+#define SHOW_RAW 4
+#define SHOW_FIRST 1 /* the first field walk */
+#define SHOW_NONE 2  /* every later field walk */
+#define SHOW_REST 3  /* the last walk: the values no field showed */
+
+static bool leaf_bit(uint16_t i) {
+  return e712.leaf_shown[i / 8] & (1u << (i % 8));
+}
+
+/* Whether this walk shows the message value being read. `first`: the first
+ * field walk shows it (a warning, or a value too long to capture). Values
+ * past EIP712_SHOWN_LEAVES are not tracked: the first field walk shows them
+ * all, the last none. */
+static bool leaf_shown_now(bool first) {
+  const uint16_t i = (uint16_t)(e712.leaf - 1u);
+  const bool tracked = e712.leaf != 0 && i < EIP712_SHOWN_LEAVES;
+  switch (e712.show_once) {
+    case SHOW_RAW:
+    case SHOW_ALL:
+      return true;
+    case SHOW_FIRST:
+      if (!tracked) return true;
+      if (first) e712.leaf_shown[i / 8] |= (uint8_t)(1u << (i % 8));
+      return first;
+    case SHOW_REST:
+      return tracked && !leaf_bit(i);
+    default:
+      return false;
+  }
+}
+
+static bool value_shown(size_t len) {
+  if (e712.safe_data_covered && e712.root == 1 && e712.depth == 1 &&
+      strcmp(e712.pending_name, "data") == 0)
+    return false;
+  return leaf_shown_now(len > ERC7730_ABI_CAPTURE_MAX);
+}
+
+static bool warning_shown(void) {
+  return e712.show_once == SHOW_ALL || e712.show_once == SHOW_FIRST;
+}
 
 #define ERC20_PERMIT_EIP2612 1
 #define ERC20_PERMIT_DAI 2
@@ -769,9 +838,13 @@ static bool render_part(Eip712Render how, const uint8_t* value, size_t len,
   return true;
 }
 
-static Eip712LeafResult confirm_parts(const char* title, const char* path,
-                                      const char* type_name, Eip712Render how,
-                                      const uint8_t* value, size_t len) {
+/* Rendered whether or not `show`, so a hidden value is refused exactly when
+ * a shown one would be. */
+static Eip712LeafResult confirm_parts_if(bool show, const char* title,
+                                         const char* path,
+                                         const char* type_name,
+                                         Eip712Render how, const uint8_t* value,
+                                         size_t len) {
   char part[BODY_CHAR_MAX];
   size_t consumed = 0;
   const size_t fixed = strlen(path) + 1 + strlen(type_name) + 2;
@@ -782,8 +855,8 @@ static Eip712LeafResult confirm_parts(const char* title, const char* path,
                    &consumed))
     return EIP712_LEAF_INVALID;
   if (consumed == len)
-    return confirm(ButtonRequestType_ButtonRequest_Other, title, "%s\n%s: %s",
-                   path, type_name, part)
+    return !show || confirm(ButtonRequestType_ButtonRequest_Other, title,
+                            "%s\n%s: %s", path, type_name, part)
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
 
@@ -798,12 +871,19 @@ static Eip712LeafResult confirm_parts(const char* title, const char* path,
   for (size_t i = 1; i <= parts; i++, offset += consumed) {
     if (!render_part(how, value, len, offset, true, part, budget, &consumed))
       return EIP712_LEAF_INVALID;
-    if (!confirm(ButtonRequestType_ButtonRequest_Other, title,
-                 "%s (%u/%u)\n%s: %s", path, (unsigned)i, (unsigned)parts,
-                 type_name, part))
+    if (show && !confirm(ButtonRequestType_ButtonRequest_Other, title,
+                         "%s (%u/%u)\n%s: %s", path, (unsigned)i,
+                         (unsigned)parts, type_name, part))
       return EIP712_LEAF_CANCELLED;
   }
   return EIP712_LEAF_OK;
+}
+
+static Eip712LeafResult confirm_parts(const char* title, const char* path,
+                                      const char* type_name, Eip712Render how,
+                                      const uint8_t* value, size_t len) {
+  return confirm_parts_if(value_shown(len), title, path, type_name, how, value,
+                          len);
 }
 
 /* The member's path from the root being walked: "amount", "from.wallet",
@@ -930,24 +1010,17 @@ static const char* leaf_title(void) {
   return e712.root == 0 ? "EIP-712 Domain" : "EIP-712 Message";
 }
 
-/* approve(spender, amount) or increaseAllowance(spender, amount) carried in
- * a dynamic `bytes` leaf, such as a Safe transaction's data: the policy of a
- * top-level approve, the same as inside a batch. */
-static bool embedded_approve(const Eip712FieldType* field, const uint8_t* value,
-                             uint16_t len) {
-  return field->data_type ==
-             EthereumTypedDataStructAck_EthereumDataType_BYTES &&
-         !field->has_size && len >= 68 &&
-         (memcmp(value, "\x09\x5e\xa7\xb3", 4) == 0 ||
-          memcmp(value, "\x39\x50\x93\x51", 4) == 0);
-}
-
-/* Pre-0.8 Solidity masks the spender word's high bytes, so a dirty one
- * still grants the allowance on chain: refused, as ethereum.c does. */
-static bool embedded_approve_is_dirty(const uint8_t* value) {
-  for (size_t i = 4; i < 16; i++)
-    if (value[i] != 0) return true;
-  return false;
+/* ABI bytes needed to review a recognized allowance or operator call. */
+static uint8_t embedded_approval_size(const uint8_t* data, size_t len) {
+  if (len < 4) return 0;
+  if (memcmp(data, "\x87\x51\x7c\x45", 4) == 0)
+    return 132;                                   /* Permit2 approve */
+  if (memcmp(data, "\x09\x5e\xa7\xb3", 4) == 0 || /* approve */
+      memcmp(data, "\x39\x50\x93\x51", 4) == 0 || /* increaseAllowance */
+      memcmp(data, "\xd7\x3d\xd6\x23", 4) == 0 || /* increaseApproval */
+      memcmp(data, "\xa2\x2c\xb4\x65", 4) == 0)   /* setApprovalForAll */
+    return 68;
+  return 0;
 }
 
 /* The domain's chainId names addresses and tokens; 0 when it has none. */
@@ -963,6 +1036,23 @@ static bool in_safe_tx(void) {
   return !f->is_array && strcmp(e712.types.names[f->u.s.type], "SafeTx") == 0;
 }
 
+bool eip712_stream_cover_safe_data(void) {
+  if (!e712.active || !e712.require_definition || !e712.definition_accepted ||
+      e712.root != 1 || e712.depth != 1 || !in_safe_tx() ||
+      strcmp(e712.pending_name, "data") != 0)
+    return false;
+  e712.safe_data_covered = true;
+  return true;
+}
+
+#define EIP712_FIXED(name, text, digest) static const uint8_t name[32] = digest;
+#include "keepkey/firmware/eip712_fixed.def"
+#undef EIP712_FIXED
+
+bool eip712_stream_safe_tx_type(const uint8_t hash[32]) {
+  return memcmp(hash, k712_safe_tx_type, 32) == 0;
+}
+
 /* The open SafeTx's `to`, once read; NULL before then. */
 static const uint8_t* safe_tx_to(void) {
   const Eip712Frame* f = &e712.stack[e712.depth - 1];
@@ -972,24 +1062,99 @@ static const uint8_t* safe_tx_to(void) {
   return NULL;
 }
 
-/* An unlimited embedded approve signs only after the UNLIMITED warning,
- * which names the full spender, and the token from SafeTx.to once seen. */
-static Eip712LeafResult confirm_embedded_unlimited(const uint8_t* value) {
-  for (size_t i = 36; i < 68; i++)
-    if (value[i] != 0xff) return EIP712_LEAF_OK;
+static uint64_t be_u64(const uint8_t* v, uint16_t len) {
+  uint64_t out = 0;
+  for (uint16_t i = 0; i < len; i++) out = (out << 8) | v[i];
+  return out;
+}
+
+/* The same policy reads whole Safe data and the bounded prefix of each packed
+ * call. A malformed approval is refused on every walk; its screen is drawn
+ * once, on the walk that shows warnings. */
+static Eip712LeafResult review_embedded_approval(const uint8_t* value,
+                                                 size_t len,
+                                                 const uint8_t* to) {
+  const uint8_t size = embedded_approval_size(value, len);
+  if (!size) return EIP712_LEAF_OK;
+  static const uint8_t zero[32] = {0};
+  if (len < size || memcmp(value + 4, zero, 12) != 0)
+    return EIP712_LEAF_INVALID;
   const uint32_t cid = domain_chain_id();
-  const bool safe_tx = in_safe_tx();
-  const uint8_t* to = safe_tx_to();
-  if (to)
-    return ethereum_confirmUnlimitedApproval(cid, value + 16, to)
+  if (size == 132) {
+    /* Permit2 approve(token, spender, uint160 amount, uint48 expiration). */
+    if (memcmp(value + 36, zero, 12) || memcmp(value + 68, zero, 12) ||
+        memcmp(value + 100, zero, 26))
+      return EIP712_LEAF_INVALID;
+    if (!warning_shown()) return EIP712_LEAF_OK;
+    char token[43] = "0x", spender[43] = "0x", amount[60];
+    ethereum_address_checksum(value + 16, token + 2, false, cid);
+    ethereum_address_checksum(value + 48, spender + 2, false, cid);
+    bignum256 number;
+    bn_read_be(value + 68, &number);
+    if (!bn_format(&number, NULL, NULL, 0, 0, false, amount, sizeof(amount)))
+      return EIP712_LEAF_INVALID;
+    const bool unlimited = eip712_amount_unlimited(value + 80, 20);
+    /* Expiration 0 is stored as block.timestamp when this call runs, which
+     * for a queued SafeTx may be long after it is signed. */
+    char expires[40];
+    const char* until = "the end of the block that executes it";
+    uint64_t timestamp = be_u64(value + 126, 6);
+    if (!to || memcmp(to, EIP712_PERMIT2_ADDRESS, 20))
+      return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                     unlimited ? "UNLIMITED approve" : "approve",
+                     "%s\n%s\n%s, %llu", token, spender, amount,
+                     (unsigned long long)timestamp)
+                 ? EIP712_LEAF_OK
+                 : EIP712_LEAF_CANCELLED;
+    if (timestamp) {
+      eip712_format_utc(timestamp, expires, sizeof(expires));
+      until = expires;
+    }
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                   unlimited ? "UNLIMITED approval" : "Permit2 approval",
+                   "Token %s\nSpender %s\n%s%s until %s", token, spender,
+                   unlimited ? "UNLIMITED" : amount,
+                   unlimited ? "" : " base units", until)
+               ? EIP712_LEAF_OK
+               : EIP712_LEAF_CANCELLED;
+  }
+  if (value[0] == 0xa2) {
+    if (memcmp(value + 36, zero, 31) || value[67] > 1)
+      return EIP712_LEAF_INVALID;
+    if (!warning_shown()) return EIP712_LEAF_OK;
+    char operator_address[43] = "0x", collection[43] = "0x";
+    ethereum_address_checksum(value + 16, operator_address + 2, false, cid);
+    if (to) ethereum_address_checksum(to, collection + 2, false, cid);
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                   "Operator approval", "%s %s\nsetApprovalForAll %s",
+                   value[67] ? "Authorize" : "Remove", operator_address,
+                   to ? collection : "this contract")
+               ? EIP712_LEAF_OK
+               : EIP712_LEAF_CANCELLED;
+  }
+  if (!ethereum_allowanceAmountIsUnlimited(value + 36) || !warning_shown())
+    return EIP712_LEAF_OK;
+  if (to && to != e712.multisend.to)
+    return ethereum_confirmUnlimitedApproval(cid, value + 16, to, true)
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   char spender[43] = "0x";
   ethereum_address_checksum(value + 16, spender + 2, false, cid);
+  if (to) { /* A CALL to MultiSendCallOnly spends the batch contract's funds. */
+    char address[43] = "0x";
+    const TokenType* token = tokenByChainAddress(cid, to);
+    if (token == UnknownToken)
+      ethereum_address_checksum(to, address + 2, false, cid);
+    return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                   "UNLIMITED approval", "Allow %s to spend ALL %s", spender,
+                   token == UnknownToken ? address : token->ticker + 1)
+               ? EIP712_LEAF_OK
+               : EIP712_LEAF_CANCELLED;
+  }
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "UNLIMITED approval",
-                 "Allow %s to spend ALL your tokens of %s", spender,
-                 safe_tx ? "the contract in 'to'" : "the contract called")
+                 "UNLIMITED approval", "Allow %s to spend ALL %s tokens of %s",
+                 spender, in_safe_tx() ? "the Safe's" : "your",
+                 in_safe_tx() ? "the contract in 'to'" : "the contract called")
              ? EIP712_LEAF_OK
              : EIP712_LEAF_CANCELLED;
 }
@@ -997,6 +1162,7 @@ static Eip712LeafResult confirm_embedded_unlimited(const uint8_t* value) {
 /* A delegatecall runs `target`'s code as the Safe: say so, naming it. */
 static bool confirm_delegatecall(const char* title, const char* who,
                                  const uint8_t* target) {
+  if (!warning_shown()) return true;
   char code[43] = "the contract in 'to'";
   if (target) {
     code[0] = '0';
@@ -1008,11 +1174,248 @@ static bool confirm_delegatecall(const char* title, const char* who,
                  code);
 }
 
+/* ── Safe's own libraries ─────────────────────────────────────────────
+ * The contracts Safe{Wallet} delegatecalls, at their deployed addresses on
+ * each chain. A delegatecall to any other address keeps the full-authority
+ * warning. */
+enum {
+  SAFE_LIB_NONE,
+  SAFE_LIB_MULTISEND, /* MultiSend and MultiSendCallOnly */
+  SAFE_LIB_MIGRATION,
+  SAFE_LIB_TO_L2_SETUP,
+  SAFE_LIB_TO_L2_MIGRATION,
+  SAFE_ARG_L2_SINGLETON, /* never a delegatecall target: arguments only */
+  SAFE_ARG_HANDLER,
+};
+
+/* The chains a deployment is bound to, one bit each, in this order. */
+static const uint32_t safe_chains[] = {1,   10,   56,   100,   137,  143,
+                                       324, 4663, 8453, 42161, 43114};
+#define SAFE_INFO(kind, chains) (uint16_t)((kind) << 12 | (chains))
+
+/* Every address variant of each release, from safe-global/safe-deployments
+ * 685f22be940739259cfc4148db3df7048f39a4e8, src/assets/v1.x.x/<name>.json,
+ * each bound to the chains above whose networkAddresses list that variant.
+ * MultiSend from 1.1.1 on (1.0.0 takes ABI words). Elsewhere, or for any
+ * other address, a delegatecall keeps the full-authority warning. */
+static const uint8_t safe_contracts[][20] = {
+    /* 1.1.1 MultiSend canonical */
+    {0x8d, 0x29, 0xbe, 0x29, 0x92, 0x3b, 0x68, 0xab, 0xfd, 0xd2,
+     0x1e, 0x54, 0x1b, 0x93, 0x74, 0x73, 0x7b, 0x49, 0xcd, 0xad},
+    /* 1.3.0 MultiSend canonical */
+    {0xa2, 0x38, 0xcb, 0xeb, 0x14, 0x2c, 0x10, 0xef, 0x7a, 0xd8,
+     0x44, 0x2c, 0x6d, 0x1f, 0x9e, 0x89, 0xe0, 0x7e, 0x77, 0x61},
+    /* 1.3.0 MultiSend eip155 */
+    {0x99, 0x87, 0x39, 0xbf, 0xda, 0xad, 0xde, 0x7c, 0x93, 0x3b,
+     0x94, 0x2a, 0x68, 0x05, 0x39, 0x33, 0x09, 0x8f, 0x9e, 0xda},
+    /* 1.3.0 MultiSend zksync */
+    {0x0d, 0xfc, 0xcc, 0xb9, 0x52, 0x25, 0xff, 0xb0, 0x3c, 0x6f,
+     0xbb, 0x25, 0x59, 0xb5, 0x30, 0xc2, 0xb7, 0xc8, 0xa9, 0x12},
+    /* 1.3.0 MultiSendCallOnly canonical */
+    {0x40, 0xa2, 0xac, 0xcb, 0xd9, 0x2b, 0xca, 0x93, 0x8b, 0x02,
+     0x01, 0x0e, 0x17, 0xa5, 0xb8, 0x92, 0x9b, 0x49, 0x13, 0x0d},
+    /* 1.3.0 MultiSendCallOnly eip155 */
+    {0xa1, 0xda, 0xbe, 0xf3, 0x3b, 0x3b, 0x82, 0xc7, 0x81, 0x4b,
+     0x6d, 0x82, 0xa7, 0x9e, 0x50, 0xf4, 0xac, 0x44, 0x10, 0x2b},
+    /* 1.3.0 MultiSendCallOnly zksync */
+    {0xf2, 0x20, 0xd3, 0xb4, 0xdf, 0xb2, 0x3c, 0x4a, 0xde, 0x8c,
+     0x88, 0xe5, 0x26, 0xc1, 0x35, 0x3a, 0xba, 0xcb, 0xc3, 0x8f},
+    /* 1.4.1 MultiSend canonical */
+    {0x38, 0x86, 0x9b, 0xf6, 0x6a, 0x61, 0xcf, 0x6b, 0xdb, 0x99,
+     0x6a, 0x6a, 0xe4, 0x0d, 0x58, 0x53, 0xfd, 0x43, 0xb5, 0x26},
+    /* 1.4.1 MultiSend zksync */
+    {0x30, 0x9d, 0x0b, 0x19, 0x0f, 0xec, 0xca, 0x8e, 0x1d, 0x5d,
+     0x83, 0x09, 0xa1, 0x6f, 0x7e, 0x3c, 0xb1, 0x33, 0xe8, 0x85},
+    /* 1.4.1 MultiSendCallOnly canonical */
+    {0x96, 0x41, 0xd7, 0x64, 0xfc, 0x13, 0xc8, 0xb6, 0x24, 0xc0,
+     0x44, 0x30, 0xc7, 0x35, 0x6c, 0x1c, 0x7c, 0x81, 0x02, 0xe2},
+    /* 1.4.1 MultiSendCallOnly zksync */
+    {0x04, 0x08, 0xef, 0x01, 0x19, 0x60, 0xd0, 0x23, 0x49, 0xd5,
+     0x02, 0x86, 0xd2, 0x05, 0x31, 0x22, 0x9b, 0xce, 0xf7, 0x73},
+    /* 1.5.0 MultiSend canonical */
+    {0x21, 0x85, 0x43, 0x28, 0x80, 0x04, 0xcd, 0x07, 0x83, 0x24,
+     0x72, 0xd4, 0x64, 0x64, 0x81, 0x73, 0xc7, 0x7d, 0x7e, 0xb7},
+    /* 1.5.0 MultiSendCallOnly canonical */
+    {0xa8, 0x3c, 0x33, 0x6b, 0x20, 0x40, 0x1a, 0xf7, 0x73, 0xb6,
+     0x21, 0x9b, 0xa5, 0x02, 0x71, 0x74, 0x33, 0x8d, 0x18, 0x36},
+    /* 1.4.1 SafeMigration canonical */
+    {0x52, 0x66, 0x43, 0xf6, 0x9b, 0x81, 0xb0, 0x08, 0xf4, 0x6d,
+     0x95, 0xcd, 0x5c, 0xed, 0x5e, 0xc0, 0xed, 0xff, 0xda, 0xc6},
+    /* 1.4.1 SafeMigration zksync */
+    {0x81, 0x77, 0x56, 0xc6, 0xc5, 0x55, 0xa9, 0x4b, 0xce, 0xe3,
+     0x9e, 0xb5, 0xa1, 0x02, 0xab, 0xc1, 0x67, 0x8b, 0x09, 0xa7},
+    /* 1.5.0 SafeMigration canonical */
+    {0x64, 0x39, 0xe7, 0xab, 0xd8, 0xbb, 0x91, 0x5a, 0x52, 0x63,
+     0x09, 0x47, 0x84, 0xc5, 0xcf, 0x56, 0x1c, 0x41, 0x72, 0xac},
+    /* 1.4.1 SafeToL2Setup canonical */
+    {0xbd, 0x89, 0xa1, 0xce, 0x4d, 0xde, 0x36, 0x8f, 0xfa, 0xb0,
+     0xec, 0x35, 0x50, 0x6e, 0xec, 0xe0, 0xb1, 0xff, 0xdc, 0x54},
+    /* 1.4.1 SafeToL2Setup zksync */
+    {0x19, 0x9a, 0x9d, 0xf0, 0x22, 0x40, 0x31, 0xc2, 0x0c, 0xc2,
+     0x70, 0x83, 0xa4, 0x16, 0x4c, 0x9c, 0x8f, 0x1b, 0xcb, 0x39},
+    /* 1.5.0 SafeToL2Setup canonical */
+    {0x90, 0x0c, 0x75, 0x89, 0x20, 0x00, 0x10, 0xd6, 0xc6, 0xec,
+     0xaa, 0xe5, 0xb0, 0x6e, 0xbe, 0x65, 0x3b, 0xc2, 0xd8, 0x2a},
+    /* 1.4.1 SafeToL2Migration canonical */
+    {0xff, 0x83, 0xf6, 0x33, 0x5d, 0x89, 0x30, 0xcb, 0xad, 0x1c,
+     0x0d, 0x43, 0x9a, 0x84, 0x1f, 0x01, 0x88, 0x8d, 0x9f, 0x69},
+    /* 1.4.1 SafeToL2Migration zksync */
+    {0xa2, 0x66, 0x20, 0xd1, 0xf8, 0xf1, 0xa2, 0x43, 0x3f, 0x0d,
+     0x25, 0x02, 0x7f, 0x14, 0x1a, 0xac, 0xaf, 0xb3, 0xe5, 0x90},
+    /* 1.3.0 GnosisSafeL2 canonical */
+    {0x3e, 0x5c, 0x63, 0x64, 0x4e, 0x68, 0x35, 0x49, 0x05, 0x5b,
+     0x9b, 0xe8, 0x65, 0x3d, 0xe2, 0x6e, 0x0b, 0x4c, 0xd3, 0x6e},
+    /* 1.3.0 GnosisSafeL2 eip155 */
+    {0xfb, 0x1b, 0xff, 0xc9, 0xd7, 0x39, 0xb8, 0xd5, 0x20, 0xda,
+     0xf3, 0x7d, 0xf6, 0x66, 0xda, 0x4c, 0x68, 0x71, 0x91, 0xea},
+    /* 1.3.0 GnosisSafeL2 zksync */
+    {0x17, 0x27, 0xc2, 0xc5, 0x31, 0xcf, 0x96, 0x6f, 0x90, 0x2e,
+     0x59, 0x27, 0xb9, 0x84, 0x90, 0xfd, 0xfb, 0x3b, 0x2b, 0x70},
+    /* 1.4.1 SafeL2 canonical */
+    {0x29, 0xfc, 0xb4, 0x3b, 0x46, 0x53, 0x1b, 0xca, 0x00, 0x3d,
+     0xdc, 0x8f, 0xcb, 0x67, 0xff, 0xe9, 0x19, 0x00, 0xc7, 0x62},
+    /* 1.4.1 SafeL2 zksync */
+    {0x61, 0x0f, 0xca, 0x2e, 0x02, 0x79, 0xfa, 0x1f, 0x8c, 0x00,
+     0xc8, 0xc2, 0xf7, 0x1d, 0xf5, 0x22, 0xad, 0x46, 0x93, 0x80},
+    /* 1.5.0 SafeL2 canonical */
+    {0xed, 0xd1, 0x60, 0xfe, 0xbb, 0xd9, 0x2e, 0x35, 0x0d, 0x4d,
+     0x39, 0x8f, 0xb6, 0x36, 0x30, 0x2f, 0xcc, 0xd6, 0x7c, 0x7e},
+    /* 1.3.0 CompatibilityFallbackHandler canonical */
+    {0xf4, 0x8f, 0x2b, 0x2d, 0x2a, 0x53, 0x4e, 0x40, 0x24, 0x87,
+     0xb3, 0xee, 0x7c, 0x18, 0xc3, 0x3a, 0xec, 0x0f, 0xe5, 0xe4},
+    /* 1.3.0 CompatibilityFallbackHandler eip155 */
+    {0x01, 0x70, 0x62, 0xa1, 0xde, 0x2f, 0xe6, 0xb9, 0x9b, 0xe3,
+     0xd9, 0xd3, 0x78, 0x41, 0xfe, 0xd1, 0x9f, 0x57, 0x38, 0x04},
+    /* 1.3.0 CompatibilityFallbackHandler zksync */
+    {0x2f, 0x87, 0x0a, 0x80, 0x64, 0x7b, 0xbc, 0x55, 0x4f, 0x3a,
+     0x0e, 0xbd, 0x09, 0x3f, 0x11, 0xb4, 0xd2, 0xa7, 0x49, 0x2a},
+    /* 1.4.1 CompatibilityFallbackHandler canonical */
+    {0xfd, 0x07, 0x32, 0xdc, 0x9e, 0x30, 0x3f, 0x09, 0xfc, 0xef,
+     0x3a, 0x73, 0x88, 0xad, 0x10, 0xa8, 0x34, 0x59, 0xec, 0x99},
+    /* 1.4.1 CompatibilityFallbackHandler zksync */
+    {0x93, 0x01, 0xe9, 0x8d, 0xd3, 0x67, 0x13, 0x5f, 0x21, 0xbd,
+     0xf6, 0x6f, 0x34, 0x2a, 0x24, 0x9c, 0x9d, 0x5f, 0x90, 0x69},
+    /* 1.5.0 CompatibilityFallbackHandler canonical */
+    {0x3e, 0xfc, 0xbb, 0x83, 0xa4, 0xa7, 0xaf, 0xcb, 0x4f, 0x68,
+     0xd5, 0x01, 0xe2, 0xc2, 0x20, 0x3a, 0x38, 0xbe, 0x77, 0xf4},
+};
+
+static const uint16_t safe_contract_info[] = {
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x009),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x040),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x040),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x040),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x040),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MIGRATION, 0x7ff),
+    SAFE_INFO(SAFE_LIB_MIGRATION, 0x040),
+    SAFE_INFO(SAFE_LIB_MIGRATION, 0x7ff),
+    SAFE_INFO(SAFE_LIB_TO_L2_SETUP, 0x7ff),
+    SAFE_INFO(SAFE_LIB_TO_L2_SETUP, 0x040),
+    SAFE_INFO(SAFE_LIB_TO_L2_SETUP, 0x7ff),
+    SAFE_INFO(SAFE_LIB_TO_L2_MIGRATION, 0x7ff),
+    SAFE_INFO(SAFE_LIB_TO_L2_MIGRATION, 0x040),
+    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x7ff),
+    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x7ff),
+    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x040),
+    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x7ff),
+    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x040),
+    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x7ff),
+    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
+    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
+    SAFE_INFO(SAFE_ARG_HANDLER, 0x040),
+    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
+    SAFE_INFO(SAFE_ARG_HANDLER, 0x040),
+    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
+};
+_Static_assert(sizeof(safe_contracts) / sizeof(safe_contracts[0]) ==
+                   sizeof(safe_contract_info) / sizeof(safe_contract_info[0]),
+               "one safe_contract_info row per safe_contracts address");
+
+/* What `address` is on `chain`: SAFE_LIB_NONE unless pinned there. */
+static uint8_t safe_contract_on(const uint8_t* address, uint64_t chain) {
+  uint16_t bit = 0;
+  for (size_t i = 0; i < sizeof(safe_chains) / sizeof(safe_chains[0]); i++)
+    if (safe_chains[i] == chain) bit = (uint16_t)(1u << i);
+  if (!bit || !address) return SAFE_LIB_NONE;
+  for (size_t i = 0; i < sizeof(safe_contracts) / 20; i++)
+    if ((safe_contract_info[i] & bit) &&
+        memcmp(address, safe_contracts[i], 20) == 0)
+      return (uint8_t)(safe_contract_info[i] >> 12);
+  return SAFE_LIB_NONE;
+}
+
+/* ... on the domain's chain. */
+static uint8_t safe_contract(const uint8_t* address) {
+  return safe_contract_on(address, domain_chain_id());
+}
+
+bool eip712_safe_setup_to_l2(uint64_t chain_id, const uint8_t to[20],
+                             const uint8_t call[36]) {
+  if (!to || !call || safe_contract_on(to, chain_id) != SAFE_LIB_TO_L2_SETUP ||
+      memcmp(call, "\xfe\x51\xf6\x43", 4) != 0)
+    return false;
+  for (size_t i = 4; i < 16; i++)
+    if (call[i]) return false;
+  return safe_contract_on(call + 16, chain_id) == SAFE_ARG_L2_SINGLETON;
+}
+
+/* SafeMigration also has public getters. Only these four no-argument calls
+ * change the singleton or its fallback handler. */
+static bool safe_migration_call(const uint8_t* data, size_t len) {
+  static const uint8_t selectors[][4] = {
+      {0x07, 0xf4, 0x64, 0xa4},  /* migrateL2Singleton() */
+      {0x68, 0xcb, 0x3d, 0x94},  /* migrateL2WithFallbackHandler() */
+      {0xf6, 0x68, 0x2a, 0xb0},  /* migrateSingleton() */
+      {0xed, 0x00, 0x7f, 0xc6}}; /* migrateWithFallbackHandler() */
+  if (len != 4) return false;
+  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
+    if (memcmp(data, selectors[i], 4) == 0) return true;
+  return false;
+}
+
+/* A delegatecall to a Safe library the caller has cleared: say what it
+ * does, calmly. False when declined, or when `lib` is no such library. */
+static bool confirm_safe_library(uint8_t lib, const char* who) {
+  const char* what;
+  switch (lib) {
+    case SAFE_LIB_MIGRATION:
+      what =
+          "moves your Safe to Safe's standard contracts, with Safe's "
+          "SafeMigration.";
+      break;
+    case SAFE_LIB_TO_L2_SETUP:
+      what = "calls SafeToL2Setup: switches to SafeL2 only off Ethereum.";
+      break;
+    case SAFE_LIB_TO_L2_MIGRATION:
+      what =
+          "moves your Safe to Safe's SafeL2, with Safe's "
+          "SafeToL2Migration.";
+      break;
+    default:
+      return false;
+  }
+  return !warning_shown() || confirm(ButtonRequestType_ButtonRequest_Other,
+                                     "Safe migration", "%s %s", who, what);
+}
+
+bool eip712_stream_safe_multisend(const uint8_t address[20],
+                                  uint64_t chain_id) {
+  return address && safe_contract_on(address, chain_id) == SAFE_LIB_MULTISEND;
+}
+
 /* ── Approves inside a MultiSend ──────────────────────────────────────
  * Safe's MultiSend and MultiSendCallOnly take multiSend(bytes transactions),
  * each call packed as operation(1) | to(20) | value(32) | dataLength(32) |
- * data. An approve(spender, 2^256-1) or increaseAllowance(spender, 2^256-1)
- * among them gets the top-level policy: a dirty spender word is refused, and
+ * data. An approve() or increaseAllowance() of 2^255 or more among them
+ * gets the top-level policy: a dirty spender word is refused, and
  * the UNLIMITED warning, naming the spender and the inner `to` as the token,
  * comes as soon as its 68 bytes are read. Matched by selector, not address:
  * the device cannot tell which contract SafeTx.to is, and another contract
@@ -1030,28 +1433,35 @@ static bool confirm_delegatecall(const char* title, const char* who,
  * that follow; the bytes themselves are always shown in full. */
 enum { MS_OFF, MS_SELECTOR, MS_OFFSET, MS_LENGTH, MS_HEADER, MS_DATA };
 #define MS_HEADER_LEN 85
-#define MS_SEEN_APPROVE 1   /* data so far starts 0x095ea7b3 */
-#define MS_SEEN_INCREASE 2  /* data so far starts 0x39509351 */
-#define MS_SEEN_DIRTY 4     /* the spender word has high bytes set */
-#define MS_SEEN_FINITE 8    /* the amount word is not all ones */
-#define MS_SEEN_HUGE 16     /* dataLength exceeds 32 bits */
-#define MS_SEEN_DELEGATE 32 /* this call's operation is 1 */
+#define MS_SEEN_HUGE 1      /* dataLength exceeds 32 bits */
+#define MS_SEEN_DELEGATE 2  /* this call's operation is 1 */
+#define MS_SEEN_MIGRATION 4 /* four bytes of a pinned SafeMigration call */
 #define MS_FACT_CLEAN 1     /* read to its end, every call canonical */
 #define MS_FACT_DELEGATE 2  /* some inner call is a delegatecall */
 
 typedef enum {
   MS_SCAN_OK,
   MS_SCAN_CANCELLED,
-  MS_SCAN_DIRTY, /* an inner approve's spender word is dirty */
+  MS_SCAN_MALFORMED, /* an incomplete or noncanonical approval */
 } MultisendScan;
 
 /* Every leaf starts here, whole or chunked, before any of its bytes is fed. */
-static void multisend_begin(const Eip712FieldType* field, const uint8_t* value,
+static bool permit2_flush(void);
+
+static bool safe_data(void) {
+  return in_safe_tx() && !strcmp(e712.pending_name, "data");
+}
+
+static bool multisend_begin(const Eip712FieldType* field, const uint8_t* value,
                             size_t len) {
   memzero(&e712.multisend, sizeof(e712.multisend));
   if (field->data_type == EthereumTypedDataStructAck_EthereumDataType_BYTES &&
-      !field->has_size && len >= 4 && memcmp(value, "\x8d\x80\xff\x0a", 4) == 0)
+      !field->has_size && safe_data() && len >= 4 &&
+      memcmp(value, "\x8d\x80\xff\x0a", 4) == 0) {
+    if (e712.permit2 == 1 && !permit2_flush()) return false;
     e712.multisend.phase = MS_SELECTOR;
+  }
+  return true;
 }
 
 static void multisend_phase(uint8_t phase) {
@@ -1069,16 +1479,29 @@ static MultisendScan multisend_done(void) {
 /* The scan stops here: said before any more of the bytes is shown. */
 static MultisendScan multisend_unchecked(void) {
   e712.multisend.phase = MS_OFF;
-  return confirm(ButtonRequestType_ButtonRequest_Other, "Batch not checked",
-                 "KeepKey could not read this batch's calls; approvals "
-                 "inside it are not shown.")
+  return !warning_shown() ||
+                 confirm(ButtonRequestType_ButtonRequest_Other,
+                         "Batch not checked",
+                         "KeepKey could not read this batch's calls; approvals "
+                         "inside it may not be shown.")
+             ? MS_SCAN_OK
+             : MS_SCAN_CANCELLED;
+}
+
+static MultisendScan confirm_batch_delegate(Eip712MultiSend* ms,
+                                            bool migration) {
+  char who[16];
+  snprintf(who, sizeof(who), "Call #%u", (unsigned)ms->call);
+  if (migration)
+    return confirm_safe_library(SAFE_LIB_MIGRATION, who) ? MS_SCAN_OK
+                                                         : MS_SCAN_CANCELLED;
+  ms->facts |= MS_FACT_DELEGATE;
+  return confirm_delegatecall("Delegatecall in batch", who, ms->to)
              ? MS_SCAN_OK
              : MS_SCAN_CANCELLED;
 }
 
 static MultisendScan multisend_byte(uint8_t b) {
-  static const uint8_t approve[4] = {0x09, 0x5e, 0xa7, 0xb3};
-  static const uint8_t increase[4] = {0x39, 0x50, 0x93, 0x51};
   Eip712MultiSend* ms = &e712.multisend;
   const uint8_t at = ms->at++;
   switch (ms->phase) {
@@ -1115,36 +1538,41 @@ static MultisendScan multisend_byte(uint8_t b) {
       /* The call's data must end inside the batch. */
       if ((ms->seen & MS_SEEN_HUGE) || ms->need > ms->left)
         return multisend_unchecked();
-      if (ms->seen & MS_SEEN_DELEGATE) {
-        char who[16];
-        snprintf(who, sizeof(who), "Call #%u", (unsigned)ms->call);
-        ms->facts |= MS_FACT_DELEGATE;
-        if (!confirm_delegatecall("Delegatecall in batch", who, ms->to))
+      if ((ms->seen & MS_SEEN_DELEGATE) && ms->need == 4 && e712.root == 1 &&
+          e712.depth == 1 && e712.safe_schema &&
+          safe_contract(safe_tx_to()) == SAFE_LIB_MULTISEND &&
+          safe_contract(ms->to) == SAFE_LIB_MIGRATION) {
+        ms->seen = MS_SEEN_MIGRATION;
+      } else {
+        if ((ms->seen & MS_SEEN_DELEGATE) &&
+            confirm_batch_delegate(ms, false) != MS_SCAN_OK)
           return MS_SCAN_CANCELLED;
+        ms->seen = 0;
       }
-      ms->seen = MS_SEEN_APPROVE | MS_SEEN_INCREASE;
       multisend_phase(ms->need ? MS_DATA : MS_HEADER);
       return ms->left ? MS_SCAN_OK : multisend_done();
     default: { /* MS_DATA */
       MultisendScan result = MS_SCAN_OK;
-      if (at < 4) {
-        if (b != approve[at]) ms->seen &= ~MS_SEEN_APPROVE;
-        if (b != increase[at]) ms->seen &= ~MS_SEEN_INCREASE;
-      } else if (at < 16) {
-        if (b != 0) ms->seen |= MS_SEEN_DIRTY;
-      } else if (at < 36) {
-        ms->spender[at - 16] = b;
-      } else if (at < 68) {
-        if (b != 0xff) ms->seen |= MS_SEEN_FINITE;
+      if (at < sizeof(e712.approval_prefix)) {
+        e712.approval_prefix[at] = b;
+        const size_t captured = at + 1u;
+        if (at == 3 || at == 67 || at == 131) {
+          const uint8_t size =
+              embedded_approval_size(e712.approval_prefix, captured);
+          if (at == 3 && size && ms->need < (uint32_t)size - 3u)
+            return MS_SCAN_MALFORMED;
+          if (captured == size) {
+            const Eip712LeafResult approval = review_embedded_approval(
+                e712.approval_prefix, captured, ms->to);
+            if (approval == EIP712_LEAF_INVALID) return MS_SCAN_MALFORMED;
+            if (approval == EIP712_LEAF_CANCELLED) return MS_SCAN_CANCELLED;
+          }
+          if (at == 3 && (ms->seen & MS_SEEN_MIGRATION))
+            result = confirm_batch_delegate(
+                ms, safe_migration_call(e712.approval_prefix, 4));
+        }
       } else {
-        ms->at = 68;
-      }
-      if (at == 67 && (ms->seen & (MS_SEEN_APPROVE | MS_SEEN_INCREASE))) {
-        if (ms->seen & MS_SEEN_DIRTY) return MS_SCAN_DIRTY;
-        if (!(ms->seen & MS_SEEN_FINITE) &&
-            !ethereum_confirmUnlimitedApproval(domain_chain_id(), ms->spender,
-                                               ms->to))
-          result = MS_SCAN_CANCELLED;
+        ms->at = sizeof(e712.approval_prefix);
       }
       if (--ms->need == 0) multisend_phase(MS_HEADER);
       /* need <= left: the batch ends at a call's end. */
@@ -1163,73 +1591,51 @@ static MultisendScan multisend_feed(const uint8_t* bytes, size_t len) {
 }
 
 /* ── A SafeTx delegatecall ────────────────────────────────────────────
- * operation 1 runs SafeTx.to's code as the Safe. A Safe app's batch is the
- * one case read in full: `to` a Safe MultiSend deployment and `data` a
- * multiSend the scan read to its end, with no delegatecall inside. Anything
- * else is warned about when the last of `to`, `operation` and `data` is
- * read, in any order, or when the SafeTx ends without one of them. */
-#define SAFE_DELEGATE 1   /* operation is 1 */
-#define SAFE_DATA 2       /* data has been read */
-#define SAFE_UNCHECKED 4  /* data is not such a batch */
-#define SAFE_TO 8         /* to has been read */
-#define SAFE_MULTISEND 16 /* to is a MultiSend deployment */
+ * operation 1 runs SafeTx.to's code as the Safe. In Safe's exact domain and
+ * primary type, only Safe's own libraries,
+ * at their deployed addresses on this chain, are read:
+ *  - MultiSend: no screen when `data` is a multiSend the scan read to its
+ *    end, with only identified migrations exempted in the batch;
+ *  - SafeMigration: only one of its four migration selectors;
+ *  - SafeToL2Setup, SafeToL2Migration: take the singleton (and fallback
+ *    handler) from `data`, so the screen says what it does only when
+ *    `data` is exactly that call with Safe's own deployments as arguments.
+ * Anything else gets the full-authority warning, SignMessageLib too: the
+ * message it signs is an opaque digest, which the Safe then accepts as its
+ * EIP-1271 signature for any app. Decided when the last of
+ * `to`, `operation` and `data` is read, in any order, or when the SafeTx
+ * ends without one of them. */
+#define SAFE_DELEGATE 1    /* operation is 1 */
+#define SAFE_DATA 2        /* data has been read */
+#define SAFE_UNCHECKED 4   /* data is not such a batch */
+#define SAFE_TO 8          /* to has been read */
+#define SAFE_SETUP_ARGS 16 /* data is setupToL2(Safe's SafeL2) */
 #define SAFE_DECIDED 32
+#define SAFE_MIGRATION_CALL 128 /* an exact SafeMigration entry point */
+#define SAFE_MIGRATE_ARGS 64 /* data is migrateToL2/migrateFromV111, pinned */
 
-/* MultiSend and MultiSendCallOnly, every address variant of each release
- * that packs its calls (1.1.1 on; 1.0.0 takes ABI words), from
- * safe-global/safe-deployments 7b1fb6d6, src/assets/v1.x.x/multi_send*.json.
- * The paired masks bind deployments to Ethereum (1) and zkSync Era (324)
- * using networkAddresses from those same pinned manifests. Other chains
- * retain the full-authority delegatecall warning. */
-static const uint8_t safe_multisend[][20] = {
-    /* 1.1.1 MultiSend */
-    {0x8d, 0x29, 0xbe, 0x29, 0x92, 0x3b, 0x68, 0xab, 0xfd, 0xd2,
-     0x1e, 0x54, 0x1b, 0x93, 0x74, 0x73, 0x7b, 0x49, 0xcd, 0xad},
-    /* 1.3.0 MultiSend: canonical, eip155, zksync */
-    {0xa2, 0x38, 0xcb, 0xeb, 0x14, 0x2c, 0x10, 0xef, 0x7a, 0xd8,
-     0x44, 0x2c, 0x6d, 0x1f, 0x9e, 0x89, 0xe0, 0x7e, 0x77, 0x61},
-    {0x99, 0x87, 0x39, 0xbf, 0xda, 0xad, 0xde, 0x7c, 0x93, 0x3b,
-     0x94, 0x2a, 0x68, 0x05, 0x39, 0x33, 0x09, 0x8f, 0x9e, 0xda},
-    {0x0d, 0xfc, 0xcc, 0xb9, 0x52, 0x25, 0xff, 0xb0, 0x3c, 0x6f,
-     0xbb, 0x25, 0x59, 0xb5, 0x30, 0xc2, 0xb7, 0xc8, 0xa9, 0x12},
-    /* 1.3.0 MultiSendCallOnly: canonical, eip155, zksync */
-    {0x40, 0xa2, 0xac, 0xcb, 0xd9, 0x2b, 0xca, 0x93, 0x8b, 0x02,
-     0x01, 0x0e, 0x17, 0xa5, 0xb8, 0x92, 0x9b, 0x49, 0x13, 0x0d},
-    {0xa1, 0xda, 0xbe, 0xf3, 0x3b, 0x3b, 0x82, 0xc7, 0x81, 0x4b,
-     0x6d, 0x82, 0xa7, 0x9e, 0x50, 0xf4, 0xac, 0x44, 0x10, 0x2b},
-    {0xf2, 0x20, 0xd3, 0xb4, 0xdf, 0xb2, 0x3c, 0x4a, 0xde, 0x8c,
-     0x88, 0xe5, 0x26, 0xc1, 0x35, 0x3a, 0xba, 0xcb, 0xc3, 0x8f},
-    /* 1.4.1 MultiSend: canonical, zksync */
-    {0x38, 0x86, 0x9b, 0xf6, 0x6a, 0x61, 0xcf, 0x6b, 0xdb, 0x99,
-     0x6a, 0x6a, 0xe4, 0x0d, 0x58, 0x53, 0xfd, 0x43, 0xb5, 0x26},
-    {0x30, 0x9d, 0x0b, 0x19, 0x0f, 0xec, 0xca, 0x8e, 0x1d, 0x5d,
-     0x83, 0x09, 0xa1, 0x6f, 0x7e, 0x3c, 0xb1, 0x33, 0xe8, 0x85},
-    /* 1.4.1 MultiSendCallOnly: canonical, zksync */
-    {0x96, 0x41, 0xd7, 0x64, 0xfc, 0x13, 0xc8, 0xb6, 0x24, 0xc0,
-     0x44, 0x30, 0xc7, 0x35, 0x6c, 0x1c, 0x7c, 0x81, 0x02, 0xe2},
-    {0x04, 0x08, 0xef, 0x01, 0x19, 0x60, 0xd0, 0x23, 0x49, 0xd5,
-     0x02, 0x86, 0xd2, 0x05, 0x31, 0x22, 0x9b, 0xce, 0xf7, 0x73},
-    /* 1.5.0 MultiSend, MultiSendCallOnly */
-    {0x21, 0x85, 0x43, 0x28, 0x80, 0x04, 0xcd, 0x07, 0x83, 0x24,
-     0x72, 0xd4, 0x64, 0x64, 0x81, 0x73, 0xc7, 0x7d, 0x7e, 0xb7},
-    {0xa8, 0x3c, 0x33, 0x6b, 0x20, 0x40, 0x1a, 0xf7, 0x73, 0xb6,
-     0x21, 0x9b, 0xa5, 0x02, 0x71, 0x74, 0x33, 0x8d, 0x18, 0x36},
-};
+/* ABI word `n` of `data` after the selector is a pinned `kind`. */
+static bool safe_arg_is(const uint8_t* data, size_t n, uint8_t kind) {
+  const uint8_t* w = data + 4 + 32 * n;
+  for (size_t i = 0; i < 12; i++)
+    if (w[i]) return false;
+  return safe_contract(w + 12) == kind;
+}
 
-static const uint8_t safe_multisend_chains[] = {1, 3, 3, 2, 3, 3, 2,
-                                                3, 2, 3, 2, 3, 3};
-
-static bool is_safe_multisend(const uint8_t* to) {
-  /* Only pinned deployment evidence on these chains permits the exemption.
-   * Unknown/absent chains still receive the full-authority warning. */
-  const uint32_t chain = domain_chain_id();
-  const uint8_t mask = chain == 1 ? 1 : (chain == 324 ? 2 : 0);
-  if (!mask) return false;
-  for (size_t i = 0; i < sizeof(safe_multisend) / 20; i++)
-    if ((safe_multisend_chains[i] & mask) &&
-        memcmp(to, safe_multisend[i], 20) == 0)
-      return true;
-  return false;
+/* For a known whole call, return the flag tested for its library. */
+static uint8_t safe_library_args(const uint8_t* data, size_t len) {
+  if (safe_migration_call(data, len)) return SAFE_MIGRATION_CALL;
+  if (len == 36 && memcmp(data, "\xfe\x51\xf6\x43", 4) == 0 &&
+      safe_arg_is(data, 0, SAFE_ARG_L2_SINGLETON))
+    return SAFE_SETUP_ARGS; /* setupToL2(address) */
+  if (len == 36 && memcmp(data, "\xef\x26\x24\xae", 4) == 0 &&
+      safe_arg_is(data, 0, SAFE_ARG_L2_SINGLETON))
+    return SAFE_MIGRATE_ARGS; /* migrateToL2(address) */
+  if (len == 68 && memcmp(data, "\xd9\xa2\x08\x12", 4) == 0 &&
+      safe_arg_is(data, 0, SAFE_ARG_L2_SINGLETON) &&
+      safe_arg_is(data, 1, SAFE_ARG_HANDLER))
+    return SAFE_MIGRATE_ARGS; /* migrateFromV111(address,address) */
+  return 0;
 }
 
 /* Decide once all three are read, or, `closing`, once the SafeTx ends.
@@ -1240,15 +1646,22 @@ static bool safe_delegate_decide(uint8_t* facts, bool closing,
   if (!(*facts & SAFE_DELEGATE) || (*facts & SAFE_DECIDED)) return true;
   if ((*facts & read) != read && !closing) return true;
   *facts |= SAFE_DECIDED;
-  if ((*facts & (read | SAFE_MULTISEND | SAFE_UNCHECKED)) ==
-      (read | SAFE_MULTISEND))
-    return true;
+  if ((*facts & read) == read && e712.safe_schema && e712.depth == 1) {
+    const uint8_t lib = safe_contract(to);
+    if (lib == SAFE_LIB_MULTISEND && !(*facts & SAFE_UNCHECKED)) return true;
+    if ((lib == SAFE_LIB_MIGRATION && (*facts & SAFE_MIGRATION_CALL)) ||
+        (lib == SAFE_LIB_TO_L2_SETUP && (*facts & SAFE_SETUP_ARGS)) ||
+        (lib == SAFE_LIB_TO_L2_MIGRATION && (*facts & SAFE_MIGRATE_ARGS)))
+      return confirm_safe_library(lib, "SafeTx");
+  }
   return confirm_delegatecall("Delegatecall", "SafeTx", to);
 }
 
-/* After this SafeTx leaf's own checks, before its screen. False to stop. */
+/* After this SafeTx leaf's own checks, before its screen. `whole` is false
+ * for the last chunk of a longer value. False to stop. */
 static bool safe_delegate_approved(const Eip712FieldType* field,
-                                   const uint8_t* value, size_t len) {
+                                   const uint8_t* value, size_t len,
+                                   bool whole) {
   if (e712.root != 1 || !in_safe_tx()) return true;
   uint8_t* facts = &e712.stack[e712.depth - 1].u.s.safe_facts;
   const uint8_t* to = safe_tx_to();
@@ -1258,11 +1671,11 @@ static bool safe_delegate_approved(const Eip712FieldType* field,
     if ((e712.multisend.facts & (MS_FACT_CLEAN | MS_FACT_DELEGATE)) !=
         MS_FACT_CLEAN)
       *facts |= SAFE_UNCHECKED;
+    if (whole && !field->has_size) *facts |= safe_library_args(value, len);
   } else if (field->data_type ==
                  EthereumTypedDataStructAck_EthereumDataType_ADDRESS &&
              strcmp(e712.pending_name, "to") == 0) {
     *facts |= SAFE_TO;
-    if (is_safe_multisend(value)) *facts |= SAFE_MULTISEND;
     to = value;
   } else if (field->data_type ==
                  EthereumTypedDataStructAck_EthereumDataType_UINT &&
@@ -1275,21 +1688,39 @@ static bool safe_delegate_approved(const Eip712FieldType* field,
   return safe_delegate_decide(facts, false, to);
 }
 
+/* Safe's own SafeTx (its exact type) sends `value` of the chain's coin: shown
+ * in that coin, or in wei where the chain's coin has no name here. */
+static bool safe_tx_native_value(const Eip712FieldType* field,
+                                 const uint8_t* value, uint16_t len, char* text,
+                                 size_t size) {
+  const Eip712Frame* f = &e712.stack[e712.depth - 1];
+  if (e712.root != 1 || !in_safe_tx() || !f->u.s.have_type_hash ||
+      field->data_type != EthereumTypedDataStructAck_EthereumDataType_UINT ||
+      len != 32 || strcmp(e712.pending_name, "value") != 0 ||
+      !eip712_stream_safe_tx_type(f->u.s.type_hash))
+    return false;
+  bignum256 amount;
+  bn_read_be(value, &amount);
+  return ethereumFormatNativeAmount(&amount, domain_chain_id(), text,
+                                    (int)size);
+}
+
 static Eip712LeafResult eip712_confirm_leaf(const Eip712FieldType* field,
                                             const uint8_t* value,
                                             uint16_t len) {
   char type_name[EIP712_MAX_TYPE_NAME];
   char path[EIP712_MAX_PATH];
-  char text[82]; /* "-" + 78 digits, or a checksummed address */
+  char text[96]; /* A full uint256, decimal point and native asset suffix. */
   if (!eip712_type_name(field, type_name, sizeof(type_name)) ||
       !leaf_path(path, sizeof(path)))
     return EIP712_LEAF_INVALID;
   const char* title = leaf_title();
   const char* unlimited = unlimited_permit_text(field, value, len);
-  if (unlimited) {
-    return confirm_parts("UNLIMITED approval", path, type_name,
-                         EIP712_RENDER_TEXT, (const uint8_t*)unlimited,
-                         strlen(unlimited));
+  if (unlimited && e712.show_once != SHOW_RAW) {
+    /* Warn on the first walk. The raw walk still needs the signed value. */
+    return confirm_parts_if(leaf_shown_now(true), "UNLIMITED approval", path,
+                            type_name, EIP712_RENDER_TEXT,
+                            (const uint8_t*)unlimited, strlen(unlimited));
   }
 
   switch (field->data_type) {
@@ -1297,14 +1728,11 @@ static Eip712LeafResult eip712_confirm_leaf(const Eip712FieldType* field,
       return confirm_parts(title, path, type_name, EIP712_RENDER_ESCAPED, value,
                            len);
     case EthereumTypedDataStructAck_EthereumDataType_BYTES:
-      if (embedded_approve(field, value, len)) {
-        const Eip712LeafResult warned = confirm_embedded_unlimited(value);
-        if (warned != EIP712_LEAF_OK) return warned;
-      }
       return confirm_parts(title, path, type_name, EIP712_RENDER_HEX, value,
                            len);
     default:
-      if (!leaf_text(field, value, len, text, sizeof(text)))
+      if (!safe_tx_native_value(field, value, len, text, sizeof(text)) &&
+          !leaf_text(field, value, len, text, sizeof(text)))
         return EIP712_LEAF_INVALID;
       return confirm_parts(title, path, type_name, EIP712_RENDER_TEXT,
                            (const uint8_t*)text, strlen(text));
@@ -1348,8 +1776,12 @@ static Eip712LeafResult eip712_confirm_struct(const Eip712FieldType* field) {
       !leaf_path(path, sizeof(path)))
     return EIP712_LEAF_INVALID;
   static const char structure[] = "struct";
-  return confirm_parts("EIP-712 type", path, type_name, EIP712_RENDER_TEXT,
-                       (const uint8_t*)structure, sizeof(structure) - 1);
+  /* Only a trusted definition binds every struct type. A raw rewalk after
+   * a downgrade must disclose nested type names just like plain streaming. */
+  return confirm_parts_if(
+      e712.show_once == SHOW_ALL || e712.show_once == SHOW_RAW, "EIP-712 type",
+      path, type_name, EIP712_RENDER_TEXT, (const uint8_t*)structure,
+      sizeof(structure) - 1);
 }
 
 /* The walk: each function emits one request and returns, or finishes; the
@@ -1435,12 +1867,6 @@ static bool permit2_queue_leaf(const Eip712FieldType* field,
   return true;
 }
 
-static bool hash_is(const uint8_t hash[32], const char* text) {
-  uint8_t h[32];
-  keccak_256((const uint8_t*)text, strlen(text), h);
-  return memcmp(h, hash, 32) == 0;
-}
-
 /* The domain Permit2 itself verifies against: name "Permit2", the chain, the
  * Permit2 contract, and nothing else. */
 static bool permit2_domain_ok(const uint8_t domain_type_hash[32]) {
@@ -1448,24 +1874,14 @@ static bool permit2_domain_ok(const uint8_t domain_type_hash[32]) {
   return f->has_chain_id && f->has_verifying_contract &&
          memcmp(f->verifying_contract, EIP712_PERMIT2_ADDRESS, 20) == 0 &&
          f->domain_present == (0x01 | 0x08 | 0x10) &&
-         hash_is(f->domain_hashes[0], "Permit2") &&
-         hash_is(domain_type_hash,
-                 "EIP712Domain(string name,uint256 chainId,"
-                 "address verifyingContract)");
+         memcmp(f->domain_hashes[0], k712_permit2_name, 32) == 0 &&
+         memcmp(domain_type_hash, k712_permit2_domain, 32) == 0;
 }
 
 static bool permit2_type_ok(void) {
   return e712.domain_facts.has_primary_type_hash &&
-         hash_is(e712.domain_facts.primary_type_hash,
-                 "PermitSingle(PermitDetails details,address spender,"
-                 "uint256 sigDeadline)PermitDetails(address token,"
-                 "uint160 amount,uint48 expiration,uint48 nonce)");
-}
-
-static uint64_t be_u64(const uint8_t* v, uint16_t len) {
-  uint64_t out = 0;
-  for (uint16_t i = 0; i < len; i++) out = (out << 8) | v[i];
-  return out;
+         memcmp(e712.domain_facts.primary_type_hash, k712_permit2_single, 32) ==
+             0;
 }
 
 /* The canonical type hash fixes every member and width, so each leaf lands
@@ -1546,15 +1962,10 @@ static bool permit2_amount(const Eip712Permit2* p, const PermitToken* t,
   return n > 0;
 }
 
-static void address_text(const uint8_t a[20], bool shorten, char* out,
-                         size_t len) {
+static void address_text(const uint8_t a[20], char* out, size_t len) {
   char full[43] = "0x";
   ethereum_address_checksum(a, full + 2, false, 0);
-  if (shorten) {
-    snprintf(out, len, "%.6s...%s", full, full + 38);
-  } else {
-    strlcpy(out, full, len);
-  }
+  strlcpy(out, full, len);
 }
 
 /* A signed uint256 deadline as a UTC date to the minute (seconds are not
@@ -1600,7 +2011,7 @@ bool eip712_permit2_review(const Eip712Permit2* p,
   if (spender_name) {
     strlcpy(spender, spender_name, sizeof(spender));
   } else {
-    address_text(p->spender, true, spender, sizeof(spender));
+    address_text(p->spender, spender, sizeof(spender));
   }
   /* Summary: who may take what, until when. */
   snprintf(body, sizeof(body), "Allow %s to spend %s from this wallet until %s",
@@ -1615,11 +2026,11 @@ bool eip712_permit2_review(const Eip712Permit2* p,
   if (!emit(ctx, "Limits", body, NULL, 0)) return false;
   /* Details: every value, every address in full. */
   char full[44];
-  address_text(p->token, false, full, sizeof(full));
+  address_text(p->token, full, sizeof(full));
   snprintf(body, sizeof(body), "%s%s%s", t ? t->symbol : "Unknown token", "\n",
            full);
   if (!emit(ctx, "Token", body, NULL, 0)) return false;
-  address_text(p->spender, false, full, sizeof(full));
+  address_text(p->spender, full, sizeof(full));
   snprintf(body, sizeof(body), "%s\n%s",
            spender_name ? spender_name : "Not identified", full);
   if (!emit(ctx, "Spender", body, NULL, 0)) return false;
@@ -1651,9 +2062,8 @@ static bool erc20_permit_warning(void) {
                    e712.domain_facts.verifying_contract, NULL, &tok)
           ? &tok
           : NULL;
-  address_text(e712.p2.spender, false, spender, sizeof(spender));
-  address_text(e712.domain_facts.verifying_contract, false, token,
-               sizeof(token));
+  address_text(e712.p2.spender, spender, sizeof(spender));
+  address_text(e712.domain_facts.verifying_contract, token, sizeof(token));
   bool zero = true;
   for (int i = 0; i < 32; i++)
     if (e712.p2.sig_deadline[i]) zero = false;
@@ -1679,14 +2089,19 @@ static bool erc20_permit_warning(void) {
 static bool multisend_reviewed(const uint8_t* bytes, size_t len, bool last) {
   MultisendScan scan = multisend_feed(bytes, len);
   /* The value ended before the batch did. */
-  if (scan == MS_SCAN_OK && last && e712.multisend.phase != MS_OFF)
-    scan = multisend_unchecked();
+  if (scan == MS_SCAN_OK && last && e712.multisend.phase != MS_OFF) {
+    const Eip712MultiSend* ms = &e712.multisend;
+    scan = ms->phase == MS_DATA &&
+                   embedded_approval_size(e712.approval_prefix, ms->at) > ms->at
+               ? MS_SCAN_MALFORMED
+               : multisend_unchecked();
+  }
   switch (scan) {
     case MS_SCAN_OK:
       return true;
     case MS_SCAN_CANCELLED:
       return review_approved(EIP712_LEAF_CANCELLED);
-    default: /* MS_SCAN_DIRTY */
+    default: /* MS_SCAN_MALFORMED */
       fail("Malformed ERC20 approval");
       return false;
   }
@@ -1883,6 +2298,8 @@ static void complete_frame(void) {
   if (e712.root == 0) {
     memcpy(e712.domain_separator, digest, 32);
     e712.have_domain_separator = true;
+    e712.safe_schema =
+        memcmp(e712.stack[0].u.s.type_hash, k712_safe_domain, 32) == 0;
   }
   if (e712.root == 0 && e712.permit2 == 1 &&
       !permit2_domain_ok(e712.stack[0].u.s.type_hash) && !permit2_flush()) {
@@ -1895,7 +2312,13 @@ static void complete_frame(void) {
     return;
   }
 
-  if (e712.erc20_unlimited && !erc20_permit_warning()) {
+  if ((e712.show_once == SHOW_REST || e712.show_once == SHOW_RAW) &&
+      memcmp(digest, e712.reviewed_hash, 32) != 0) {
+    fail("Certified EIP-712 value was not found");
+    return;
+  }
+
+  if (e712.erc20_unlimited && warning_shown() && !erc20_permit_warning()) {
     review_approved(EIP712_LEAF_CANCELLED);
     return;
   }
@@ -2049,18 +2472,57 @@ bool eip712_stream_begin(const EthereumSignTypedData* msg,
   return begin_root("EIP712Domain");
 }
 
-bool eip712_stream_resume_for_field(void) {
-  if (next_step.kind == EIP712_REQ_DEFINITION)
-    return eip712_stream_definition_accepted();
+/* Walk the message again from its root, under the same reviewed domain. */
+static bool rewalk(uint8_t show) {
   if (e712.active || next_step.kind != EIP712_REQ_DONE ||
       !e712.require_definition || !e712.definition_accepted ||
       !e712.have_domain_separator)
     return false;
+  e712.show_once = show;
+  e712.leaf = 0;
   e712.active = true;
   e712.root = 1;
   memzero(e712.stack, sizeof(e712.stack));
   memzero(e712.pool, sizeof(e712.pool));
   return begin_root(e712.primary_type);
+}
+
+bool eip712_stream_resume_for_field(void) {
+  if (next_step.kind == EIP712_REQ_DEFINITION) {
+    if (!eip712_stream_definition_accepted()) return false;
+    e712.show_once = SHOW_FIRST;
+    return true;
+  }
+  return rewalk(SHOW_NONE);
+}
+
+void eip712_stream_leaf_covered(void) {
+  if ((e712.show_once == SHOW_FIRST || e712.show_once == SHOW_NONE) &&
+      e712.leaf != 0 && e712.leaf <= EIP712_SHOWN_LEAVES)
+    e712.leaf_shown[(e712.leaf - 1u) / 8] |=
+        (uint8_t)(1u << ((e712.leaf - 1u) % 8));
+}
+
+/* An inner call can lower the tier after earlier fields were captured.
+ * Recheck the digest and show every message value, including Safe data. */
+bool eip712_stream_show_raw(void) {
+  if (e712.show_once != SHOW_FIRST && e712.show_once != SHOW_NONE) return false;
+  if (next_step.kind != EIP712_REQ_DONE) return false;
+  e712.safe_data_covered = false;
+  memcpy(e712.reviewed_hash, next_step.message_hash, 32);
+  return rewalk(SHOW_RAW);
+}
+
+bool eip712_stream_show_rest(void) {
+  if (e712.show_once != SHOW_FIRST && e712.show_once != SHOW_NONE) return false;
+  if (next_step.kind != EIP712_REQ_DONE) return false;
+  const uint16_t n =
+      e712.leaf < EIP712_SHOWN_LEAVES ? e712.leaf : EIP712_SHOWN_LEAVES;
+  bool rest = false;
+  for (uint16_t i = 0; i < n && !rest; i++) rest = !leaf_bit(i);
+  if (!rest) return true;
+  memcpy(e712.reviewed_hash, next_step.message_hash, 32);
+  return rewalk(SHOW_REST);
 }
 
 /* Seaport's BulkOrder and LooksRare's BatchOrder sign a Merkle tree of 2^h
@@ -2195,15 +2657,13 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
       keccak_Final(&e712.hash, tf->u.s.type_hash);
       tf->u.s.have_type_hash = true;
       if (e712.root == 1 && e712.depth == 1) {
+        e712.safe_schema =
+            e712.safe_schema && eip712_stream_safe_tx_type(tf->u.s.type_hash);
         memcpy(e712.domain_facts.primary_type_hash, tf->u.s.type_hash, 32);
         e712.domain_facts.has_primary_type_hash = true;
-        if (hash_is(tf->u.s.type_hash,
-                    "Permit(address owner,address spender,uint256 value,"
-                    "uint256 nonce,uint256 deadline)")) {
+        if (memcmp(tf->u.s.type_hash, k712_permit_eip2612, 32) == 0) {
           e712.erc20_permit = ERC20_PERMIT_EIP2612;
-        } else if (hash_is(tf->u.s.type_hash,
-                           "Permit(address holder,address spender,"
-                           "uint256 nonce,uint256 expiry,bool allowed)")) {
+        } else if (memcmp(tf->u.s.type_hash, k712_permit_dai, 32) == 0) {
           e712.erc20_permit = ERC20_PERMIT_DAI;
         }
         if (e712.permit2 == 1) {
@@ -2427,7 +2887,8 @@ static Eip712LeafResult chunk_parts(const char* path, const char* type_name,
     }
     if (e712.chunk.shown >= e712.chunk.parts) return EIP712_LEAF_INVALID;
     e712.chunk.shown++;
-    if (!confirm(ButtonRequestType_ButtonRequest_Other, leaf_title(),
+    if (value_shown(e712.chunk.total) &&
+        !confirm(ButtonRequestType_ButtonRequest_Other, leaf_title(),
                  "%s (%u/%u)\n%s: %s", path, (unsigned)e712.chunk.shown,
                  (unsigned)e712.chunk.parts, type_name, part))
       return EIP712_LEAF_CANCELLED;
@@ -2460,7 +2921,8 @@ static bool chunk_absorb(const Eip712FieldType* field, const uint8_t* bytes,
   if (e712.chunk.showing) {
     const bool last = e712.chunk.offset + len == e712.chunk.total;
     if (!multisend_reviewed(bytes, len, last)) return false;
-    if (last && !review_approved(safe_delegate_approved(field, bytes, len)
+    if (last && !review_approved(safe_delegate_approved(field, bytes, len,
+                                                        e712.chunk.offset == 0)
                                      ? EIP712_LEAF_OK
                                      : EIP712_LEAF_CANCELLED))
       return false;
@@ -2507,6 +2969,25 @@ static bool chunk_absorb(const Eip712FieldType* field, const uint8_t* bytes,
   memzero(&e712.chunk, sizeof(e712.chunk));
   finish_leaf(word);
   return walk_continues();
+}
+
+static bool review_leaf_approval(const Eip712FieldType* field,
+                                 const uint8_t* value, uint16_t len) {
+  if (field->data_type != EthereumTypedDataStructAck_EthereumDataType_BYTES ||
+      field->has_size)
+    return true;
+  /* Retain legacy approve/increaseAllowance warnings for ordinary bytes. */
+  if (!safe_data() && (len < 68 || (memcmp(value, "\x09\x5e\xa7\xb3", 4) &&
+                                    memcmp(value, "\x39\x50\x93\x51", 4))))
+    return true;
+  const Eip712LeafResult result =
+      review_embedded_approval(value, len, safe_tx_to());
+  if (result == EIP712_LEAF_INVALID) {
+    if (!safe_data()) return true;
+    fail("Malformed ERC20 approval");
+    return false;
+  }
+  return result == EIP712_LEAF_OK || review_approved(result);
 }
 
 /* The first chunk: value_total_length names the whole value's length. */
@@ -2557,18 +3038,10 @@ static bool chunk_begin(const Eip712FieldType* field,
       fail("EIP-712 value cannot be displayed");
       return false;
     }
-    /* An embedded approve needs only its first 68 bytes: refused or warned
-     * about before any screen of the bytes. */
-    if (embedded_approve(field, ack->value.bytes, ack->value.size)) {
-      if (embedded_approve_is_dirty(ack->value.bytes)) {
-        fail("Malformed ERC20 approval");
-        return false;
-      }
-      if (!review_approved(confirm_embedded_unlimited(ack->value.bytes)))
-        return false;
-    }
+    if (!review_leaf_approval(field, ack->value.bytes, ack->value.size))
+      return false;
   }
-  multisend_begin(field, ack->value.bytes, ack->value.size);
+  if (!multisend_begin(field, ack->value.bytes, ack->value.size)) return false;
   keccak_256_Init(&e712.hash);
   return chunk_absorb(field, ack->value.bytes, ack->value.size);
 }
@@ -2603,6 +3076,7 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
     fail("EIP-712 value chunk out of order");
     return false;
   }
+  if (e712.root == 1 && e712.leaf != UINT16_MAX) e712.leaf++;
 
   if (e712.want_array_len) {
     /* Big-endian uint16. Anything else is a host not speaking this protocol. */
@@ -2666,10 +3140,7 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
     fail("EIP-712 value does not match its declared type");
     return false;
   }
-  if (embedded_approve(field, bytes, len) && embedded_approve_is_dirty(bytes)) {
-    fail("Malformed ERC20 approval");
-    return false;
-  }
+  if (!review_leaf_approval(field, bytes, len)) return false;
   if (e712.root == 0 && e712.depth == 1 &&
       !eip712_domain_facts_observe(&e712.domain_facts, e712.pending_name, field,
                                    bytes, len)) {
@@ -2677,9 +3148,9 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
     return false;
   }
 
-  multisend_begin(field, bytes, len);
+  if (!multisend_begin(field, bytes, len)) return false;
   if (!multisend_reviewed(bytes, len, true)) return false;
-  if (!review_approved(safe_delegate_approved(field, bytes, len)
+  if (!review_approved(safe_delegate_approved(field, bytes, len, true)
                            ? EIP712_LEAF_OK
                            : EIP712_LEAF_CANCELLED))
     return false;
@@ -2719,9 +3190,26 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
 
 bool eip712_stream_domain_facts(Eip712DomainFacts* facts) {
   /* Unbindable facts bind nothing: every ERC-7730 consumer fails closed. */
-  if (!facts || !e712.active || unbindable()) return false;
+  if (!facts || unbindable() ||
+      (!e712.active &&
+       !(next_step.kind == EIP712_REQ_DONE && e712.require_definition &&
+         e712.definition_accepted && e712.have_domain_separator)))
+    return false;
   memcpy(facts, &e712.domain_facts, sizeof(*facts));
   return true;
+}
+
+bool eip712_stream_container_hash(uint16_t source_index, uint8_t value[32]) {
+  if (!value || !e712.active || unbindable()) return false;
+  if (source_index == 5 && e712.have_domain_separator) {
+    memcpy(value, e712.domain_separator, 32);
+    return true;
+  }
+  if (source_index == 6 && e712.domain_facts.has_primary_type_hash) {
+    memcpy(value, e712.domain_facts.primary_type_hash, 32);
+    return true;
+  }
+  return false;
 }
 
 bool eip712_stream_signer_path(uint32_t address_n[6], size_t* count) {

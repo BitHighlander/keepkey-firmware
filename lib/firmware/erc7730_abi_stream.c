@@ -30,6 +30,35 @@ static bool word_size(const uint8_t word[32], size_t* value) {
   return true;
 }
 
+static bool node_dynamic(const Erc7730AbiProgram* p, uint16_t node,
+                         uint8_t depth, bool* dynamic) {
+  if (depth > ERC7730_ABI_MAX_DEPTH || node >= p->node_count) return false;
+  const Erc7730AbiNode* n = &p->nodes[node];
+  if (n->kind == ERC7730_ABI_BYTES || n->kind == ERC7730_ABI_STRING ||
+      n->kind == ERC7730_ABI_BLOB ||
+      (n->kind == ERC7730_ABI_ARRAY &&
+       n->array_length == ERC7730_ABI_DYNAMIC_ARRAY)) {
+    *dynamic = true;
+    return true;
+  }
+  if (n->kind == ERC7730_ABI_ARRAY)
+    return node_dynamic(p, n->first_child, depth + 1, dynamic);
+  if (n->kind == ERC7730_ABI_TUPLE) {
+    for (uint16_t i = 0; i < n->child_count; i++) {
+      bool child_dynamic = false;
+      if (!node_dynamic(p, (uint16_t)(n->first_child + i), depth + 1,
+                        &child_dynamic))
+        return false;
+      if (child_dynamic) {
+        *dynamic = true;
+        return true;
+      }
+    }
+  }
+  *dynamic = false;
+  return true;
+}
+
 static Erc7730AbiResult push_value(Erc7730AbiStream* s, uint16_t node,
                                    uint8_t path_depth, bool target_prefix) {
   if (s->depth >= ERC7730_ABI_MAX_DEPTH) return ERC7730_ABI_RESOURCE_LIMIT;
@@ -92,13 +121,12 @@ static Erc7730AbiResult make_sequence(Erc7730AbiStream* s,
   uint16_t dynamic_count = 0;
   for (uint16_t i = 0; i < child_count; i++) {
     bool dynamic = false;
-    if (!erc7730_abi_node_dynamic(&s->program,
-                                  (uint16_t)(first_child + (repeated ? 0 : i)),
-                                  0, &dynamic))
+    if (!node_dynamic(&s->program, (uint16_t)(first_child + (repeated ? 0 : i)),
+                      0, &dynamic))
       return ERC7730_ABI_BAD_PROGRAM;
     if (dynamic) dynamic_count++;
   }
-  if (dynamic_count > ERC7730_ABI_MAX_PENDING - s->pending_used)
+  if (dynamic_count > ERC7730_ABI_STREAM_MAX_PENDING - s->pending_used)
     return ERC7730_ABI_RESOURCE_LIMIT;
   f->first_child = first_child;
   f->child_count = child_count;
@@ -121,7 +149,8 @@ static Erc7730AbiResult prepare(Erc7730AbiStream* s) {
     const Erc7730AbiNode* n = &s->program.nodes[f->node];
     if (f->mode == STREAM_VALUE) {
       if (n->kind <= ERC7730_ABI_FIXED_BYTES) return ERC7730_ABI_OK;
-      if (n->kind == ERC7730_ABI_BYTES || n->kind == ERC7730_ABI_STRING) {
+      if (n->kind == ERC7730_ABI_BYTES || n->kind == ERC7730_ABI_STRING ||
+          n->kind == ERC7730_ABI_BLOB) {
         f->mode = STREAM_BYTES_LENGTH;
         return ERC7730_ABI_OK;
       }
@@ -136,8 +165,11 @@ static Erc7730AbiResult prepare(Erc7730AbiStream* s) {
           f->mode = STREAM_ARRAY_LENGTH;
           return ERC7730_ABI_OK;
         }
-        if (s->elements >
-            (uint32_t)ERC7730_ABI_MAX_ARRAY_ELEMENTS - n->array_length)
+        /* Check the length first: with array_length > MAX the subtraction
+         * goes negative and, converted to unsigned, would skip the limit. */
+        if (n->array_length > ERC7730_ABI_MAX_ARRAY_ELEMENTS ||
+            s->elements >
+                (uint32_t)(ERC7730_ABI_MAX_ARRAY_ELEMENTS - n->array_length))
           return ERC7730_ABI_RESOURCE_LIMIT;
         s->elements += n->array_length;
         capture_array_length(s, f, n->array_length);
@@ -161,7 +193,7 @@ static Erc7730AbiResult prepare(Erc7730AbiStream* s) {
       bool target_prefix = false;
       child_target(s, f, n, item_index, &path_depth, &target_prefix);
       bool dynamic = false;
-      if (!erc7730_abi_node_dynamic(&s->program, child, 0, &dynamic))
+      if (!node_dynamic(&s->program, child, 0, &dynamic))
         return ERC7730_ABI_BAD_PROGRAM;
       if (dynamic) return ERC7730_ABI_OK;
       Erc7730AbiResult r = push_value(s, child, path_depth, target_prefix);
@@ -183,6 +215,42 @@ static Erc7730AbiResult prepare(Erc7730AbiStream* s) {
       continue;
     }
     return ERC7730_ABI_OK;
+  }
+  return ERC7730_ABI_OK;
+}
+
+static Erc7730AbiResult consume_utf8(Erc7730AbiStreamFrame* f, uint8_t byte) {
+  if (f->utf8_remaining != 0) {
+    if (byte < f->utf8_lower || byte > f->utf8_upper)
+      return ERC7730_ABI_NON_CANONICAL;
+    f->utf8_lower = 0x80;
+    f->utf8_upper = 0xbf;
+    f->utf8_remaining--;
+    return ERC7730_ABI_OK;
+  }
+  if (byte < 0x80) return ERC7730_ABI_OK;
+  if (byte >= 0xc2 && byte <= 0xdf) {
+    f->utf8_remaining = 1;
+  } else if (byte == 0xe0) {
+    f->utf8_remaining = 2;
+    f->utf8_lower = 0xa0;
+  } else if (byte >= 0xe1 && byte <= 0xec) {
+    f->utf8_remaining = 2;
+  } else if (byte == 0xed) {
+    f->utf8_remaining = 2;
+    f->utf8_upper = 0x9f;
+  } else if (byte >= 0xee && byte <= 0xef) {
+    f->utf8_remaining = 2;
+  } else if (byte == 0xf0) {
+    f->utf8_remaining = 3;
+    f->utf8_lower = 0x90;
+  } else if (byte >= 0xf1 && byte <= 0xf3) {
+    f->utf8_remaining = 3;
+  } else if (byte == 0xf4) {
+    f->utf8_remaining = 3;
+    f->utf8_upper = 0x8f;
+  } else {
+    return ERC7730_ABI_NON_CANONICAL;
   }
   return ERC7730_ABI_OK;
 }
@@ -217,6 +285,12 @@ static Erc7730AbiResult consume_atomic(const Erc7730AbiNode* n,
 
 static Erc7730AbiResult consume_word(Erc7730AbiStream* s) {
   Erc7730AbiResult r = prepare(s);
+  if (r == ERC7730_ABI_OK && s->depth == 0 && s->allow_suffix) {
+    /* The encoding ended before this word: it and the rest are the suffix. */
+    s->ended = true;
+    s->suffix_start = s->received - sizeof(s->word);
+    return ERC7730_ABI_OK;
+  }
   if (r != ERC7730_ABI_OK || s->depth == 0)
     return r == ERC7730_ABI_OK ? ERC7730_ABI_NON_CANONICAL : r;
   Erc7730AbiStreamFrame* f = &s->frames[s->depth - 1u];
@@ -246,6 +320,13 @@ static Erc7730AbiResult consume_word(Erc7730AbiStream* s) {
     child_target(s, f, n, item_index, &path_depth, &target_prefix);
     s->pending[f->pending_start + f->pending_count - 1u - f->pending_index++] =
         (Erc7730AbiPending){declared, child, path_depth, target_prefix};
+  } else if (f->mode == STREAM_BYTES_LENGTH && n->kind == ERC7730_ABI_BLOB) {
+    /* The payload is exactly the child tuple's words; they follow in place. */
+    size_t length = 0;
+    if (!word_size(s->word, &length)) return ERC7730_ABI_BOUNDS;
+    if (length != 32u * s->program.nodes[n->first_child].child_count)
+      return ERC7730_ABI_NON_CANONICAL;
+    r = make_sequence(s, f, n->first_child, 1, false, s->received);
   } else if (f->mode == STREAM_BYTES_LENGTH) {
     size_t length = 0;
     if (!word_size(s->word, &length)) return ERC7730_ABI_BOUNDS;
@@ -281,9 +362,8 @@ static Erc7730AbiResult consume_word(Erc7730AbiStream* s) {
     const size_t used = f->payload_remaining < 32 ? f->payload_remaining : 32;
     if (n->kind == ERC7730_ABI_STRING) {
       for (size_t i = 0; i < used; i++) {
-        if (!erc7730_utf8_consume(&f->utf8_remaining, &f->utf8_lower,
-                                  &f->utf8_upper, s->word[i], false))
-          return ERC7730_ABI_NON_CANONICAL;
+        r = consume_utf8(f, s->word[i]);
+        if (r != ERC7730_ABI_OK) return r;
       }
     }
     if (f->capture && s->capture_locate) {
@@ -320,14 +400,14 @@ static Erc7730AbiResult consume_word(Erc7730AbiStream* s) {
   return r;
 }
 
-Erc7730AbiResult erc7730_abi_stream_begin(Erc7730AbiStream* stream,
-                                          const Erc7730AbiProgram* program,
-                                          size_t total_length) {
-  Erc7730AbiStream* s = stream;
+static Erc7730AbiResult stream_begin(Erc7730AbiStream* s,
+                                     const Erc7730AbiProgram* program,
+                                     size_t total_length, bool allow_suffix) {
   if (!s) return ERC7730_ABI_BAD_PROGRAM;
   memzero(s, sizeof(*s));
+  s->allow_suffix = allow_suffix;
   Erc7730AbiResult r = erc7730_abi_validate_program(program);
-  if (r != ERC7730_ABI_OK || (total_length & 31u) != 0) {
+  if (r != ERC7730_ABI_OK || (!allow_suffix && (total_length & 31u) != 0)) {
     s->failed = true;
     return r != ERC7730_ABI_OK ? r : ERC7730_ABI_NON_CANONICAL;
   }
@@ -336,6 +416,24 @@ Erc7730AbiResult erc7730_abi_stream_begin(Erc7730AbiStream* stream,
   r = push_value(s, program->root, 0, true);
   if (r != ERC7730_ABI_OK) s->failed = true;
   return r;
+}
+
+Erc7730AbiResult erc7730_abi_stream_begin(Erc7730AbiStream* stream,
+                                          const Erc7730AbiProgram* program,
+                                          size_t total_length) {
+  return stream_begin(stream, program, total_length, false);
+}
+
+Erc7730AbiResult erc7730_abi_stream_begin_suffixed(
+    Erc7730AbiStream* stream, const Erc7730AbiProgram* program,
+    size_t total_length) {
+  return stream_begin(stream, program, total_length, true);
+}
+
+size_t erc7730_abi_stream_suffix(const Erc7730AbiStream* stream) {
+  return stream && stream->complete && stream->ended
+             ? stream->total_length - stream->suffix_start
+             : 0;
 }
 
 Erc7730AbiResult erc7730_abi_stream_capture_path(Erc7730AbiStream* stream,
@@ -363,6 +461,10 @@ Erc7730AbiResult erc7730_abi_stream_feed(Erc7730AbiStream* stream,
     return ERC7730_ABI_BOUNDS;
   }
   for (size_t i = 0; i < data_len; i++) {
+    if (s->ended) {
+      s->received += data_len - i; /* the suffix is counted, never parsed */
+      break;
+    }
     s->word[s->word_received++] = data[i];
     s->received++;
     if (s->word_received == sizeof(s->word)) {
@@ -381,12 +483,22 @@ Erc7730AbiResult erc7730_abi_stream_feed(Erc7730AbiStream* stream,
 Erc7730AbiResult erc7730_abi_stream_finish(Erc7730AbiStream* stream) {
   Erc7730AbiStream* s = stream;
   if (!s || s->failed || s->received != s->total_length ||
-      s->word_received != 0) {
+      (s->word_received != 0 && !s->allow_suffix && !s->ended)) {
     if (s) s->failed = true;
     return ERC7730_ABI_BOUNDS;
   }
-  Erc7730AbiResult r = prepare(s);
-  if (r != ERC7730_ABI_OK || s->depth != 0 || s->pending_used != 0) {
+  /* A suffix shorter than a word never reached consume_word(). The encoding
+   * must be complete with no word pending, so prepare() can only pop. */
+  Erc7730AbiResult r = ERC7730_ABI_OK;
+  if (!s->ended) {
+    r = prepare(s);
+    if (r == ERC7730_ABI_OK && s->depth == 0 && s->word_received != 0) {
+      s->ended = true;
+      s->suffix_start = s->received - s->word_received;
+    }
+  }
+  if (r != ERC7730_ABI_OK || s->depth != 0 || s->pending_used != 0 ||
+      (s->word_received != 0 && !s->ended)) {
     s->failed = true;
     return r != ERC7730_ABI_OK ? r : ERC7730_ABI_NON_CANONICAL;
   }

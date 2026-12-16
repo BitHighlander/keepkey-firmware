@@ -11,8 +11,6 @@
 #define ERC7730_ABI_MAX_DEPTH 8
 #define ERC7730_ABI_MAX_ARRAY_ELEMENTS 64
 #define ERC7730_ABI_MAX_PATH 16
-/* Pending dynamic offsets the stream decoder may hold. */
-#define ERC7730_ABI_MAX_PENDING 64
 
 #define ERC7730_ABI_DYNAMIC_ARRAY UINT16_MAX
 
@@ -26,10 +24,16 @@ typedef enum {
   ERC7730_ABI_STRING = 7,
   ERC7730_ABI_TUPLE = 8,
   ERC7730_ABI_ARRAY = 9,
+  /* `bytes` whose payload is the ABI encoding of its one child, a tuple of
+   * leaf words (a TWAP's staticInput): the length word, then the words. A
+   * path steps through it as through a tuple of one member. */
+  ERC7730_ABI_BLOB = 10,
 } Erc7730AbiKind;
 
-/* Flat, forward-only type graph (no cycles possible). Tuple children are
- * [first_child, first_child + child_count); arrays have one child. */
+/* A flat, forward-only type graph. Tuple children occupy
+ * [first_child, first_child + child_count). Arrays have exactly one child.
+ * Forward-only edges make cycles impossible and allow validation without a
+ * visited bitmap or dynamic allocation. */
 typedef struct {
   uint8_t kind;
   uint16_t size; /* int width in bits, fixed-bytes width in bytes */
@@ -43,6 +47,14 @@ typedef struct {
   uint16_t node_count;
   uint16_t root;
 } Erc7730AbiProgram;
+
+typedef struct {
+  const uint8_t* data;
+  size_t data_len;
+  uint16_t node;
+  size_t encoded_offset;
+  size_t encoded_length;
+} Erc7730AbiValue;
 
 typedef enum {
   ERC7730_ABI_OK = 0,
@@ -59,11 +71,18 @@ Erc7730AbiResult erc7730_abi_validate_program(const Erc7730AbiProgram* p);
 bool erc7730_abi_node_dynamic(const Erc7730AbiProgram* p, uint16_t index,
                               uint8_t depth, bool* dynamic);
 
-/* One byte of strict UTF-8 (no overlongs, surrogates or > U+10FFFF). State
- * starts at remaining 0, lower 0x80, upper 0xbf; the text is complete only
- * when remaining is 0 again. `printable_ascii_only` refuses ASCII controls
- * and DEL. */
-bool erc7730_utf8_consume(uint8_t* remaining, uint8_t* lower, uint8_t* upper,
-                          uint8_t byte, bool printable_ascii_only);
+/* Validate a complete ABI argument block (calldata excluding its selector).
+ * Success proves that exactly data_len bytes are represented by the root. */
+Erc7730AbiResult erc7730_abi_validate(const Erc7730AbiProgram* program,
+                                      const uint8_t* data, size_t data_len);
+
+/* Resolve tuple fields and array elements. Negative array indices count from
+ * the end. The returned view always points into the already validated input;
+ * dynamic bytes/string views contain payload bytes, while other values contain
+ * their canonical ABI encoding. */
+Erc7730AbiResult erc7730_abi_resolve(const Erc7730AbiProgram* program,
+                                     const uint8_t* data, size_t data_len,
+                                     const int32_t* path, size_t path_len,
+                                     Erc7730AbiValue* out);
 
 #endif
