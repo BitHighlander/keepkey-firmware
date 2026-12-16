@@ -21,8 +21,10 @@
 
 #include "keepkey/board/confirm_sm.h"
 #include "keepkey/board/util.h"
+#include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_contracts.h"
+#include "keepkey/firmware/ethereum_contracts/zxappliquid.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/fsm.h"
 #include "trezor/crypto/address.h"
@@ -34,12 +36,29 @@ static bool isTransERC20Call(const EthereumSignTx* msg) {
   return false;
 }
 
+static bool tx_value_is_zero(const EthereumSignTx* msg) {
+  if (msg->value.size > 32 || (!msg->has_value && msg->value.size != 0))
+    return false;
+  for (size_t i = 0; i < msg->value.size; i++) {
+    if (msg->value.bytes[i] != 0) return false;
+  }
+  return true;
+}
+
+static bool transformations_offset_is_canonical(const EthereumSignTx* msg) {
+  const uint8_t* offset =
+      msg->data_initial_chunk.bytes + ZX_TRANSFORM_ERC20_HEAD_LEN - 32;
+  for (size_t i = 0; i < 31; i++) {
+    if (offset[i] != 0) return false;
+  }
+  return offset[31] == 0xa0;
+}
+
 /* Resolve both traded assets, or refuse.
  *
- * This is the whole basis on which transformERC20 is clear-signable. The
- * decoder shows four values and hides the transformations[] body; that is only
- * defensible because the input amount and the minimum output amount bound the
- * outcome. A bound the user cannot read is not a bound, and
+ * The structured screen names both traded assets and shows the input and
+ * minimum-output bounds; a following raw screen now discloses the complete
+ * transformations[] route. A bound the user cannot read is not a bound, and
  * ethereumFormatAmount() renders the literal "Unknown token value" whenever
  * tokenByChainAddress() misses -- so an unresolved token turns the screen into
  * a blind signature wearing a decoder's title.
@@ -55,19 +74,16 @@ static bool isTransERC20Call(const EthereumSignTx* msg) {
  */
 static bool resolveBothTokens(const EthereumSignTx* msg, const TokenType** in,
                               const TokenType** out) {
-  /* The two address words end at byte 68, but the confirm also reads the two
-   * amount words, so require what the confirm requires. Past .size the chunk
-   * buffer still holds bytes from an earlier message. */
-  if (msg->data_initial_chunk.size < 4 + 4 * 32) return false;
+  /* Require a complete canonical ABI head and the dynamic array's length word.
+   * Past .size the chunk buffer can still hold bytes from an earlier message.
+   */
+  if (msg->data_initial_chunk.size < ZX_TRANSFORM_ERC20_MIN_LEN) return false;
 
   const TokenType* i = tokenByChainAddress(
       msg->chain_id, msg->data_initial_chunk.bytes + 4 + 12);
   const TokenType* o = tokenByChainAddress(
       msg->chain_id, msg->data_initial_chunk.bytes + 4 + 32 + 12);
 
-  /* Not just "resolved" -- resolved to metadata for this exact chain.  The
-   * lookup is chain-scoped, and this second check keeps the decoder fail-closed
-   * if a future caller ever supplies metadata directly. */
   if (!zx_tokenLabelsThisChain(msg->chain_id, i) ||
       !zx_tokenLabelsThisChain(msg->chain_id, o))
     return false;
@@ -86,10 +102,14 @@ bool zx_isZxTransformERC20(const EthereumSignTx* msg) {
      on BSC, Polygon and the rest from being clear-signed and dropped them
      to the raw-calldata path. Use the per-chain allowlist instead; unknown
      chains still fall through, which is the safe direction. */
-  if (!msg->has_chain_id || !zx_isExchangeProxyChain(msg->chain_id))
+  if (!msg->has_chain_id || !zx_isExchangeProxyChain(msg->chain_id) ||
+      !msg->has_to || msg->to.size != 20 || !msg->has_data_initial_chunk)
     return false;
   if (memcmp(msg->to.bytes, ZXSWAP_ADDRESS, 20) != 0) return false;
+  if (msg->data_initial_chunk.size < ZX_TRANSFORM_ERC20_MIN_LEN) return false;
   if (!isTransERC20Call(msg)) return false;
+  if (!transformations_offset_is_canonical(msg) || !tx_value_is_zero(msg))
+    return false;
 
   /* Claim the transaction only if the screen can name both assets. Refusing
      here is what makes it fall through to the raw-calldata path, which is
@@ -99,8 +119,6 @@ bool zx_isZxTransformERC20(const EthereumSignTx* msg) {
 }
 
 bool zx_confirmZxTransERC20(uint32_t data_total, const EthereumSignTx* msg) {
-  (void)data_total;
-
   /* transformERC20()'s four displayed arguments (input/output token, input
    * amount, minimum output amount) are STATIC head words, so their fixed
    * offsets stay correct wherever the dynamic transformations[] tail lands and
@@ -111,25 +129,48 @@ bool zx_confirmZxTransERC20(uint32_t data_total, const EthereumSignTx* msg) {
    * would mean the two disagreed; failing closed here keeps
    * "Unknown token value" off a screen that claims to bound a trade. */
   const TokenType *in, *out;
-  if (!resolveBothTokens(msg, &in, &out)) return false;
+  if (data_total != msg->data_initial_chunk.size ||
+      !zx_isZxTransformERC20(msg) || !resolveBothTokens(msg, &in, &out))
+    return false;
 
-  char constr1[40], constr2[40];
   bignum256 inAmount, outAmount;
-  char inToken[32], outToken[32];
+  char inToken[96], outToken[96];
 
   // Get amount data
-  bn_from_bytes(msg->data_initial_chunk.bytes + 4 + 2 * 32, 32, &inAmount);
+  const uint8_t* input = msg->data_initial_chunk.bytes + 4 + 2 * 32;
   bn_from_bytes(msg->data_initial_chunk.bytes + 4 + 3 * 32, 32, &outAmount);
 
-  if (!ethereumFormatAmount(&inAmount, in, msg->chain_id, inToken,
-                            sizeof(inToken)))
-    return false;
+  if (memcmp(input, MAX_ALLOWANCE, 32) == 0) {
+    // Native MAX means msg.value, already checked to be zero.
+    if (in == EthTestToken)
+      strlcpy(inToken, "0 ETH", sizeof(inToken));
+    else
+      snprintf(inToken, sizeof(inToken), "full spendable balance%s",
+               in->ticker);
+  } else {
+    bn_from_bytes(input, 32, &inAmount);
+    if (!ethereumFormatAmount(&inAmount, in, msg->chain_id, inToken,
+                              sizeof(inToken)))
+      return false;
+  }
   if (!ethereumFormatAmount(&outAmount, out, msg->chain_id, outToken,
                             sizeof(outToken)))
     return false;
-  snprintf(constr1, 32, "%s", inToken);
-  snprintf(constr2, 32, "%s", outToken);
 
-  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "Transform ERC20", "Input %s\nOutput %s", constr1, constr2);
+  if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Transform ERC20",
+               "Input %s\nMinimum output %s", inToken, outToken))
+    return false;
+
+  /* The route is executable calldata too. Showing the complete dynamic tail
+   * makes transformations[] auditable instead of asking the user to trust a
+   * decoder that narrates only the four static arguments. */
+  return zx_confirmZxTransformRoute(
+      msg->data_initial_chunk.bytes + ZX_TRANSFORM_ERC20_HEAD_LEN,
+      msg->data_initial_chunk.size - ZX_TRANSFORM_ERC20_HEAD_LEN);
+}
+
+bool zx_confirmZxTransformRoute(const uint8_t* data, size_t size) {
+  if (!data || size < 32) return false;
+  return confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                       "Transform Route", data, size);
 }

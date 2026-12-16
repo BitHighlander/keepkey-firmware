@@ -58,6 +58,10 @@
  * slot per element. */
 #define EIP712_MAX_SLOTS 24
 
+/* Message values whose screen a certified definition's walks track (see
+ * eip712_stream_show_rest); any later one is shown by the first field walk. */
+#define EIP712_SHOWN_LEAVES 256
+
 /* Widest value one EthereumTypedDataValueAck carries, and the chunk size of a
  * longer one. */
 #define EIP712_MAX_LEAF 1024
@@ -113,14 +117,25 @@ bool eip712_type_identifier_ok(const char* name);
 typedef const EthereumTypedDataStructAck* (*Eip712StructLookup)(
     const char* name, void* ctx);
 
-/* typeHash of encodeType = primary || referenced structs SORTED BY NAME.
- * False if a struct is missing, the closure exceeds EIP712_MAX_STRUCTS, or a
- * member type cannot be spelled. */
+/* Assemble encodeType(name) and hash it, per EIP-712:
+ *
+ *   encodeType = <primary segment> || <each referenced struct, SORTED BY NAME>
+ *
+ * The sort is the part the old parser got wrong: eip712.c appended referenced
+ * definitions in DISCOVERY order and there is no sort call anywhere in it, so
+ * two structs named out of alphabetical order produced a typeHash no compliant
+ * verifier reproduces -- an internally consistent device signing something
+ * nobody else agrees the document says.
+ *
+ * Returns false if a referenced struct is missing, the closure exceeds
+ * EIP712_MAX_STRUCTS, or any member type cannot be spelled. */
 bool eip712_type_hash(const char* name, Eip712StructLookup lookup, void* ctx,
                       uint8_t out[32]);
 
-/* Solidity type spelled exactly as encodeType needs (part of typeHash).
- * False if inexpressible or `out` would overflow. */
+/* Render a field's Solidity type exactly as encodeType must spell it --
+ * "uint256", "bytes32", "Person[3]", "int16[2][][4]". This string is part of
+ * typeHash, so a divergence here is a divergence in the signature.
+ * Returns false if the type is not expressible or would overflow `out`. */
 bool eip712_type_name(const EthereumTypedDataStructAck_EthereumFieldType* field,
                       char* out, size_t out_len);
 
@@ -130,7 +145,8 @@ bool eip712_encode_leaf(
     const EthereumTypedDataStructAck_EthereumFieldType* field,
     const uint8_t* value, uint16_t value_len, uint8_t out[32]);
 
-/* Validated uintN/intN leaf (N big-endian bytes) as review-screen decimal. */
+/* A validated uintN/intN leaf (exactly N big-endian bytes) in decimal, signed
+ * for intN. This is the text the review screen shows. */
 bool eip712_render_integer(
     const EthereumTypedDataStructAck_EthereumFieldType* field,
     const uint8_t* value, uint16_t len, char* out, size_t out_size);
@@ -149,6 +165,16 @@ bool eip712_domain_facts_observe(
     const uint8_t* value, uint16_t value_len);
 
 bool eip712_stream_domain_facts(Eip712DomainFacts* facts);
+/* Pinned canonical MultiSend at the current domain's chain. */
+bool eip712_stream_safe_tx_type(const uint8_t hash[32]);
+bool eip712_stream_safe_multisend(const uint8_t address[20], uint64_t chain_id);
+/* Called only after a signed embedded formatter selects canonical SafeTx.data.
+ * Suppresses its raw hex, preserving every device-owned warning. Failure of
+ * inner review must end the entire signature. */
+bool eip712_stream_cover_safe_data(void);
+/* The domain separator (source 5) or the primary type hash (source 6) of the
+ * document being walked, for ERC-7730 container paths. */
+bool eip712_stream_container_hash(uint16_t source_index, uint8_t value[32]);
 /* The signing account's path while a certified definition is in use, so the
  * ERC-7730 runtime can recognise the signer's own address. */
 bool eip712_stream_signer_path(uint32_t address_n[6], size_t* count);
@@ -156,10 +182,22 @@ bool eip712_stream_domain_matches(uint8_t field, uint8_t literal_kind,
                                   const uint8_t* value, size_t length,
                                   bool require_absent);
 
-/* ── The walk: a RESUMABLE state machine (no blocking request/response
- * primitive exists). Each handler emits at most one request and returns; the
- * next Ack resumes at member_path. Phase A streams each struct's encodeType
- * closure; phase B absorbs each leaf as it is displayed. */
+/* ── The walk ────────────────────────────────────────────────────────
+ *
+ * KeepKey has no blocking request/response primitive. wait_for_tiny_msg is a
+ * 64-byte channel for ButtonAck and PinAck; a StructAck is 6 KB. OneKey drives
+ * its walk from a re-entrant call() that pumps usbPoll() from inside a handler,
+ * and that cannot be transplanted here.
+ *
+ * So the walk is a RESUMABLE state machine. Each handler runs to completion,
+ * emits at most one request, and returns; the next Ack resumes it. State lives
+ * in one static block, and the member_path is the cursor.
+ *
+ * Two sequential machines:
+ *   A. typeHash -- for the struct a frame is about to hash, stream its
+ *      encodeType closure and cache the digest.
+ *   B. values   -- walk members, absorbing each leaf as it is displayed.
+ */
 
 typedef enum {
   EIP712_IDLE = 0,
@@ -167,7 +205,9 @@ typedef enum {
   EIP712_WANT_VALUE,  /* a ValueAck will arrive next */
 } Eip712Wait;
 
-/* The walk never writes a message itself, keeping it unit-testable. */
+/* What the machine wants next. The walk never writes a message: RESP_INIT uses
+ * msg_resp, which is private to fsm.c, and keeping key material and the wire
+ * out of the walk is what lets the whole thing be unit-tested. */
 typedef enum {
   EIP712_REQ_NONE = 0,
   EIP712_REQ_STRUCT,     /* send EthereumTypedDataStructRequest */
@@ -237,8 +277,20 @@ const Eip712Next* eip712_stream_next(void);
 bool eip712_stream_begin(const EthereumSignTypedData* msg,
                          bool require_definition);
 bool eip712_stream_definition_accepted(void);
-/* Next certified pass; the reviewed domain and path stay fixed. */
+/* Resume the first certified field or replay message values for the next.
+ * The reviewed domain and signing path remain fixed across these passes.
+ * Each pass hashes every leaf but shows none: the definition's fields show
+ * them. The first also shows its warnings and any value longer than
+ * ERC7730_ABI_CAPTURE_MAX. */
 bool eip712_stream_resume_for_field(void);
+/* A definition field captured the message value just read: it shows it. */
+void eip712_stream_leaf_covered(void);
+/* After the definition's last field: walk the message once more, showing raw
+ * each value neither a field nor the first walk showed, in message order; the
+ * walk must hash what the field walks hashed. True with nothing to walk when
+ * every value was shown; false if no field walk has finished. */
+bool eip712_stream_show_rest(void);
+bool eip712_stream_show_raw(void);
 
 /* False = session torn down and EIP712_REQ_FAIL or EIP712_REQ_CANCELLED
  * staged; the caller must still pump it to send the terminal response. */
@@ -248,7 +300,16 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack);
 /* True while a session is live, so the FSM can reject an out-of-order Ack. */
 Eip712Wait eip712_stream_waiting(void);
 
-/* A half-walked document must never survive into the next session. */
+/* Drop all session state. Called on completion, failure, Initialize and
+ * ClearSession -- a half-walked document must never survive into the next one.
+ */
 void eip712_stream_abort(void);
+
+/* Safe{Wallet}'s setup() module call: `to` is Safe's SafeToL2Setup, pinned on
+ * `chain_id`, and `call` (36 bytes) is setupToL2(Safe's SafeL2, pinned there).
+ * It runs as the new Safe and only sets that SafeL2 as its code, off chain 1.
+ */
+bool eip712_safe_setup_to_l2(uint64_t chain_id, const uint8_t to[20],
+                             const uint8_t call[36]);
 
 #endif /* KEEPKEY_FIRMWARE_EIP712_STREAM_H */

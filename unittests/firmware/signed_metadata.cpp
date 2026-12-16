@@ -5115,20 +5115,28 @@ TEST(ClearsignRootCeremony20261003, RealCertificatesVerifyOnTheirChainOnly) {
   }
 }
 
-/* ---- 7.17: a certified Uniswap call past the first chunk ---------------
+/* ---- 7.17: a 0x06 name beside the native approve spender (G03) ----------
  *
- * Real Ethereum call
- * 0xa8989a3f3106d88fe78eacbcb50ac7981df14092ab2d593253221be82938a34f
- * (PERMIT2_PERMIT + 2x V3_SWAP_EXACT_IN + UNWRAP_WETH, 477 LINK -> ETH),
- * 1,380 bytes, as Desktop sent it in the 2026-10-30 emulator run (leg U04).
- * 7.16.0 showed the fee screen first and the swap after it. The swap is
- * reviewed once its last byte is in and the fee screen is the final confirm;
- * nothing is shown before the whole call is in. */
+ * Request bytes captured from swaps.pro through Desktop on 2026-10-29
+ * (docs/clearsign-case-studies/swapspro-20261029/requests): approve 25000
+ * USDC to CoW's GPv2VaultRelayer on Ethereum. Fees and nonce are from the
+ * same session's 0x approve capture (the CoW capture has no fee fields). */
 namespace {
 
+const char kCowApprove[] =
+    "095ea7b3000000000000000000000000c92e8bdf79f0507f65a392b0ab4667716bfe0110"
+    "00000000000000000000000000000000000000000000000000000005d21dba00";
 const uint8_t kMainnetUsdc[20] = {0xa0, 0xb8, 0x69, 0x91, 0xc6, 0x21, 0x8b,
                                   0x36, 0xc1, 0xd1, 0x9d, 0x4a, 0x2e, 0x9e,
                                   0xb0, 0xce, 0x36, 0x06, 0xeb, 0x48};
+const uint8_t kCowRelayer[20] = {0xc9, 0x2e, 0x8b, 0xdf, 0x79, 0xf0, 0x50,
+                                 0x7f, 0x65, 0xa3, 0x92, 0xb0, 0xab, 0x46,
+                                 0x67, 0x71, 0x6b, 0xfe, 0x01, 0x10};
+// 0x AllowanceHolder, the spender of the same session's 0x route.
+const uint8_t kZxAllowanceHolder[20] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f, 0xf3, 0x68, 0x4f,
+    0x28, 0xc6, 0x75, 0x38, 0xd4, 0xd0, 0x72, 0xc2, 0x27, 0x34};
+const char kCowRelayerText[] = "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110";
 
 EthereumSignTx usdcTx(const std::string& data_hex) {
   EthereumSignTx msg = {};
