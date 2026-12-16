@@ -5279,6 +5279,7 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_PERMIT2_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_CERTIFIED_REVIEW,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
+      Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS_ALL_CHAINS,
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
 #endif

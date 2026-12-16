@@ -54,6 +54,8 @@ if(NOT ${KK_BITCOIN_ONLY})
       clearsign_root.cpp
       signed_metadata.cpp
       uniswap_ur.cpp
+      uniswap_ur_velo.cpp
+      uniswap_v3_path.cpp
       uniswap_ur_oracle.c
       erc7730_abi.cpp
       erc7730_abi_stream.cpp
@@ -140,7 +142,8 @@ if(NOT ${KK_BITCOIN_ONLY})
     set_property(SOURCE ${harness} APPEND PROPERTY COMPILE_DEFINITIONS
                  LLVMFuzzerTestOneInput=kk_fuzz_${parser})
   endforeach()
-  list(APPEND sources parser_fuzz_replay.cpp hive_regressions.cpp)
+  list(APPEND sources parser_fuzz_replay.cpp hive_regressions.cpp
+       solana_key_limits.cpp)
   set_property(SOURCE parser_fuzz_replay.cpp APPEND PROPERTY
                COMPILE_DEFINITIONS
                KK_FUZZ_CORPUS_DIR="${CMAKE_SOURCE_DIR}/fuzzer/corpus")

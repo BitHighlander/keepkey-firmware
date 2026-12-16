@@ -70,10 +70,30 @@ typedef enum {
 /* EVM only: a token allowance someone else may draw on (approve). */
 #define METADATA_ROLE_ALLOWANCE 6
 
+/* DYNAMIC_SCHEMA (v4): a certified, firmware-owned decoder selected by a
+ * signed one-byte decoder id.  Unlike v1, the signer supplies no displayed
+ * values; unlike v2, the calldata need not be a flat list of ABI words.  The
+ * device's named decoder validates and extracts every displayed value from the
+ * transaction it is signing.  v4 is initially used only for the exact Portals
+ * OrderPayload ABI, whose dynamic call array is larger than the 1024-byte
+ * initial protobuf chunk while its safety-defining outer order is wholly in
+ * that chunk. */
+#define METADATA_VERSION_DYNAMIC_SCHEMA 0x04
+
+typedef enum {
+  METADATA_DECODER_NONE = 0,
+  METADATA_DECODER_PORTALS_NATIVE_ORDER_V1 = 1,
+} MetadataDecoder;
+
 /* Delegate sentinel, >= METADATA_MAX_KEYS so it can never name a runtime slot.
  * The only key writer (signed_metadata_store_signer) rejects such ids, so a
  * host cannot promote a key into the KeepKey tier: no writer exists. */
 #define METADATA_KEYID_DELEGATE 0x80
+/* EthereumTxMetadata key_id for a token identity: a KeepKey-certified ERC-20
+ * transfer entry (v0x02/0x05) whose chain, contract, decimals and symbol name
+ * that token where the firmware's own table does not. Not a runtime slot. */
+#define METADATA_KEYID_TOKEN_IDENTITY 0x81
+#define METADATA_MAX_TOKEN_IDENTITIES 4
 
 typedef enum {
   METADATA_TIER_NONE = 0,
@@ -129,6 +149,7 @@ typedef struct {
 
 typedef struct {
   uint8_t version;
+  uint8_t decoder_id;
   uint32_t chain_id;
   uint8_t contract_address[20];
   uint8_t selector[4];
@@ -189,11 +210,37 @@ typedef struct {
  * all metadata, so a record can only ever serve the one request that follows
  * it. */
 void signed_metadata_take_name(MetadataNameRecord* out);
+/* "<certificate alias> <fp8>" */
+#define METADATA_NAME_BY_LEN (METADATA_ALIAS_MAX_LEN + 1 + 1 + 8 + 1)
+/* 7.17, SignTx: copies the vouched name (and who vouched) only when the
+ * loaded record is a KeepKey-certified 0x06 name for exactly `address` on
+ * `chain_id`. Copies only; SignTx clears the record as before. */
+bool signed_metadata_name_for(uint32_t chain_id, const uint8_t address[20],
+                              char name[METADATA_NAME_MAX + 1],
+                              char by[METADATA_NAME_BY_LEN]);
 /* The record's identity for `token` on `chain_id`, or NULL: a record scoped
  * to another chain, or naming other tokens, names nothing here. */
 const MetadataToken* signed_metadata_record_token(const MetadataNameRecord* r,
                                                   uint64_t chain_id,
                                                   const uint8_t token[20]);
+/* Token identities, consulted only where the firmware token table has no
+ * entry. add: verifies a certified envelope exactly as a description, keeps
+ * only {chain, contract, decimals, symbol} of a plain ERC-20 transfer entry,
+ * and clears the description slot either way, so it claims no transaction.
+ * MALFORMED for anything else: another shape, a native placeholder contract,
+ * the chain's native ticker, a full store, or a conflicting duplicate (which
+ * also empties the store). lookup: exact chain and all 20 address bytes. */
+MetadataClassification signed_metadata_add_token_identity(
+    const uint8_t* payload, size_t payload_len);
+bool signed_metadata_token_identity(uint64_t chain_id,
+                                    const uint8_t address[20],
+                                    uint8_t* decimals, const char** symbol);
+void signed_metadata_tokens_clear(void);
+
+/* The account this transaction is signed with, derived on device when signing
+ * starts; cleared with the metadata. The v0x07 review marks a recipient
+ * "(this wallet)" or "NOT this wallet" against it, and refuses without it. */
+void signed_metadata_set_account(const uint8_t address[20]);
 /* The v0x05 review. certified: summary, limits, details, who. Runtime: a
  * NOT-verified heading plus limits; the caller's raw review follows. */
 /* v0x07 Uniswap review: summary, limits, recipient, permit, fee, contract,
@@ -217,8 +264,8 @@ bool signed_metadata_is_certified_envelope(const uint8_t* payload,
  * reset on every call so it is never stale. Required by v2 enforce. */
 bool signed_metadata_schema_decoded(void);
 
-/* Whether the v2 tx carries native value the schema cannot bind.
- * Informational: the ordinary amount screen always runs after metadata. */
+/* v2 schema + native value: v2 cannot bind value, so the caller MUST still
+ * show the amount/recipient screen. */
 bool signed_metadata_schema_moves_value(void);
 
 void signed_metadata_clear(void);
@@ -253,6 +300,9 @@ void signed_metadata_clear_signers(void);
 void signed_metadata_pubkey_fingerprint(const uint8_t pubkey[33],
                                         char out[METADATA_FINGERPRINT_LEN]);
 
+/* True when the currently stored metadata was verified by a runtime-loaded
+ * signer (=> its confirm flow is warning-first, never "Insight Verified"). */
+bool signed_metadata_from_loaded_signer(void);
 /* Lets non-EVM callers keep their Advanced-mode review after a decode. */
 bool signed_metadata_signer_is_runtime(uint8_t key_id);
 MetadataClassification signed_metadata_process(const uint8_t* payload,
@@ -289,8 +339,11 @@ bool signed_metadata_confirm(void);
 bool signed_metadata_ur_pending(void);
 bool signed_metadata_ur_feed(const uint8_t* bytes, uint32_t len);
 
-/* True once a verified confirm suppressed the raw-data screen, so signing is
- * gated on the metadata matching the final tx hash. */
+/* True once the user approved the decoded metadata screens, so signing is
+ * gated on the metadata matching the final tx hash. On the runtime tier the
+ * screens are additive: the ordinary amount and raw-data review still follows
+ * them. Only signed_metadata_may_suppress() lets them replace the raw-data
+ * review. */
 bool signed_metadata_relied(void);
 
 /* Called once the sighash exists (send_signature). Fail-closed unless no
