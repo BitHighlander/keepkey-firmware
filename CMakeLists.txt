@@ -25,12 +25,12 @@ else()
   option(KK_ZCASH_PRIVACY "Build Zcash privacy support" ON)
 endif()
 
-# Full device and emulator builds compile the Monero signing primitives
-# (BP+ prover, CLSAG signer); never in Bitcoin-only builds.
+# The full device and emulator expose the streamed Monero signer; never in
+# Bitcoin-only builds.
 if(KK_BITCOIN_ONLY)
   set(KK_MONERO OFF)
 else()
-  option(KK_MONERO "Build the Monero signing primitives" ON)
+  option(KK_MONERO "Build the Monero on-device signer" ON)
 endif()
 
 # When building the dylib, every static lib it links (kkfirmware, kkboard,
@@ -128,8 +128,7 @@ endif()
 add_definitions(-DUSE_KECCAK=1)
 add_definitions(-DUSE_GRAPHENE=0)
 add_definitions(-DUSE_CARDANO=0)
-# trezor-crypto's Monero primitives (monero/xmr.c) back the BP+ prover and
-# CLSAG signer.
+# trezor-crypto's Monero primitives (monero/xmr.c) back the on-device signer.
 if(KK_MONERO)
   add_definitions(-DUSE_MONERO=1)
 else()
@@ -196,9 +195,12 @@ else()
   add_definitions(-DZCASH_PRIVACY=0)
 endif()
 
-# KK_MONERO builds the signing primitives only; no Monero signing handler is
-# compiled, so the Monero signing capability stays off.
-add_definitions(-DMONERO_SIGNING=0)
+if(${KK_MONERO})
+  add_definitions(-DMONERO_SIGNING=1)
+else()
+  add_definitions(-DMONERO_SIGNING=0)
+endif()
+
 if("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
   add_definitions(-DDEBUG_ON)
   add_definitions(-DMEMORY_PROTECT=0)
