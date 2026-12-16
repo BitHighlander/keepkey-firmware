@@ -43,9 +43,11 @@ if(NOT ${KK_BITCOIN_ONLY})
   list(APPEND sources
       coins.cpp
       cosmos.cpp
+      eip712.cpp
       ethereum.cpp
       hive_transfer.cpp
       eip712_stream.cpp
+      review_integer.cpp
       mayachain.cpp
       memo_property.cpp
       nano.cpp
@@ -60,14 +62,20 @@ if(NOT ${KK_BITCOIN_ONLY})
       erc7730_abi.cpp
       erc7730_abi_stream.cpp
       erc7730_catalog.cpp
+      erc7730_condition.cpp
       erc7730_field.cpp
       erc7730_format.cpp
       erc7730_program.cpp
+      erc7730_settle.cpp
       erc7730_tx.cpp
       erc7730_workflow.cpp
+      safe_batch.cpp
       solana.cpp
+      solana_bundle.cpp
+      solana_replay.cpp
       thorchain.cpp
       tron.cpp
+      ton.cpp
       hive.cpp
       contact_book.cpp)
 
