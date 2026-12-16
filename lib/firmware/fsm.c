@@ -707,6 +707,7 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_GetBip85Mnemonic:
 #if !BITCOIN_ONLY
         case MessageType_MessageType_EthereumSignTx:
+        case MessageType_MessageType_EthereumSignNearDeposit:
         case MessageType_MessageType_EthereumSignMessage:
         case MessageType_MessageType_EthereumSignTypedHash:
         case MessageType_MessageType_EthereumSignTypedData:
@@ -797,6 +798,8 @@ static bool fsm_dispatchGate(MessageType msg_id) {
           break;
 #endif
         default:
+          /* Includes self-contained 1Click deposits. No preloaded metadata,
+           * contact or cached definition may label or modify a payment. */
           fsm_abort_signing_workflows();
           break;
       }
