@@ -1,0 +1,15 @@
+#pragma once
+
+// Serialized v1 messages from the supplied December 2026 mainnet sample.
+
+// block:1 ace062a41c321b04
+static const char kV1ActionTransferHex[] = "@kV1ActionTransferHex@";
+
+// block:1 bd181d6d16b0f37b
+static const char kV1EmptyHex[] = "@kV1EmptyHex@";
+
+// block:1 5ab4dca141e9faa4
+static const char kV1TransferHex[] = "@kV1TransferHex@";
+
+// jupiter-v6:1 5rYQ275pKLCm4Nwv
+static const char kV1TwoSignersHex[] = "@kV1TwoSignersHex@";

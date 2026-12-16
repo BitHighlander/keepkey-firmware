@@ -320,6 +320,7 @@ static volatile char tiny = 0;
 
 static void set_config(usbd_device* dev, uint16_t wValue) {
   (void)wValue;
+  msg_transport_reset();
 
   usbd_ep_setup(dev, ENDPOINT_ADDRESS_MAIN_IN, USB_ENDPOINT_ATTR_INTERRUPT, 64,
                 0);
@@ -366,6 +367,7 @@ void usbInit(const char* origin_url) {
   usbd_dev = usbd_init(&otgfs_usb_driver, &dev_descr, &config, usb_strings,
                        sizeof(usb_strings) / sizeof(*usb_strings),
                        usbd_control_buffer, sizeof(usbd_control_buffer));
+  usbd_register_reset_callback(usbd_dev, msg_transport_reset);
   usbd_register_set_config_callback(usbd_dev, set_config);
   usb21_setup(usbd_dev, &bos_descriptor);
   webusb_setup(usbd_dev, origin_url);
