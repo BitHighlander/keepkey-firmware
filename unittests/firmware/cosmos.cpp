@@ -152,6 +152,13 @@ TEST(Cosmos, CosmosGetAddress) {
   EXPECT_EQ(std::string("cosmos1am058pdux3hyulcmfgj4m3hhrlfn8nzm88u80q"), addr);
 }
 
+extern "C" bool cosmos_single_send(bool send, uint32_t count);
+TEST(Cosmos, OnlySingleSendsCanInterpretTransactionMemos) {
+  EXPECT_FALSE(cosmos_single_send(false, 1));  // Staking, IBC or THOR deposit
+  EXPECT_FALSE(cosmos_single_send(true, 2));
+  EXPECT_TRUE(cosmos_single_send(true, 1));
+}
+
 TEST(Cosmos, CosmosSignTx) {
   HDNode node = {
       0,
