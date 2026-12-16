@@ -21,6 +21,68 @@ class ReleaseCapabilities(unittest.TestCase):
     """A release must not ship with a required capability's controls skipped,
     in either product; a staged block may lack later capabilities."""
 
+    def test_bitcoin_merge(self):
+        import subprocess
+        scripts = Path(__file__).resolve().parent
+        merge = (scripts / "emulator/validate-integration.sh").read_text().split("<<'PY'\n")[1].split("\nPY")[0]
+        with tempfile.TemporaryDirectory() as d:
+            for folder, names in (("python-keepkey", "junit junit-safe-incident junit-native-contacts junit-cosmos-memos"),
+                                  ("firmware-unit", "board crypto firmware pallas-ct zcash-crypto zcash-display")):
+                Path(d, folder).mkdir()
+                for name in names.split():
+                    Path(d, folder, name + ".xml").write_text(f'<testsuite><testcase name="{name}"/></testsuite>')
+            subprocess.run(["python3", "-c", merge], cwd=scripts.parent / "deps/python-keepkey/tests",
+                           env=dict(os.environ, REPORT_ROOT=d, KK_FIRMWARE_VARIANT="bitcoin-only"), check=True)
+            self.assertEqual({".junit", ".board", ".crypto", ".firmware"},
+                             set(report.read_junit_cases(Path(d, "junit-merged.xml"))))
+
+    def test_isolated_pass_does_not_overwrite_broad_skip(self):
+        import subprocess
+        scripts = Path(__file__).resolve().parent
+        merge = (scripts / "emulator/validate-integration.sh").read_text().split("<<'PY'\n")[1].split("\nPY")[0]
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "python-keepkey")
+            p.mkdir()
+            native = Path(d, "firmware-unit")
+            native.mkdir()
+            for name in ("board", "crypto", "firmware", "pallas-ct", "zcash-crypto", "zcash-display"):
+                (native / (name + ".xml")).write_text(f'<testsuite><testcase name="{name}"/></testsuite>')
+            for name, by_variant in report.contracts("full"):
+                if name in report.CONTRACT_JUNIT:
+                    continue
+                suite = ET.Element("testsuite")
+                for key in by_variant["full"]:
+                    cls, method = key.rsplit(".", 1)
+                    ET.SubElement(suite, "testcase", classname="tests." + cls, name=method)
+                ET.ElementTree(suite).write(p / name)
+            root = ET.Element("testsuite")
+            case = ET.SubElement(root, "testcase", classname="tests." + cls, name=method)
+            ET.SubElement(case, "skipped")
+            ET.ElementTree(root).write(p / "junit.xml")
+            cosmos = ET.Element("testsuite")
+            for method in ("btc_maya_only_memo_is_titled_mayachain", "btc_shared_chain_memo_keeps_thorchain_title",
+                           "cosmos_send_swap_memo_is_parsed", "cosmos_send_maya_only_memo_is_titled_mayachain",
+                           "cosmos_send_plain_memo_stays_raw", "cosmos_send_unparseable_swap_memo_stays_raw",
+                           "cosmos_send_refused_swap_memo_signs_nothing"):
+                ET.SubElement(cosmos, "testcase", classname="test_cosmos_memos.TestCosmosMemos", name="test_" + method)
+            ET.ElementTree(cosmos).write(p / "junit-cosmos-memos.xml")
+            def run():
+                return subprocess.run(["python3", "-c", merge], cwd=scripts.parent / "deps/python-keepkey/tests",
+                                      env=dict(os.environ, REPORT_ROOT=d, KK_FIRMWARE_VARIANT="full"),
+                                      capture_output=True, text=True)
+            ok = run()
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertEqual(report.read_junit_cases(Path(d, "junit-merged.xml"))["tests." + key][0], "skip")
+            rfq = p / "junit-jupiter-rfq.xml"
+            original = rfq.read_bytes()
+            changed = ET.fromstring(original)
+            changed[0].set("classname", "tests.test_compact.TestCompactSwap")
+            ET.ElementTree(changed).write(rfq)
+            self.assertIn("Unexpected isolated-root cases in " + rfq.name, run().stderr)
+            rfq.write_bytes(original)
+            (p / "junit-safe-incident.xml").write_text("<testsuite/>")
+            self.assertIn("Unexpected isolated-root cases", run().stderr)
+
     def test_lists_are_known_and_bitcoin_only_is_a_subset(self):
         for lists in report.RELEASE_CAPABILITIES.values():
             self.assertLessEqual(lists["full"], report.KNOWN_CAPABILITIES)
@@ -85,11 +147,136 @@ class ReleaseControlGaps(unittest.TestCase):
         self.assertEqual(1, len(report.release_control_gaps(
             "7.15.0", "bitcoin-only", cases + cases[:1])))
 
+    def test_717_requires_monero_on_full_only(self):
+        missing = {"monero-signing"}
+        self.assertEqual(["monero-signing"], report.release_capability_gaps(
+            "7.17.0", "full", missing))
+        self.assertEqual([], report.release_capability_gaps(
+            "7.17.0", "bitcoin-only", missing))
+
+    def test_717_requires_advertised_controls(self):
+        header = (report.ROOT / "lib/firmware/fsm_msg_common.h").read_text()
+        full = {name.lower().replace("_", "-") for name in
+                re.findall(r"Features_Capability_CAPABILITY_(\w+)", header)}
+        self.assertEqual(full, report.RELEASE_CAPABILITIES["7.17.0"]["full"])
+        for cap in full - report.RELEASE_CAPABILITIES["7.17.0"]["bitcoin-only"]:
+            with self.subTest(cap=cap):
+                case = dict(passed("T.test_x"), status="skip",
+                            skip_reason=report.CAPABILITY_SKIP_PREFIX + cap)
+                gaps = report.release_control_gaps("7.17.0", "full", [case])
+                self.assertIn("census %s: missing" % cap, gaps)
+                self.assertIn(cap, gaps)
+                self.assertEqual([], report.release_capability_gaps(
+                    "7.17.0", "bitcoin-only", {cap}))
+
     def test_flag_mapping_names_known_capabilities(self):
         self.assertLessEqual(set(report.SUPPORTS_FLAG_CAPABILITY.values()),
                              report.KNOWN_CAPABILITIES)
 
 
+class RenderedReports(unittest.TestCase):
+    def test_optional_html_is_bound_only_when_this_run_produces_it(self):
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(
+                report.subprocess, "run") as run:
+            pdf = Path(tmp, "test-report.pdf")
+            html = Path(tmp, "test-evidence.html")
+            run.side_effect = lambda *a, **kw: (pdf.write_bytes(b"PDF"), html.write_bytes(b"HTML"))
+            artifacts = report.render_reports(pdf, [])
+            for path, kind in ((pdf, "pdf"), (html, "html")):
+                digest = report.sha256_file(path)
+                self.assertEqual({"path": path.name, "sha256": digest}, artifacts[kind])
+                self.assertEqual(digest + "  " + path.name + "\n",
+                                 Path(str(path) + ".sha256").read_text())
+            run.side_effect = lambda *a, **kw: pdf.write_bytes(b"new PDF")
+            self.assertEqual({"pdf"}, set(report.render_reports(pdf, [])))
+            self.assertFalse(html.exists() or Path(str(html) + ".sha256").exists())
+            run.side_effect = lambda *a, **kw: (pdf.write_bytes(b"PDF"), html.touch())
+            with self.assertRaisesRegex(RuntimeError, html.name):
+                report.render_reports(pdf, [])
+            run.side_effect = None
+            with self.assertRaisesRegex(RuntimeError, pdf.name):
+                report.render_reports(pdf, [])
+
+
+class DeviceControls(unittest.TestCase):
+    VERSION = "7.17.0"
+
+    def test_each_product_requires_its_controls_exactly_once(self):
+        for product in ("full", "bitcoin-only"):
+            required = report.device_controls(product, self.VERSION)
+            rows = [passed("tests." + key) for key in sorted(required)]
+            self.assertEqual([], report.required_case_gaps(rows, required))
+            for i, key in enumerate(sorted(required)):
+                with self.subTest(product=product, key=key):
+                    others = rows[:i] + rows[i + 1:]
+                    self.assertTrue(report.required_case_gaps(others, required))
+                    duplicate = passed(key)
+                    self.assertTrue(report.required_case_gaps(rows + [duplicate], required))
+                    duplicate.update(status="skip", skip_reason=report.CAPABILITY_SKIP_PREFIX +
+                                     "storage-v19-kdf")
+                    self.assertTrue(report.required_case_gaps(others + [duplicate], required))
+                    self.assertTrue(report.required_case_gaps(rows + [duplicate], required))
+
+    def test_pin_and_product_skips_cannot_hide_behind_a_complete_census(self):
+        for product, variant, other in (
+                ("full", "ton_signtx", "bitcoin_only_variant"),
+                ("bitcoin-only", "bitcoin_only_variant", "ton_signtx")):
+            names = report.device_controls(product, self.VERSION)
+            rows = [passed("tests." + key) for key in sorted(names)]
+            rows += [passed(report.CENSUS_TEST + cap.replace("-", "_")) for cap in
+                     report.RELEASE_CAPABILITIES[self.VERSION][product]]
+            rows += [dict(passed(key), status="skip", skip_reason="other product")
+                     for key in report.python_cases("test_msg_" + other)]
+            self.assertEqual([], report.release_control_gaps(self.VERSION, product, rows))
+            for module in ("features_pin_failures", "setpinfailurelimit",
+                           "wipecode_setup", "changepin", variant):
+                with self.subTest(product=product, module=module):
+                    affected = report.python_cases("test_msg_" + module)
+                    self.assertLessEqual(affected, names)
+                    altered = [dict(row, status="skip", skip_reason="synthetic skip")
+                               if row["classname"].startswith("tests.test_msg_" + module + ".")
+                               else row for row in rows]
+                    gaps = report.release_control_gaps(self.VERSION, product, altered)
+                    self.assertEqual(affected, {gap.split(":")[0] for gap in gaps})
+
+    @unittest.mock.patch.dict(os.environ, {"FW_VERSION": VERSION})
+    def test_direct_validators_require_the_right_storage_migration(self):
+        full = report.device_controls("full", self.VERSION)
+        btc = report.device_controls("bitcoin-only", self.VERSION)
+        self.assertIn("Storage.BitcoinOnlyBandRefused", full - btc)
+        self.assertIn("Storage.BitcoinOnlyBandMigrates", btc - full)
+        self.assertEqual(12, sum(k.startswith("AutoLockProgress.") for k in full - btc))
+        rows = [passed(key) for key in full | report.BASE_REQUIRED_CASES |
+                report.HIVE_REQUIRED_CASES | report.EVM_REQUIRED_CASES |
+                report.RIPPLE_REQUIRED_CASES | report.OSMOSIS_REQUIRED_CASES]
+        report.validate_cases(rows)
+        with self.assertRaisesRegex(RuntimeError, "BitcoinOnlyBandRefused"):
+            report.validate_cases([r for r in rows if r["name"] != "BitcoinOnlyBandRefused"])
+        rows = [passed(key) for key in btc | report.BITCOIN_ONLY_REQUIRED_CASES]
+        self.assertEqual([], report.bitcoin_only_control_gaps(rows))
+        gaps = report.bitcoin_only_control_gaps(
+            [r for r in rows if r["name"] != "BitcoinOnlyBandMigrates"])
+        self.assertEqual(["Storage.BitcoinOnlyBandMigrates: missing"], gaps)
+
+    def test_nonexecuted_native_controls_remain_visible(self):
+        for attr in ({"disabled": "true"}, {"status": "notrun"}, {"result": "suppressed"}):
+            rows = []
+            for key in ("PinFailureLimit.RemovalDisclosesBothEraseSettingsAndNeedsApprovalAndPin",
+                        "Storage.WritesV21AndRefusesBurnedVersions",
+                        "U2FWait.CancelledResetPreservesPasskeysAndAnswersBothHosts",
+                        "AutoLockProgress.HostDrivenLayoutChangesDoNotRenewTheDeadline"):
+                case = passed(key)
+                case["status"] = report.case_status(ET.Element("testcase", attr))
+                rows.append(case)
+                for product in ("full", "bitcoin-only"):
+                    self.assertIn(key, report.device_controls(product, self.VERSION))
+            summary = report.junit_summary(rows + [passed("Other.OK")])
+            self.assertEqual(rows, summary["skips"])
+            self.assertEqual({"total": 5, "pass": 1, "skip": 4, "fail": 0, "error": 0},
+                             summary["counts"])
+
+
+@unittest.mock.patch.dict(os.environ, {"FW_VERSION": "7.15.0"})
 class BitcoinOnlyControls(unittest.TestCase):
     """Bitcoin-only must pass the base controls that exist in that product."""
 
@@ -143,7 +330,7 @@ class ContractEvidence(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.paths = []
         for variant, directory in report.CONTRACT_JUNIT_DIRS.items():
-            for filename, variants in report.CONTRACT_JUNIT.items():
+            for filename, variants in report.contracts(variant):
                 path = self.root / directory / filename
                 path.parent.mkdir(parents=True, exist_ok=True)
                 suite = ET.Element("testsuite")
@@ -157,10 +344,70 @@ class ContractEvidence(unittest.TestCase):
                 self.paths.append(path)
 
     def test_complete_variant_contracts_pass(self):
+        source = Path(__file__).with_name("emulator") / "test_stack10_regressions.py"
+        self.assertCountEqual([case.split(".")[-1] for case in report._STACK10_EVM],
+                              re.findall(r"^    def (test_\w+)\(", source.read_text(), re.M))
         evidence = report.validate_contract_junit(self.root)
+        self.assertTrue({"junit-safe-incident.xml", "junit-native-contacts.xml",
+                         "junit-isolated-reviews.xml", "junit-solana-compact.xml",
+                         "junit-jupiter-rfq.xml"}
+                        <= {Path(i["path"]).name for i in evidence})
         self.assertEqual(len(self.paths), len(evidence))
         self.assertEqual({"full", "bitcoin-only"},
                          {item["variant"] for item in evidence})
+
+    def test_all_three_isolated_review_suites_require_actual_passes(self):
+        cases = report.isolated_review_cases()
+        for module, expected in (("solana_schema_v4", 21),
+                                 ("ethereum_erc7730_safe_nested", 18),
+                                 ("ethereum_erc7730_bridges", 17)):
+            self.assertEqual(expected, sum(key.startswith("test_msg_" + module + ".")
+                                           for key in cases))
+        self.assertEqual(56, len(cases))
+        filename = "junit-isolated-reviews.xml"
+        self.assertNotIn(filename, dict(report.contracts("bitcoin-only")))
+        path = self.root / report.CONTRACT_JUNIT_DIRS["full"] / filename
+        tree = ET.parse(path)
+        for case in tree.getroot():
+            with self.subTest(method=case.get("name")):
+                case.set("status", "notrun")
+                tree.write(path)
+                with self.assertRaisesRegex(RuntimeError, filename):
+                    report.validate_contract_junit(self.root)
+                del case.attrib["status"]
+
+    def test_compact_swap_requires_every_full_case_without_skip_waivers(self):
+        self.assert_swap_contract("junit-solana-compact.xml",
+                                  "test_compact.TestCompactSwap", 40)
+
+    def test_jupiter_rfq_requires_every_full_case_without_skip_waivers(self):
+        self.assert_swap_contract("junit-jupiter-rfq.xml",
+                                  "test_jupiter_rfq.TestJupiterRfq", 115)
+
+    def assert_swap_contract(self, filename, test_class, count):
+        self.assertNotIn(filename, dict(report.contracts("bitcoin-only")))
+        required = dict(report.contracts("full"))[filename]["full"]
+        self.assertEqual(count, len(required))
+        self.assertEqual({"pass"}, set(required.values()))
+        self.assertTrue(all(name.startswith(test_class + ".test_")
+                            for name in required))
+        path = self.root / report.CONTRACT_JUNIT_DIRS["full"] / filename
+        declared = {"solana-two-step-signing", "solana-certified-review"}
+        original = path.read_bytes()
+        for case in ET.fromstring(original):
+            with self.subTest(method=case.get("name")):
+                suite = ET.fromstring(original)
+                target = suite.find("testcase[@name='%s']" % case.get("name"))
+                ET.SubElement(target, "skipped", {
+                    "message": report.CAPABILITY_SKIP_PREFIX + "solana-two-step-signing"})
+                ET.ElementTree(suite).write(path)
+                with self.assertRaisesRegex(RuntimeError, filename):
+                    report.validate_contract_junit(self.root, declared)
+        suite = ET.fromstring(original)
+        suite[0].set("name", "test_unrelated")
+        ET.ElementTree(suite).write(path)
+        with self.assertRaisesRegex(RuntimeError, filename):
+            report.validate_contract_junit(self.root)
 
     def test_each_missing_contract_file_is_refused(self):
         for path in self.paths:
@@ -437,6 +684,7 @@ class NativeContractNames(unittest.TestCase):
         self.assertEqual(declared, required)
 
 
+@unittest.mock.patch.dict(os.environ, {"FW_VERSION": "7.15.0"})
 class RequiredCaseMatching(unittest.TestCase):
     REQUIRED = "Ethereum.StructuredEip712IsDisabledForPointRelease"
 
@@ -472,6 +720,7 @@ class RequiredCaseMatching(unittest.TestCase):
             self.gate("X" + self.REQUIRED)
 
 
+@unittest.mock.patch.dict(os.environ, {"FW_VERSION": "7.15.0"})
 class HiveNativeEvidence(unittest.TestCase):
     def test_every_owned_native_identity_is_required(self):
         names = (report.BASE_REQUIRED_CASES | report.HIVE_REQUIRED_CASES |

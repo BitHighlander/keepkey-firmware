@@ -2,14 +2,13 @@
 unset CDPATH
 # Generate the published hash manifest for a directory of release artifacts.
 #
-# This is a standalone script, not steps inside release.yml, because the
-# manifest has to be produced TWICE: once over the unsigned build, and again
-# by the key holders over the signed binaries they are about to upload. When
-# it was generated only over the unsigned build, the published full-image
-# hash described the unsigned draft -- the binary nobody installs -- while
-# the checklist quietly swapped the signed one in underneath it. That is the
-# most likely origin of the wrong v7.14.1 hash that ended up pinned in
-# KeepKey Vault.
+# This exists as a script rather than as steps inside release.yml because the
+# manifest has to be produced TWICE: once by CI over the unsigned build, and
+# again by the key holders over the signed binaries they are about to upload.
+# When only CI could generate it, the published full-image hash described the
+# unsigned draft -- the binary nobody installs -- while the checklist quietly
+# swapped the signed one in underneath it. That is the most likely origin of
+# the wrong v7.14.1 hash that ended up pinned in KeepKey Vault.
 #
 # Usage:
 #   scripts/release/hash-manifest.sh <dir> <version> <variant> [suffix]

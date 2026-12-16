@@ -103,6 +103,11 @@
 #include "messages-solana.pb.h"
 #include "messages-zcash.pb.h"
 #include "messages-hive.pb.h"
+#if MONERO_SIGNING
+#include "messages-monero.pb.h"
+#include "keepkey/firmware/monero.h"
+#include "keepkey/firmware/monero_tx.h"
+#endif
 
 #include <stdio.h>
 /* strnlen: the THORChain memo paths measure fixed arrays rather than
@@ -334,6 +339,16 @@ typedef union {
 #include "messagemap.def"
 } FsmResponse;
 
+#if MONERO_SIGNING
+/* The same union without the Monero rows: the Monero responses must fit the
+ * buffer the other messages already size, so the signer never grows it. */
+#define MESSAGEMAP_WITHOUT_MONERO
+typedef union {
+#include "messagemap.def"
+} FsmResponseWithoutMonero;
+#undef MESSAGEMAP_WITHOUT_MONERO
+#endif
+
 /* Each generated member contributes to the union's compile-time bound. */
 #undef MSG_OUT
 #define MSG_OUT(ID, STRUCT_NAME, PROCESS_FUNC)                 \
@@ -342,6 +357,46 @@ typedef union {
 #include "messagemap.def"
 
 static uint8_t msg_resp[sizeof(FsmResponse)] __attribute__((aligned(8)));
+
+#if MONERO_SIGNING
+/* Monero wire budget, registered or not: each request must decode into
+ * decode_buffer, and each response must fit the response buffer that the
+ * other messages already size, so the signer grows neither. */
+#define MONERO_REQUEST_FITS(STRUCT_NAME)                 \
+  _Static_assert(sizeof(STRUCT_NAME) <= MAX_DECODE_SIZE, \
+                 #STRUCT_NAME " exceeds decode_buffer")
+#define MONERO_RESPONSE_FITS(STRUCT_NAME)                                 \
+  _Static_assert(sizeof(STRUCT_NAME) <= sizeof(FsmResponseWithoutMonero), \
+                 #STRUCT_NAME " exceeds msg_resp")
+MONERO_REQUEST_FITS(MoneroGetAddress);
+MONERO_RESPONSE_FITS(MoneroAddress);
+MONERO_REQUEST_FITS(MoneroGetWatchKey);
+MONERO_RESPONSE_FITS(MoneroWatchKey);
+MONERO_REQUEST_FITS(MoneroKeyImageExportInitRequest);
+MONERO_RESPONSE_FITS(MoneroKeyImageExportInitAck);
+MONERO_REQUEST_FITS(MoneroKeyImageSyncStepRequest);
+MONERO_RESPONSE_FITS(MoneroKeyImageSyncStepAck);
+MONERO_REQUEST_FITS(MoneroKeyImageSyncFinalRequest);
+MONERO_RESPONSE_FITS(MoneroKeyImageSyncFinalAck);
+MONERO_REQUEST_FITS(MoneroTxInitRequest);
+MONERO_RESPONSE_FITS(MoneroTxInitAck);
+MONERO_REQUEST_FITS(MoneroTxSetInputRequest);
+MONERO_RESPONSE_FITS(MoneroTxSetInputAck);
+MONERO_REQUEST_FITS(MoneroTxInputViniRequest);
+MONERO_RESPONSE_FITS(MoneroTxInputViniAck);
+MONERO_REQUEST_FITS(MoneroTxAllInputsSetRequest);
+MONERO_RESPONSE_FITS(MoneroTxAllInputsSetAck);
+MONERO_REQUEST_FITS(MoneroTxSetOutputRequest);
+MONERO_RESPONSE_FITS(MoneroTxSetOutputAck);
+MONERO_REQUEST_FITS(MoneroTxAllOutSetRequest);
+MONERO_RESPONSE_FITS(MoneroTxAllOutSetAck);
+MONERO_REQUEST_FITS(MoneroTxSignInputRequest);
+MONERO_RESPONSE_FITS(MoneroTxSignInputAck);
+MONERO_REQUEST_FITS(MoneroTxFinalRequest);
+MONERO_RESPONSE_FITS(MoneroTxFinalAck);
+#undef MONERO_REQUEST_FITS
+#undef MONERO_RESPONSE_FITS
+#endif
 #if DEBUG_LINK
 uint8_t* fsm_test_responseArena(size_t* size) {
   *size = sizeof(msg_resp);
@@ -435,6 +490,9 @@ static void sendFailureWrapper(FailureType code, const char* text) {
 
 /* True while a setup ceremony is armed or any signer waits for the host. */
 bool fsm_workflowInProgress(void) {
+#if MONERO_SIGNING
+  if (monero_key_image_active() || monero_tx_active()) return true;
+#endif
   if (setup_isArmed() || signing_is_active()) return true;
 #if !BITCOIN_ONLY
   if (solana_review_active() || ethereum_signing_isInProgress() ||
@@ -462,6 +520,9 @@ static uint32_t entropy_audit_approved_remaining;
 void fsm_revoke_entropy_audit(void) { entropy_audit_approved_remaining = 0; }
 
 void fsm_init(void) {
+#if MONERO_SIGNING
+  monero_session_abort();
+#endif
 #if !BITCOIN_ONLY
   solana_review_abort();
 #endif
@@ -505,6 +566,39 @@ bool keepkey_transport_interrupted(void) {
 #endif
 
 static bool fsm_dispatchGate(MessageType msg_id) {
+#if MONERO_SIGNING
+  /* Key-image sync survives only its own steps and the read-only status
+   * requests. Anything else, Ping included, ends it and wipes it. */
+  if (msg_id == MessageType_MessageType_MoneroKeyImageSyncStepRequest ||
+      msg_id == MessageType_MessageType_MoneroKeyImageSyncFinalRequest) {
+    if (!monero_key_image_active())
+      return reject_stale_continuation("Monero key-image sync not in progress");
+    return true;
+  }
+  /* The same for a signing session: only its own continuations reach it,
+   * and only while it is live. The engine then accepts each one in exactly
+   * one step and ends the session on anything else. */
+  switch (msg_id) {
+    case MessageType_MessageType_MoneroTxSetInputRequest:
+    case MessageType_MessageType_MoneroTxInputViniRequest:
+    case MessageType_MessageType_MoneroTxAllInputsSetRequest:
+    case MessageType_MessageType_MoneroTxSetOutputRequest:
+    case MessageType_MessageType_MoneroTxAllOutSetRequest:
+    case MessageType_MessageType_MoneroTxSignInputRequest:
+    case MessageType_MessageType_MoneroTxFinalRequest:
+      if (!monero_tx_active())
+        return reject_stale_continuation("Monero signing not in progress");
+      return true;
+    default:
+      break;
+  }
+  if (msg_id != MessageType_MessageType_GetFeatures &&
+      msg_id != MessageType_MessageType_EthereumTxMetadata &&
+      msg_id != MessageType_MessageType_LoadClearsignSigner &&
+      msg_id != MessageType_MessageType_GetCoinTable) {
+    monero_session_abort();
+  }
+#endif
   switch (msg_id) {
     case MessageType_MessageType_GetFeatures:
     case MessageType_MessageType_GetCoinTable:
@@ -643,6 +737,9 @@ static bool fsm_dispatchGate(MessageType msg_id) {
 #if ZCASH_PRIVACY
         case MessageType_MessageType_ZcashSignPCZT:
 #endif
+#if MONERO_SIGNING
+        case MessageType_MessageType_MoneroTxInitRequest:
+#endif
         {
           const bool was_armed = setup_isArmed();
           setup_abort();
@@ -693,6 +790,9 @@ static bool fsm_dispatchGate(MessageType msg_id) {
 #if ZCASH_PRIVACY
         case MessageType_MessageType_ZcashSignPCZT:
 #endif
+#if MONERO_SIGNING
+        case MessageType_MessageType_MoneroTxInitRequest:
+#endif
           abort_signing_engines();
           signed_metadata_tokens_clear();
           contact_book_begin();
@@ -723,6 +823,9 @@ static void drain_local_replays(void);
  * "not in progress"; after, so the request that just ended a workflow runs
  * on a locked session. */
 bool keepkey_before_message_dispatch(MessageType msg_id) {
+#if MONERO_SIGNING
+  monero_session_expire();
+#endif
   if (msg_id != MessageType_MessageType_GetEntropy &&
       msg_id != MessageType_MessageType_GetFeatures) {
     entropy_audit_approved_remaining = 0;
@@ -816,6 +919,9 @@ void fsm_abort_workflows(void) {
 /* End every signing engine. A preloaded ERC-7730 definition that no review
  * has started on is kept, for the signing request that consumes it. */
 static void abort_signing_engines(void) {
+#if MONERO_SIGNING
+  monero_session_abort();
+#endif
   signing_abort();
 #if !BITCOIN_ONLY
   solana_review_abort();
@@ -913,6 +1019,9 @@ void ethereum_signing_abort(void) {}
 void tendermint_signAbort(void) {}
 void signed_metadata_clear_signers(void) {}
 #endif  // !BITCOIN_ONLY
+#if MONERO_SIGNING
+#include "fsm_msg_monero.h"
+#endif
 #if ZCASH_PRIVACY
 #include "fsm_msg_zcash.h"
 #else
