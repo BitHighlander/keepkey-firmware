@@ -58,6 +58,17 @@ def functions(path):
     return names
 
 
+def check_payload(data: bytes, variant: str) -> None:
+    """Check the hardware product marker in the payload without its KPKY header."""
+    if b"Emulator" in data:
+        raise SystemExit("ARM artifact contains an emulator marker")
+    if variant == "bitcoin-only":
+        if b"KeepKeyBTC\0" not in data:
+            raise SystemExit("bitcoin-only artifact lacks the KeepKeyBTC device marker")
+    elif b"KeepKeyBTC" in data:
+        raise SystemExit("full artifact embeds a Bitcoin-only marker")
+
+
 def linked_image(elf: Path) -> bytes:
     """Recreate the bytes emitted by the firmware link, including the header."""
     tool = shutil.which("arm-none-eabi-objcopy") or "objcopy"
@@ -89,13 +100,7 @@ def main() -> None:
     args = parser.parse_args()
 
     data = payload(args.artifact.read_bytes())
-    if b"Emulator" in data:
-        raise SystemExit("ARM artifact contains an emulator marker")
-    if args.variant == "bitcoin-only":
-        if b"KeepKeyBTC\0" not in data:
-            raise SystemExit("bitcoin-only artifact lacks the KeepKeyBTC device marker")
-    elif b"KeepKeyBTC" in data:
-        raise SystemExit("full artifact embeds a Bitcoin-only marker")
+    check_payload(data, args.variant)
 
     handlers = functions(args.elf)
     required = REQUIRED_BITCOIN_SYMBOLS

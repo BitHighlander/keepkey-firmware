@@ -81,6 +81,15 @@ if(${KK_ZCASH_PRIVACY})
       PROPERTIES COMPILE_OPTIONS "-U__SSE__;-U__MMX__")
 endif()
 
+# Monero signing crypto (BP+ prover, CLSAG signer), full builds only.
+if(KK_MONERO)
+  list(APPEND sources
+      monero/crypto_bpp.c
+      monero/crypto_clsag.c
+      monero/crypto_hedge.c
+      monero/crypto_rng.c)
+endif()
+
 # The CONFIDENTIAL arena that Zcash and Monero share.
 if(${KK_ZCASH_PRIVACY} OR ${KK_MONERO})
   list(APPEND sources signing_session.c)
