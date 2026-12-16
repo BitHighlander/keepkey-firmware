@@ -61,11 +61,14 @@ bool ethereum_typed_hash_policy_allows(bool advanced_mode) {
  * AdvancedMode requirement of the precomputed-hash endpoint. */
 bool ethereum_streamed_eip712_enabled(void) { return true; }
 
-/* The legacy JSON parser cannot guarantee that every displayed value is the
- * canonical value hashed by EIP-712. Keep the protocol symbol for compatibility
- * but fail closed in the FSM until the complete parser hardening is backported.
- */
-bool ethereum_structured_eip712_enabled(void) { return false; }
+/* Exact match, never a prefix. The legacy test was
+ *   strncmp(primeType, "EIP712Domain", strlen(primeType))
+ * whose length came from the HOST-supplied string, so every prefix -- "" and
+ * "EIP" included -- compared equal and took the domain-only branch, emitting a
+ * signature with no message hash for typed data the user was shown. */
+bool ethereum_eip712_is_domain_primary_type(const char* primary_type) {
+  return primary_type && strcmp(primary_type, "EIP712Domain") == 0;
+}
 
 /* The EIP-155 legacy recovery id is v + 2 * chain_id + 35, computed below in
  * a uint32_t, where v is 0 or 1. The bound is the largest chain id whose
@@ -91,9 +94,10 @@ _Static_assert(ETHEREUM_MAX_CHAIN_ID == (UINT32_MAX - 36u) / 2u,
 
 static bool ethereum_signing = false;
 static uint32_t data_total, data_left;
-/* Arbitrary calldata may continue across EthereumTxAck messages. Track a
- * second Keccak state whose sole input is calldata so the final approval can
- * bind to every byte, not merely the first chunk or the whole RLP preimage. */
+/* Arbitrary calldata can arrive over several EthereumTxAck messages.  Keep a
+ * second Keccak state for the user-visible commitment: the transaction hash
+ * state also includes RLP fields and therefore cannot identify calldata by
+ * itself. */
 static bool data_hash_pending = false;
 static struct SHA3_CTX data_keccak_ctx;
 /* A certified Uniswap call past the first chunk is reviewed at its last byte.
@@ -115,7 +119,7 @@ bool ethereum_chainIdIsValid(const EthereumSignTx* msg) {
 }
 
 /* Classification can run before signing_init canonicalizes the RLP value. */
-bool ethereum_valueIsZero(const EthereumSignTx* msg) {
+static bool ethereum_valueIsZero(const EthereumSignTx* msg) {
   if (!msg->has_value) return true;
   for (size_t i = 0; i < msg->value.size; ++i) {
     if (msg->value.bytes[i] != 0) return false;
@@ -173,9 +177,10 @@ static bool ethereum_isERC20ApproveCall(const EthereumSignTx* msg) {
 /* approve(spender, amount) and increaseAllowance(spender, amount) share a
  * layout and either can grant everything, so the allowance policy covers
  * both. len < 4 matches a selector prefix. */
-static bool ethereum_isAllowanceSelector(const uint8_t* data, size_t len) {
+bool ethereum_isAllowanceSelector(const uint8_t* data, size_t len) {
   return memcmp(data, "\x09\x5e\xa7\xb3", len) == 0 ||
-         memcmp(data, "\x39\x50\x93\x51", len) == 0;
+         memcmp(data, "\x39\x50\x93\x51", len) == 0 ||
+         memcmp(data, "\xd7\x3d\xd6\x23", len) == 0;
 }
 
 /* Both ABI words present, and nothing in the spender word's high bytes. */
@@ -196,10 +201,12 @@ static bool ethereum_allowanceIsUnlimited(const EthereumSignTx* msg) {
 }
 
 /* An unlimited approve signs only after this warning, with the full spender
- * and the token named by symbol, or by contract when the table lacks it. */
+ * and the token named by symbol, or by contract when the table lacks it.
+ * `safe`: the approval runs as a Safe, so the funds are the Safe's. */
 bool ethereum_confirmUnlimitedApproval(uint32_t cid,
                                        const uint8_t* spender_address,
-                                       const uint8_t* token_address) {
+                                       const uint8_t* token_address,
+                                       bool safe) {
   char spender[43] = "0x";
   ethereum_address_checksum(spender_address, spender + 2, false, cid);
   char asset[43] = "0x";
@@ -210,8 +217,8 @@ bool ethereum_confirmUnlimitedApproval(uint32_t cid,
     ethereum_address_checksum(token_address, asset + 2, false, cid);
   }
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "UNLIMITED approval", "Allow %s to spend ALL your %s", spender,
-                 asset);
+                 "UNLIMITED approval", "Allow %s to spend ALL %s %s", spender,
+                 safe ? "the Safe's" : "your", asset);
 }
 
 bool ethereum_isStandardERC20Approve(const EthereumSignTx* msg) {
@@ -241,6 +248,14 @@ bool ethereum_getStandardERC20Coin(const EthereumSignTx* msg, CoinType* coin) {
 
   coinFromToken(coin, token);
   return true;
+}
+
+void bn_from_bytes(const uint8_t* value, size_t value_len, bignum256* val) {
+  uint8_t pad_val[32];
+  memset(pad_val, 0, sizeof(pad_val));
+  memcpy(pad_val + (32 - value_len), value, value_len);
+  bn_read_be(pad_val, val);
+  memzero(pad_val, sizeof(pad_val));
 }
 
 bool ethereumFormatTransferAmount(const EthereumSignTx* msg, char* buf,
@@ -279,14 +294,6 @@ bool ethereumFormatTransferAmount(const EthereumSignTx* msg, char* buf,
   return ethereumFormatAmount(&value, token, msg->chain_id, buf, buflen);
 }
 
-void bn_from_bytes(const uint8_t* value, size_t value_len, bignum256* val) {
-  uint8_t pad_val[32];
-  memset(pad_val, 0, sizeof(pad_val));
-  memcpy(pad_val + (32 - value_len), value, value_len);
-  bn_read_be(pad_val, val);
-  memzero(pad_val, sizeof(pad_val));
-}
-
 bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
                                       size_t buflen) {
   if (msg == NULL || buf == NULL || buflen == 0 || !msg->has_to ||
@@ -309,19 +316,88 @@ bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
   char amount[96];
   if (unlimited) {
     strlcpy(amount, "UNLIMITED", sizeof(amount));
-  } else if (bn_format(&raw_value, NULL, " base units", 0, 0, false, amount,
-                       sizeof(amount)) == 0) {
+  } else if (bn_format(&raw_value, NULL, approve ? NULL : " base units", 0, 0,
+                       false, amount, sizeof(amount)) == 0) {
     return false;
   }
 
+  /* ERC-721 approve(to, tokenId) shares this selector. */
   const int written =
-      approve
+      unlimited
           ? snprintf(buf, buflen,
                      "Unknown token contract %s\nAllow %s to withdraw up to "
                      "%s?",
                      contract, counterparty, amount)
+      : approve
+          ? snprintf(buf, buflen,
+                     "Unknown token contract %s\nAllow %s amount or token ID: "
+                     "%s?",
+                     contract, counterparty, amount)
           : snprintf(buf, buflen, "Unknown token contract %s\nSend %s to %s?",
                      contract, amount, counterparty);
+  return written >= 0 && (size_t)written < buflen;
+}
+
+/* Standard token calls besides transfer() and approve(). The screen states
+ * every argument, so they need no AdvancedMode. Only the exact ABI length,
+ * clean address words and no native value; anything else stays blind. */
+bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
+                                   size_t buflen, const char** title) {
+  static const uint8_t zero[31] = {0};
+  const uint8_t* data = msg->data_initial_chunk.bytes;
+  const size_t len = msg->data_initial_chunk.size;
+  if (!msg->has_to || msg->to.size != 20 || !ethereum_valueIsZero(msg) ||
+      (len != 68 && len != 100) || memcmp(data + 4, zero, 12) != 0)
+    return false;
+
+  const bool operator_call = memcmp(data, "\xa2\x2c\xb4\x65", 4) == 0;
+  const bool increase = memcmp(data, "\x39\x50\x93\x51", 4) == 0;
+  const bool decrease = memcmp(data, "\xa4\x57\xc2\xd7", 4) == 0;
+  const bool from_to = memcmp(data, "\x23\xb8\x72\xdd", 4) == 0;
+  const bool safe_nft = memcmp(data, "\x42\x84\x2e\x0e", 4) == 0;
+  if (len == 68 ? !(operator_call || increase || decrease)
+                : !(from_to || safe_nft) || memcmp(data + 36, zero, 12) != 0)
+    return false;
+
+  char contract[43] = "0x";
+  char first[43] = "0x";
+  ethereum_address_checksum(msg->to.bytes, contract + 2, false, msg->chain_id);
+  ethereum_address_checksum(data + 16, first + 2, false, msg->chain_id);
+
+  int written;
+  if (operator_call) {
+    if (memcmp(data + 36, zero, 31) != 0 || data[67] > 1) return false;
+    *title = data[67] ? "Approve ALL" : "Revoke approval";
+    written = snprintf(buf, buflen,
+                       data[67] ? "Contract %s\nAllow %s to move ALL your NFTs "
+                                  "and tokens in it?"
+                                : "Contract %s\nRemove collection-wide "
+                                  "approval for %s?",
+                       contract, first);
+  } else {
+    bignum256 number;
+    bn_read_be(data + len - 32, &number);
+    char amount[80];
+    if (increase && ethereum_allowanceAmountIsUnlimited(data + 36)) {
+      strlcpy(amount, "UNLIMITED", sizeof(amount));
+    } else if (bn_format(&number, NULL, NULL, 0, 0, false, amount,
+                         sizeof(amount)) == 0) {
+      return false;
+    }
+    if (len == 68) {
+      *title = increase ? "Raise allowance" : "Lower allowance";
+      written =
+          snprintf(buf, buflen, "Contract %s\nSpender %s\n%s by base units: %s",
+                   contract, first, increase ? "Raise" : "Lower", amount);
+    } else {
+      char second[43] = "0x";
+      ethereum_address_checksum(data + 48, second + 2, false, msg->chain_id);
+      *title = safe_nft ? "NFT transfer" : "Token transfer";
+      written = snprintf(
+          buf, buflen, "Contract %s\nFrom %s\nTo %s\n%s: %s", contract, first,
+          second, safe_nft ? "Token ID" : "Base units or token ID", amount);
+    }
+  }
   return written >= 0 && (size_t)written < buflen;
 }
 
@@ -474,12 +550,13 @@ static int rlp_calculate_number_length(uint32_t number) {
 }
 
 static void send_request_chunk(void) {
-  /* The previous chunk was validated and hashed before requesting more. */
+  // The previous chunk was validated and accepted before requesting more.
   note_workflow_progress();
   layoutProgress(_("Signing"), (data_total - data_left) * 1000 / data_total);
   msg_tx_request.has_data_length = true;
   msg_tx_request.data_length = data_left <= 1024 ? data_left : 1024;
-  msg_write(MessageType_MessageType_EthereumTxRequest, &msg_tx_request);
+  if (!msg_write(MessageType_MessageType_EthereumTxRequest, &msg_tx_request))
+    ethereum_signing_abort();
 }
 
 static int ethereum_is_canonic(uint8_t v, uint8_t signature[64]) {
@@ -513,13 +590,13 @@ static void send_signature(void) {
 
   keccak_Final(&keccak_ctx, hash);
 
-  /* Insight clear-signing binding. Metadata is additive: the raw-data review
-   * still happens, and approved decoded screens are shown on top of it. When
-   * the user approved such screens, the actual signed digest MUST equal the tx
-   * hash the metadata committed to. This is the first point that digest
-   * exists, so the check reuses it rather than re-deriving the RLP pre-image.
-   * Fail closed -- never sign what the approved decoded screens did not
-   * cover. */
+  /* Insight clear-signing binding. Approved decoded screens either replace the
+   * raw-data confirmation (certified describer) or are shown on top of it
+   * (runtime metadata is additive). Either way, when the user approved such
+   * screens, the actual signed digest MUST equal the tx hash the metadata
+   * committed to. This is the first point that digest exists, so the check
+   * reuses it rather than re-deriving the RLP pre-image. Fail closed -- never
+   * sign what the approved decoded screens did not cover. */
   if (!signed_metadata_enforce(hash)) {
     fsm_sendFailure(FailureType_Failure_Other,
                     "Metadata does not match signed transaction");
@@ -736,7 +813,7 @@ static bool layoutEthereumConfirmTx(const uint8_t* to, uint32_t to_len,
   char amount[96];
   if (token == NULL) {
     if (bn_is_zero(&val)) {
-      strcpy(amount, _("message"));
+      strcpy(amount, _("request"));
     } else {
       if (!ethereumFormatAmount(&val, NULL, chain_id, amount, sizeof(amount)))
         return false;
@@ -804,9 +881,9 @@ static bool confirm_ethereum_data_hash(void) {
   data2hex(digest, sizeof(digest), hex_digest);
   data_hash_pending = false;
 
-  /* ASCII hex lets an AdvancedMode user compare the exact Keccak-256 with a
-   * host-side value. confirm_bytes() guarantees all 64 characters are shown
-   * if a future layout/font makes them span more than one screen. */
+  /* The hash is ASCII hex so a user can compare it directly with a host-side
+   * Keccak-256.  confirm_bytes() guarantees that all 64 characters are shown
+   * even if a future font/layout change makes them span multiple screens. */
   const bool approved = confirm_bytes(
       ButtonRequestType_ButtonRequest_ConfirmOutput, "Ethereum Data Hash",
       (const uint8_t*)hex_digest, sizeof(hex_digest) - 1);
@@ -841,8 +918,8 @@ static void formatEthereumFeeEIP1559(bignum256* fee,
   bn_add(fee, &max_fee);
 }
 
-static bool layoutEthereumFee(const EthereumSignTx* msg, bool is_token,
-                              char* out_str, size_t out_str_len) {
+static bool layoutEthereumFee(const EthereumSignTx* msg, const char* what,
+                              bool name_to, char* out_str, size_t out_str_len) {
   bignum256 val, gas;
   /* Sized like the Send screen's amount: a value that screen showed and the
    * user approved must not be refused here for being long. */
@@ -873,16 +950,23 @@ static bool layoutEthereumFee(const EthereumSignTx* msg, bool is_token,
   bn_read_be(pad_val, &val);
 
   if (bn_is_zero(&val)) {
-    strcpy(tx_value, is_token ? _("the tokens") : _("the message"));
+    strcpy(tx_value, what);
   } else {
     if (!ethereumFormatAmount(&val, NULL, chain_id, tx_value, sizeof(tx_value)))
       return false;
   }
 
+  /* The Send screen was skipped: its destination is named here. */
+  char to[48] = "";
+  if (name_to && msg->to.size == 20) {
+    strcpy(to, " to 0x");
+    ethereum_address_checksum(msg->to.bytes, to + 6, false, chain_id);
+  }
+
   if ((uint32_t)snprintf(
           out_str, out_str_len,
-          _("Send %s from your wallet, paying up to %s for gas?"), tx_value,
-          gas_value) >= out_str_len) {
+          _("Send %s%s from your wallet, paying up to %s for gas?"), tx_value,
+          to, gas_value) >= out_str_len) {
     /*error detected.  Clear the buffer */
     memset(out_str, 0, out_str_len);
     return false;
@@ -935,7 +1019,29 @@ static bool ethereum_signing_check(const EthereumSignTx* msg) {
 static bool ethereum_warnUnlimitedOrAbort(const EthereumSignTx* msg) {
   if (ethereum_confirmUnlimitedApproval(msg->has_chain_id ? msg->chain_id : 0,
                                         msg->data_initial_chunk.bytes + 16,
-                                        msg->to.bytes)) {
+                                        msg->to.bytes, false)) {
+    return true;
+  }
+  fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                  "Signing cancelled by user");
+  ethereum_signing_abort();
+  return false;
+}
+
+/* Once, right after the first screen that showed the full address: its
+ * vouched name and who vouched for it. The address screens stay as in 7.16,
+ * so a name can never push part of the address onto another page. */
+_Static_assert(sizeof("Recipient: \nnamed by \ncertified by KeepKey") +
+                       METADATA_NAME_MAX + METADATA_NAME_BY_LEN - 1 <=
+                   BODY_CHAR_MAX,
+               "A vouched name and who vouched for it must fit one body");
+static bool ethereum_vouchedOrAbort(bool* due, bool spender, const char* name,
+                                    const char* by) {
+  if (!*due) return true;
+  *due = false;
+  if (confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+              "KeepKey ClearSign", "%s: %s\nnamed by %s\ncertified by KeepKey",
+              spender ? "Spender" : "Recipient", name, by)) {
     return true;
   }
   fsm_sendFailure(FailureType_Failure_ActionCancelled,
@@ -957,6 +1063,48 @@ static void confirm_deferred_fee_and_sign(void) {
     }
   }
   finalize_eip1559_and_send_signature();
+}
+
+/* What the device can truthfully say about calldata it cannot decode. */
+/* execTransaction and the module and Roles execs: `operation` is argument 3.
+ * Nonzero runs the callee's code as the Safe (the Bybit drain). */
+static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
+  static const uint8_t zero[32] = {0};
+  const uint8_t* data = msg->data_initial_chunk.bytes;
+  if (!erc7730_safe_exec_selector(data) || !memcmp(data + 100, zero, 32))
+    return true;
+  return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
+                 "Runs other code as your Safe. It can take everything the "
+                 "Safe holds.");
+}
+
+static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
+  char to[43] = "New contract";
+  char selector[11] = "unknown";
+  char value[96];
+  if (msg->to.size == 20) {
+    to[0] = '0';
+    to[1] = 'x';
+    ethereum_address_checksum(msg->to.bytes, to + 2, false, chain_id);
+  }
+  if (msg->data_initial_chunk.size >= 4) {
+    data2hex(msg->data_initial_chunk.bytes, 4, selector + 2);
+    selector[0] = '0';
+    selector[1] = 'x';
+  }
+  bignum256 amount;
+  bn_from_bytes(msg->value.bytes, msg->value.size, &amount);
+  return ethereumFormatAmount(&amount, NULL, chain_id, value, sizeof(value)) &&
+         confirm_unverified_tx() &&
+         confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
+                 "To %s", to) &&
+         confirm(ButtonRequestType_ButtonRequest_Other, "Unverified Call",
+                 "%s%s\nData %lu bytes\nValue %s",
+                 msg->to.size ? "Selector " : "Init code",
+                 msg->to.size ? selector : "", (unsigned long)data_total,
+                 value) &&
+         (msg->to.size != 20 || msg->data_initial_chunk.size < 132 ||
+          ethereum_confirmDelegatecall(msg));
 }
 
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
@@ -1117,12 +1265,40 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     return;
   }
 
+  /* 7.17: a KeepKey-certified 0x06 name for exactly this approval's spender,
+   * or this transfer's recipient, on this chain is shown on one screen of its
+   * own after the first screen with the full address. It changes nothing that
+   * is signed; anything else reads as before. */
+  char party_name[METADATA_NAME_MAX + 1] = "";
+  char named_by[METADATA_NAME_BY_LEN] = "";
+  const uint8_t* party = NULL;
+  if (wanchain_tx_type == 0 && msg->to.size == 20 &&
+      erc7730_workflow_state()->phase == ERC7730_WORKFLOW_IDLE) {
+    if (data_total == 0) {
+      party = msg->to.bytes;
+    } else if (msg->data_initial_chunk.size >= 68 &&
+               (ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes,
+                                             4) ||
+                ethereum_isStandardERC20Transfer(msg))) {
+      party = msg->data_initial_chunk.bytes + 16;
+    }
+  }
+  if (!party ||
+      !signed_metadata_name_for(chain_id, party, party_name, named_by)) {
+    party = NULL;
+  }
+  bool vouch_due = party != NULL;
+
   // Keep the selector and both ABI words available to the allowance policy.
   // Otherwise a host could split an approval prefix across streamed chunks.
+  // A certified ERC-7730 review streams them instead: it ran this policy on
+  // the words its first pass hashed, and this pass must match that digest.
+  const bool allowance_checked =
+      erc7730_workflow_allowance_checked(erc7730_workflow_state());
   const size_t selector_bytes =
       msg->data_initial_chunk.size < 4 ? msg->data_initial_chunk.size : 4;
-  if (msg->has_to && msg->to.size == 20 && data_total >= 68 &&
-      msg->data_initial_chunk.size < 68 &&
+  if (msg->has_to && msg->to.size == 20 && data_total >= 4 &&
+      !allowance_checked && msg->data_initial_chunk.size < 68 &&
       ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes,
                                    selector_bytes)) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
@@ -1135,6 +1311,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   // bytes, so a dirty spender word still grants the allowance on chain.
   bool unlimited_deferred = false;
   if (msg->has_to && msg->to.size == 20 && data_total >= 68 &&
+      !allowance_checked &&
       ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes, 4)) {
     if (!ethereum_allowanceIsWellFormed(msg)) {
       fsm_sendFailure(FailureType_Failure_SyntaxError,
@@ -1150,7 +1327,11 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     if (ethereum_allowanceIsUnlimited(msg)) {
       unlimited_deferred =
           signed_metadata_certified_states_allowance(msg, chain_id);
-      if (!unlimited_deferred && !ethereum_warnUnlimitedOrAbort(msg)) return;
+      if (!unlimited_deferred &&
+          (!ethereum_warnUnlimitedOrAbort(msg) ||
+           !ethereum_vouchedOrAbort(&vouch_due, true, party_name, named_by))) {
+        return;
+      }
     }
   }
 
@@ -1164,6 +1345,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   }
 
   bool data_needs_confirm = true;
+  bool fee_names_to = false;
   if (ethereum_contractHandled(data_total, msg, node)) {
     if (!ethereum_contractConfirmed(data_total, msg, node)) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
@@ -1184,6 +1366,14 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       certified->phase == ERC7730_WORKFLOW_CALLDATA &&
       erc7730_workflow_certified(certified)) {
     data_needs_confirm = false;
+    /* 7.17 (D-020, value == arg): the review showed the native value as a
+     * field it matched against this transaction's value, so the amount
+     * screen would only repeat it as a payment to the contract. The fee
+     * screen below still states the value, and names the contract. */
+    if (erc7730_workflow_value_bound(certified)) {
+      needs_confirm = false;
+      fee_names_to = true;
+    }
   }
 
   /* A Uniswap review marks its recipient against the signing account. */
@@ -1260,16 +1450,28 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
 
   /* A certified contact labels only a plain recipient (a native send with no
    * calldata, or a known-token transfer) and never sits beside a contract
-   * description: none may be loaded, signed metadata or ERC-7730. Nor on a
-   * Wanchain-type request: its chain id is not an EIP-155 network the contact
-   * was certified for. */
+   * description: none may be loaded, signed metadata or ERC-7730. */
+  /* Nor on a Wanchain-type request: its chain id is not an EIP-155 network
+   * the contact was certified for. */
   bool contact = !is_approve && wanchain_tx_type == 0 &&
                  !signed_metadata_available() &&
                  erc7730_workflow_state()->phase == ERC7730_WORKFLOW_IDLE &&
                  (token == NULL ? data_total == 0 : token != UnknownToken);
   const uint8_t* recipient = NULL;
+  const char* call_title = NULL;
   if (needs_confirm) {
-    if (token == UnknownToken) {
+    if (data_needs_confirm && token == NULL &&
+        data_total == msg->data_initial_chunk.size &&
+        ethereumFormatTokenCallReview(msg, confirm_body_message,
+                                      sizeof(confirm_body_message),
+                                      &call_title)) {
+      data_needs_confirm = false;
+      if (ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes, 4)) {
+        recipient = msg->data_initial_chunk.bytes + 16;
+        is_approve = true;
+      }
+    } else if (token == UnknownToken) {
+      recipient = msg->data_initial_chunk.bytes + 16;
       if (!ethereumFormatUnknownTokenReview(msg, confirm_body_message,
                                             sizeof(confirm_body_message))) {
         fsm_sendFailure(FailureType_Failure_SyntaxError,
@@ -1303,7 +1505,10 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     bool is_transfer = msg->address_type == OutputAddressType_TRANSFER;
     const char* title;
     ButtonRequestType BRT;
-    if (is_approve) {
+    if (call_title) {
+      title = call_title;
+      BRT = ButtonRequestType_ButtonRequest_ConfirmOutput;
+    } else if (is_approve) {
       title = "Approve";
       BRT = ButtonRequestType_ButtonRequest_ConfirmOutput;
     } else if (is_transfer) {
@@ -1332,39 +1537,44 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
         return;
       }
     }
+    if (party && party == recipient &&
+        !ethereum_vouchedOrAbort(&vouch_due, is_approve, party_name,
+                                 named_by)) {
+      return;
+    }
   }
   /* A proof labels exactly one signing request. */
   contact_book_clear();
 
   memset(confirm_body_message, 0, sizeof(confirm_body_message));
-  // A contract that is not in the token table yields the UnknownToken
-  // sentinel, which is NOT NULL, so the original `token == NULL` guard let
-  // ERC-20-shaped calldata to an unrecognized contract skip this block
-  // entirely. Exact raw units do not establish the contract semantics, so
-  // unknown tokens still require the raw-data disclosure and confirmation
-  // gate used by other unrecognized contract calls.
-  if ((token == NULL || token == UnknownToken) && data_total > 0 &&
-      data_needs_confirm) {
-    // KeepKey custom: gate arbitrary ETH contract-data signing on AdvancedMode.
-    // The prior code was a (void)review() warning whose return value was
-    // discarded, so a user who cancelled the warning still fell through to
-    // the confirm() dialog and signed. This now blocks, mirroring
-    // fsm_msgTronSignTx / fsm_msgSolanaSignMessage / fsm_msgTonSignMessage.
-    // See GH #433.
+  // An unknown token's transfer() or approve() (token == UnknownToken) was
+  // reviewed above in full: contract, counterparty and base units.
+  if (token == NULL && data_total > 0 && data_needs_confirm) {
+    /* Unrecognised contract data. With AdvancedMode off it takes a one-off
+     * warning; the answer must be honoured (GH #433). */
     if (!storage_isPolicyEnabled("AdvancedMode")) {
-      (void)review(
-          ButtonRequestType_ButtonRequest_Other, "Blocked",
-          "Signing of arbitrary ETH contract data requires AdvancedMode. "
-          "Enable 'AdvancedMode' policy in device settings.");
-      fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                      _("Arbitrary contract data signing disabled by policy"));
-      ethereum_signing_abort();
-      return;
+      /* A host may not keep the selector or a Safe's operation off the warning
+       * by sending a tiny first chunk. That is a refusal, not a decline. */
+      if (msg->data_initial_chunk.size <
+          (data_total < 132 ? data_total : 132)) {
+        fsm_sendFailure(FailureType_Failure_SyntaxError,
+                        _("Data arrived in a shape the device will not sign"));
+        ethereum_signing_abort();
+        return;
+      }
+      if (!ethereum_confirmUnverified(msg)) {
+        fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                        "Signing cancelled by user");
+        ethereum_signing_abort();
+        return;
+      }
     }
 
-    /* A prefix preview cannot commit to executable bytes in later chunks.
-     * Collect the complete calldata and approve its Keccak-256 only after the
-     * last byte has arrived. */
+    /* The initial protobuf carries at most 1024 bytes, while data_total may be
+     * much larger.  Showing that prefix as if it described the transaction
+     * let a hostile host hide executable calldata in later EthereumTxAck
+     * chunks.  Commit every chunk here and in ethereum_signing_txack(), then
+     * require approval of the complete Keccak-256 before signing. */
     sha3_256_Init(&data_keccak_ctx);
     sha3_Update(&data_keccak_ctx, msg->data_initial_chunk.bytes,
                 msg->data_initial_chunk.size);
@@ -1376,7 +1586,12 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   }
 
   memset(confirm_body_message, 0, sizeof(confirm_body_message));
-  if (!layoutEthereumFee(msg, token != NULL, confirm_body_message,
+  const char* what =
+      token ? _("the tokens")
+      : is_approve || (call_title && msg->data_initial_chunk.size == 68)
+          ? _("the approval change")
+          : _("the request");
+  if (!layoutEthereumFee(msg, what, fee_names_to, confirm_body_message,
                          sizeof(confirm_body_message))) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Ethereum fee too large"));
@@ -1766,12 +1981,25 @@ void ethereum_typed_hash_sign(const EthereumSignTypedHash* msg,
 
   resp->signature.bytes[64] = 27 + v;
   resp->signature.size = 65;
+  /* Populate response-only fields after every confirmation. Emulator debug
+   * requests (including screenshot capture) share msg_resp and can clear data
+   * prepared before the confirmation callbacks complete. */
+  uint8_t pubkeyhash[20] = {0};
+  if (!hdnode_get_ethereum_pubkeyhash(node, pubkeyhash)) {
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _("Ethereum address derivation failed"));
+    return;
+  }
+  resp->address[0] = '0';
+  resp->address[1] = 'x';
+  ethereum_address_checksum(pubkeyhash, resp->address + 2, false, 0);
+
   msg_write(MessageType_MessageType_EthereumTypedDataSignature, resp);
 }
 
 void failMessage(int err);
 
-const char* failMsgReturn[LAST_ERROR - 2] = {
+const char* failMsgReturn[] = {
     "EIP-712 general error",  //  3
     "EIP-712 user defined type name too long",
     "EIP-712 too many user defined types",
@@ -1802,26 +2030,41 @@ const char* failMsgReturn[LAST_ERROR - 2] = {
     "EIP-712 pair name is NULL",
     "EIP-712 typeType has no name in parseVals",
     "EIP-712 address string is NULL",
-    "EIP-712 no value for type during walkVals",  // 33
+    "EIP-712 no value for type during walkVals",  // 33 (JSON_TYPE_WNOVAL)
 };
+/* One message per code GENERAL_ERROR..JSON_TYPE_WNOVAL, indexed err - 3, with
+ * no NULL slot. USER_CANCELLED (== LAST_ERROR) is the one code above the table
+ * and is handled before any lookup; a missing or extra entry would shift every
+ * message after it. */
+_Static_assert(sizeof(failMsgReturn) / sizeof(failMsgReturn[0]) ==
+                   JSON_TYPE_WNOVAL - GENERAL_ERROR + 1,
+               "failMsgReturn must cover GENERAL_ERROR..JSON_TYPE_WNOVAL");
+_Static_assert(USER_CANCELLED == JSON_TYPE_WNOVAL + 1 &&
+                   LAST_ERROR == USER_CANCELLED,
+               "USER_CANCELLED must be the only code above the table");
 
 void failMessage(int err) {
   if (USER_CANCELLED == err) {
     /* Not a parse failure: a typed-data review screen ended without a
        completed button hold, which is what confirm_helper() reports when the
        host sends Cancel or Initialize. Report it as a cancellation so the host
-       does not read a refusal as a malformed message. USER_CANCELLED is above
-       LAST_ERROR and has no failMsgReturn[] slot, so this branch must come
-       first. */
+       does not read a refusal as a malformed message.
+
+       USER_CANCELLED is LAST_ERROR, one ABOVE JSON_TYPE_WNOVAL, and has
+       no failMsgReturn[] slot: the table is sized to JSON_TYPE_WNOVAL and
+       indexed err - GENERAL_ERROR, so it has no NULL entry to dereference. This
+       branch is therefore the only thing that names the code, and it also
+       picks the FailureType. It must stay first. */
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     _("EIP-712 cancelled"));
     return;
   }
-  if (err < GENERAL_ERROR || err > LAST_ERROR) {
+  if (err < GENERAL_ERROR || err > JSON_TYPE_WNOVAL) {
     // unknown error number
     fsm_sendFailure(FailureType_Failure_Other, _("EIP-712 unknown failure"));
   } else {
-    fsm_sendFailure(FailureType_Failure_Other, _(failMsgReturn[err - 3]));
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _(failMsgReturn[err - GENERAL_ERROR]));
   }
   return;
 }
@@ -1893,14 +2136,23 @@ void e712_types_values(Ethereum712TypesValues* msg,
       failMessage(JSON_PTYPENAMEERR);
       return;
     }
-    const char* primeType;
-    if (0 == (primeType = json_getValue(obTest))) {
+    if (json_getType(obTest) != JSON_TEXT) {
       failMessage(JSON_PTYPEVALERR);
       return;
     }
-    if (0 != strncmp(primeType, "EIP712Domain",
-                     strlen(primeType))) {  // if primaryType is "EIP712Domain",
-                                            // message hash is NULL
+    const char* primeType;
+    if (0 == (primeType = json_getValue(obTest)) || primeType[0] == '\0') {
+      failMessage(JSON_PTYPEVALERR);
+      return;
+    }
+    if (!confirm_bytes(ButtonRequestType_ButtonRequest_Other,
+                       "EIP-712 Primary Type", (const uint8_t*)primeType,
+                       strlen(primeType))) {
+      failMessage(USER_CANCELLED);
+      return;
+    }
+    if (!ethereum_eip712_is_domain_primary_type(
+            primeType)) {  // domain-only signatures have no message hash
       errRet = encode(jsonT, jsonV, primeType, resp->message_hash.bytes);
       if (!(SUCCESS == errRet || NULL_MSG_HASH == errRet)) {
         failMessage(errRet);
@@ -1923,11 +2175,26 @@ void e712_types_values(Ethereum712TypesValues* msg,
     resp->has_domain_separator_hash = true;
     resp->domain_separator_hash.size = 32;
 
+    /* Derive the signer into a local for the confirmation text. resp->address
+     * is deliberately not written until after the last confirmation (debug-link
+     * reads reuse msg_resp and clear anything staged before the confirm
+     * callbacks finish), and RESP_INIT memset it to "" -- so naming
+     * resp->address here would render "Sign with address ?" and disclose
+     * nothing at the one screen that has to carry the disclosure. */
+    char signer_address[43] = "0x";
+    uint8_t signer_pubkeyhash[20] = {0};
+    if (!hdnode_get_ethereum_pubkeyhash(node, signer_pubkeyhash)) {
+      fsm_sendFailure(FailureType_Failure_Other,
+                      _("Ethereum address derivation failed"));
+      return;
+    }
+    ethereum_address_checksum(signer_pubkeyhash, signer_address + 2, false, 0);
+
     // Every screen shown while parsing the typed data is a review(), which
     // cannot express refusal. Take one real confirmation before producing a
     // signature so a host cannot obtain one without a button press.
     if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "Sign Typed Data",
-                 "Sign with address %s?", resp->address)) {
+                 "Sign with address %s?", signer_address)) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Signing cancelled by user");
       memzero(domainSeparatorHash, 32);
@@ -1951,6 +2218,18 @@ void e712_types_values(Ethereum712TypesValues* msg,
     memzero(messageHash, 32);
     have_ds = false;
   }
+
+  /* Debug-link reads during confirmation reuse msg_resp, so populate the
+   * returned address only after the final confirmation has completed. */
+  uint8_t pubkeyhash[20] = {0};
+  if (!hdnode_get_ethereum_pubkeyhash(node, pubkeyhash)) {
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _("Ethereum address derivation failed"));
+    return;
+  }
+  resp->address[0] = '0';
+  resp->address[1] = 'x';
+  ethereum_address_checksum(pubkeyhash, resp->address + 2, false, 0);
 
   msg_write(MessageType_MessageType_EthereumTypedDataSignature, resp);
 }

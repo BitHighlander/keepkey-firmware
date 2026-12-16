@@ -692,7 +692,6 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_ZcashSignPCZT:
 #endif
           abort_signing_engines();
-          erc7730_catalog_clear_preload();
           signed_metadata_tokens_clear();
           contact_book_begin();
           break;
@@ -704,6 +703,15 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       return true;
   }
 }
+
+#if !BITCOIN_ONLY
+/* Only within one normal dispatch. The handler unwinds before the next
+ * chunk, so a definition with many display steps cannot grow the stack.
+ * Leave a host round trip after at most two complete local replays. */
+static uint8_t local_replays;
+static bool replay_pending;
+static void drain_local_replays(void);
+#endif
 
 /* An expired idle deadline must never serve a PIN-gated request. The main
  * loop checks it only once per pass, and a workflow defers it only while it
@@ -729,11 +737,16 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
   if (!fsm_dispatchGate(msg_id)) return false;
   if (signing && !fsm_workflowInProgress()) layoutHome();
   auto_lock_if_due();
+#if !BITCOIN_ONLY
+  local_replays = 2;
+#endif
   return true;
 }
 
 void keepkey_after_message_dispatch(void) {
 #if !BITCOIN_ONLY
+  drain_local_replays();
+  local_replays = 0;
   if (contact_book_consuming() && !fsm_workflowInProgress())
     contact_book_clear();
 #endif
@@ -839,7 +852,6 @@ static void abort_signing_engines(void) {
 void fsm_abort_signing_workflows(void) {
   abort_signing_engines();
 #if !BITCOIN_ONLY
-  erc7730_catalog_clear_preload();
   contact_book_clear(); /* as the preload: next signing request only */
   signed_metadata_tokens_clear(); /* likewise */
 #endif
@@ -869,13 +881,11 @@ void fsm_msgClearSession(ClearSession* msg) {
 #include "fsm_msg_crypto.h"
 #include "fsm_msg_debug.h"
 #if !BITCOIN_ONLY
-#if ZCASH_PRIVACY
 static void step_reply(MessageType id, const void* response) {
   if (msg_write(id, response)) return;
   fsm_abort_signing_workflows();
   layoutHome();
 }
-#endif
 
 #include "fsm_msg_ethereum.h"
 #include "fsm_msg_nano.h"

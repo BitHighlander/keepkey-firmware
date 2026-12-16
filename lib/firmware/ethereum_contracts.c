@@ -25,6 +25,7 @@
 #include "keepkey/firmware/ethereum_contracts/thortx.h"
 #include "keepkey/firmware/ethereum_contracts/zxappliquid.h"
 #include "keepkey/firmware/ethereum_contracts/zxliquidtx.h"
+#include "keepkey/firmware/ethereum_contracts/zxtransERC20.h"
 #include "keepkey/firmware/ethereum_contracts/zxswap.h"
 
 bool zx_isExchangeProxyChain(uint32_t chain_id) {
@@ -79,6 +80,12 @@ bool ethereum_contractHandled(uint32_t data_total, const EthereumSignTx* msg,
    * guarantees the minimum, so establish it once here. */
   if (msg->data_initial_chunk.size < 4) return false;
 
+  /* 0x transformERC20 is pinned to the ExchangeProxy address, shows its input
+   * and minimum-output bounds, and discloses the complete transformations[]
+   * route, so it stays clear-signable at any calldata size that fits one
+   * chunk. */
+  if (zx_isZxTransformERC20(msg)) return true;
+
   if (sa_isWithdrawFromSalary(msg)) return true;
   if (zx_isZxSwap(msg)) return true;
   if (zx_isZxLiquidTx(msg)) return true;
@@ -97,6 +104,9 @@ bool ethereum_contractConfirmed(uint32_t data_total, const EthereumSignTx* msg,
    * but the two dispatch on the same predicates and must not be able to
    * disagree about which of them are safe to evaluate. */
   if (msg->data_initial_chunk.size < 4) return false;
+
+  if (zx_isZxTransformERC20(msg))
+    return zx_confirmZxTransERC20(data_total, msg);
 
   if (sa_isWithdrawFromSalary(msg))
     return sa_confirmWithdrawFromSalary(data_total, msg);

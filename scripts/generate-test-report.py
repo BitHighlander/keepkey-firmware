@@ -106,7 +106,7 @@ _STACK07_EVM = [_STACK07 + "TestStack07Regressions." + name for name in (
     "test_all_typed_fields_are_reviewed_and_signature_is_unchanged",
     "test_calldata_signing_replay_change_is_refused",
     "test_calldata_signing_replay_succeeds_with_arguments",
-    "test_certified_approval_refused_before_annotation_screens",
+    "test_certified_approval_runs_the_allowance_policy",
     "test_declining_source_intent_or_either_field_aborts",
     "test_domain_name_version_and_salt_mismatches_are_refused",
     "test_early_typed_failure_clears_preload",
@@ -159,12 +159,13 @@ _STACK10_EVM = [
         "test_transfer_account_keeps_raw_review_and_recipient_binding",
         "test_transfer_account_padded_zero_keeps_contract_review",
         "test_transfer_account_rejects_noncanonical_total_length",
-        "test_unlimited_approval_warns_and_raw_signing_requires_advanced_mode",
+        "test_unlimited_approval_warns_and_standard_transfer_signs_in_both_modes",
     )]
 
 _STACK12_HIVE = [
     "test_stack12_regressions.TestStack12Hive." + name for name in (
         "test_account_authorities_ignore_host_keys_and_cancel",
+        "test_account_create_shows_every_new_key_and_index",
         "test_all_operations_reject_malformed_domains_before_consent",
         "test_complete_memo_and_each_consent_cancellation",
         "test_custom_domain_is_disclosed_and_cancellable",
@@ -176,6 +177,7 @@ HIVE_REQUIRED_CASES = {
     "Hive.AllSigningOperationsRejectMalformedExplicitChainIds",
     "Hive.TransferRejectsInvalidAmountAndAccountLabels",
     "Hive.AccountCreateBytesMatchIndependentGrapheneLayout",
+    "Hive.AccountCreateShowsEveryNewKeyInFull",
     "Hive.AccountUpdateBytesMatchIndependentGrapheneLayout",
 }
 
