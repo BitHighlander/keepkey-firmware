@@ -195,7 +195,12 @@ else()
   add_definitions(-DZCASH_PRIVACY=0)
 endif()
 
+if(${KK_MONERO})
+  add_definitions(-DMONERO_SIGNING=1)
+else()
   add_definitions(-DMONERO_SIGNING=0)
+endif()
+
 if("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
   add_definitions(-DDEBUG_ON)
   add_definitions(-DMEMORY_PROTECT=0)
