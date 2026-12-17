@@ -64,13 +64,21 @@ static bool solana_confirm_account(const char* title, const char* label,
                  label, s);
 }
 
-static bool solana_confirm_contact(const uint8_t key[SOL_PUBKEY_SIZE]) {
+/* amount, of mint or else lamports, is the payment to key, if stated. */
+static bool solana_confirm_paid(const uint8_t key[SOL_PUBKEY_SIZE],
+                                const uint8_t* mint, const uint64_t* amount) {
   if (solana_isHostLutKey(solana_review_host_lut, key)) return true;
   char address[45];
   size_t len = sizeof(address);
   return !solana_base58_encode(key, SOL_PUBKEY_SIZE, address, &len) ||
-         contact_book_confirm_address("solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
-                                      address);
+         ((!amount ||
+           contact_book_pay_u64(mint, mint ? SOL_PUBKEY_SIZE : 0, *amount)) &&
+          contact_book_confirm_address(
+              "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", address));
+}
+
+static bool solana_confirm_contact(const uint8_t key[SOL_PUBKEY_SIZE]) {
+  return solana_confirm_paid(key, NULL, NULL);
 }
 
 /* Inline keys are signed bytes even if a lookup entry has the same value. */
@@ -313,7 +321,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
 
   switch (pi->type) {
     case SOL_INSTR_SYSTEM_TRANSFER: {
-      if (!solana_confirm_contact(pi->to)) return false;
+      if (!solana_confirm_paid(pi->to, NULL, &pi->lamports)) return false;
+      const bool covered = contact_book_covered();
       if (!solana_confirm_account(title, "Transfer from", pi->from)) {
         return false;
       }
@@ -321,8 +330,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       solana_formatAmount(amount_str, sizeof(amount_str), pi->lamports);
       char to_str[SOL_ADDR_STR_LEN];
       solana_pubkeyToStr(pi->to, to_str, sizeof(to_str));
-      return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                     "Send %s to %s?", amount_str, to_str);
+      return covered || confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                title, "Send %s to %s?", amount_str, to_str);
     }
 
     case SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED:
@@ -468,9 +477,12 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
           (verified_review || tx->lut_unverified) && can_derive &&
           solana_findTokenRecipientOwner(msg, pi->program_id, pi->mint, pi->to,
                                          recipient_owner);
+      bool covered = false;
       if (recipient_matches) {
-        if (!solana_confirm_contact(recipient_owner) ||
-            !solana_confirm_account(title, "Token account derived for wallet",
+        if (!solana_confirm_paid(recipient_owner, pi->mint, &pi->amount))
+          return false;
+        covered = contact_book_covered();
+        if (!solana_confirm_account(title, "Token account derived for wallet",
                                     recipient_owner)) {
           return false;
         }
@@ -491,9 +503,12 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
 
       if (!recipient_matches && !solana_confirm_contact(pi->to)) return false;
       if (!recipient_matches && can_derive && contact_book_is_order() &&
-          !solana_isHostLutKey(solana_review_host_lut, pi->program_id) &&
-          !contact_book_confirm_ata(pi->program_id, pi->mint, pi->to))
-        return false;
+          !solana_isHostLutKey(solana_review_host_lut, pi->program_id)) {
+        if (!(contact_book_pay_u64(pi->mint, SOL_PUBKEY_SIZE, pi->amount) &&
+              contact_book_confirm_ata(pi->program_id, pi->mint, pi->to)))
+          return false;
+        covered = contact_book_covered();
+      }
 
       /* Aliases are host-chosen and not unique; the fingerprint identifies the
        * attesting key. symbol_verified implies the signer is loaded, and that
@@ -536,8 +551,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                                symbol ? symbol : "tokens", pi->extra_u8);
       char to_str[SOL_ADDR_STR_LEN];
       solana_pubkeyToStr(pi->to, to_str, sizeof(to_str));
-      return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                     "Send %s to %s?", amount_str, to_str);
+      return covered || confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                title, "Send %s to %s?", amount_str, to_str);
     }
 
     case SOL_INSTR_TOKEN_REVOKE:
