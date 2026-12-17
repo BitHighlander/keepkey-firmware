@@ -4970,6 +4970,11 @@ enum class Payment {
   Withdraw
 };
 
+// Test variants: an all-zero token contract or mint, and a Solana payment
+// instruction repeated in one transaction.
+bool zeroToken = false;
+int repeat = 1;
+
 // The signed amountIn of a fixture, plus delta, as a 256-bit big-endian word.
 std::vector<uint8_t> orderUnits(const NearOrder& order, int delta) {
   std::string terms;
@@ -5026,7 +5031,8 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
   decode(2, to);
   if (token) decode(program, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
   if (checked) {
-    decode(3, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    decode(3, zeroToken ? "11111111111111111111111111111111"
+                        : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
     uint8_t ata[32];
     ASSERT_TRUE(
         solana_deriveAssociatedTokenAddress(key(2), key(program), key(3), ata));
@@ -5063,9 +5069,12 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
       ix[kind == Payment::Sol ? 8 + i : 7 + i] = (uint8_t)amount;
   }
   auto p = key(program + 2);  // skip blockhash
-  *p++ = 1;
-  *p++ = program;
-  tx.raw_tx.size = std::copy(ix.begin(), ix.end(), p) - raw;
+  *p++ = repeat;
+  for (int i = 0; i < repeat; i++) {
+    *p++ = program;
+    p = std::copy(ix.begin(), ix.end(), p);
+  }
+  tx.raw_tx.size = p - raw;
   receiveMessage(MessageType_MessageType_SolanaSignTx, SolanaSignTx_fields,
                  &tx);
 }
@@ -5194,8 +5203,10 @@ void sendPayment(Payment kind, const NearOrder& order, int delta = 0,
         bool base = kind == Payment::Base;
         tx.chain_id = base ? 8453 : 1;
         auto contract =
-            contactHex(base ? "833589fcd6edb6e08f4c7c32d4f71b54bda02913"
-                            : "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+            zeroToken
+                ? std::vector<uint8_t>(20)
+                : contactHex(base ? "833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+                                  : "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
         memcpy(tx.to.bytes, contract.data(), 20);
         tx.value.size = 0;
         tx.has_data_length = tx.has_data_initial_chunk = true;
@@ -5576,6 +5587,54 @@ TEST_F(ContactBookSigning, NearSwapSecondOutputIsReviewed) {
         return p.second.find("0.0001 BTC") != std::string::npos;
       }));
   contact_book_clear();
+}
+
+// A token whose contract or mint is all zeros is not the order's coin: its
+// amount is not compared and its own pages are shown as before.
+TEST_F(ContactBookSigning, NearSwapZeroTokenIsNotTheCoin) {
+  struct Reset {
+    ~Reset() { zeroToken = false; }
+  } reset;
+  zeroToken = true;
+  const PaymentCase cases[] = {{"eth-zec", Payment::Erc20},
+                               {"sol-zec", Payment::Checked}};
+  for (auto c : cases) {
+    SCOPED_TRACE(c.pair);
+    const auto order = verifiedOrder(c.pair);
+    const auto baseline = runPayment(c.kind, order);
+    ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
+    loadOrder(namedOrder(c.pair));
+    const auto run = runPayment(c.kind, order);
+    EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(missingPages(baseline.pages, run.pages).empty());
+    EXPECT_EQ(baseline.pages.size() + depositPages(run.pages),
+              run.pages.size());
+    contact_book_clear();
+  }
+}
+
+// Two payments of the order to its deposit in one request pay it twice: the
+// second is refused, as another amount is.
+TEST_F(ContactBookSigning, NearSwapSecondDepositIsRefused) {
+  struct Reset {
+    ~Reset() { repeat = 1; }
+  } reset;
+  repeat = 2;
+  const PaymentCase cases[] = {{"sol-zec", Payment::Sol},
+                               {"usdcsol-eth", Payment::Checked}};
+  for (auto c : cases) {
+    SCOPED_TRACE(c.pair);
+    const auto order = verifiedOrder(c.pair);
+    const auto baseline = runPayment(c.kind, order);
+    ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
+    loadOrder(namedOrder(c.pair));
+    const auto run = runPayment(c.kind, order);
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, run.failure);
+    EXPECT_EQ(std::vector<MessageType>{MessageType_MessageType_Failure},
+              run.replies);
+    EXPECT_GE(depositPages(run.pages), 1u);
+    expectEmptySlot();
+  }
 }
 
 TEST_F(ContactBookSigning, NearSwapClearedOrderSkipsNothing) {
