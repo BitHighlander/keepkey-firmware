@@ -79,6 +79,13 @@ static bool resolveBothTokens(const EthereumSignTx* msg, const TokenType** in,
    */
   if (msg->data_initial_chunk.size < ZX_TRANSFORM_ERC20_MIN_LEN) return false;
 
+  /* Both token words are addresses: their upper 12 bytes are signed and shown
+   * nowhere, so they must be zero. */
+  for (size_t k = 0; k < 12; k++)
+    if (msg->data_initial_chunk.bytes[4 + k] |
+        msg->data_initial_chunk.bytes[36 + k])
+      return false;
+
   const TokenType* i = tokenByChainAddress(
       msg->chain_id, msg->data_initial_chunk.bytes + 4 + 12);
   const TokenType* o = tokenByChainAddress(
@@ -112,17 +119,17 @@ bool zx_isZxTransformERC20(const EthereumSignTx* msg) {
     return false;
 
   /* Claim the transaction only if the screen can name both assets. Refusing
-     here is what makes it fall through to the raw-calldata path, which is
-     AdvancedMode-gated and shows the bytes; refusing in the confirm would be
-     read as a user cancel (see ethereum.c, ethereum_contractConfirmed). */
+     here is what makes it fall through to the NOT VERIFIED review with the
+     calldata hash; refusing in the confirm would be read as a user cancel
+     (see ethereum.c, ethereum_contractConfirmed). */
   return resolveBothTokens(msg, NULL, NULL);
 }
 
 bool zx_confirmZxTransERC20(uint32_t data_total, const EthereumSignTx* msg) {
   /* transformERC20()'s four displayed arguments (input/output token, input
-   * amount, minimum output amount) are STATIC head words, so their fixed
-   * offsets stay correct wherever the dynamic transformations[] tail lands and
-   * there is no offset pointer to validate here.
+   * amount, minimum output amount) are STATIC head words at fixed offsets.
+   * The transformations[] offset pointer was already checked by the
+   * predicate, so the route shown below is the one executed.
    *
    * resolveBothTokens() re-checks the received length and both lookups. The
    * predicate already required them, so reaching this with either unresolved

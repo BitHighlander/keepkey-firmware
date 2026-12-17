@@ -86,8 +86,8 @@ static const TokenType* pool_underlying_token(const EthereumSignTx* msg) {
     const TokenType* token = tokenIter(&token_index);
     /* tokenIter() returns UnknownToken *and* sets the counter to -1 when the
      * list is exhausted, so the body still runs once more unless we stop here.
-     * UnknownToken.address is a 3-byte string literal; reading 20 bytes of it
-     * is an over-read past the literal. */
+     * UnknownToken is the not-found sentinel, not a token, and must never be
+     * matched. */
     if (token == UnknownToken) break;
     if (token->chain_id != 1 ||
         memcmp(token->address, WETH_MAINNET_ADDRESS, 20) == 0)
