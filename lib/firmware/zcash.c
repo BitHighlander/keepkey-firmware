@@ -1031,7 +1031,8 @@ bool zcash_tx_version_supported(uint32_t version, uint32_t version_group_id) {
 }
 
 bool zcash_branch_has_ironwood(uint32_t branch_id) {
-  return branch_id == 0x37A5165B || branch_id == 0x77190AD9;
+  return branch_id == 0x37A5165B || branch_id == 0x77190AD9 ||
+         branch_id == ZCASH_BRANCH_NU8;
 }
 
 bool zcash_branch_supported(uint32_t branch_id) {
