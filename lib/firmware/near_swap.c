@@ -355,6 +355,7 @@ static bool asset(const char* id, int places, bytes value, NearDeposit* source,
   }
   if (source && key) {
     memcpy(source->token, key, len);
+    source->token_len = len;
     for (size_t i = 0; i < value.n; i++) {
       unsigned carry = value.p[i] - '0';
       for (size_t j = 32; j--;) {
