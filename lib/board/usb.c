@@ -23,6 +23,7 @@
 #include <libopencm3/stm32/gpio.h>
 #include <libopencm3/usb/hid.h>
 #include <libopencm3/usb/usbd.h>
+#include <libopencm3/usb/dwc/otg_fs.h>
 #include <libopencm3/stm32/desig.h>
 #include <libopencm3/stm32/rcc.h>
 #include "keepkey/board/keepkey_board.h"
@@ -316,6 +317,9 @@ static enum usbd_request_return_codes hid_control_request(
 
 static volatile char tiny = 0;
 
+/* Set while nothing reads the security-key endpoint. */
+static bool u2f_reader_absent = false;
+
 #include "usb_rx_callbacks.h"
 
 static void set_config(usbd_device* dev, uint16_t wValue) {
@@ -343,6 +347,14 @@ static void set_config(usbd_device* dev, uint16_t wValue) {
 }
 
 static usbd_device* usbd_dev;
+
+/* Only usbd_poll() can serve a bus reset. */
+static bool usb_reset_pending(void) {
+  return OTG_FS_GINTSTS & OTG_GINTSTS_ENUMDNE;
+}
+
+#include "usb_tx.h"
+
 static uint8_t usbd_control_buffer[256] __attribute__((aligned(2)));
 
 static const struct usb_device_capability_descriptor* capabilities[] = {
@@ -441,9 +453,8 @@ bool msg_write(MessageType msg_id, const void* msg) {
     memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos, 64 - 1);
 
 #ifndef EMULATOR
-    while (usbd_ep_write_packet(usbd_dev, ENDPOINT_ADDRESS_IN, tmp_buffer,
-                                64) == 0) {
-    };
+    if (!usb_write_packet(ENDPOINT_ADDRESS_IN, tmp_buffer, USB_REPLY_TIMEOUT))
+      return false;
 #else
     if (emulatorSocketWrite(0, tmp_buffer, sizeof(tmp_buffer)) !=
         sizeof(tmp_buffer))
@@ -487,9 +498,9 @@ bool msg_debug_write(MessageType msg_id, const void* msg) {
     memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos, 64 - 1);
 
 #ifndef EMULATOR
-    while (usbd_ep_write_packet(usbd_dev, ENDPOINT_ADDRESS_DEBUG_IN, tmp_buffer,
-                                64) == 0) {
-    };
+    if (!usb_write_packet(ENDPOINT_ADDRESS_DEBUG_IN, tmp_buffer,
+                          USB_REPLY_TIMEOUT))
+      return false;
 #else
     emulatorSocketWrite(1, tmp_buffer, sizeof(tmp_buffer));
 #endif
@@ -509,9 +520,7 @@ __attribute__((weak)) void emulator_u2f_tx(const U2FHID_FRAME* u2f_pkt) {
 
 void queue_u2f_pkt(const U2FHID_FRAME* u2f_pkt) {
 #ifndef EMULATOR
-  while (usbd_ep_write_packet(usbd_dev, ENDPOINT_ADDRESS_U2F_IN, u2f_pkt, 64) ==
-         0) {
-  };
+  usb_write_u2f(u2f_pkt);
 #else
   emulator_u2f_tx(u2f_pkt);
 #endif

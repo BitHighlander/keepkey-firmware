@@ -135,9 +135,11 @@ bool zcash_compute_v6_shielded_sighash(const uint8_t header_digest[32],
  * other pair must be refused before confirmation. */
 bool zcash_tx_version_supported(uint32_t version, uint32_t version_group_id);
 
-/* Consensus branches with the Ironwood pool: NU6.3 (0x37A5165B) and NU7
- * (0x77190AD9, mainnet since height 3,543,405). Both carry Ironwood bundles
- * and refuse value entering the Orchard pool (ZIP 258). */
+/* NU8: ZIP 280, mainnet height 3,685,000. v5 and v6 stay valid. */
+#define ZCASH_BRANCH_NU8 0x42E13092u
+
+/* NU6.3, NU7 and NU8 carry Ironwood bundles and refuse value entering the
+ * Orchard pool (ZIP 258). */
 bool zcash_branch_has_ironwood(uint32_t branch_id);
 
 /* The consensus branches a v5/v6 transaction is signed for: NU5, NU6, NU6.1,

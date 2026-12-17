@@ -303,8 +303,9 @@ void signing_test_reply(bool segwit, bool signed_input, bool empty_witness,
 /* A validated signing stage renews the idle deadline before its response. */
 static void send_signing_request(void) {
   note_workflow_progress();
-  if (msg_write(MessageType_MessageType_TxRequest, &resp))
-    update_payment_history();
+  /* A reply that times out can already have delivered its signature. */
+  msg_write(MessageType_MessageType_TxRequest, &resp);
+  update_payment_history();
 }
 
 void send_req_1_input(void) {

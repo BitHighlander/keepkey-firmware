@@ -432,7 +432,7 @@ KNOWN_CAPABILITIES = frozenset((
     "evm-certified-intent", "evm-max-amount-review", "evm-tx-metadata",
     "evm-signed-token-identity", "evm-unknown-token-review", "hive-release-review",
     "legacy-evm-router-signing", "maya-single-message", "monero-signing",
-    "osmosis-wire-guards",
+    "near-swap-order", "osmosis-wire-guards",
     "permit2-review", "prompt-workflow-unwind", "protected-ping-presence",
     "ripple-memo-policy", "session-trust-lifetime", "solana-certified-review",
     "solana-lut-attestation", "solana-runtime-review", "solana-two-step-signing",
@@ -500,7 +500,7 @@ RELEASE_CAPABILITIES["7.17.0"] = {
         "erc7730-typed-iteration", "erc7730-typed-settlement",
         "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
         "unverified-tx-confirm", "evm-signed-token-identity",
-        "solana-two-step-signing",
+        "solana-two-step-signing", "near-swap-order",
     },
 }
 
@@ -579,7 +579,10 @@ def device_controls(product, fw_version):
     if fw_version != "7.17.0":
         return frozenset()
     required = set()
-    for source, suites in _DEVICE_SUITES.items():
+    suites_by_source = dict(_DEVICE_SUITES)
+    if product == "full":
+        suites_by_source["fsm.cpp"] = dict(suites_by_source["fsm.cpp"], NearSwap=3)
+    for source, suites in suites_by_source.items():
         path = ROOT / "unittests" / "firmware" / source
         tests = re.findall(r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", path.read_text(), re.M)
         for suite, minimum in suites.items():
@@ -592,6 +595,14 @@ def device_controls(product, fw_version):
     if product == "full":
         required.remove("Storage.BitcoinOnlyBandMigrates")
         required.update(python_cases("test_msg_ton_signtx"))
+        required.update(python_cases("test_msg_near_swap"))
+        # The shared Python suite also runs against earlier firmware.
+        # These review paths must run on the 7.17 Full product.
+        required.update(python_cases("test_msg_ethereum_erc7730_safe_batch"))
+        required.add("test_msg_solana_lut_attestation.TestSolanaLutAttestation."
+                     "test_attested_accounts_are_shown_and_blind_sign_still_follows")
+        required.add("test_msg_solana_signtx.TestMsgSolanaSignTx."
+                     "test_solana_sign_x402_zero_lut_usdc_payment")
     elif product == "bitcoin-only":
         required.remove("Storage.BitcoinOnlyBandRefused")
         required.remove("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish")
