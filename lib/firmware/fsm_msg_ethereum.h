@@ -771,7 +771,8 @@ static void show_erc7730_safe_to_l2(Erc7730Workflow* workflow) {
 }
 
 /* A raw bytes/string value longer than the device captures: refused in
- * calldata; typed data has already shown it in full during its walk. */
+ * calldata; typed data has already shown it in full during its walk, or,
+ * for SafeTx.data an embedded field covered, decoded it. */
 static void show_erc7730_long_value(Erc7730Workflow* workflow, size_t length) {
   if (!workflow->typed_data) {
     fail_erc7730_field(workflow, FailureType_Failure_Other,
@@ -784,7 +785,9 @@ static void show_erc7730_long_value(Erc7730Workflow* workflow, size_t length) {
     return;
   }
   char formatted[48];
-  snprintf(formatted, sizeof(formatted), "Shown above in full: %lu bytes",
+  snprintf(formatted, sizeof(formatted),
+           eip712_stream_safe_data_covered() ? "Decoded above: %lu bytes"
+                                             : "Shown above in full: %lu bytes",
            (unsigned long)length);
   show_erc7730_field(workflow, formatted);
 }
