@@ -4163,6 +4163,36 @@ TEST(Fsm, TokenCallWithNativeValueStillHitsNotVerified) {
   }
 }
 
+// A NO on a token-call review ends signing there: nothing after it is shown.
+TEST(Fsm, TokenCallReviewsHonourADecline) {
+  storage_setPolicy("AdvancedMode", false);
+  ASSERT_FALSE(storage_isPolicyEnabled("AdvancedMode"));
+  const struct {
+    const char* selector;
+    size_t length;
+    uint8_t last;
+    const char* title;
+  } cases[] = {
+      {"\xa2\x2c\xb4\x65", 68, 1, "Approve ALL"},
+      {"\xa2\x2c\xb4\x65", 68, 0, "Revoke approval"},
+      {"\x39\x50\x93\x51", 68, 7, "Raise allowance"},
+      {"\xa4\x57\xc2\xd7", 68, 7, "Lower allowance"},
+      {"\x23\xb8\x72\xdd", 100, 7, "Token transfer"},
+      {"\x42\x84\x2e\x0e", 100, 7, "NFT transfer"},
+  };
+  for (const auto& c : cases) {
+    EthereumSignTx msg = unlistedCall(c.selector, c.length);
+    msg.data_initial_chunk.bytes[c.length - 1] = c.last;
+    Shown shown = signApproval(&msg, 0);
+    ASSERT_EQ(1u, shown.titles.size())
+        << c.title << ::testing::PrintToString(shown.titles);
+    EXPECT_EQ(0u, shown.titles[0].rfind(c.title, 0)) << shown.titles[0];
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode())
+        << c.title;
+    EXPECT_FALSE(ethereum_signing_isInProgress()) << c.title;
+  }
+}
+
 // A 78-digit amount is never split across screens, and an unlimited approve
 // still shows its own warning first.
 TEST(Fsm, LargeAmountsStayWholeOnOneScreen) {
@@ -4357,12 +4387,22 @@ TEST(Fsm, UnlimitedApprovalOfAnUnknownTokenNamesItsContract) {
   EXPECT_EQ(std::string("Allow ") + kSpender +
                 " to spend ALL your 0x3333333333333333333333333333333333333333",
             shown.bodies[0] + shown.bodies[1]);
-  // The unknown-token review then shows UNLIMITED, not a 78-digit number.
+  // The unknown-token review then shows UNLIMITED and the whole number, which
+  // an ERC-721 reads as the token ID.
+  const std::string number =
+      "1157920892373161954235709850086879078532699846656405640"
+      "39457584007913129639935";
   std::string review;
-  for (size_t i = 2; i < shown.titles.size(); i++)
-    if (shown.titles[i].rfind("Approve", 0) == 0) review += shown.bodies[i];
-  EXPECT_NE(std::string::npos, review.find("withdraw up to UNLIMITED?"))
+  size_t holders = 0;
+  for (size_t i = 2; i < shown.titles.size(); i++) {
+    if (shown.titles[i].rfind("Approve", 0) != 0) continue;
+    review += shown.bodies[i];
+    if (shown.bodies[i].find(number) != std::string::npos) holders++;
+  }
+  EXPECT_NE(std::string::npos,
+            review.find("UNLIMITED amount or token ID: " + number + "?"))
       << review;
+  EXPECT_EQ(1u, holders) << "a page break landed inside the number";
 }
 
 // Native value or trailing calldata make it no standard approve, but the
