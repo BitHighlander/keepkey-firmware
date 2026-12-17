@@ -172,6 +172,8 @@ bool eip712_stream_safe_multisend(const uint8_t address[20], uint64_t chain_id);
  * Suppresses its raw hex, preserving every device-owned warning. Failure of
  * inner review must end the entire signature. */
 bool eip712_stream_cover_safe_data(void);
+/* SafeTx.data was decoded by an embedded formatter and is not shown raw. */
+bool eip712_stream_safe_data_covered(void);
 /* The domain separator (source 5) or the primary type hash (source 6) of the
  * document being walked, for ERC-7730 container paths. */
 bool eip712_stream_container_hash(uint16_t source_index, uint8_t value[32]);
