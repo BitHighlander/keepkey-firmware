@@ -4063,6 +4063,7 @@ std::string lastBody(const Shown& shown, const char* title) {
 
 // The last screen says what the transaction sends, not "the message".
 TEST(Fsm, FinalScreenNamesWhatIsSent) {
+  ScopedFlash flash;  // storage_init(): the policy table this test sets
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   const char* approval = "Send the approval change from your wallet";
   const struct {
@@ -4122,6 +4123,7 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
 
 // A refusal of the request's shape is not the user declining it.
 TEST(Fsm, ShortFirstChunkIsRefusedAsMalformedNotDeclined) {
+  ScopedFlash flash;  // storage_init(): the policy table this test sets
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   EthereumSignTx msg = unlistedCall("\xde\xad\xbe\xef", 68);
   msg.data_initial_chunk.size = 3;  // less than min(data_total, 132)
@@ -4144,6 +4146,7 @@ TEST(Fsm, ShortFirstChunkIsRefusedAsMalformedNotDeclined) {
 
 // A standard token call that also moves native value is not reviewed as one.
 TEST(Fsm, TokenCallWithNativeValueStillHitsNotVerified) {
+  ScopedFlash flash;  // storage_init(): the policy table this test sets
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   for (const auto& c : {std::make_pair("\x23\xb8\x72\xdd", (size_t)100),
                         std::make_pair("\x39\x50\x93\x51", (size_t)68),
@@ -4196,6 +4199,7 @@ TEST(Fsm, TokenCallReviewsHonourADecline) {
 // A 78-digit amount is never split across screens, and an unlimited approve
 // still shows its own warning first.
 TEST(Fsm, LargeAmountsStayWholeOnOneScreen) {
+  ScopedFlash flash;  // storage_init(): the policy table this test sets
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   const std::string max256 =
       "11579208923731619542357098500868790785326998466564056403945758400791312"
