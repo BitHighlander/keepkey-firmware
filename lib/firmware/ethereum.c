@@ -1479,6 +1479,8 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                  !signed_metadata_available() &&
                  erc7730_workflow_state()->phase == ERC7730_WORKFLOW_IDLE &&
                  (token == NULL ? data_total == 0 : token != UnknownToken);
+  const bool order = contact_book_is_order();
+  if (order) contact = false;
   const uint8_t* recipient = NULL;
   const char* call_title = NULL;
   if (needs_confirm) {
@@ -1540,7 +1542,10 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       title = "Send";
       BRT = ButtonRequestType_ButtonRequest_ConfirmOutput;
     }
-    if (!confirm(BRT, title, "%s", confirm_body_message)) {
+    if ((order && !is_approve && wanchain_tx_type == 0 && msg->has_chain_id &&
+         msg->to.size == 20 && (data_total == 0 || token) &&
+         !contact_book_confirm_evm(chain_id, recipient)) ||
+        !confirm(BRT, title, "%s", confirm_body_message)) {
       contact_book_clear();
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Signing cancelled by user");

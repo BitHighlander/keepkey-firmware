@@ -1990,6 +1990,7 @@ void zcashAddIronwood(ZcashSignPCZT& msg, uint32_t n_ironwood,
 constexpr uint32_t kZcashBranchNu62 = 0x5437F330;
 constexpr uint32_t kZcashBranchNu63 = 0x37A5165B;
 constexpr uint32_t kZcashBranchNu7 = 0x77190AD9;
+constexpr uint32_t kZcashBranchNu8 = 0x42E13092;
 
 // Re-targets a v6 request at another consensus branch: the branch is in the
 // header digest, so that is recomputed too.
@@ -2009,7 +2010,7 @@ void zcashLe32(std::vector<uint8_t>& out, uint32_t v) {
 // is the transparent component (the S.2 per-input digest for a transparent
 // signature); NULL means no transparent part. An absent Ironwood digest is the
 // empty one. Checked against librustzcash's NU6.3 vectors before it is
-// trusted for NU7.
+// trusted for NU7 and NU8.
 void zcashSpecV6Sighash(const ZcashSignPCZT& msg, const uint8_t* transparent,
                         uint8_t out[32]) {
   std::vector<uint8_t> header;
@@ -2559,11 +2560,11 @@ TEST_F(ReviewHandlers, ZcashTransparentInputLimit) {
   EXPECT_STREQ("Too many transparent inputs", fsm_test_lastFailureMessage());
 }
 
-// Transparent-only sends on NU7: the same TEX step 2 with branch 0x77190AD9
-// signs, and its one ECDSA signature verifies under the NU7 per-input sighash
+// Transparent-only sends on NU7 and NU8: the same TEX step 2 signs, and
+// its ECDSA signature verifies under the requested branch per-input sighash
 // and not under the NU6.3 one, so the device committed to the branch it was
 // given. The spec composition reproduces librustzcash's NU6.3 sighash first.
-TEST_F(ReviewHandlers, ZcashNu7TransparentOnlySignsUnderTheNu7Sighash) {
+void zcashCheckTransparentBranch(uint32_t branch) {
   const auto pubkey = zcashTransparentPubkey(0, 2);
   ZcashTexStep2 t = zcashTexStep2(true);
   t.output.is_tex = true;
@@ -2584,12 +2585,15 @@ TEST_F(ReviewHandlers, ZcashNu7TransparentOnlySignsUnderTheNu7Sighash) {
   ASSERT_TRUE(zcash_compute_transparent_sighash_digest(&in, 1, &out, 1, 0, 0x01,
                                                        input_digest));
 
-  uint8_t nu63[32], nu7[32];
+  uint8_t nu63[32], requested[32], other[32];
   zcashSpecV6Sighash(t.msg, input_digest, nu63);
   ASSERT_EQ(zcashHex(kZcashTexStep2V6Sighash),
             std::vector<uint8_t>(nu63, nu63 + 32));
-  zcashSetBranch(t.msg, kZcashBranchNu7);
-  zcashSpecV6Sighash(t.msg, input_digest, nu7);
+  zcashSetBranch(t.msg, branch == kZcashBranchNu7 ? kZcashBranchNu8
+                                                 : kZcashBranchNu7);
+  zcashSpecV6Sighash(t.msg, input_digest, other);
+  zcashSetBranch(t.msg, branch);
+  zcashSpecV6Sighash(t.msg, input_digest, requested);
 
   const auto run = zcashRunTex(t.msg, {t.output}, {t.input}, {});
   ASSERT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
@@ -2600,8 +2604,17 @@ TEST_F(ReviewHandlers, ZcashNu7TransparentOnlySignsUnderTheNu7Sighash) {
   uint8_t sig[64];
   ASSERT_EQ(0, ecdsa_sig_from_der(run.transparent[0].data(),
                                   run.transparent[0].size(), sig));
-  EXPECT_EQ(0, ecdsa_verify_digest(&secp256k1, pubkey.data(), sig, nu7));
+  EXPECT_EQ(0, ecdsa_verify_digest(&secp256k1, pubkey.data(), sig, requested));
+  EXPECT_NE(0, ecdsa_verify_digest(&secp256k1, pubkey.data(), sig, other));
   EXPECT_NE(0, ecdsa_verify_digest(&secp256k1, pubkey.data(), sig, nu63));
+}
+
+TEST_F(ReviewHandlers, ZcashNu7TransparentOnlySignsUnderTheNu7Sighash) {
+  zcashCheckTransparentBranch(kZcashBranchNu7);
+}
+
+TEST_F(ReviewHandlers, ZcashNu8TransparentOnlySignsUnderTheNu8Sighash) {
+  zcashCheckTransparentBranch(kZcashBranchNu8);
 }
 
 // A transparent-only request is refused, with no signature, when it has no
@@ -2680,7 +2693,7 @@ TEST_F(ReviewHandlers, ZcashTransparentOnlyRefusals) {
 // Transactions consensus can never accept are refused before any screen:
 // reserved flag bits (Orchard bits 2..7, Ironwood bits 3..7), value entering
 // the Orchard pool from NU6.3, a crossing outside a v6 NU6.3-or-later
-// transaction, and more than 16 actions in all. Every rule holds on NU7 too.
+// transaction, and more than 16 actions in all. These rules apply through NU8.
 TEST_F(ReviewHandlers, ZcashRefusesBundlesConsensusRejects) {
   std::vector<ZcashPCZTAction> orchard, ironwood;
   for (const auto& v : kZcashMigrationTransferOrchard)
@@ -2723,10 +2736,10 @@ TEST_F(ReviewHandlers, ZcashRefusesBundlesConsensusRejects) {
       {"17 actions", [](ZcashSignPCZT& m) { m.n_ironwood_actions = 15; },
        "Too many Orchard actions"},
   };
-  for (uint32_t branch : {kZcashBranchNu63, kZcashBranchNu7})
+  for (uint32_t branch : {kZcashBranchNu63, kZcashBranchNu7, kZcashBranchNu8})
     for (const auto& tc : cases) {
-      SCOPED_TRACE(std::string(tc.name) +
-                   (branch == kZcashBranchNu7 ? " (NU7)" : " (NU6.3)"));
+      SCOPED_TRACE(branch);
+      SCOPED_TRACE(tc.name);
       ZcashSignPCZT msg =
           zcashV6Request(2, orchard_digest, 0x03, 1015000, 15000);
       zcashSetBranch(msg, branch);
@@ -2743,11 +2756,11 @@ TEST_F(ReviewHandlers, ZcashRefusesBundlesConsensusRejects) {
     }
 }
 
-// NU7 (ZIP 259, branch 0x77190AD9) keeps the Ironwood pool, so the ZIP 318
+// NU7 and NU8 (ZIP 280) keep the Ironwood pool, so the ZIP 318
 // migration transfer is the same transaction with a new branch. The device
 // streams both bundles and signs; the signature verifies under the sighash
 // written from the spec, whose NU6.3 form reproduces librustzcash's vector.
-TEST_F(ReviewHandlers, ZcashNu7MigrationTransferSignsBothPools) {
+void zcashCheckMigrationTransfer(uint32_t branch) {
   std::vector<ZcashPCZTAction> orchard, ironwood, actions;
   for (const auto& v : kZcashMigrationTransferOrchard)
     orchard.push_back(zcashMigrationAction(orchard.size(), v));
@@ -2768,7 +2781,7 @@ TEST_F(ReviewHandlers, ZcashNu7MigrationTransferSignsBothPools) {
   ASSERT_EQ(zcashHex(kZcashMigrationTransferSighash),
             std::vector<uint8_t>(sighash, sighash + 32));
 
-  zcashSetBranch(msg, kZcashBranchNu7);
+  zcashSetBranch(msg, branch);
   zcashSpecV6Sighash(msg, nullptr, sighash);
   ASSERT_NE(zcashHex(kZcashMigrationTransferSighash),
             std::vector<uint8_t>(sighash, sighash + 32));
@@ -2787,8 +2800,16 @@ TEST_F(ReviewHandlers, ZcashNu7MigrationTransferSignsBothPools) {
                                        run.signatures[0].data()));
 }
 
+TEST_F(ReviewHandlers, ZcashNu7MigrationTransferSignsBothPools) {
+  zcashCheckMigrationTransfer(kZcashBranchNu7);
+}
+
+TEST_F(ReviewHandlers, ZcashNu8MigrationTransferSignsBothPools) {
+  zcashCheckMigrationTransfer(kZcashBranchNu8);
+}
+
 // The Ironwood session guard: an Ironwood-only request (shielded_pool
-// IRONWOOD) is admitted on NU6.3 and NU7 and refused, before any screen, on
+// IRONWOOD) is admitted on NU6.3 through NU8 and refused, before any screen, on
 // any branch without the Ironwood pool. This pins the branch guard only; the
 // signing paths are covered by the crossing and transparent tests above. The
 // fixture is self-consistent: an Ironwood-only request carries its bundle's
@@ -2806,6 +2827,8 @@ TEST_F(ReviewHandlers, ZcashIronwoodSessionNeedsAnIronwoodBranch) {
     bool admitted;
   } cases[] = {{kZcashBranchNu63, true},
                {kZcashBranchNu7, true},
+               {kZcashBranchNu8, true},
+               {0x9230E142, false},
                {kZcashBranchNu62, false},
                {0, false},
                {0x77190AD8, false}};
@@ -2840,7 +2863,7 @@ TEST_F(ReviewHandlers, ZcashIronwoodSessionNeedsAnIronwoodBranch) {
 
 // The consensus branch is in every sighash, so a branch this firmware does not
 // know makes a signature for some other chain: refused before any screen.
-// Every branch of the v5/v6 era, NU5 to NU7 (the ids Desktop's height table
+// Every branch of the v5/v6 era, NU5 to NU8 (the ids Desktop's height table
 // uses), is admitted (control). 0x37519621 is python-keepkey's old default.
 TEST_F(ReviewHandlers, ZcashUnknownConsensusBranchIsRefused) {
   uint8_t orchard[32];
@@ -2851,6 +2874,7 @@ TEST_F(ReviewHandlers, ZcashUnknownConsensusBranchIsRefused) {
   } cases[] = {{0xC2D6D0B4, true},       {0xC8E71055, true},
                {0x4DEC4DF0, true},       {kZcashBranchNu62, true},
                {kZcashBranchNu63, true}, {kZcashBranchNu7, true},
+               {kZcashBranchNu8, true},  {0x9230E142, false},
                {0x37519621, false},      {0, false},
                {0x77190AD8, false},      {0xC2D6D0B5, false}};
   for (const auto& tc : cases) {

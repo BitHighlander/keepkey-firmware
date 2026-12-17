@@ -18,6 +18,7 @@ usb_rx_callback_t user_rx_callback;
 usb_rx_callback_t user_debug_rx_callback;
 usb_u2f_rx_callback_t user_u2f_rx_callback;
 char tiny;
+bool u2f_reader_absent;
 
 int usbd_ep_read_packet(usbd_device*, uint8_t ep, void* buf, uint16_t length) {
   endpoint = ep;
@@ -69,4 +70,79 @@ TEST(USBCallbacks, MainShortCompleteEmptyErrorAndScrubbing) {
 }
 TEST(USBCallbacks, DebugShortCompleteEmptyErrorAndScrubbing) {
   check_callback(debug_rx_callback, 0x02);
+}
+
+namespace {
+usbd_device* usbd_dev;
+uint32_t now;
+int busy, sent;
+bool reset_pending;
+// Each attempt takes one tick, so a wait is measured in attempts.
+uint16_t usbd_ep_write_packet(usbd_device*, uint8_t ep, const void*,
+                              uint16_t length) {
+  static int calls;
+  if (++calls > 1000000) {
+    ADD_FAILURE() << "the transmit loop has no limit";
+    abort();
+  }
+  endpoint = ep;
+  EXPECT_EQ(64, length);
+  now++;
+  if (busy > 0 && busy--) return 0;
+  sent++;
+  return length;
+}
+bool usb_reset_pending() { return reset_pending; }
+#define getSysTime() now
+#define ENDPOINT_ADDRESS_U2F_IN 0x83
+#include "../../lib/board/usb_tx.h"
+#undef ENDPOINT_ADDRESS_U2F_IN
+#undef getSysTime
+}  // namespace
+
+TEST(USBTransmit, AbsentReaderCannotHoldTheDevice) {
+  uint8_t packet[64] = {0};
+  for (uint32_t start : {0u, UINT32_MAX - 100}) {  // also across clock wrap
+    now = start;
+    sent = busy = 0;
+    EXPECT_TRUE(usb_write_packet(0x81, packet, USB_REPLY_TIMEOUT));
+    busy = 4000;  // slow reader
+    EXPECT_TRUE(usb_write_packet(0x81, packet, USB_REPLY_TIMEOUT));
+    EXPECT_EQ(2, sent);
+    EXPECT_EQ(0x81, endpoint);
+    busy = INT32_MAX;
+    now = start;
+    EXPECT_FALSE(usb_write_packet(0x81, packet, USB_REPLY_TIMEOUT));
+    EXPECT_EQ(5000u, now - start);
+    EXPECT_EQ(2, sent);
+  }
+}
+
+TEST(USBTransmit, BusResetEndsTheWait) {
+  uint8_t packet[64] = {0};
+  now = 0;
+  busy = INT32_MAX;
+  reset_pending = true;
+  EXPECT_FALSE(usb_write_packet(0x81, packet, USB_REPLY_TIMEOUT));
+  EXPECT_EQ(1u, now);
+  reset_pending = false;
+}
+
+TEST(USBTransmit, AbsentSecurityKeyReaderWaitsOncePerReply) {
+  uint8_t packet[64] = {0};
+  now = sent = 0;
+  busy = INT32_MAX;
+  u2f_reader_absent = false;
+  for (int i = 0; i < 129; i++) usb_write_u2f(packet);
+  EXPECT_EQ(0x83, endpoint);
+  EXPECT_EQ(500u + 128u, now);
+  EXPECT_EQ(0, sent);
+
+  // A new request means the reader is back, before it collects the old frame.
+  read_result = 64;
+  user_u2f_rx_callback = nullptr;
+  u2f_rx_callback(nullptr, 0);
+  busy = 10;
+  usb_write_u2f(packet);
+  EXPECT_EQ(1, sent);
 }
