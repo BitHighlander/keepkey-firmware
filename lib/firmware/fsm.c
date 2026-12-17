@@ -551,8 +551,10 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       fsm_abort_signing_workflows();
       return true;
     case MessageType_MessageType_EthereumTxAck:
+      /* A typed root replays its inner calls from typed-data values only. */
       if (!ethereum_signing_isInProgress() &&
-          erc7730_workflow_state()->phase != ERC7730_WORKFLOW_CALLDATA)
+          (erc7730_workflow_state()->phase != ERC7730_WORKFLOW_CALLDATA ||
+           erc7730_workflow_state()->typed_root))
         return reject_stale_continuation("Signing not in progress");
       return true;
     case MessageType_MessageType_EthereumTypedDataStructAck:
