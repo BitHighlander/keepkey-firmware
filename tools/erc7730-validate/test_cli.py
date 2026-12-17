@@ -74,7 +74,8 @@ class ValidatorCLI(unittest.TestCase):
         self.check_bytes(valid_program() + b"\x00", 1, b"device verifier refused")
 
     def test_trailing_data_flag(self):
-        # Header byte 6: TRAILING_DATA (bit 0) is the only flag, for calldata.
+        # Header byte 6: TRAILING_DATA (bit 0) is calldata's only flag;
+        # SETTLEMENT (bit 1) is typed data's.
         data = valid_program()
         data[6] = 1
         self.check_bytes(data, 0)

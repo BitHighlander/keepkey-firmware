@@ -31,7 +31,8 @@
  * 15 solanaAddress (a bytes32 shown as the base58 Solana address it is),
  * 16 uniswapV3Path (a packed V3 path shown token by token, every hop's pool
  * parameter between them: uniswap_v3_path.h).
- * Embedded calldata is executed for calldata definitions only; its roles are
+ * Embedded calldata is executed for calldata definitions, and in typed data
+ * for the data member of a canonical SafeTx; its roles are
  * 1 the inner calldata (bytes), 15 the callee, 17 the value it moves and
  * 18 whose authority it runs with (16, the selector, is not executed: the
  * device reads the selector from the inner bytes). */

@@ -1282,9 +1282,15 @@ static void note_token_words(Erc7730Field* field, const uint8_t* prefix,
 bool erc7730_workflow_inner_token_call(const Erc7730Workflow* workflow) {
   if (!workflow) return false;
   const Erc7730Field* field = &workflow->field;
+  /* As at top level (ethereum.c): no native value moves with the call, and
+   * 0xEeee..EEeE is no token's contract. */
+  for (size_t i = 0; field->has_value && i < 32; i++)
+    if (field->value[i]) return false;
+  size_t ee = 0;
+  while (ee < 20 && field->address[ee] == 0xee) ee++;
   return field->kind == 13 && field->has_inner && field->has_address &&
          field->token_words && field->inner_length == 68 &&
-         !workflow->safe_delegatecall;
+         !workflow->safe_delegatecall && ee != 20;
 }
 
 bool erc7730_workflow_inner_empty_call(const Erc7730Workflow* workflow) {
