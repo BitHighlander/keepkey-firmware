@@ -3026,13 +3026,16 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
   }
   /* This value is the field's: the field shows it, the last walk does not.
    * An iteration's count is shown by its fields' "i of n" titles, so an
-   * empty array, which shows no field, is left for the last walk. */
+   * empty array, which shows no field, is left for the last walk. A Safe
+   * call shows its own value and authority, not the leaves its definition
+   * names for them (erc7730_workflow_safe_exec_field): those stay. */
   const bool empty_count =
       workflow->display_stage == ERC7730_DISPLAY_ITERATION &&
       msg->value.size == 2 && msg->value.bytes[0] == 0 &&
       msg->value.bytes[1] == 0;
   if (workflow->phase == ERC7730_WORKFLOW_TYPED_DATA && !captured &&
       workflow->calldata.capture_found && !empty_count &&
+      (workflow->field.kind != 13 || workflow->field.pending_role < 17) &&
       erc7730_workflow_certified(workflow) &&
       erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY)
     eip712_stream_leaf_covered();
