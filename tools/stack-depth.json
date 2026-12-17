@@ -131,6 +131,11 @@
     "encode_field": {"targets": ["pb_enc_*"]}
   },
 
+  "byte_tables": {
+    "_why": "AES tables of plain bytes. Four of them can spell a function address",
+    "sizes": {"sbox": 512, "t_shiftRows": 16, "t_shiftRows_D": 16}
+  },
+
   "not_called": {
     "vectors": {
       "_why": "vector table entries: exception handlers run in handler mode on the MSP; reset_handler is the entry",
