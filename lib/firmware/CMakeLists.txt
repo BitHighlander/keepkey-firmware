@@ -50,6 +50,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       signed_metadata.c
       contact_book.c
       uniswap_ur.c
+      uniswap_v3_path.c
       mayachain.c
       nano.c
       osmosis.c

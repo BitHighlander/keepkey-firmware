@@ -25,6 +25,7 @@ typedef enum {
   URO_SWEEP,
   URO_PAY_PORTION,
   URO_TRANSFER,
+  URO_PERMIT2_TRANSFER_FROM = 13,
 } UroKind;
 
 /* Recipient constants the router substitutes (Constants.sol). */
