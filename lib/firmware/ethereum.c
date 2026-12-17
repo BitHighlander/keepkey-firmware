@@ -1542,10 +1542,18 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       title = "Send";
       BRT = ButtonRequestType_ButtonRequest_ConfirmOutput;
     }
-    if ((order && !is_approve && wanchain_tx_type == 0 && msg->has_chain_id &&
-         msg->to.size == 20 && (data_total == 0 || token) &&
-         !contact_book_confirm_evm(chain_id, recipient)) ||
-        !confirm(BRT, title, "%s", confirm_body_message)) {
+    /* A transfer's word is its amount: the contract names the token. */
+    const bool deposit = order && !is_approve && wanchain_tx_type == 0 &&
+                         msg->has_chain_id && msg->to.size == 20 &&
+                         (data_total == 0 || token);
+    if ((deposit &&
+         !(contact_book_pay(
+               token ? msg->to.bytes : NULL, token ? 20 : 0,
+               token ? msg->data_initial_chunk.bytes + 36 : msg->value.bytes,
+               token ? 32 : msg->value.size) &&
+           contact_book_confirm_evm(chain_id, recipient))) ||
+        (!(deposit && contact_book_covered()) &&
+         !confirm(BRT, title, "%s", confirm_body_message))) {
       contact_book_clear();
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Signing cancelled by user");

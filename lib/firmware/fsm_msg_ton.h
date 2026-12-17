@@ -149,9 +149,11 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
     char contact[70];
     ton_formatAmount(amount, sizeof(amount), msg->amount);
     if (!ton_contact_address(msg->to_address, contact) ||
+        !contact_book_pay_u64(NULL, 0, msg->amount) ||
         !contact_book_confirm_address("ton:-239", contact) ||
-        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Transfer",
-                 "Send %s to\n%s", amount, msg->to_address) ||
+        (!contact_book_covered() &&
+         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Transfer",
+                  "Send %s to\n%s", amount, msg->to_address)) ||
         (msg->has_memo && msg->memo[0] &&
          !confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput,
                         "TON Memo", (const uint8_t*)msg->memo,

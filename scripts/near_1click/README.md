@@ -18,7 +18,10 @@ screen is missing or wrong. The script uses dummy transaction state, discards
 any signature and has no broadcast step. UTXO sources and USDT-on-TON stop
 after order review.
 
-Wire 1714 preloads one authenticated order. The deposit mark verifies the
-recipient on its network. The send amount on that page is the quote amount.
-Check the signer's actual asset, amount and fees independently. The device has
-no trusted UTC clock. Clients must check freshness and unfunded status.
+Wire 1714 preloads one authenticated order. Its review shows the deposit
+first, then the payout and refund. The deposit mark verifies the recipient on
+its network. The send amount on that page is the quote amount. A payment of
+exactly that amount of the order's asset to the deposit shows the deposit page
+in place of the signer's own output page (capability 39), and any other amount
+of it there is refused. Check fees independently. The device has no trusted UTC
+clock. Clients must check freshness and unfunded status.
