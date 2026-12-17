@@ -175,6 +175,8 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
       Features_Capability_CAPABILITY_PERMIT2_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_CERTIFIED_REVIEW,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
+      Features_Capability_CAPABILITY_CERTIFIED_CONTACTS_ALL_CHAINS,
+      Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
 #endif
   };
   _Static_assert(sizeof(capabilities) <= sizeof(resp->capabilities),

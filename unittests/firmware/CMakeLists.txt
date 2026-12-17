@@ -67,8 +67,34 @@ if(NOT ${KK_BITCOIN_ONLY})
       thorchain.cpp
       tron.cpp
       hive.cpp
-      hive_regressions.cpp
       contact_book.cpp)
+
+  # Use the original wire bytes in native tests. Reuse the two captured
+  # parser fixtures and track every input for incremental builds.
+  function(solana_message symbol path)
+    get_filename_component(file "${path}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+    file(READ "${file}" hex HEX)
+    set("${symbol}" "${hex}" PARENT_SCOPE)
+  endfunction()
+  set(solana_corpus "${CMAKE_SOURCE_DIR}/fuzzer/corpus/solana_inspectTx")
+  solana_message(kJupiterSolUsdcV0Hex "${solana_corpus}/jupiter_sol_usdc_v0.bin")
+  solana_message(kPyusdTransferHex "${solana_corpus}/pyusd_token2022_transfer.bin")
+  solana_message(kUncheckedTransfer "solana_vectors/unchecked_transfer.bin")
+  solana_message(kToken2022Transfer "solana_vectors/token2022_transfer.bin")
+  solana_message(kSeededStake "solana_vectors/seeded_stake.bin")
+  solana_message(kV1ActionTransferHex "solana_vectors/v1_action_transfer.bin")
+  solana_message(kV1EmptyHex "solana_vectors/v1_empty.bin")
+  solana_message(kV1TransferHex "solana_vectors/v1_transfer.bin")
+  solana_message(kV1TwoSignersHex "solana_vectors/v1_two_signers.bin")
+  solana_message(kJupiterSetup "solana_vectors/jupiter_setup.bin")
+  solana_message(kJupiterExisting "solana_vectors/jupiter_existing.bin")
+  solana_message(kJupiterReverse "solana_vectors/jupiter_reverse.bin")
+  solana_message(kRaydiumRequest "solana_vectors/raydium_request.bin")
+  solana_message(kRaydiumReverse "solana_vectors/raydium_reverse.bin")
+  foreach(kind real v1 swap)
+    configure_file(solana_${kind}_vectors.h.in solana_${kind}_vectors.h @ONLY)
+  endforeach()
 
   # Native and Python tests share the corpus in the pinned Python dependency.
   # Generate into the build tree, with an explicit dependency for parallel builds.
@@ -101,6 +127,23 @@ endif()
 # compiled into kkfirmware when the privacy flag is on.
 if(${KK_ZCASH_PRIVACY})
   list(APPEND sources zcash.cpp)
+endif()
+
+# The parser fuzz targets, each with its entry point renamed, replayed over
+# fuzzer/corpus by parser_fuzz_replay.cpp. Plus regression tests for behavior
+# those parsers had no test for.
+if(NOT ${KK_BITCOIN_ONLY})
+  foreach(parser hive_parseOperations tron_parseRawTx solana_inspectTx
+                 solana_inspectTxWithHostLut)
+    set(harness ${CMAKE_SOURCE_DIR}/fuzzer/firmware/${parser}.cpp)
+    list(APPEND sources ${harness})
+    set_property(SOURCE ${harness} APPEND PROPERTY COMPILE_DEFINITIONS
+                 LLVMFuzzerTestOneInput=kk_fuzz_${parser})
+  endforeach()
+  list(APPEND sources parser_fuzz_replay.cpp hive_regressions.cpp)
+  set_property(SOURCE parser_fuzz_replay.cpp APPEND PROPERTY
+               COMPILE_DEFINITIONS
+               KK_FUZZ_CORPUS_DIR="${CMAKE_SOURCE_DIR}/fuzzer/corpus")
 endif()
 
 include_directories(

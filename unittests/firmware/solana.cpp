@@ -1,6 +1,16 @@
 extern "C" {
+#include "keepkey/board/draw.h"
+#include "keepkey/board/keepkey_display.h"
+#include "keepkey/board/layout.h"
+#include "keepkey/board/memory.h"
+#include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/home_sm.h"
+#include "keepkey/firmware/storage.h"
+#include "trezor/crypto/bip39.h"
 #include "keepkey/firmware/clearsign_root.h"
 #include "keepkey/firmware/solana.h"
+#include "keepkey/firmware/solana_review.h"
+#include "keepkey/firmware/solana_swap.h"
 #include "trezor/crypto/base58.h"
 #include "trezor/crypto/curves.h"
 #include "trezor/crypto/ecdsa.h"
@@ -12,9 +22,17 @@ extern "C" {
 }
 
 #include "clearsign_test_cert.h"
+#include "solana_real_vectors.h"
+#include "solana_v1_vectors.h"
+#include "solana_swap_vectors.h"
+#include "kkconfirm_driver.h"
+#include "test_board.h"
+#include "pb_decode.h"
+#include "pb_encode.h"
 #include "gtest/gtest.h"
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -49,13 +67,15 @@ TEST(Solana, MainnetUsdcIsFirmwareKnown) {
       0xc6, 0xfa, 0x7a, 0xf3, 0xbe, 0xdb, 0xad, 0x3a, 0x3d, 0x65, 0xf3,
       0x6a, 0xab, 0xc9, 0x74, 0x31, 0xb1, 0xbb, 0xe4, 0xc2, 0xd2, 0xf6,
       0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61};
-  const SolanaKnownToken* token = solana_findKnownToken(usdc_mint);
+  const SolanaKnownToken* token =
+      solana_findKnownToken(SOL_TOKEN_PROGRAM, usdc_mint);
   ASSERT_NE(token, nullptr);
   EXPECT_STREQ(token->symbol, "USDC");
   EXPECT_EQ(token->decimals, 6);
 
+  EXPECT_EQ(nullptr, solana_findKnownToken(SOL_TOKEN_2022_PROGRAM, usdc_mint));
   uint8_t unknown[32] = {0};
-  EXPECT_EQ(solana_findKnownToken(unknown), nullptr);
+  EXPECT_EQ(solana_findKnownToken(SOL_TOKEN_PROGRAM, unknown), nullptr);
 }
 
 TEST(Solana, DerivesAndMatchesAssociatedTokenRecipientOwner) {
@@ -313,9 +333,7 @@ TEST(Solana, ParseSPLTokenTransfer) {
   EXPECT_EQ(tx.instructions[0].amount, 1000000ULL);
 }
 
-TEST(Solana, Token2022TransferCheckedIsOpaque) {
-  /* A Token-2022 TransferChecked can invoke an undisclosed transfer hook / fee,
-   * so it must NOT clear-sign (only legacy SPL Token TransferChecked does). */
+TEST(Solana, Token2022TransferCheckedIsVerified) {
   uint8_t raw[512];
   size_t pos = 0;
   raw[pos++] = 1;
@@ -354,7 +372,7 @@ TEST(Solana, Token2022TransferCheckedIsOpaque) {
   raw[pos++] = 6; /* decimals */
 
   SolanaParsedTx tx;
-  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
 }
 
 /* Helper: build a Vote UpdateValidatorIdentity tx with the given instruction
@@ -602,17 +620,18 @@ TEST(Solana, ParseTxTooShort) {
 
 /* #550 boundary regressions, requested by independent review before PR #557
  * merged (and only added afterward, in round 4's remediation, per #583).
- * tx->accounts[] has exactly SOL_MAX_ACCOUNTS(32) entries; num_accounts must
+ * tx->accounts[] has exactly SOL_MAX_ACCOUNTS entries; num_accounts must
  * never be stored or used as a loop bound, whether it's a small overage
- * (33..255, which would read past accounts[31] as a uint16_t loop bound) or a
+ * (up to 255, which would read past the array as a uint16_t loop bound) or a
  * value that silently wraps to a small/zero uint8_t (256, 512, ...), which
  * would have reintroduced the original signer-check bypass this fix closed.
  * A key list that is not all there is MALFORMED. */
 TEST(Solana, RejectsAccountCountsAboveTheLimitOrWrapping) {
   /* Header (1 signer, 0 readonly signed, 1 readonly unsigned), then the
-   * compact-u16 account count: 33, 256 (0x80 0x02) and 512 (0x80 0x04). */
+   * compact-u16 account count: one past the limit, 256 (0x80 0x02) and 512
+   * (0x80 0x04). */
   const std::vector<std::vector<uint8_t>> counts = {
-      {33}, {0x80, 0x02}, {0x80, 0x04}};
+      {33}, {SOL_MAX_ACCOUNTS + 1}, {0x80, 0x02}, {0x80, 0x04}};
   for (const auto& count : counts) {
     std::vector<uint8_t> raw = {1, 0, 1};
     raw.insert(raw.end(), count.begin(), count.end());
@@ -628,8 +647,8 @@ TEST(Solana, RejectsAccountCountsAboveTheLimitOrWrapping) {
  * Legacy and v0, including counts that would wrap a uint8_t. */
 TEST(Solana, OversizedAccountListsAreOpaqueWithTheSignersLoaded) {
   const std::vector<std::vector<uint8_t>> counts = {
-      {33}, {0x80, 0x02}, {0x80, 0x04}};
-  const size_t num_keys[] = {33, 256, 512};
+      {SOL_MAX_ACCOUNTS + 1}, {0x80, 0x02}, {0x80, 0x04}};
+  const size_t num_keys[] = {SOL_MAX_ACCOUNTS + 1, 256, 512};
   for (bool v0 : {false, true}) {
     for (size_t c = 0; c < counts.size(); c++) {
       SCOPED_TRACE(testing::Message() << "v0=" << v0 << " keys=" << num_keys[c]);
@@ -683,7 +702,7 @@ TEST(Solana, OffchainEnvelopeIsMalformedLaterVersionsOpaque) {
   EXPECT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
             SOL_TX_REVIEW_MALFORMED);
 
-  for (uint8_t version : {0x81, 0xFE}) {
+  for (uint8_t version : {0x82, 0xFE}) {
     std::vector<uint8_t> later = {version, 1, 0, 0};
     later.insert(later.end(), 64, 0x22);
     EXPECT_EQ(solana_inspectTx(later.data(), later.size(), &tx),
@@ -703,8 +722,8 @@ TEST(Solana, OffchainEnvelopeIsMalformedLaterVersionsOpaque) {
 /* Certified lookup material that cannot fit stays refused when the static
  * list alone is oversized (SRS R-1.4: honoured fully or refused). */
 TEST(Solana, OversizedStaticListWithTrustedLutIsMalformed) {
-  std::vector<uint8_t> raw = {0x80, 1, 0, 1, 33};
-  raw.insert(raw.end(), 33 * 32, 0x11);
+  std::vector<uint8_t> raw = {0x80, 1, 0, 1, SOL_MAX_ACCOUNTS + 1};
+  raw.insert(raw.end(), (SOL_MAX_ACCOUNTS + 1) * 32, 0x11);
   raw.insert(raw.end(), 32, 0xBB); /* blockhash */
   raw.insert(raw.end(), {0, 1});   /* 0 instructions, 1 lookup table */
   raw.insert(raw.end(), 32, 0x55);
@@ -908,6 +927,8 @@ TEST(Solana, VersionedMessageNoLookupTablesIsVerified) {
   SolanaParsedTx tx;
   EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
   EXPECT_FALSE(tx.has_address_lookups);
+  EXPECT_TRUE(solana_certifiedLutShapeMatches(&tx, 0));
+  EXPECT_FALSE(solana_certifiedLutShapeMatches(&tx, 1));
   EXPECT_TRUE(solana_parseTx(raw, pos, &tx));
   ASSERT_EQ(tx.num_instructions, 1);
   EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_SYSTEM_TRANSFER);
@@ -1351,6 +1372,227 @@ static std::vector<uint8_t> v0_transfer(uint8_t program, uint8_t to, int loaded,
   return raw;
 }
 
+namespace {
+SolanaSignTx review_request(bool v0, int loaded = -1) {
+  auto raw = v0_transfer(2, 1, loaded);
+  if (!v0) {
+    raw.erase(raw.begin());
+    raw.pop_back();
+  }
+  SolanaSignTx msg = {};
+  const uint32_t path[] = {0x8000002c, 0x800001f5, 0x80000000, 0x80000000};
+  msg.address_n_count = 4;
+  memcpy(msg.address_n, path, sizeof(path));
+  msg.has_raw_tx = true;
+  msg.raw_tx.size = raw.size();
+  memcpy(msg.raw_tx.bytes, raw.data(), raw.size());
+  return msg;
+}
+
+bool review_digest(const SolanaSignTx& msg, uint8_t* out, uint8_t cluster = 1,
+                   uint8_t key = 0x11) {
+  SolanaParsedTx parsed = {};
+  const auto classification =
+      solana_inspectTx(msg.raw_tx.bytes, msg.raw_tx.size, &parsed);
+  uint8_t signer[32], genesis[32] = {cluster};
+  memset(signer, key, sizeof(signer));
+  return solana_review_commitment(&msg, &parsed, classification, false, false,
+                                  signer, genesis, out);
+}
+}  // namespace
+
+TEST(SolanaReview, NanopbRoundTripPreservesCommitmentAcrossPhases) {
+  SolanaReviewStart start = {}, reviewed = {};
+  SolanaReviewFinish finish = {}, refreshed = {};
+  start.transaction = review_request(true);
+  start.genesis_hash.size = 32;
+  start.genesis_hash.bytes[0] = 1;
+  finish.transaction = start.transaction;
+  finish.transaction.raw_tx.bytes[101]++;
+  finish.genesis_hash.size = 32;
+  finish.genesis_hash.bytes[0] = 1;
+  finish.challenge.size = 32;
+  finish.challenge.bytes[0] = 0xab;
+
+  auto roundtrip = [](const pb_field_t* fields, const void* src, void* dst) {
+    uint8_t buf[SolanaReviewFinish_size] = {};
+    auto writer = pb_ostream_from_buffer(buf, sizeof(buf));
+    if (!pb_encode(&writer, fields, src)) return false;
+    auto reader = pb_istream_from_buffer(buf, writer.bytes_written);
+    return pb_decode(&reader, fields, dst);
+  };
+  ASSERT_TRUE(roundtrip(SolanaReviewStart_fields, &start, &reviewed));
+  ASSERT_TRUE(roundtrip(SolanaReviewFinish_fields, &finish, &refreshed));
+  ASSERT_EQ(32u, refreshed.challenge.size);
+  EXPECT_EQ(0xab, refreshed.challenge.bytes[0]);
+  uint8_t first[32], second[32];
+  ASSERT_TRUE(review_digest(reviewed.transaction, first));
+  ASSERT_TRUE(review_digest(refreshed.transaction, second));
+  EXPECT_EQ(0, memcmp(first, second, 32));
+  ASSERT_TRUE(solana_review_arm(first, refreshed.challenge.bytes,
+                                reviewed.transaction.raw_tx.bytes + 101, 0));
+  ASSERT_TRUE(solana_review_take(refreshed.challenge.bytes, 32, 1));
+  EXPECT_TRUE(solana_review_matches(
+      second, refreshed.transaction.raw_tx.bytes + 101, 2));
+  solana_review_abort();
+}
+
+TEST(SolanaReview, BareLegacyAndV0BindEveryByteExceptParsedBlockhash) {
+  uint8_t expected[32], candidate[32];
+  for (const bool v0 : {false, true}) {
+    auto msg = review_request(v0);
+    const size_t hash = v0 ? 101 : 100;
+    ASSERT_TRUE(review_digest(msg, expected));
+    for (size_t i = 0; i < msg.raw_tx.size; ++i) {
+      SCOPED_TRACE(i);
+      msg.raw_tx.bytes[i] ^= 1;
+      const bool same =
+          review_digest(msg, candidate) && !memcmp(candidate, expected, 32);
+      EXPECT_EQ(i >= hash && i < hash + 32, same);
+      msg.raw_tx.bytes[i] ^= 1;
+    }
+    EXPECT_FALSE(review_digest(msg, candidate, 1, 0x22));
+    EXPECT_FALSE(review_digest(msg, candidate, 0));
+    ASSERT_TRUE(review_digest(msg, candidate, 2));
+    EXPECT_NE(0, memcmp(candidate, expected, 32));
+    msg.address_n[2]++;
+    ASSERT_TRUE(review_digest(msg, candidate));
+    EXPECT_NE(0, memcmp(candidate, expected, 32));
+    msg.address_n[2]--;
+    msg.token_recipient_owner_count = 1;
+    msg.token_recipient_owner[0].size = 32;
+    ASSERT_TRUE(review_digest(msg, candidate));
+    EXPECT_NE(0, memcmp(candidate, expected, 32));
+  }
+}
+
+TEST(SolanaReview, RejectsNonceWrappersOpaqueAndRuntimeMaterial) {
+  uint8_t digest[32];
+  auto msg = review_request(false);
+  msg.raw_tx.bytes[0] = 2;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(true);
+  msg.raw_tx.bytes[0] = 0x81;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(false);
+  memmove(msg.raw_tx.bytes + 1, msg.raw_tx.bytes, msg.raw_tx.size++);
+  msg.raw_tx.bytes[0] = 0;
+  EXPECT_FALSE(review_digest(msg, digest));
+
+  msg = review_request(false);
+  const uint8_t advance[] = {2, 3, 1, 2, 0, 4, 4, 0, 0, 0};
+  memcpy(msg.raw_tx.bytes + 133, advance, sizeof(advance));
+  msg.raw_tx.size = 133 + sizeof(advance);
+  SolanaParsedTx parsed = {};
+  ASSERT_TRUE(solana_parseTx(msg.raw_tx.bytes, msg.raw_tx.size, &parsed));
+  ASSERT_EQ(parsed.instructions[0].type, SOL_INSTR_SYSTEM_ADVANCE_NONCE);
+  EXPECT_FALSE(review_digest(msg, digest));
+
+  msg = review_request(false);
+  msg.raw_tx.bytes[68] = 0x77;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(false);
+  msg.has_schema_signer_key_id = true;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(false);
+  msg.token_info_count = 1;
+  msg.token_info[0].has_signer_key_id = true;
+  EXPECT_FALSE(review_digest(msg, digest));
+  msg = review_request(true, 1);
+  msg.lut_account_count = 1;
+  msg.lut_account[0].size = 32;
+  EXPECT_FALSE(review_digest(msg, digest));
+}
+
+/* Tests only the comparison AFTER attestation verification. The separate
+ * CertifiedLookupProofBindsMessageKeysOrderAndScope test covers the verifier.
+ */
+TEST(SolanaReview, OnlyVerifiedLutSignatureMayChangeInCertifiedMetadata) {
+  uint8_t signer[32], genesis[32] = {1}, digest[32], updated[32];
+  memset(signer, 0x11, sizeof(signer));
+  auto msg = review_request(true, 1);
+  msg.has_clearsign_certificate = true;
+  msg.clearsign_certificate.size = 139;
+  msg.has_schema_payload = msg.has_schema_signature = true;
+  msg.schema_payload.size = 20;
+  msg.schema_signature.size = 64;
+  msg.has_schema_signer_key_id = msg.has_lut_signer_key_id = true;
+  msg.schema_signer_key_id = msg.lut_signer_key_id = METADATA_KEYID_DELEGATE;
+  msg.has_lut_signature = true;
+  msg.lut_signature.size = 64;
+  msg.lut_account_count = 1;
+  msg.lut_account[0].size = 32;
+  msg.lut_account[0].bytes[0] = 0x42;
+  SolanaParsedTx tx = {};
+  const auto unresolved =
+      solana_inspectTx(msg.raw_tx.bytes, msg.raw_tx.size, &tx);
+  EXPECT_FALSE(solana_review_commitment(&msg, &tx, unresolved, true, false,
+                                        signer, genesis, digest));
+  auto compute = [&](uint8_t* output, bool compact = false) {
+    uint8_t keys[1][32];
+    memcpy(keys[0], msg.lut_account[0].bytes, 32);
+    auto review = solana_inspectTxWithTrustedLut(msg.raw_tx.bytes,
+                                                 msg.raw_tx.size, keys, 1, &tx);
+    return solana_review_commitment(&msg, &tx, review, true, compact, signer,
+                                    genesis, output);
+  };
+  ASSERT_TRUE(compute(digest));
+  ASSERT_TRUE(compute(updated, true));
+  EXPECT_NE(0, memcmp(updated, digest, 32));
+  msg.raw_tx.bytes[101]++;
+  msg.lut_signature.bytes[63]++;
+  ASSERT_TRUE(compute(updated));
+  EXPECT_EQ(0, memcmp(updated, digest, 32));
+  for (auto* field :
+       {msg.lut_account[0].bytes, msg.schema_signature.bytes,
+        msg.schema_payload.bytes, msg.clearsign_certificate.bytes}) {
+    field[0]++;
+    ASSERT_TRUE(compute(updated));
+    EXPECT_NE(0, memcmp(updated, digest, 32));
+    field[0]--;
+  }
+  msg.lut_signature.size = 63;
+  EXPECT_FALSE(compute(updated));
+  msg.lut_signature.size = 64;
+  msg.has_lut_signature = false;
+  EXPECT_FALSE(compute(updated));
+  msg.has_lut_signature = true;
+  msg.has_clearsign_certificate = false;
+  EXPECT_FALSE(compute(updated));
+}
+
+TEST(SolanaReview, ChallengeIsOneUseEvenOnFailureAndClockWrap) {
+  const uint8_t zero[32] = {}, challenge[32] = {1}, digest[32] = {2};
+  const uint8_t old_hash[32] = {3}, new_hash[32] = {4};
+  const uint32_t start = UINT32_MAX - 100;
+  for (const uint8_t* invalid : {zero, old_hash}) {
+    ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+    ASSERT_TRUE(solana_review_take(challenge, 32, start));
+    EXPECT_FALSE(solana_review_matches(digest, invalid, start + 1));
+    EXPECT_FALSE(solana_review_active());
+  }
+  EXPECT_FALSE(solana_review_arm(digest, zero, old_hash, start));
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_FALSE(solana_review_take(challenge, 31, start));
+  EXPECT_FALSE(solana_review_take(challenge, 32, start));
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_FALSE(solana_review_take(digest, 32, start));
+  EXPECT_FALSE(solana_review_active());
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_TRUE(solana_review_take(challenge, 32, start + 101));
+  EXPECT_TRUE(solana_review_matches(digest, new_hash, start + 102));
+  EXPECT_FALSE(solana_review_take(challenge, 32, start + 103));
+  EXPECT_FALSE(solana_review_active());
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_TRUE(solana_review_take(challenge, 32, start));
+  EXPECT_FALSE(solana_review_matches(challenge, new_hash, start + 1));
+  EXPECT_FALSE(solana_review_matches(digest, new_hash, start + 2));
+  ASSERT_TRUE(solana_review_arm(digest, challenge, old_hash, start));
+  EXPECT_FALSE(
+      solana_review_take(challenge, 32, start + SOLANA_REVIEW_TIMEOUT_MS));
+  EXPECT_FALSE(solana_review_active());
+}
+
 // An operand may name a lookup-table account, but only one that a table
 // actually loads; past static + loaded keys the account does not exist.
 TEST(Solana, VersionedOperandPastLoadedAccountsIsMalformed) {
@@ -1691,7 +1933,14 @@ static size_t build_single_instr_tx(uint8_t* raw, const uint8_t* program,
   const int total_accts = n_accounts + 1 /* program */;
   raw[pos++] = (uint8_t)total_accts;     /* compact-u16 account count */
   for (int i = 0; i < n_accounts; i++) { /* instruction accounts */
-    memset(raw + pos, 0x11 + i, 32);
+    if (memcmp(program, SOL_ATA_PROGRAM, SOL_PUBKEY_SIZE) == 0 && i == 4) {
+      memcpy(raw + pos, SOL_SYSTEM_PROGRAM, SOL_PUBKEY_SIZE);
+    } else if (memcmp(program, SOL_ATA_PROGRAM, SOL_PUBKEY_SIZE) == 0 &&
+               i == 5) {
+      memcpy(raw + pos, SOL_TOKEN_PROGRAM, SOL_PUBKEY_SIZE);
+    } else {
+      memset(raw + pos, 0x11 + i, 32);
+    }
     pos += 32;
   }
   memcpy(raw + pos, program, 32); /* program account (last) */
@@ -1708,6 +1957,326 @@ static size_t build_single_instr_tx(uint8_t* raw, const uint8_t* program,
   memcpy(raw + pos, instr_data, data_len);
   pos += data_len;
   return pos;
+}
+
+static void expect_repeated_pubkey(const uint8_t key[SOL_PUBKEY_SIZE],
+                                   uint8_t byte) {
+  for (size_t i = 0; i < SOL_PUBKEY_SIZE; i++) EXPECT_EQ(byte, key[i]);
+}
+
+TEST(Solana, PrefixedMessageReviewAndSignatureUseIdenticalSlice) {
+  uint8_t transfer[12] = {SOL_SYS_TRANSFER};
+  transfer[4] = 42;
+  uint8_t prefixed[513] = {0};
+  const size_t message_len = build_single_instr_tx(
+      prefixed + 1, SOL_SYSTEM_PROGRAM, 2, transfer, sizeof(transfer));
+
+  SolanaParsedTx parsed;
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+            solana_inspectTx(prefixed, message_len + 1, &parsed));
+
+  uint8_t seed[32] = {1};
+  HDNode node = {0};
+  ASSERT_EQ(1, hdnode_from_seed(seed, sizeof(seed), ED25519_NAME, &node));
+  hdnode_fill_public_key(&node);
+
+  SolanaSignTx request = SolanaSignTx_init_zero;
+  request.has_raw_tx = true;
+  request.raw_tx.size = message_len + 1;
+  memcpy(request.raw_tx.bytes, prefixed, request.raw_tx.size);
+  SolanaSignedTx response = SolanaSignedTx_init_zero;
+  ASSERT_TRUE(solana_signTx(&node, &request, &response));
+  ASSERT_TRUE(response.has_signature);
+  ASSERT_EQ(SOL_SIG_SIZE, response.signature.size);
+
+  /* The optional 0x00 is an unsigned-transaction signature-count prefix, not
+   * part of the serialized message Solana signs. The reviewed slice verifies;
+   * the old, unsliced byte string must not. */
+  EXPECT_EQ(0, ed25519_sign_open(prefixed + 1, message_len, node.public_key + 1,
+                                 response.signature.bytes));
+  EXPECT_NE(0, ed25519_sign_open(prefixed, message_len + 1, node.public_key + 1,
+                                 response.signature.bytes));
+  memzero(&node, sizeof(node));
+}
+
+TEST(Solana, SplAffectedIdentitiesAreCanonicalReviewMaterial) {
+  struct Case {
+    uint8_t opcode;
+    uint8_t account_count;
+    SolanaInstrType type;
+    int from_account;
+    int to_account;
+    int mint_account;
+  };
+  const Case cases[] = {
+      {SOL_TOKEN_BURN_IX, 3, SOL_INSTR_TOKEN_BURN, 0, -1, 1},
+      {SOL_TOKEN_CLOSE_ACCOUNT_IX, 3, SOL_INSTR_TOKEN_CLOSE_ACCOUNT, 0, 1, -1},
+      {SOL_TOKEN_FREEZE_ACCOUNT_IX, 3, SOL_INSTR_TOKEN_FREEZE_ACCOUNT, 0, -1,
+       1},
+      {SOL_TOKEN_THAW_ACCOUNT_IX, 3, SOL_INSTR_TOKEN_THAW_ACCOUNT, 0, -1, 1},
+      {SOL_TOKEN_SYNC_NATIVE_IX, 1, SOL_INSTR_TOKEN_SYNC_NATIVE, 0, -1, -1},
+  };
+
+  for (const Case& test_case : cases) {
+    uint8_t data[9] = {test_case.opcode};
+    const uint8_t data_len = test_case.opcode == SOL_TOKEN_BURN_IX ? 9 : 1;
+    data[1] = 42;
+    uint8_t raw[512];
+    const size_t len = build_single_instr_tx(
+        raw, SOL_TOKEN_PROGRAM, test_case.account_count, data, data_len);
+    SolanaParsedTx tx;
+    ASSERT_EQ(test_case.opcode == SOL_TOKEN_BURN_IX ? SOL_TX_REVIEW_OPAQUE
+                                                    : SOL_TX_REVIEW_VERIFIED,
+              solana_inspectTx(raw, len, &tx));
+    ASSERT_EQ(1, tx.num_instructions);
+    const SolanaParsedInstruction& pi = tx.instructions[0];
+    EXPECT_EQ(test_case.type, pi.type);
+    if (test_case.from_account >= 0) {
+      expect_repeated_pubkey(pi.from, 0x11 + test_case.from_account);
+    }
+    if (test_case.to_account >= 0) {
+      expect_repeated_pubkey(pi.to, 0x11 + test_case.to_account);
+    }
+    if (test_case.mint_account >= 0) {
+      ASSERT_TRUE(pi.has_mint);
+      expect_repeated_pubkey(pi.mint, 0x11 + test_case.mint_account);
+    }
+
+    /* Removing the last required identity must never leave a VERIFIED
+     * instruction whose confirmation would display a zero-filled key. */
+    const size_t short_len = build_single_instr_tx(
+        raw, SOL_TOKEN_PROGRAM, test_case.account_count - 1, data, data_len);
+    /* With no account left the program would be the fee payer: the header
+     * itself is invalid, which is refused outright. */
+    EXPECT_EQ(test_case.account_count == 1 ? SOL_TX_REVIEW_MALFORMED
+                                           : SOL_TX_REVIEW_OPAQUE,
+              solana_inspectTx(raw, short_len, &tx));
+  }
+}
+
+TEST(Solana, StakeAffectedIdentitiesAreCanonicalReviewMaterial) {
+  struct Case {
+    uint8_t opcode;
+    uint8_t account_count;
+    uint8_t data_len;
+    SolanaInstrType type;
+    int from_account;
+    int to_account;
+  };
+  const Case cases[] = {
+      {SOL_STAKE_DELEGATE_IX, 6, 4, SOL_INSTR_STAKE_DELEGATE, 0, 1},
+      {SOL_STAKE_SPLIT_IX, 3, 12, SOL_INSTR_STAKE_SPLIT, 0, 1},
+      {SOL_STAKE_DEACTIVATE_IX, 3, 4, SOL_INSTR_STAKE_DEACTIVATE, 0, -1},
+      {SOL_STAKE_MERGE_IX, 5, 4, SOL_INSTR_STAKE_MERGE, 1, 0},
+  };
+
+  for (const Case& test_case : cases) {
+    uint8_t data[12] = {test_case.opcode};
+    data[4] = 42; /* Split amount; ignored by the other cases. */
+    uint8_t raw[512];
+    const size_t len =
+        build_single_instr_tx(raw, SOL_STAKE_PROGRAM, test_case.account_count,
+                              data, test_case.data_len);
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED, solana_inspectTx(raw, len, &tx));
+    const SolanaParsedInstruction& pi = tx.instructions[0];
+    EXPECT_EQ(test_case.type, pi.type);
+    expect_repeated_pubkey(pi.from, 0x11 + test_case.from_account);
+    if (test_case.to_account >= 0) {
+      expect_repeated_pubkey(pi.to, 0x11 + test_case.to_account);
+    }
+
+    const size_t short_len = build_single_instr_tx(raw, SOL_STAKE_PROGRAM,
+                                                   test_case.account_count - 1,
+                                                   data, test_case.data_len);
+    EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, short_len, &tx));
+  }
+}
+
+TEST(Solana, CheckedMintAndBurnPreserveSignedDecimalsAndCanonicalShape) {
+  const uint8_t opcodes[] = {SOL_TOKEN_MINT_TO_CHECKED_IX,
+                             SOL_TOKEN_BURN_CHECKED_IX};
+  const uint8_t decimals[] = {0, 6, 18};
+  for (uint8_t opcode : opcodes) {
+    for (uint8_t decimal : decimals) {
+      uint8_t data[10] = {opcode, 0x00, 0xca, 0x9a, 0x3b};
+      data[9] = decimal;
+      uint8_t raw[512];
+      size_t len =
+          build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 3, data, sizeof(data));
+      SolanaParsedTx tx;
+      ASSERT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+      const SolanaParsedInstruction& pi = tx.instructions[0];
+      EXPECT_EQ(decimal, pi.extra_u8);
+      EXPECT_EQ(UINT64_C(1000000000), pi.amount);
+
+      len =
+          build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 2, data, sizeof(data));
+      EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+    }
+  }
+
+  /* Checked forms without the signed decimals byte, or with trailing bytes,
+   * are not canonical and cannot borrow the checked review screen. */
+  uint8_t short_data[9] = {SOL_TOKEN_MINT_TO_CHECKED_IX};
+  uint8_t long_data[11] = {SOL_TOKEN_BURN_CHECKED_IX};
+  uint8_t raw[512];
+  SolanaParsedTx tx;
+  size_t len = build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 3, short_data,
+                                     sizeof(short_data));
+  EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+  len = build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 3, long_data,
+                              sizeof(long_data));
+  EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+}
+
+TEST(Solana, UncheckedMintAndBurnDoNotFabricateDecimals) {
+  const uint8_t opcodes[] = {SOL_TOKEN_MINT_TO_IX, SOL_TOKEN_BURN_IX};
+  for (uint8_t opcode : opcodes) {
+    uint8_t data[9] = {opcode, 42};
+    uint8_t raw[512];
+    const size_t len =
+        build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 3, data, sizeof(data));
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+    EXPECT_EQ(0, tx.instructions[0].extra_u8);
+    EXPECT_EQ(42, tx.instructions[0].amount);
+  }
+}
+
+TEST(Solana, SystemReviewRequiresAndPreservesAffectedAccounts) {
+  struct Case {
+    uint8_t opcode;
+    uint8_t account_count;
+    uint8_t data_len;
+    SolanaInstrType type;
+    int to_account;
+  };
+  const Case cases[] = {
+      {SOL_SYS_TRANSFER, 2, 12, SOL_INSTR_SYSTEM_TRANSFER, 1},
+      {SOL_SYS_ADVANCE_NONCE, 3, 4, SOL_INSTR_SYSTEM_ADVANCE_NONCE, -1},
+      {SOL_SYS_WITHDRAW_NONCE, 5, 12, SOL_INSTR_SYSTEM_WITHDRAW_NONCE, 1},
+      {SOL_SYS_INITIALIZE_NONCE, 3, 36, SOL_INSTR_SYSTEM_INITIALIZE_NONCE, -1},
+      {SOL_SYS_AUTHORIZE_NONCE, 2, 36, SOL_INSTR_SYSTEM_AUTHORIZE_NONCE, -1},
+      {SOL_SYS_ASSIGN, 1, 36, SOL_INSTR_SYSTEM_ASSIGN, -1},
+      {SOL_SYS_ALLOCATE, 1, 12, SOL_INSTR_SYSTEM_ALLOCATE, -1},
+  };
+
+  for (const Case& test_case : cases) {
+    uint8_t data[36] = {test_case.opcode};
+    memset(data + 4, 0x77, sizeof(data) - 4);
+    uint8_t raw[512];
+    size_t len =
+        build_single_instr_tx(raw, SOL_SYSTEM_PROGRAM, test_case.account_count,
+                              data, test_case.data_len);
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED, solana_inspectTx(raw, len, &tx));
+    const SolanaParsedInstruction& pi = tx.instructions[0];
+    EXPECT_EQ(test_case.type, pi.type);
+    expect_repeated_pubkey(pi.from, 0x11);
+    if (test_case.to_account >= 0) {
+      expect_repeated_pubkey(pi.to, 0x11 + test_case.to_account);
+    }
+    if (test_case.type == SOL_INSTR_SYSTEM_INITIALIZE_NONCE) {
+      expect_repeated_pubkey(pi.authority, 0x77);
+    } else if (test_case.type == SOL_INSTR_SYSTEM_AUTHORIZE_NONCE ||
+               test_case.type == SOL_INSTR_SYSTEM_ASSIGN) {
+      expect_repeated_pubkey(pi.extra, 0x77);
+    }
+
+    len = build_single_instr_tx(raw, SOL_SYSTEM_PROGRAM,
+                                test_case.account_count - 1, data,
+                                test_case.data_len);
+    /* With no account left the program would be the fee payer: the header
+     * itself is invalid, which is refused outright. */
+    EXPECT_EQ(test_case.account_count == 1 ? SOL_TX_REVIEW_MALFORMED
+                                           : SOL_TX_REVIEW_OPAQUE,
+              solana_inspectTx(raw, len, &tx));
+  }
+}
+
+TEST(Solana, RemainingStakeAndVoteReviewsBindCanonicalAccounts) {
+  struct Case {
+    const uint8_t* program;
+    uint8_t opcode;
+    uint8_t account_count;
+    uint8_t data_len;
+    SolanaInstrType type;
+    int to_account;
+    bool authority_is_account_two;
+  };
+  const Case cases[] = {
+      {SOL_STAKE_PROGRAM, SOL_STAKE_WITHDRAW_IX, 5, 12,
+       SOL_INSTR_STAKE_WITHDRAW, 1, false},
+      {SOL_STAKE_PROGRAM, SOL_STAKE_AUTHORIZE_IX, 3, 40,
+       SOL_INSTR_STAKE_AUTHORIZE, -1, true},
+      {SOL_VOTE_PROGRAM, SOL_VOTE_AUTHORIZE_IX, 3, 40, SOL_INSTR_VOTE_AUTHORIZE,
+       -1, true},
+      {SOL_VOTE_PROGRAM, SOL_VOTE_WITHDRAW_IX, 3, 12, SOL_INSTR_VOTE_WITHDRAW,
+       1, false},
+      {SOL_VOTE_PROGRAM, SOL_VOTE_UPDATE_VALIDATOR_IX, 3, 4,
+       SOL_INSTR_VOTE_UPDATE_VALIDATOR, -1, true},
+      {SOL_VOTE_PROGRAM, SOL_VOTE_UPDATE_COMMISSION_IX, 2, 5,
+       SOL_INSTR_VOTE_UPDATE_COMMISSION, -1, false},
+  };
+
+  for (const Case& test_case : cases) {
+    uint8_t data[40] = {test_case.opcode};
+    if (test_case.data_len == 40) memset(data + 4, 0x77, 32);
+    uint8_t raw[512];
+    size_t len =
+        build_single_instr_tx(raw, test_case.program, test_case.account_count,
+                              data, test_case.data_len);
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED, solana_inspectTx(raw, len, &tx));
+    const SolanaParsedInstruction& pi = tx.instructions[0];
+    EXPECT_EQ(test_case.type, pi.type);
+    expect_repeated_pubkey(pi.from, 0x11);
+    if (test_case.to_account >= 0) {
+      expect_repeated_pubkey(pi.to, 0x11 + test_case.to_account);
+    }
+    if (test_case.authority_is_account_two) {
+      expect_repeated_pubkey(pi.authority, 0x13);
+    }
+    if (test_case.type == SOL_INSTR_VOTE_UPDATE_VALIDATOR) {
+      expect_repeated_pubkey(pi.extra, 0x12);
+    }
+
+    len = build_single_instr_tx(raw, test_case.program,
+                                test_case.account_count - 1, data,
+                                test_case.data_len);
+    EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+  }
+}
+
+TEST(Solana, RevokeAndAtaReviewsRequireEveryDisplayedIdentity) {
+  uint8_t raw[512];
+  SolanaParsedTx tx;
+
+  const uint8_t revoke[] = {SOL_TOKEN_REVOKE_IX};
+  size_t len =
+      build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 2, revoke, sizeof(revoke));
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED, solana_inspectTx(raw, len, &tx));
+  EXPECT_EQ(SOL_INSTR_TOKEN_REVOKE, tx.instructions[0].type);
+  expect_repeated_pubkey(tx.instructions[0].from, 0x11);
+  len =
+      build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 1, revoke, sizeof(revoke));
+  EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+
+  const uint8_t ata_create[] = {0};
+  len = build_single_instr_tx(raw, SOL_ATA_PROGRAM, 6, ata_create,
+                              sizeof(ata_create));
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED, solana_inspectTx(raw, len, &tx));
+  const SolanaParsedInstruction& pi = tx.instructions[0];
+  EXPECT_EQ(SOL_INSTR_ATA_CREATE, pi.type);
+  expect_repeated_pubkey(pi.from, 0x11);
+  expect_repeated_pubkey(pi.to, 0x12);
+  expect_repeated_pubkey(pi.authority, 0x13);
+  ASSERT_TRUE(pi.has_mint);
+  expect_repeated_pubkey(pi.mint, 0x14);
+  len = build_single_instr_tx(raw, SOL_ATA_PROGRAM, 5, ata_create,
+                              sizeof(ata_create));
+  EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
 }
 
 /* Legacy SPL TransferChecked with the canonical 10-byte data (opcode + amount
@@ -1743,6 +2312,134 @@ TEST(Solana, TransferCheckedShortAccountsIsOpaque) {
   EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
 }
 
+/* Token-2022 TransferChecked with exactly [source, mint, dest, authority]
+ * clear-signs: a transfer hook would need accounts after those four. */
+TEST(Solana, Token2022TransferCheckedFourAccountsIsVerified) {
+  const uint8_t d[10] = {
+      SOL_TOKEN_TRANSFER_CHECKED_IX, 0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, 6};
+  uint8_t raw[512];
+  size_t pos =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, d, sizeof(d));
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
+  const SolanaParsedInstruction& pi = tx.instructions[0];
+  EXPECT_EQ(pi.type, SOL_INSTR_TOKEN_TRANSFER_CHECKED);
+  EXPECT_EQ(pi.amount, 1000000ULL);
+  EXPECT_EQ(pi.extra_u8, 6);
+  EXPECT_EQ(pi.extra_value, 0ULL);
+  EXPECT_EQ(pi.data_len, 10);
+  expect_repeated_pubkey(pi.from, 0x11);
+  expect_repeated_pubkey(pi.mint, 0x12);
+  expect_repeated_pubkey(pi.to, 0x13);
+  expect_repeated_pubkey(pi.authority, 0x14);
+  EXPECT_EQ(memcmp(pi.program_id, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE), 0);
+}
+
+/* A fifth account may be a transfer hook (program, validation PDA, extras) or
+ * a multisig signer; the device cannot tell which, so it stays opaque. Legacy
+ * SPL has no hooks and keeps accepting multisig signers. */
+TEST(Solana, Token2022TransferCheckedExtraAccountsAreOpaque) {
+  const uint8_t d[10] = {
+      SOL_TOKEN_TRANSFER_CHECKED_IX, 0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, 6};
+  uint8_t raw[512];
+  SolanaParsedTx tx;
+  for (int n = 5; n <= 7; n++) {
+    size_t pos =
+        build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, n, d, sizeof(d));
+    EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE) << n;
+    pos = build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, n, d, sizeof(d));
+    EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED) << n;
+  }
+  size_t pos =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 3, d, sizeof(d));
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+}
+
+/* TransferCheckedWithFee: 26, 1, amount(8), decimals(1), fee(8). The fee is
+ * parsed so the confirmation can show it. */
+static const uint8_t kCheckedFee[19] = {
+    SOL_TOKEN_TRANSFER_FEE_IX, SOL_TOKEN_TRANSFER_CHECKED_WITH_FEE,
+    0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, 6, 0x10, 0x27};
+
+TEST(Solana, Token2022TransferCheckedWithFeeIsVerifiedWithFee) {
+  uint8_t raw[512];
+  size_t pos =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, kCheckedFee, sizeof(kCheckedFee));
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
+  const SolanaParsedInstruction& pi = tx.instructions[0];
+  EXPECT_EQ(pi.type, SOL_INSTR_TOKEN_TRANSFER_CHECKED);
+  EXPECT_EQ(pi.amount, 1000000ULL);
+  EXPECT_EQ(pi.extra_u8, 6);
+  EXPECT_EQ(pi.extra_value, 10000ULL);
+  EXPECT_EQ(pi.data_len, 19);
+  expect_repeated_pubkey(pi.mint, 0x12);
+  expect_repeated_pubkey(pi.to, 0x13);
+}
+
+/* Token-2022 withholds at most the amount and fails the transfer on any other
+ * fee, so a signed fee above the amount would draw a screen that cannot be
+ * true: opaque. A fee equal to the amount is the real upper bound. */
+TEST(Solana, Token2022TransferCheckedWithFeeAboveAmountIsOpaque) {
+  uint8_t d[19] = {SOL_TOKEN_TRANSFER_FEE_IX,
+                   SOL_TOKEN_TRANSFER_CHECKED_WITH_FEE,
+                   1, 0, 0, 0, 0, 0, 0, 0,
+                   6,
+                   0xE8, 0x03, 0, 0, 0, 0, 0, 0};
+  uint8_t raw[512];
+  SolanaParsedTx tx;
+  size_t pos =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, d, sizeof(d));
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+  EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_UNKNOWN);
+  d[11] = 1; /* fee 1 == amount 1 */
+  d[12] = 0;
+  pos = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, d, sizeof(d));
+  ASSERT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
+  EXPECT_EQ(tx.instructions[0].amount, 1ULL);
+  EXPECT_EQ(tx.instructions[0].extra_value, 1ULL);
+}
+
+/* Only the exact fee form clear-signs: other lengths, other sub-instructions,
+ * extra accounts, and the opcode under legacy SPL (which has no fee
+ * extension) are opaque. */
+TEST(Solana, TransferFeeNonCanonicalFormsAreOpaque) {
+  uint8_t d[20] = {SOL_TOKEN_TRANSFER_FEE_IX,
+                   SOL_TOKEN_TRANSFER_CHECKED_WITH_FEE, 0x40, 0x42, 0x0F,
+                   0, 0, 0, 0, 0, 6};
+  uint8_t raw[512];
+  SolanaParsedTx tx;
+  size_t pos;
+  pos = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, d, 18);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+  pos = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, d, 20);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+  pos = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 5, d, 19);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+  pos = build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 4, d, 19);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+  d[1] = 0; /* InitializeTransferFeeConfig */
+  pos = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, d, 19);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+}
+
+TEST(Solana, Token2022VerifiesRevokeAndCloseButBareFeeExtensionIsOpaque) {
+  const uint8_t revoke[1] = {SOL_TOKEN_REVOKE_IX};
+  const uint8_t close[1] = {SOL_TOKEN_CLOSE_ACCOUNT_IX};
+  uint8_t raw[512];
+  SolanaParsedTx tx;
+  size_t pos =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 2, revoke, 1);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
+  pos = build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 2, revoke, 1);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
+  pos = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 3, close, 1);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
+  const uint8_t extension[] = {26};
+  pos = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 3, extension, 1);
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+}
+
 /* StakeAuthorize needs >= 40 data bytes (type(4) + new-authority(32) +
  * role(4)); a 36-byte encoding would read the role word out of bounds, so it
  * must not be accepted as a canonical authorize. */
@@ -1765,6 +2462,47 @@ TEST(Solana, StakeAuthorizeCanonicalIsVerified) {
   size_t pos = build_single_instr_tx(raw, SOL_STAKE_PROGRAM, 3, d, sizeof(d));
   SolanaParsedTx tx;
   EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_VERIFIED);
+}
+
+/* The runtime rejects a transaction with two SetComputeUnitLimit (or two
+ * SetComputeUnitPrice) instructions. Displaying only one of them would
+ * describe a transaction that cannot run, so the parser refuses it. */
+TEST(Solana, DuplicateComputeBudgetInstructionIsMalformed) {
+  for (uint8_t kind = 0; kind < 2; kind++) {
+    const bool price = kind == 1;
+    uint8_t data[9] = {price ? (uint8_t)SOL_CB_SET_COMPUTE_UNIT_PRICE
+                             : (uint8_t)SOL_CB_SET_COMPUTE_UNIT_LIMIT,
+                       1};
+    const uint8_t data_len = price ? 9 : 5;
+    for (uint8_t copies = 1; copies <= 2; copies++) {
+      uint8_t raw[256];
+      size_t pos = 0;
+      raw[pos++] = 1; /* num_required_sigs */
+      raw[pos++] = 0; /* num_readonly_signed */
+      raw[pos++] = 1; /* num_readonly_unsigned */
+      raw[pos++] = 2; /* payer, ComputeBudget program */
+      memset(raw + pos, 0x11, SOL_PUBKEY_SIZE);
+      pos += SOL_PUBKEY_SIZE;
+      memcpy(raw + pos, SOL_COMPUTE_BUDGET_PROGRAM, SOL_PUBKEY_SIZE);
+      pos += SOL_PUBKEY_SIZE;
+      memset(raw + pos, 0xBB, SOL_PUBKEY_SIZE); /* recent blockhash */
+      pos += SOL_PUBKEY_SIZE;
+      raw[pos++] = copies;
+      for (uint8_t c = 0; c < copies; c++) {
+        raw[pos++] = 1; /* program index */
+        raw[pos++] = 0; /* no accounts */
+        raw[pos++] = data_len;
+        memcpy(raw + pos, data, data_len);
+        pos += data_len;
+      }
+      SolanaParsedTx tx;
+      EXPECT_EQ(solana_inspectTx(raw, pos, &tx),
+                copies == 2 ? SOL_TX_REVIEW_MALFORMED : SOL_TX_REVIEW_VERIFIED)
+          << "kind=" << (int)kind << " copies=" << (int)copies;
+      EXPECT_EQ(solana_parseTx(raw, pos, &tx), copies == 1)
+          << "kind=" << (int)kind << " copies=" << (int)copies;
+    }
+  }
 }
 
 /* Never render a nonzero amount as zero. The assembly's formatter also trims
@@ -1806,6 +2544,34 @@ TEST(Solana, FormatTokenAmountNeverShowsZeroForNonzero) {
 
   solana_formatTokenAmount(buf, sizeof(buf), UINT64_MAX, "tokens", 255);
   EXPECT_STREQ(buf, "18446744073709551615 base units (255 decimals) tokens");
+}
+
+TEST(Solana, OversizedAccountCountsFailClosedBeforeAccountArrayAccess) {
+  /* These messages end immediately after the count. A key list that is not
+   * all there is MALFORMED (F-715-1: only a complete oversized list is opaque,
+   * with its signers loaded), and the count is never recorded: a parser that
+   * stored it either put SOL_MAX_ACCOUNTS + 1 into an 8-bit loop bound (OOB
+   * past accounts[]) or wrapped 256 to zero. */
+  const uint8_t legacy_33[] = {1, 0, 0, SOL_MAX_ACCOUNTS + 1};
+  const uint8_t legacy_256[] = {1, 0, 0, 0x80, 0x02};
+  const uint8_t versioned_33[] = {0x80, 1, 0, 0, SOL_MAX_ACCOUNTS + 1};
+  const uint8_t versioned_256[] = {0x80, 1, 0, 0, 0x80, 0x02};
+
+  const struct {
+    const uint8_t* raw;
+    size_t len;
+  } cases[] = {{legacy_33, sizeof(legacy_33)},
+               {legacy_256, sizeof(legacy_256)},
+               {versioned_33, sizeof(versioned_33)},
+               {versioned_256, sizeof(versioned_256)}};
+
+  for (const auto& test_case : cases) {
+    SolanaParsedTx tx;
+    memset(&tx, 0xa5, sizeof(tx));
+    EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+              solana_inspectTx(test_case.raw, test_case.len, &tx));
+    EXPECT_EQ(0, tx.num_accounts);
+  }
 }
 
 /* A recognised instruction whose data is LONGER than its on-chain layout must
@@ -2331,6 +3097,77 @@ TEST(Solana, SchemaAppliesToCertifiedLookupResolvedProgramAndAccount) {
       0);
 }
 
+TEST(Solana, SchemaAppliesToCertifiedLookupResolvedAccount) {
+  uint8_t program[32];
+  memset(program, 0x42, sizeof(program));
+  uint8_t data[48];
+  build_relay_data(data, 1034498840ULL);
+
+  uint8_t raw[512];
+  size_t pos = 0;
+  raw[pos++] = 0x80; /* v0 */
+  raw[pos++] = 1;    /* required signatures */
+  raw[pos++] = 0;
+  raw[pos++] = 1; /* the program is readonly */
+  raw[pos++] = 2; /* two static accounts: signer, program */
+  memset(raw + pos, 0x11, 32);
+  pos += 32;
+  memcpy(raw + pos, program, 32);
+  pos += 32;
+  memset(raw + pos, 0xBB, 32); /* blockhash */
+  pos += 32;
+  raw[pos++] = 1; /* one instruction */
+  const size_t program_index_at = pos;
+  raw[pos++] = 1; /* program is static account 1 */
+  raw[pos++] = 1; /* one instruction account */
+  raw[pos++] = 3; /* resolved account 1 */
+  raw[pos++] = sizeof(data);
+  memcpy(raw + pos, data, sizeof(data));
+  pos += sizeof(data);
+  raw[pos++] = 1; /* one lookup table */
+  memset(raw + pos, 0x55, 32);
+  pos += 32;
+  raw[pos++] = 2; /* two writable lookup indices */
+  raw[pos++] = 0;
+  raw[pos++] = 1;
+  raw[pos++] = 0; /* no readonly indices */
+
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+  EXPECT_TRUE(tx.has_address_lookups);
+
+  uint8_t resolved[2][SOL_PUBKEY_SIZE];
+  memcpy(resolved[0], program, 32);
+  memset(resolved[1], 0x77, 32);
+  ASSERT_EQ(
+      solana_inspectTxWithTrustedLut(raw, pos, resolved, 2, &tx),
+      SOL_TX_REVIEW_OPAQUE); /* unknown Relay instruction, now resolvable */
+  EXPECT_TRUE(tx.has_address_lookups);
+  /* A proof is optional for a message with lookups; without one, the
+   * certified schema may display only static keys. */
+  EXPECT_TRUE(solana_certifiedLutShapeMatches(&tx, 0));
+  EXPECT_TRUE(solana_certifiedLutShapeMatches(&tx, 2));
+  ASSERT_FALSE(tx.instructions[0].external);
+  EXPECT_EQ(memcmp(tx.instructions[0].program_id, program, 32), 0);
+
+  uint8_t blob[256];
+  const size_t len = build_relay_schema(blob, program, 2);
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob, len, &schema));
+  uint8_t ix = 0xFF;
+  ASSERT_TRUE(solana_schemaApplies(&schema, &tx, &ix));
+  EXPECT_EQ(ix, 0);
+  EXPECT_EQ(
+      memcmp(tx.accounts[tx.instructions[ix].acct_indices[0]], resolved[1], 32),
+      0);
+
+  /* A program id is never taken from a lookup table, certified or not. */
+  raw[program_index_at] = 2; /* resolved account 0 */
+  EXPECT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_MALFORMED);
+  EXPECT_EQ(solana_inspectTxWithTrustedLut(raw, pos, resolved, 2, &tx),
+            SOL_TX_REVIEW_MALFORMED);
+}
+
 /* A certified lookup list never supplies the program id. */
 TEST(Solana, CertifiedLookupNeverSuppliesTheProgramId) {
   uint8_t raw[256];
@@ -2617,6 +3454,30 @@ TEST(Solana, AtaCreateClassicStillVerified) {
   len = build_ata_then_transfer_tx(raw, 0, false); /* legacy empty data */
   EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_VERIFIED);
   EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_ATA_CREATE);
+}
+
+/* The ATA program creates the account under the token program it is given,
+ * SPL Token or Token-2022, so both read the same; any other program in that
+ * slot is not the canonical form. */
+TEST(Solana, AtaCreateUnderEitherTokenProgramIsVerified) {
+  uint8_t raw[1024];
+  build_ata_then_transfer_tx(raw, 1, true);
+  const size_t token_key = 4 + 5 * 32, ix_count = 4 + 8 * 32;
+  raw[ix_count] = 1; /* keep only the create: 1 + 1 + 6 accounts + 2 data */
+  const size_t len = ix_count + 1 + 10;
+  SolanaParsedTx tx;
+  EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_VERIFIED);
+
+  memcpy(raw + token_key, SOL_TOKEN_2022_PROGRAM, 32);
+  EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_VERIFIED);
+  ASSERT_EQ(tx.num_instructions, 1);
+  EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_ATA_CREATE);
+
+  memset(raw + token_key, 0x77, 32);
+  EXPECT_EQ(solana_inspectTx(raw, len, &tx), SOL_TX_REVIEW_OPAQUE);
+  // Left undecoded, so no review or companion rule reads it as a creation.
+  ASSERT_EQ(tx.num_instructions, 1);
+  EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_UNKNOWN);
 }
 
 /* RecoverNested (2) and anything else stays unknown: different accounts and
@@ -3638,6 +4499,7 @@ TEST(Solana, SchemaCertifiedRefusesTransferToLookupTableKey) {
     ASSERT_EQ(solana_inspectTxWithTrustedLut(raw, pos, resolved, 1, &tx),
               SOL_TX_REVIEW_OPAQUE);
     ASSERT_TRUE(tx.has_address_lookups);
+    ASSERT_TRUE(solana_certifiedLutShapeMatches(&tx, 1));
     ASSERT_EQ(tx.num_static_accounts, 4);
     ASSERT_EQ(tx.num_accounts, 5);
     const SolanaParsedInstruction* transfer = &tx.instructions[1];
@@ -3883,7 +4745,7 @@ const uint8_t kPumpAmmProgram[32] = {
 struct V3Arg {
   uint8_t type;
   const char* label;
-  int mint;  // -1 = not TOKEN_AMOUNT
+  int param;  // Mint index or fixed width, -1 if neither applies
   uint8_t role;
 };
 
@@ -3906,7 +4768,7 @@ std::vector<uint8_t> v3_schema(
   for (const V3Arg& a : args) {
     p.push_back(a.type);
     text(a.label);
-    if (a.mint >= 0) p.push_back((uint8_t)a.mint);
+    if (a.param >= 0) p.push_back((uint8_t)a.param);
     p.push_back(a.role);
   }
   p.push_back((uint8_t)accounts.size());
@@ -3945,6 +4807,121 @@ bool collect(void* ctx, const char* title, const char* body,
 }
 }  // namespace
 
+namespace {
+std::vector<uint8_t> mixed_v4_schema(int width = 3, bool misplaced = false) {
+  std::vector<V3Arg> args = {
+      {SOL_SCHEMA_ARG_U16, "Index", -1, 0},
+      {SOL_SCHEMA_ARG_I8, "Delta", -1, 0},
+      {SOL_SCHEMA_ARG_STRING, "Name", -1, 0},
+      {SOL_SCHEMA_ARG_OPAQUE_FIXED, "Tag", width, 0},
+      {SOL_SCHEMA_ARG_OPAQUE_TAIL, "Params", -1, 0},
+  };
+  if (misplaced) std::swap(args[3], args[4]);
+  auto blob = v3_schema(kPumpAmmProgram, {0x42}, "Example", "Change", args,
+                        "Review settings");
+  blob[8] = 4;
+  return blob;
+}
+
+const uint8_t mixed_v4_data[] = {0x42, 0x34, 0x12, 0x80, 2,    0,   0,   0,
+                                 'O',  'K',  0,    0x81, 0xff, 'a', 'b', 'c'};
+}  // namespace
+
+TEST(Solana, SchemaV4MixedOffsetsAndCertifiedDisclosures) {
+  const auto blob = mixed_v4_schema();
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  ASSERT_EQ(4u, schema.version);
+  ASSERT_EQ(5u, schema.num_args);
+  uint16_t offsets[SOL_SCHEMA_MAX_ARGS];
+  ASSERT_TRUE(solana_schemaArgOffsets(&schema, mixed_v4_data,
+                                      sizeof(mixed_v4_data), offsets));
+  EXPECT_EQ(std::vector<uint16_t>({1, 3, 4, 10, 13}),
+            std::vector<uint16_t>(offsets, offsets + 5));
+
+  // A Borsh string that would lose whitespace must be paged verbatim.
+  for (bool space : {false, true}) {
+    uint8_t raw[256];
+    size_t len = build_single_instr_tx(raw, kPumpAmmProgram, 1, mixed_v4_data,
+                                       sizeof(mixed_v4_data));
+    if (space) raw[len - sizeof(mixed_v4_data) + 9] = ' ';
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+    uint8_t idx = 0xff;
+    ASSERT_TRUE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                         tx.accounts[0], "Sample", "12345678",
+                                         true, collect, &pages));
+    const auto hash = solana_unhex(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    const std::vector<Screen> expected = {
+        {"Example", "Review settings"},
+        {"Limits", "Network fee up to 0.000005000 SOL"},
+        {"Index", "4660"},
+        {"Delta", "-128"},
+        {"Name", space ? "O " : "\"OK\""},
+        {"Tag", std::string("\x00\x81\xff", 3)},
+        {"Params", "3 bytes, not decoded"},
+        {"SHA-256", std::string(hash.begin(), hash.end())},
+        {"KeepKey ClearSign",
+         "Described by Sample 12345678\ncertified by KeepKey"},
+    };
+    ASSERT_EQ(expected.size(), pages.size());
+    for (size_t i = 0; i < pages.size(); ++i) {
+      EXPECT_EQ(expected[i].title, pages[i].title) << i;
+      EXPECT_EQ(expected[i].body, pages[i].body) << i;
+    }
+    // Truncating any non-tail byte must also disable certified review.
+    for (unsigned end = 0; end < offsets[4]; ++end) {
+      tx.instructions[0].data_len = end;
+      EXPECT_FALSE(
+          solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    }
+  }
+}
+
+TEST(Solana, SchemaV4LengthAndTailBoundaries) {
+  SolanaInstrSchema schema;
+  auto parse = [&](const std::vector<uint8_t>& blob) {
+    return solana_parseInstrSchema(blob.data(), blob.size(), &schema);
+  };
+  EXPECT_FALSE(parse(mixed_v4_schema(3, true)));
+  EXPECT_FALSE(parse(mixed_v4_schema(0)));
+  EXPECT_FALSE(parse(mixed_v4_schema(SOL_SCHEMA_OPAQUE_FIXED_MAX + 1)));
+  EXPECT_TRUE(parse(mixed_v4_schema(SOL_SCHEMA_OPAQUE_FIXED_MAX)));
+  auto blob = mixed_v4_schema();
+  blob[8] = 3;
+  EXPECT_FALSE(parse(blob));
+  blob[8] = 4;
+  for (size_t i = 0; i < blob.size(); ++i)
+    EXPECT_FALSE(solana_parseInstrSchema(blob.data(), i, &schema)) << i;
+  ASSERT_TRUE(parse(blob));
+  uint16_t offsets[SOL_SCHEMA_MAX_ARGS];
+  // Only the tail can be empty or partially present.
+  for (size_t n = 0; n <= sizeof(mixed_v4_data); ++n)
+    EXPECT_EQ(n >= 13,
+              solana_schemaArgOffsets(&schema, mixed_v4_data, n, offsets))
+        << n;
+  EXPECT_EQ(-1, solana_schemaArgLen(&schema.args[4], mixed_v4_data, 1, false));
+  std::vector<uint8_t> text(4 + SOL_SCHEMA_STRING_MAX + 1, 'x');
+  text[0] = SOL_SCHEMA_STRING_MAX;
+  text[1] = text[2] = text[3] = 0;
+  auto size = [&](size_t n) {
+    return solana_schemaArgLen(&schema.args[2], text.data(), n, false);
+  };
+  EXPECT_EQ(4 + SOL_SCHEMA_STRING_MAX, size(text.size() - 1));
+  EXPECT_EQ(-1, size(text.size() - 2));
+  text[0]++;
+  EXPECT_EQ(-1, size(text.size()));
+  text[0] = 1;
+  text[4] = 0x1f;
+  EXPECT_EQ(-1, size(text.size()));
+  text[4] = 'x';
+  text[3] = 1;
+  EXPECT_EQ(-1, size(text.size()));
+}
 TEST(Solana, IntentReviewOfRealPumpSellMatchesTheSpec) {
   AlphaTestRoot alpha; /* kCert501Hex is signed by the alpha root */
   const std::vector<uint8_t> raw = solana_unhex(kPumpSellMessageHex);
@@ -3976,7 +4953,7 @@ TEST(Solana, IntentReviewOfRealPumpSellMatchesTheSpec) {
        "Also sends 0.001000000 SOL to\n"
        "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh"},
       {"Limits", "Network fee up to 0.001005000 SOL"},
-      {"Side effects", "Creates a temporary wSOL account, closed back to you"},
+      {"Side effects", "Opens your wSOL account if needed, then closes it: all its SOL returns to you"},
       {"KeepKey ClearSign",
        "Described by KeepKey Vault a9531b9d\n"
        "certified by KeepKey"},
@@ -4117,8 +5094,8 @@ TEST(Solana, IntentReviewCapRoleAndUnstatedValuesOnRealJoin) {
   };
   EXPECT_TRUE(
       has("SoltoshiDICE|Join blackjack seat 1 for 1000 SDICE; key "
-          "BqtZ...cGjX may bet 1000 SDICE each, 1000 SDICE total, "
-          "for 1 h"))
+          "BqtZ8PRQywD9Z5xXeB5112wtPG3xtj7TqF56hroicGjX may bet 1000 SDICE "
+          "each, 1000 SDICE total, for 1 h"))
       << bodies[0];
   EXPECT_TRUE(
       has("Limits|Each use at most\n1000 SDICE\n"
@@ -4129,11 +5106,15 @@ TEST(Solana, IntentReviewCapRoleAndUnstatedValuesOnRealJoin) {
   EXPECT_TRUE(
       has("Limits|You spend at most\n1000 SDICE\n"
           "4nCmpwne7hCoWTSpAd54uENmCgHJrHTyn4DMPCEMpump"));
-  // Not in the sentence, so on details screens; the short key in full.
+  // Not in the sentence, so on details screens. The key is in the sentence
+  // in full, so it needs no second screen.
   EXPECT_TRUE(has("Round|86"));
   EXPECT_TRUE(has("Revision|980"));
-  EXPECT_TRUE(has("Session key|BqtZ8PRQywD9Z5xXeB5112wtPG3xtj7TqF56hroicGjX"));
+  EXPECT_FALSE(has("Session key|BqtZ8PRQywD9Z5xXeB5112wtPG3xtj7TqF56hroicGjX"));
   EXPECT_FALSE(has("Seat|1"));  // stated in full in the sentence
+  for (const std::string& b : bodies) {
+    EXPECT_EQ(b.find("..."), std::string::npos) << b;  // never shortened
+  }
 }
 
 /* Exact-text contract for the remaining review branches, on the real sell. */
@@ -4162,12 +5143,14 @@ TEST(Solana, IntentReviewAccountPlaceholderReceiveExactAndLegacyFallback) {
   const std::vector<uint8_t> disc = {0x33, 0xe6, 0x85, 0xa4,
                                      0x01, 0x7f, 0x83, 0xad};
 
-  // {aN}: shortened in the sentence, then in full on its own screen.
+  // {aN}: the whole address in the sentence (the screen pages), and again on
+  // its own labelled screen.
   std::vector<Screen> got =
       review(v3_schema(kPumpAmmProgram, disc, "Pump.fun", "Sell tokens", args,
                        "Sell {0} of {a0} for {1}", {{3, "Token"}}));
   EXPECT_EQ(got[0].body,
-            "Sell 7738120.185405 SDICE of 4nCm...pump for 8.509507889 SOL");
+            "Sell 7738120.185405 SDICE of "
+            "4nCmpwne7hCoWTSpAd54uENmCgHJrHTyn4DMPCEMpump for 8.509507889 SOL");
   // RECEIVE_EXACT reads "You receive" with no "at least".
   EXPECT_EQ(got[2].title, "Limits");
   EXPECT_EQ(got[2].body, "You receive\n8.509507889 SOL");
@@ -4189,4 +5172,2526 @@ TEST(Solana, IntentReviewAccountPlaceholderReceiveExactAndLegacyFallback) {
   EXPECT_EQ(got[1].body,
             "You spend\n7738120.185405 SDICE\n"
             "4nCmpwne7hCoWTSpAd54uENmCgHJrHTyn4DMPCEMpump");
+}
+
+/* ---- Certified schemas over unresolved lookup tables ---- */
+
+/* The zero-lookup v0 `raw` given one lookup table that loads one writable
+ * key, which each (instruction, account slot) in `uses` then names. `was`
+ * receives the static key the last use replaced. */
+static std::vector<uint8_t> with_lookup(
+    std::vector<uint8_t> raw,
+    const std::vector<std::pair<uint8_t, uint8_t>>& uses,
+    uint8_t* was = nullptr) {
+  SolanaParsedTx tx;
+  EXPECT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_FALSE(tx.has_address_lookups);
+  EXPECT_EQ(raw.back(), 0); /* lookup-table count */
+  for (const auto& use : uses) {
+    const size_t off =
+        tx.instructions[use.first].acct_indices + use.second - raw.data();
+    if (was) memcpy(was, tx.accounts[raw[off]], 32);
+    raw[off] = tx.num_static_accounts; /* the first loaded key */
+  }
+  raw.back() = 1;
+  raw.insert(raw.end(), 32, 0x55);
+  raw.insert(raw.end(), {1, 0, 0});
+  return raw;
+}
+
+static std::vector<Screen> pump_sell_review(const SolanaParsedTx& tx,
+                                            const SolanaInstrSchema& s,
+                                            bool* built) {
+  static SolanaSignTx msg; /* certificate + signed SDICE identity */
+  fill_certified_soltoshi_join(&msg);
+  std::vector<Screen> got;
+  *built = solana_buildIntentReview(&msg, &tx, &s, 4, tx.accounts[0],
+                                    "KeepKey Vault", "a9531b9d", true, collect,
+                                    &got);
+  return got;
+}
+
+static void expect_same_screens(const std::vector<Screen>& got,
+                                const std::vector<Screen>& want) {
+  ASSERT_EQ(got.size(), want.size());
+  for (size_t i = 0; i < got.size(); i++) {
+    EXPECT_EQ(got[i].title, want[i].title) << i;
+    EXPECT_EQ(got[i].body, want[i].body) << i;
+  }
+}
+
+/* Without a lookup proof, a certified schema still applies when the lookup
+ * key fills a role the review never shows (here the PumpSwap pool), and the
+ * review is the zero-lookup message's, screen for screen. The runtime tier
+ * still refuses any lookup table. */
+TEST(Solana, CertifiedSchemaAdmitsUnresolvedLookupInHiddenRole) {
+  AlphaTestRoot alpha; /* kCert501Hex is signed by the alpha root */
+  const std::vector<uint8_t> blob = pump_sell_v3("Sell {0} for at least {1}");
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  const std::vector<uint8_t> base_raw = solana_unhex(kPumpSellMessageHex);
+  SolanaParsedTx base;
+  ASSERT_EQ(solana_inspectTx(base_raw.data(), base_raw.size(), &base),
+            SOL_TX_REVIEW_OPAQUE);
+  bool built = false;
+  const std::vector<Screen> want = pump_sell_review(base, s, &built);
+  ASSERT_TRUE(built);
+
+  const std::vector<uint8_t> raw = with_lookup(base_raw, {{4, 0}});
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_TRUE(tx.has_lookup_tables);
+  EXPECT_EQ(tx.num_accounts, tx.num_static_accounts);
+  ASSERT_TRUE(tx.instructions[4].external);
+  EXPECT_EQ(memcmp(tx.instructions[4].program_id, kPumpAmmProgram, 32), 0);
+  EXPECT_TRUE(solana_certifiedLutShapeMatches(&tx, 0));
+
+  uint8_t idx = 0xFF;
+  ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  EXPECT_EQ(idx, 4);
+  EXPECT_FALSE(solana_schemaApplies(&s, &tx, &idx));
+
+  const std::vector<Screen> got = pump_sell_review(tx, s, &built);
+  ASSERT_TRUE(built);
+  expect_same_screens(got, want);
+  EXPECT_EQ(got[0].body,
+            "Sell 7738120.185405 SDICE for at least 8.509507889 SOL");
+}
+
+/* A displayed account (a token-amount mint, or a labelled account) that the
+ * unresolved lookup table supplies is refused; the review itself also fails
+ * closed on it. */
+TEST(Solana, CertifiedSchemaRefusesDisplayedLookupAccount) {
+  AlphaTestRoot alpha;
+  const std::vector<uint8_t> blob = pump_sell_v3("Sell {0} for at least {1}");
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  const std::vector<uint8_t> base_raw = solana_unhex(kPumpSellMessageHex);
+
+  for (uint8_t mint_slot : {(uint8_t)3, (uint8_t)4}) {
+    SCOPED_TRACE(mint_slot);
+    const std::vector<uint8_t> raw = with_lookup(base_raw, {{4, mint_slot}});
+    SolanaParsedTx tx;
+    ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+              SOL_TX_REVIEW_OPAQUE);
+    uint8_t idx = 0xFF;
+    EXPECT_FALSE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+    bool built = true;
+    pump_sell_review(tx, s, &built);
+    EXPECT_FALSE(built);
+  }
+
+  /* The pool, hidden above, labelled here. */
+  const std::vector<uint8_t> labelled = v3_schema(
+      kPumpAmmProgram, {0x33, 0xe6, 0x85, 0xa4, 0x01, 0x7f, 0x83, 0xad},
+      "Pump.fun", "Sell tokens",
+      {{SOL_SCHEMA_ARG_TOKEN_AMOUNT, "You sell", 3, METADATA_ROLE_SPEND_EXACT},
+       {SOL_SCHEMA_ARG_TOKEN_AMOUNT, "Receive at least", 4,
+        METADATA_ROLE_RECEIVE_MIN}},
+      nullptr, {{0, "Pool"}});
+  ASSERT_TRUE(solana_parseInstrSchema(labelled.data(), labelled.size(), &s));
+  SolanaParsedTx tx;
+  uint8_t idx = 0xFF;
+  ASSERT_EQ(solana_inspectTx(base_raw.data(), base_raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  const std::vector<uint8_t> raw = with_lookup(base_raw, {{4, 0}});
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_FALSE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+}
+
+/* Mixed: the hidden lookup key is admitted only while every companion the
+ * review renders stays static. The fee Transfer, the wSOL create and the
+ * wSOL close each refuse a lookup key; so does a Transfer beside a Relay
+ * call whose own accounts are static. */
+TEST(Solana, CertifiedSchemaWithUnresolvedLookupRefusesLookupCompanion) {
+  const std::vector<uint8_t> blob = pump_sell_v3("Sell {0} for at least {1}");
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  const std::vector<uint8_t> base_raw = solana_unhex(kPumpSellMessageHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTx(base_raw.data(), base_raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  ASSERT_EQ(tx.instructions[2].type, SOL_INSTR_SYSTEM_TRANSFER);
+  ASSERT_EQ(tx.instructions[3].type, SOL_INSTR_ATA_CREATE);
+  ASSERT_EQ(tx.instructions[5].type, SOL_INSTR_TOKEN_CLOSE_ACCOUNT);
+
+  for (const auto& companion :
+       std::vector<std::pair<uint8_t, uint8_t>>{{2, 1}, {3, 1}, {5, 0}}) {
+    SCOPED_TRACE(companion.first);
+    const std::vector<uint8_t> raw = with_lookup(base_raw, {{4, 0}, companion});
+    ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+              SOL_TX_REVIEW_OPAQUE);
+    ASSERT_TRUE(tx.instructions[companion.first].external);
+    uint8_t idx = 0xFF;
+    EXPECT_FALSE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  }
+
+  uint8_t program[32];
+  memset(program, 0x42, sizeof(program));
+  uint8_t relay[256];
+  const size_t len = build_relay_schema(relay, program, 2);
+  ASSERT_TRUE(solana_parseInstrSchema(relay, len, &s));
+  for (uint8_t to_index : {(uint8_t)4, (uint8_t)3}) {
+    uint8_t raw[512];
+    const size_t pos = build_lut_transfer_tx(raw, program, to_index);
+    ASSERT_EQ(solana_inspectTx(raw, pos, &tx), SOL_TX_REVIEW_OPAQUE);
+    ASSERT_TRUE(solana_certifiedLutShapeMatches(&tx, 0));
+    uint8_t idx = 0xFF;
+    EXPECT_EQ(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx),
+              to_index == 3)
+        << (unsigned)to_index;
+    EXPECT_FALSE(solana_schemaApplies(&s, &tx, &idx)) << (unsigned)to_index;
+  }
+}
+
+/* The 7.16 proof path is unchanged: with the lookup key bound by a certified
+ * proof, a displayed mint may come from the table and renders as if static.
+ * A proof for a message without lookups is still refused. */
+TEST(Solana, CertifiedLookupProofStillResolvesADisplayedAccount) {
+  AlphaTestRoot alpha;
+  const std::vector<uint8_t> blob = pump_sell_v3("Sell {0} for at least {1}");
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  const std::vector<uint8_t> base_raw = solana_unhex(kPumpSellMessageHex);
+  SolanaParsedTx base;
+  ASSERT_EQ(solana_inspectTx(base_raw.data(), base_raw.size(), &base),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_FALSE(solana_certifiedLutShapeMatches(&base, 1));
+  bool built = false;
+  const std::vector<Screen> want = pump_sell_review(base, s, &built);
+  ASSERT_TRUE(built);
+
+  uint8_t resolved[1][SOL_PUBKEY_SIZE];
+  const std::vector<uint8_t> raw = with_lookup(base_raw, {{4, 3}}, resolved[0]);
+  SolanaParsedTx tx;
+  ASSERT_EQ(
+      solana_inspectTxWithTrustedLut(raw.data(), raw.size(), resolved, 1, &tx),
+      SOL_TX_REVIEW_OPAQUE);
+  EXPECT_FALSE(tx.has_lookup_tables);
+  EXPECT_FALSE(tx.instructions[4].external);
+  EXPECT_TRUE(solana_certifiedLutShapeMatches(&tx, 1));
+  uint8_t idx = 0xFF;
+  ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  EXPECT_EQ(idx, 4);
+  expect_same_screens(pump_sell_review(tx, s, &built), want);
+  EXPECT_TRUE(built);
+}
+
+/* A lookup key keeps a native program from being decoded natively, and a
+ * certified schema for that program must not decode it instead: a token
+ * TransferChecked whose destination comes from the table would sign with the
+ * destination on no screen. Every natively decoded program is refused; any
+ * other program still matches with the same lookup key in a hidden role. */
+TEST(Solana, CertifiedSchemaNeverStandsInForANativeDecoder) {
+  /* v0: static [signer, source, mint, program, destination]; one instruction
+   * (source, mint, destination, owner) with data 12 || amount || decimals,
+   * TransferChecked's encoding. With `lookup`, the destination is the one
+   * key a lookup table loads. */
+  auto build = [](const uint8_t* program, bool lookup) {
+    std::vector<uint8_t> r = {0x80, 1, 0, 2, 5};
+    for (uint8_t b : {0x11, 0x22, 0x44}) r.insert(r.end(), 32, b);
+    r.insert(r.end(), program, program + 32);
+    r.insert(r.end(), 32, 0x66);
+    r.insert(r.end(), 32, 0xBB); /* blockhash */
+    r.insert(r.end(), {1, 3, 4, 1, 2, (uint8_t)(lookup ? 5 : 4), 0, 10, 12,
+                       0x40, 0x42, 0x0F, 0, 0, 0, 0, 0, 6});
+    if (lookup) {
+      r.push_back(1);
+      r.insert(r.end(), 32, 0x55);
+      r.insert(r.end(), {1, 0, 0});
+    } else {
+      r.push_back(0);
+    }
+    return r;
+  };
+  auto schema = [](const uint8_t* program, SolanaInstrSchema* s) {
+    const std::vector<uint8_t> blob = v3_schema(
+        program, {12}, "Token", "Transfer",
+        {{SOL_SCHEMA_ARG_TOKEN_AMOUNT, "Amount", 1, METADATA_ROLE_SPEND_EXACT},
+         {SOL_SCHEMA_ARG_U8, "Decimals", -1, METADATA_ROLE_NONE}},
+        "Send {0}");
+    return solana_parseInstrSchema(blob.data(), blob.size(), s);
+  };
+
+  SolanaInstrSchema s;
+  SolanaParsedTx tx;
+  uint8_t idx = 0xFF;
+  ASSERT_TRUE(schema(SOL_TOKEN_PROGRAM, &s));
+  std::vector<uint8_t> raw = build(SOL_TOKEN_PROGRAM, false);
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_VERIFIED);
+  EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_TOKEN_TRANSFER_CHECKED);
+  EXPECT_FALSE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+
+  const uint8_t* const native[] = {
+      SOL_SYSTEM_PROGRAM,         SOL_TOKEN_PROGRAM, SOL_TOKEN_2022_PROGRAM,
+      SOL_STAKE_PROGRAM,          SOL_VOTE_PROGRAM,  SOL_ATA_PROGRAM,
+      SOL_COMPUTE_BUDGET_PROGRAM, SOL_MEMO_PROGRAM};
+  for (size_t i = 0; i < sizeof(native) / sizeof(native[0]); i++) {
+    SCOPED_TRACE(i);
+    ASSERT_TRUE(schema(native[i], &s));
+    raw = build(native[i], true);
+    ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+              SOL_TX_REVIEW_OPAQUE);
+    ASSERT_TRUE(tx.instructions[0].external);
+    EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_UNKNOWN);
+    EXPECT_FALSE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  }
+
+  uint8_t program[32];
+  memset(program, 0x42, sizeof(program));
+  ASSERT_TRUE(schema(program, &s));
+  raw = build(program, true);
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  idx = 0xFF;
+  EXPECT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  EXPECT_EQ(idx, 0);
+  EXPECT_FALSE(solana_schemaApplies(&s, &tx, &idx));
+}
+
+/* The fsm's proof path, step by step, with a delegate-signed proof: the proof
+ * verifies only for the key the table really loads, then binds it, and the
+ * schema may show it. Without the proof the same message is refused. */
+TEST(Solana, SignedLookupProofLetsTheSchemaShowALookupAccount) {
+  static const uint8_t root_priv[32] = {
+      0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb,
+      0xcc, 0xdd, 0xee, 0xf0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+      0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11};
+  static const uint8_t delegate_priv[32] = {7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+                                            7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+                                            7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
+  uint8_t root_pub[33], delegate_pub[33];
+  ecdsa_get_public_key33(&secp256k1, root_priv, root_pub);
+  ecdsa_get_public_key33(&secp256k1, delegate_priv, delegate_pub);
+
+  const std::vector<uint8_t> blob = pump_sell_v3("Sell {0} for at least {1}");
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  uint8_t resolved[1][SOL_PUBKEY_SIZE];
+  const std::vector<uint8_t> raw =
+      with_lookup(solana_unhex(kPumpSellMessageHex), {{4, 3}}, resolved[0]);
+
+  std::vector<uint8_t> pre((const uint8_t*)"KeepKeySolanaTxAccounts/1",
+                           (const uint8_t*)"KeepKeySolanaTxAccounts/1" + 25);
+  uint8_t h[32], digest[32], sig[64];
+  sha256_Raw(raw.data(), raw.size(), h);
+  pre.insert(pre.end(), h, h + 32);
+  pre.insert(pre.end(), {1, 0, 0, 0});
+  pre.insert(pre.end(), resolved[0], resolved[0] + 32);
+  sha256_Raw(pre.data(), pre.size(), digest);
+  ASSERT_EQ(
+      0, ecdsa_sign_digest(&secp256k1, delegate_priv, digest, sig, NULL, NULL));
+
+  clearsign_root_set_test_root(root_pub);
+  const std::vector<uint8_t> cert =
+      rootCert(root_priv, delegate_pub, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW,
+               CLEARSIGN_SCOPE_SOLANA, 1818806400u, "Test Delegate");
+  EXPECT_TRUE(solana_lut_accounts_certified(raw.data(), raw.size(), resolved, 1,
+                                            cert.data(), cert.size(), sig, 64));
+  uint8_t swapped[1][SOL_PUBKEY_SIZE];
+  memset(swapped[0], 0x55, SOL_PUBKEY_SIZE);
+  EXPECT_FALSE(solana_lut_accounts_certified(
+      raw.data(), raw.size(), swapped, 1, cert.data(), cert.size(), sig, 64));
+  clearsign_root_set_test_root(NULL);
+
+  SolanaParsedTx tx;
+  uint8_t idx = 0xFF;
+  ASSERT_EQ(
+      solana_inspectTxWithTrustedLut(raw.data(), raw.size(), resolved, 1, &tx),
+      SOL_TX_REVIEW_OPAQUE);
+  EXPECT_TRUE(solana_certifiedLutShapeMatches(&tx, 1));
+  ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  EXPECT_EQ(idx, 4);
+
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_TRUE(solana_certifiedLutShapeMatches(&tx, 0));
+  EXPECT_FALSE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+}
+
+/* ---- 7.17: real mainnet bytes (solana_real_vectors.h) -------------------- */
+
+static std::string sol_b58(const uint8_t key[SOL_PUBKEY_SIZE]) {
+  char out[64];
+  size_t len = sizeof(out);
+  if (!b58enc(out, &len, key, SOL_PUBKEY_SIZE)) return "";
+  return out;
+}
+
+/* The Jupiter swap's loaded keys, flat, in runtime order. */
+static std::vector<uint8_t> jupiter_loaded() {
+  std::vector<uint8_t> flat;
+  for (const char* hex : kJupiterSolUsdcLoaded) {
+    const std::vector<uint8_t> k = solana_unhex(hex);
+    flat.insert(flat.end(), k.begin(), k.end());
+  }
+  return flat;
+}
+
+static const char kWsolMint[] = "So11111111111111111111111111111111111111112";
+static const char kUsdcMint[] = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+/* Without the lookup keys the device cannot read a Jupiter swap at all: the
+ * first instruction that names a table key is undecoded and the whole message
+ * is a blind sign. */
+TEST(Solana, RealJupiterV0SwapWithoutLookupAccountsIsOpaque) {
+  const std::vector<uint8_t> raw = solana_unhex(kJupiterSolUsdcV0Hex);
+  ASSERT_EQ(raw.size(), 963u);
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_TRUE(tx.has_lookup_tables);
+  EXPECT_FALSE(tx.lut_unverified);
+  EXPECT_EQ(tx.num_static_accounts, 17);
+  EXPECT_EQ(tx.num_loaded_accounts, 41u);
+  ASSERT_EQ(tx.num_instructions, 8);
+  EXPECT_EQ(tx.instructions[2].type, SOL_INSTR_UNKNOWN); /* ATA, mint in a table */
+  EXPECT_TRUE(tx.instructions[2].external);
+}
+
+/* 7.17: the host's resolution of the tables lets every native instruction
+ * decode (the table keys are the real ones here, from the chain), but the
+ * message never verifies and the table keys stay marked. */
+TEST(Solana, RealJupiterV0SwapDecodesHostLookupAccountsButStaysOpaque) {
+  const std::vector<uint8_t> raw = solana_unhex(kJupiterSolUsdcV0Hex);
+  const std::vector<uint8_t> loaded = jupiter_loaded();
+  ASSERT_EQ(loaded.size(), 41u * SOL_PUBKEY_SIZE);
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTxWithHostLut(raw.data(), raw.size(), loaded.data(),
+                                        SOL_PUBKEY_SIZE, 41, &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_TRUE(tx.lut_unverified);
+  EXPECT_TRUE(tx.has_lookup_tables);
+  EXPECT_EQ(tx.num_static_accounts, 17);
+  EXPECT_EQ(tx.num_accounts, 58);
+  ASSERT_EQ(tx.num_instructions, 8);
+  const SolanaInstrType want[8] = {
+      SOL_INSTR_COMPUTE_BUDGET_UNIT_LIMIT, SOL_INSTR_COMPUTE_BUDGET_UNIT_PRICE,
+      SOL_INSTR_ATA_CREATE,                SOL_INSTR_SYSTEM_TRANSFER,
+      SOL_INSTR_TOKEN_SYNC_NATIVE,         SOL_INSTR_ATA_CREATE,
+      SOL_INSTR_UNKNOWN,                   SOL_INSTR_TOKEN_CLOSE_ACCOUNT};
+  for (int i = 0; i < 8; i++) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(tx.instructions[i].type, want[i]);
+    EXPECT_FALSE(tx.instructions[i].external);
+  }
+  EXPECT_EQ(tx.instructions[0].extra_value, 316553u);
+  EXPECT_EQ(tx.instructions[1].extra_value, 7766u);
+  EXPECT_EQ(tx.instructions[3].lamports, 39272743u);
+
+  /* Both mints come from a table: shown, marked. */
+  EXPECT_EQ(sol_b58(tx.instructions[2].mint), kWsolMint);
+  EXPECT_EQ(sol_b58(tx.instructions[5].mint), kUsdcMint);
+  EXPECT_TRUE(solana_isHostLutKey(&tx, tx.instructions[2].mint));
+  EXPECT_TRUE(solana_isHostLutKey(&tx, tx.instructions[5].mint));
+  /* The signed (static) keys are not. */
+  const std::string payer = "5ZD62kXBui2sZ9WmKxruxMqrMu4K9jXYtDjwfQk9uU6s";
+  EXPECT_EQ(sol_b58(tx.instructions[2].authority), payer);
+  EXPECT_FALSE(solana_isHostLutKey(&tx, tx.instructions[2].authority));
+  EXPECT_EQ(sol_b58(tx.instructions[2].to),
+            "8z4aRG7g8AhKwEGgq2gXznpdqTk9q4uQe8PL8X6KzcCU");
+  EXPECT_FALSE(solana_isHostLutKey(&tx, tx.instructions[2].to));
+  EXPECT_EQ(sol_b58(tx.instructions[7].to), payer);
+  for (uint8_t i = 0; i < tx.num_static_accounts; i++)
+    EXPECT_FALSE(solana_isHostLutKey(&tx, tx.accounts[i])) << (int)i;
+
+  /* Same keys at the stride of the request's repeated bytes field. */
+  struct Field {
+    uint16_t size;
+    uint8_t bytes[32];
+  };
+  std::vector<Field> fields(41);
+  for (size_t i = 0; i < 41; i++)
+    memcpy(fields[i].bytes, loaded.data() + i * 32, 32);
+  SolanaParsedTx strided;
+  ASSERT_EQ(solana_inspectTxWithHostLut(raw.data(), raw.size(),
+                                        fields[0].bytes, sizeof(Field), 41,
+                                        &strided),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_EQ(0, memcmp(strided.accounts, tx.accounts, sizeof(tx.accounts)));
+
+  /* An ordinary parse marks nothing. */
+  SolanaParsedTx plain;
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &plain),
+            SOL_TX_REVIEW_OPAQUE);
+  EXPECT_FALSE(solana_isHostLutKey(&plain, tx.instructions[2].mint));
+}
+
+/* The device binds the host's list to the signed indexes: one key each, no
+ * key loaded twice or repeating a static key. Anything else is refused. */
+TEST(Solana, HostLookupAccountsMustMatchTheSignedIndexes) {
+  const std::vector<uint8_t> raw = solana_unhex(kJupiterSolUsdcV0Hex);
+  const std::vector<uint8_t> loaded = jupiter_loaded();
+  SolanaParsedTx tx;
+  struct Leg {
+    const char* name;
+    std::vector<uint8_t> keys;
+    size_t count;
+    SolanaTxReview want;
+  };
+  std::vector<uint8_t> dup_static = loaded;
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  memcpy(dup_static.data() + 40 * 32, tx.accounts[3], 32);
+  std::vector<uint8_t> dup_loaded = loaded;
+  memcpy(dup_loaded.data() + 40 * 32, loaded.data(), 32);
+  std::vector<uint8_t> one_more = loaded;
+  one_more.insert(one_more.end(), 32, 0x5A);
+  const Leg legs[] = {
+      {"exact list (control)", loaded, 41, SOL_TX_REVIEW_OPAQUE},
+      {"one key short", loaded, 40, SOL_TX_REVIEW_MALFORMED},
+      {"one key extra", one_more, 42, SOL_TX_REVIEW_MALFORMED},
+      {"repeats a static key", dup_static, 41, SOL_TX_REVIEW_MALFORMED},
+      {"loads a key twice", dup_loaded, 41, SOL_TX_REVIEW_MALFORMED},
+  };
+  for (const Leg& leg : legs) {
+    SCOPED_TRACE(leg.name);
+    EXPECT_EQ(solana_inspectTxWithHostLut(raw.data(), raw.size(),
+                                          leg.keys.data(), SOL_PUBKEY_SIZE,
+                                          leg.count, &tx),
+              leg.want);
+  }
+
+  /* A legacy message has no tables to resolve. */
+  const std::vector<uint8_t> legacy = solana_unhex(kPyusdTransferHex);
+  EXPECT_EQ(solana_inspectTxWithHostLut(legacy.data(), legacy.size(),
+                                        loaded.data(), SOL_PUBKEY_SIZE, 1, &tx),
+            SOL_TX_REVIEW_MALFORMED);
+
+  /* A later version is not parsed, so nothing binds the keys: refused, not a
+   * blind sign that claims the host sent 0 accounts. */
+  for (uint8_t prefix : {0x81, 0x82, 0xFE}) {
+    SCOPED_TRACE(prefix);
+    std::vector<uint8_t> later = raw;
+    later[0] = prefix;
+    EXPECT_EQ(solana_inspectTx(later.data(), later.size(), &tx),
+              prefix == SOL_VERSION_1 ? SOL_TX_REVIEW_MALFORMED
+                                      : SOL_TX_REVIEW_OPAQUE);
+    EXPECT_EQ(solana_inspectTxWithHostLut(later.data(), later.size(),
+                                          loaded.data(), SOL_PUBKEY_SIZE, 41,
+                                          &tx),
+              SOL_TX_REVIEW_MALFORMED);
+  }
+}
+
+/* A v0 SystemTransfer to the first loaded account, then these lookups. */
+struct SolLookup {
+  uint8_t table; /* fill byte of the table key */
+  std::vector<uint8_t> writable, readonly;
+};
+static std::vector<uint8_t> v0_with_lookups(
+    const std::vector<SolLookup>& lookups) {
+  std::vector<uint8_t> raw = v0_transfer(2, 3, -1);
+  raw.back() = (uint8_t)lookups.size(); /* replaces the empty table count */
+  for (const SolLookup& l : lookups) {
+    raw.insert(raw.end(), 32, l.table);
+    raw.push_back((uint8_t)l.writable.size());
+    raw.insert(raw.end(), l.writable.begin(), l.writable.end());
+    raw.push_back((uint8_t)l.readonly.size());
+    raw.insert(raw.end(), l.readonly.begin(), l.readonly.end());
+  }
+  return raw;
+}
+
+/* The runtime loads every table's writable slots, then every table's
+ * read-only ones, one account per slot, and refuses a message that loads an
+ * account twice or a lookup that loads nothing. A slot named twice (writable
+ * and read-only, twice in a list, or by two lookups of one table) would have
+ * two host keys claim one account: refused, like an empty lookup. */
+TEST(Solana, HostLookupSlotsFollowTheRuntimeOrder) {
+  struct Case {
+    const char* name;
+    std::vector<SolLookup> lookups;
+    SolanaTxReview want;
+  };
+  const Case cases[] = {
+      {"writable then read-only (control)",
+       {{0xA1, {0, 2}, {1}}},
+       SOL_TX_REVIEW_OPAQUE},
+      {"one table in two lookups, distinct slots (control)",
+       {{0xA1, {0}, {}}, {0xA1, {}, {1}}},
+       SOL_TX_REVIEW_OPAQUE},
+      {"same index of two tables (control)",
+       {{0xA1, {0}, {}}, {0xB2, {0}, {}}},
+       SOL_TX_REVIEW_OPAQUE},
+      {"slot writable and read-only", {{0xA1, {0}, {0}}}, SOL_TX_REVIEW_MALFORMED},
+      {"slot twice as writable", {{0xA1, {0, 0}, {}}}, SOL_TX_REVIEW_MALFORMED},
+      {"slot twice as read-only",
+       {{0xA1, {0}, {5, 5}}},
+       SOL_TX_REVIEW_MALFORMED},
+      {"slot named by two lookups of one table",
+       {{0xA1, {0}, {}}, {0xB2, {1}, {}}, {0xA1, {}, {0}}},
+       SOL_TX_REVIEW_MALFORMED},
+      {"lookup that loads nothing",
+       {{0xA1, {0}, {}}, {0xB2, {}, {}}},
+       SOL_TX_REVIEW_MALFORMED},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    const std::vector<uint8_t> raw = v0_with_lookups(c.lookups);
+    size_t n = 0;
+    for (const SolLookup& l : c.lookups)
+      n += l.writable.size() + l.readonly.size();
+    std::vector<uint8_t> keys;
+    for (size_t i = 0; i < n; i++) keys.insert(keys.end(), 32, (uint8_t)(0x60 + i));
+    SolanaParsedTx tx;
+    EXPECT_EQ(c.want, solana_inspectTxWithHostLut(raw.data(), raw.size(),
+                                                  keys.data(), SOL_PUBKEY_SIZE,
+                                                  n, &tx));
+    /* Attested keys meet the same slot rules (they verify otherwise). */
+    EXPECT_EQ(c.want == SOL_TX_REVIEW_MALFORMED,
+              SOL_TX_REVIEW_MALFORMED ==
+                  solana_inspectTxWithTrustedLut(
+                      raw.data(), raw.size(),
+                      (const uint8_t (*)[SOL_PUBKEY_SIZE])keys.data(), n,
+                      &tx));
+  }
+  /* Without host keys a lookup that loads nothing is refused too; a real one
+   * stays a blind sign (control). */
+  std::vector<uint8_t> raw = v0_with_lookups({{0xA1, {0}, {}}, {0xB2, {}, {}}});
+  SolanaParsedTx tx;
+  EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  raw = v0_with_lookups({{0xA1, {0}, {}}});
+  EXPECT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw.data(), raw.size(), &tx));
+}
+
+/* A PYUSD transfer as wallets build it: the recipient's Token-2022 account is
+ * created first. It verifies like SPL Token: mint, amount in the signed
+ * decimals, destination. */
+TEST(Solana, RealPyusdToken2022TransferWithAccountCreateIsVerified) {
+  const std::vector<uint8_t> raw = solana_unhex(kPyusdTransferHex);
+  ASSERT_EQ(raw.size(), 404u);
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTx(raw.data(), raw.size(), &tx),
+            SOL_TX_REVIEW_VERIFIED);
+  ASSERT_EQ(tx.num_instructions, 4);
+  const std::string pyusd = "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo";
+  const std::string dest = "D3g4DtwKPKSq4dab4w2DBDWLRabKXf47W8cZvwdGjWzA";
+
+  const SolanaParsedInstruction& ata = tx.instructions[2];
+  EXPECT_EQ(ata.type, SOL_INSTR_ATA_CREATE);
+  EXPECT_EQ(sol_b58(ata.to), dest);
+  EXPECT_EQ(sol_b58(ata.authority),
+            "D23A7PKfGJYH6oMnW7wMUSmktW9TPWR5e14NwsECXGXe");
+  EXPECT_EQ(sol_b58(ata.mint), pyusd);
+
+  const SolanaParsedInstruction& xfer = tx.instructions[3];
+  EXPECT_EQ(xfer.type, SOL_INSTR_TOKEN_TRANSFER_CHECKED);
+  EXPECT_EQ(0, memcmp(xfer.program_id, SOL_TOKEN_2022_PROGRAM, 32));
+  EXPECT_EQ(xfer.amount, 605446589474ULL);
+  EXPECT_EQ(xfer.extra_u8, 6);
+  EXPECT_EQ(sol_b58(xfer.mint), pyusd);
+  EXPECT_EQ(sol_b58(xfer.to), dest);
+  EXPECT_EQ(sol_b58(xfer.from), "8b3GTFQQAVdz1r949JZPG1eVMfaAULCHnbkAmw1wv12f");
+  char amount[64];
+  solana_formatTokenAmount(amount, sizeof(amount), xfer.amount, "tokens",
+                           xfer.extra_u8);
+  EXPECT_STREQ(amount, "605446.589474 tokens");
+
+  /* The account is created under the signed token program only: any other
+   * sixth account keeps the message opaque. */
+  std::vector<uint8_t> other = raw;
+  const size_t t22 = 4 + 6 * 32; /* static key 6, after the 4-byte header */
+  ASSERT_EQ(0, memcmp(other.data() + t22, SOL_TOKEN_2022_PROGRAM, 32));
+  other[t22 + 31] ^= 1;
+  EXPECT_EQ(solana_inspectTx(other.data(), other.size(), &tx),
+            SOL_TX_REVIEW_OPAQUE);
+}
+
+/* SOL_MAX_INSTRUCTIONS are retained and reviewed; one more makes the message
+ * opaque (still signable under AdvancedMode). */
+TEST(Solana, InstructionsUpToTheLimitAreReviewed) {
+  ASSERT_EQ(SOL_MAX_INSTRUCTIONS, 24);
+  for (int n : {16, 17, SOL_MAX_INSTRUCTIONS, SOL_MAX_INSTRUCTIONS + 1}) {
+    SCOPED_TRACE(n);
+    std::vector<uint8_t> raw = {1, 0, 1, 3};
+    raw.insert(raw.end(), 32, 0x11); /* payer */
+    raw.insert(raw.end(), 32, 0x22); /* recipient */
+    raw.insert(raw.end(), 32, 0x00); /* system program */
+    raw.insert(raw.end(), 32, 0xBB); /* blockhash */
+    raw.push_back((uint8_t)n);
+    for (int i = 0; i < n; i++) {
+      raw.insert(raw.end(), {2, 2, 0, 1, 12, 2, 0, 0, 0});
+      raw.insert(raw.end(), {(uint8_t)(i + 1), 0, 0, 0, 0, 0, 0, 0});
+    }
+    SolanaParsedTx tx;
+    const SolanaTxReview r = solana_inspectTx(raw.data(), raw.size(), &tx);
+    if (n <= SOL_MAX_INSTRUCTIONS) {
+      ASSERT_EQ(r, SOL_TX_REVIEW_VERIFIED);
+      ASSERT_EQ(tx.num_instructions, n);
+      EXPECT_EQ(tx.instructions[n - 1].lamports, (uint64_t)n);
+    } else {
+      EXPECT_EQ(r, SOL_TX_REVIEW_OPAQUE);
+      EXPECT_EQ(tx.num_instructions, 0);
+    }
+  }
+}
+
+/* A host-resolved key is never verified, even when every instruction decodes:
+ * a transfer to a lookup-table key stays a blind sign, its destination
+ * marked. */
+TEST(Solana, HostResolvedDestinationNeverVerifies) {
+  const std::vector<uint8_t> raw = v0_transfer(2, 3, 1);
+  uint8_t key[SOL_PUBKEY_SIZE];
+  memset(key, 0x66, sizeof(key));
+  SolanaParsedTx tx;
+  ASSERT_EQ(solana_inspectTxWithHostLut(raw.data(), raw.size(), key,
+                                        SOL_PUBKEY_SIZE, 1, &tx),
+            SOL_TX_REVIEW_OPAQUE);
+  ASSERT_EQ(tx.num_instructions, 1);
+  EXPECT_EQ(tx.instructions[0].type, SOL_INSTR_SYSTEM_TRANSFER);
+  EXPECT_EQ(tx.instructions[0].lamports, 1000000000ULL);
+  EXPECT_EQ(0, memcmp(tx.instructions[0].to, key, sizeof(key)));
+  EXPECT_TRUE(solana_isHostLutKey(&tx, tx.instructions[0].to));
+  EXPECT_FALSE(solana_isHostLutKey(&tx, tx.instructions[0].from));
+}
+
+/* The wire request carries every key a real swap loads: 41 here, up to
+ * SOL_MAX_ACCOUNTS; one more fails to decode. */
+TEST(Solana, SignTxDecodesAJupiterSwapsLookupAccounts) {
+  const std::vector<uint8_t> raw = solana_unhex(kJupiterSolUsdcV0Hex);
+  const std::vector<uint8_t> loaded = jupiter_loaded();
+  for (size_t count : {(size_t)41, (size_t)SOL_MAX_ACCOUNTS,
+                       (size_t)SOL_MAX_ACCOUNTS + 1}) {
+    SCOPED_TRACE(count);
+    std::vector<uint8_t> wire = {0x1a, (uint8_t)(0x80 | (raw.size() & 0x7f)),
+                                 (uint8_t)(raw.size() >> 7)};
+    wire.insert(wire.end(), raw.begin(), raw.end());
+    for (size_t i = 0; i < count; i++) {
+      wire.insert(wire.end(), {0x2a, 0x20}); /* field 5, 32 bytes */
+      const uint8_t* k = loaded.data() + (i % 41) * SOL_PUBKEY_SIZE;
+      wire.insert(wire.end(), k, k + SOL_PUBKEY_SIZE);
+    }
+    static SolanaSignTx msg;
+    memset(&msg, 0, sizeof(msg));
+    pb_istream_t stream = pb_istream_from_buffer(wire.data(), wire.size());
+    const bool ok = pb_decode(&stream, SolanaSignTx_fields, &msg);
+    if (count <= SOL_MAX_ACCOUNTS) {
+      ASSERT_TRUE(ok) << PB_GET_ERROR(&stream);
+      EXPECT_EQ(msg.raw_tx.size, raw.size());
+      EXPECT_EQ(msg.lut_account_count, count);
+      EXPECT_EQ(0, memcmp(msg.lut_account[40].bytes,
+                          loaded.data() + 40 * SOL_PUBKEY_SIZE, 32));
+    } else {
+      EXPECT_FALSE(ok);
+    }
+  }
+}
+
+namespace {
+// Offsets in the fixed v1 header and the four-address System transfer vector.
+constexpr size_t kV1Keys = 42;
+constexpr size_t kTransferConfig = kV1Keys + 4 * SOL_PUBKEY_SIZE;
+constexpr size_t kTransferHeader = kTransferConfig + 8;
+
+std::vector<uint8_t> v1_transfer_with_fee(uint64_t fee) {
+  auto raw = solana_unhex(kV1TransferHex);
+  raw[4] |= 3;
+  std::vector<uint8_t> value;
+  put_le64(value, fee);
+  raw.insert(raw.begin() + kTransferConfig, value.begin(), value.end());
+  return raw;
+}
+
+// Each variant changes only one setting in the same config and instruction
+// layout. Both captured messages start with a CU and a loaded-account limit.
+const struct {
+  uint32_t units;
+  uint32_t loaded_bytes;
+  uint32_t heap_bytes;
+} v1_settings_cases[] = {
+    {150, 1048576, 32768},
+    {150, 2097152, 32768},
+    {150, 1048576, 65536},
+    {0, 1048576, 32768},
+};
+
+void set_v1_execution_settings(std::vector<uint8_t>& raw, size_t offset,
+                                uint32_t units, uint32_t loaded_bytes,
+                                uint32_t heap_bytes) {
+  raw[4] |= 16;
+  raw.erase(raw.begin() + offset, raw.begin() + offset + 8);
+  std::vector<uint8_t> settings;
+  for (uint32_t value : {units, loaded_bytes, heap_bytes}) {
+    for (int shift = 0; shift < 32; shift += 8)
+      settings.push_back(value >> shift);
+  }
+  raw.insert(raw.begin() + offset, settings.begin(), settings.end());
+}
+}  // namespace
+
+TEST(SolanaV1, ReadsOnlyPresentExecutionSettings) {
+  for (bool fee : {false, true}) {
+    for (uint8_t mask = 0; mask < 8; mask++) {
+      for (bool zero : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << fee << "/" << unsigned(mask)
+                                         << "/" << zero);
+        auto raw = solana_unhex(kV1TransferHex);
+        raw[4] = (mask << 2) | (fee ? 3 : 0);
+        raw.erase(raw.begin() + kTransferConfig, raw.begin() + kTransferHeader);
+        std::vector<uint8_t> config;
+        if (fee) put_le64(config, 0x8765432101234567ULL);
+        const uint32_t values[] = {0x12345678, 0x89abcdef, 0xfedcba98};
+        for (uint8_t i = 0; i < 3; i++) {
+          if (!(mask & (1u << i))) continue;
+          for (int shift = 0; shift < 32; shift += 8)
+            config.push_back(zero ? 0 : values[i] >> shift);
+        }
+        raw.insert(raw.begin() + kTransferConfig, config.begin(), config.end());
+        SolanaParsedTx tx;
+        ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+                  solana_inspectTx(raw.data(), raw.size(), &tx));
+        uint32_t value;
+        for (uint8_t i = 0; i < 3; i++) {
+          const bool present = (mask & (1u << i)) != 0;
+          value = 1;
+          EXPECT_EQ(present, solana_v1Setting(&tx, i + 2, &value));
+          EXPECT_EQ(present ? (zero ? 0u : values[i]) : 1u, value);
+        }
+        for (uint8_t bit : {0, 1, 5, 32})
+          EXPECT_FALSE(solana_v1Setting(&tx, bit, &value));
+      }
+    }
+  }
+  SolanaParsedTx legacy = {};
+  uint32_t value;
+  EXPECT_FALSE(solana_v1Setting(&legacy, 2, &value));
+}
+
+TEST(SolanaV1, RealSystemTransfer) {
+  const auto raw = solana_unhex(kV1TransferHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_TRUE(tx.is_v1);
+  EXPECT_FALSE(tx.has_priority_fee);
+  EXPECT_EQ(0u, tx.priority_fee_lamports);
+  uint32_t limit;
+  ASSERT_TRUE(solana_v1Setting(&tx, 2, &limit));
+  EXPECT_EQ(150u, limit);
+  ASSERT_EQ(4, tx.num_accounts);
+  EXPECT_EQ(4, tx.num_static_accounts);
+  EXPECT_EQ(0, memcmp(tx.accounts, raw.data() + kV1Keys, 4 * SOL_PUBKEY_SIZE));
+  EXPECT_EQ(0, memcmp(tx.recent_blockhash, raw.data() + 8, SOL_PUBKEY_SIZE));
+  ASSERT_EQ(1, tx.num_instructions);
+  const auto& ix = tx.instructions[0];
+  EXPECT_EQ(SOL_INSTR_SYSTEM_TRANSFER, ix.type);
+  EXPECT_EQ(114379u, ix.lamports);
+  EXPECT_EQ(0, memcmp(ix.from, tx.accounts[0], SOL_PUBKEY_SIZE));
+  EXPECT_EQ(0, memcmp(ix.to, tx.accounts[1], SOL_PUBKEY_SIZE));
+}
+
+TEST(SolanaV1, PriorityFeeIsATotalInLamports) {
+  for (uint64_t fee : {uint64_t(0), uint64_t(12345678901ULL), UINT64_MAX}) {
+    auto raw = v1_transfer_with_fee(fee);
+    // Include the optional heap size after the loaded-account size.
+    raw[4] |= 16;
+    raw.insert(raw.begin() + kTransferHeader + 8, {0, 0x80, 0, 0});
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+              solana_inspectTx(raw.data(), raw.size(), &tx));
+    EXPECT_TRUE(tx.has_priority_fee);
+    EXPECT_EQ(fee, tx.priority_fee_lamports);
+    uint32_t limit;
+    ASSERT_TRUE(solana_v1Setting(&tx, 2, &limit));
+    EXPECT_EQ(150u, limit);
+    uint64_t total = 1;
+    bool show = false;
+    ASSERT_TRUE(solana_reviewPriorityFee(&tx, 200000, &total, &show));
+    EXPECT_EQ(fee, total);
+    EXPECT_EQ(fee != 0, show);
+  }
+}
+
+TEST(SolanaV1, RealUnknownProgramAndTransfer) {
+  const auto raw = solana_unhex(kV1ActionTransferHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(5, tx.num_accounts);
+  EXPECT_EQ(0, memcmp(tx.accounts, raw.data() + kV1Keys, 5 * SOL_PUBKEY_SIZE));
+  EXPECT_EQ(26u, tx.priority_fee_lamports);
+  uint32_t limit;
+  ASSERT_TRUE(solana_v1Setting(&tx, 2, &limit));
+  EXPECT_EQ(251u, limit);
+  ASSERT_EQ(2, tx.num_instructions);
+  const auto& action = tx.instructions[0];
+  EXPECT_EQ(SOL_INSTR_UNKNOWN, action.type);
+  EXPECT_EQ(0, memcmp(action.program_id, tx.accounts[4], SOL_PUBKEY_SIZE));
+  EXPECT_EQ(2, action.num_acct_indices);
+  EXPECT_EQ(raw.data() + 226, action.acct_indices);
+  EXPECT_EQ(32, action.data_len);
+  EXPECT_EQ(raw.data() + 228, action.data);
+  EXPECT_EQ(SOL_INSTR_SYSTEM_TRANSFER, tx.instructions[1].type);
+  EXPECT_EQ(1064u, tx.instructions[1].lamports);
+}
+
+TEST(SolanaV1, RealTwoSigners) {
+  const auto raw = solana_unhex(kV1TwoSignersHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(23, tx.num_accounts);
+  EXPECT_EQ(2, tx.num_required_sigs);
+  EXPECT_EQ(1, tx.num_readonly_signed);
+  EXPECT_EQ(13, tx.num_readonly_unsigned);
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys, &tx));
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys + 32, &tx));
+  EXPECT_FALSE(solana_signerInTx(raw.data() + kV1Keys + 64, &tx));
+}
+
+TEST(SolanaV1, RealZeroInstructions) {
+  const auto raw = solana_unhex(kV1EmptyHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_EQ(0, tx.num_instructions);
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys, &tx));
+}
+
+TEST(SolanaV1, EveryTruncationIsMalformed) {
+  for (const auto& raw :
+       {solana_unhex(kV1TransferHex), v1_transfer_with_fee(100)}) {
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+              solana_inspectTx(raw.data(), raw.size(), &tx));
+    for (size_t len = 0; len < raw.size(); ++len) {
+      EXPECT_EQ(SOL_TX_REVIEW_MALFORMED, solana_inspectTx(raw.data(), len, &tx))
+          << len;
+    }
+  }
+}
+
+TEST(SolanaV1, RejectsMalformedStructure) {
+  SolanaParsedTx tx;
+  const auto original = solana_unhex(kV1TransferHex);
+  auto malformed = [&](const std::vector<uint8_t>& raw) {
+    return solana_inspectTx(raw.data(), raw.size(), &tx) ==
+           SOL_TX_REVIEW_MALFORMED;
+  };
+  auto raw = original;
+  raw.push_back(0);
+  EXPECT_TRUE(malformed(raw)) << "trailing byte";
+  for (uint8_t bit : {1, 2}) {
+    raw = original;
+    raw[4] |= bit;
+    raw.insert(raw.begin() + kTransferConfig, 4, 0);
+    EXPECT_TRUE(malformed(raw)) << "half of the priority fee";
+    raw.insert(raw.begin() + kTransferConfig, 4, 0);
+    EXPECT_TRUE(malformed(raw)) << "single fee bit with a complete u64";
+  }
+  raw = original;
+  memcpy(raw.data() + kV1Keys + 32, raw.data() + kV1Keys, 32);
+  EXPECT_TRUE(malformed(raw)) << "duplicate address";
+  raw = original;
+  raw[kTransferHeader] = raw[41];
+  EXPECT_TRUE(malformed(raw)) << "program index";
+  raw = original;
+  raw[kTransferHeader + 4] = raw[41];
+  EXPECT_TRUE(malformed(raw)) << "operand index";
+  raw = original;
+  raw[kTransferHeader + 3] = 1;
+  EXPECT_TRUE(malformed(raw)) << "high byte of data length";
+  raw = original;
+  raw[2] = raw[1];
+  EXPECT_TRUE(malformed(raw)) << "readonly payer";
+  raw = original;
+  raw[3] = raw[41];
+  EXPECT_TRUE(malformed(raw)) << "overlapping account ranges";
+  raw = original;
+  while (raw[41] <= SOL_MAX_ACCOUNTS) {
+    ++raw[41];
+    raw.insert(raw.begin() + kV1Keys, 32, raw[41]);
+  }
+  EXPECT_TRUE(malformed(raw)) << "oversized address list";
+}
+
+TEST(SolanaV1, UnknownConfigStaysOpaqueWithSigners) {
+  auto raw = solana_unhex(kV1TransferHex);
+  raw[4] |= 32;
+  raw[7] |= 128;  // bit 31
+  raw.insert(raw.begin() + kTransferHeader, 8, 0x7f);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys, &tx));
+  EXPECT_EQ(0,
+            tx.num_instructions);  // a schema cannot authorize unknown config
+  raw.pop_back();
+  EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+}
+
+TEST(SolanaV1, TooManyInstructionsStillChecksLastPayload) {
+  auto raw = solana_unhex(kV1TransferHex);
+  const std::vector<uint8_t> header(raw.begin() + kTransferHeader,
+                                    raw.begin() + kTransferHeader + 4);
+  const std::vector<uint8_t> payload(raw.begin() + kTransferHeader + 4,
+                                     raw.end());
+  raw.resize(kTransferHeader);
+  raw[40] = SOL_MAX_INSTRUCTIONS + 1;
+  for (int i = 0; i < raw[40]; i++)
+    raw.insert(raw.end(), header.begin(), header.end());
+  for (int i = 0; i < raw[40]; i++)
+    raw.insert(raw.end(), payload.begin(), payload.end());
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_EQ(0, tx.num_instructions);
+  EXPECT_TRUE(solana_signerInTx(raw.data() + kV1Keys, &tx));
+  raw[raw.size() - payload.size()] = raw[41];
+  EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+}
+
+TEST(SolanaV1, ComputeBudgetInstructionsAreNoOps) {
+  for (uint8_t tag :
+       {SOL_CB_SET_COMPUTE_UNIT_LIMIT, SOL_CB_SET_COMPUTE_UNIT_PRICE}) {
+    auto raw = v1_transfer_with_fee(123);
+    memcpy(raw.data() + kV1Keys + 64, SOL_COMPUTE_BUDGET_PROGRAM, 32);
+    raw.resize(kTransferHeader + 8);
+    const uint8_t len = tag == SOL_CB_SET_COMPUTE_UNIT_PRICE ? 9 : 5;
+    SolanaParsedTx tx;
+    for (uint8_t count : {1, 2}) {
+      raw[40] = count;
+      raw.resize(kTransferHeader + 8);
+      for (int i = 0; i < count; ++i) raw.insert(raw.end(), {2, 0, len, 0});
+      for (int i = 0; i < count; ++i) {
+        raw.push_back(tag);
+        raw.insert(raw.end(), len - 1, 0x11);
+      }
+      ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+                solana_inspectTx(raw.data(), raw.size(), &tx));
+      ASSERT_EQ(count, tx.num_instructions);
+      for (int i = 0; i < count; ++i)
+        EXPECT_EQ(SOL_INSTR_UNKNOWN, tx.instructions[i].type);
+      EXPECT_EQ(123u, tx.priority_fee_lamports);
+      uint32_t limit;
+      ASSERT_TRUE(solana_v1Setting(&tx, 2, &limit));
+      EXPECT_EQ(150u, limit);
+      if (count == 1 && len == 9) {
+        SolanaInstrSchema s = {};
+        memcpy(s.program_id, SOL_COMPUTE_BUDGET_PROGRAM, 32);
+        s.disc_len = 1;
+        s.disc[0] = tag;
+        s.num_args = 1;
+        s.args[0].type = SOL_SCHEMA_ARG_U64;
+        uint8_t idx;
+        EXPECT_FALSE(
+            solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+        EXPECT_FALSE(solana_schemaApplies(&s, &tx, &idx));
+      }
+    }
+  }
+}
+
+TEST(SolanaV1, RejectsLookupMaterial) {
+  auto raw = solana_unhex(kV1TransferHex);
+  const uint8_t keys[1][32] = {{0x55}};
+  SolanaParsedTx tx;
+  for (bool prefixed : {false, true}) {
+    if (prefixed) raw.insert(raw.begin(), 0);
+    EXPECT_EQ(
+        SOL_TX_REVIEW_MALFORMED,
+        solana_inspectTxWithTrustedLut(raw.data(), raw.size(), keys, 1, &tx));
+    EXPECT_EQ(SOL_TX_REVIEW_MALFORMED,
+              solana_inspectTxWithHostLut(raw.data(), raw.size(), keys[0], 32,
+                                          1, &tx));
+  }
+}
+
+TEST(SolanaV1, CertifiedSchemaMatchesActionWithStaticTransfer) {
+  auto raw = solana_unhex(kV1ActionTransferHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  // Test schema for the captured program and exact discriminator/argument
+  // layout.
+  const auto blob = v3_schema(raw.data() + kV1Keys + 4 * SOL_PUBKEY_SIZE,
+                              {0x71, 0xed, 0xd4, 0x0a, 0x87, 0xaf, 0x58, 0x7d},
+                              "Sample", "Action",
+                              {{SOL_SCHEMA_ARG_U64, "First", -1, 0},
+                               {SOL_SCHEMA_ARG_U64, "Second", -1, 0},
+                               {SOL_SCHEMA_ARG_U64, "Third", -1, 0}},
+                              "Action for {a0}", {{0, "Account"}});
+  SolanaInstrSchema s;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &s));
+  uint8_t idx = 0xff;
+  ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+  ASSERT_EQ(0, idx);
+  EXPECT_FALSE(
+      solana_schemaApplies(&s, &tx, &idx));  // runtime excludes transfers
+  std::vector<Screen> pages;
+  ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                       "Test", "12345678", true, collect,
+                                       &pages));
+  ASSERT_GE(pages.size(), 4u);
+  EXPECT_EQ("Action for Hhugr5Bw2NpmM4zKgDcQpypnVG7UPjcFFtHeaTbz764h",
+            pages[0].body);
+  EXPECT_EQ("Network fee up to 0.000005026 SOL\nCompute unit limit 251\n"
+            "Loaded account data limit 1048576 bytes",
+            pages[2].body);
+
+  constexpr size_t config = kV1Keys + 5 * SOL_PUBKEY_SIZE;
+  for (const auto& settings : v1_settings_cases) {
+    auto variant = raw;
+    set_v1_execution_settings(variant, config + 8, settings.units,
+                              settings.loaded_bytes, settings.heap_bytes);
+    ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+              solana_inspectTx(variant.data(), variant.size(), &tx));
+    ASSERT_TRUE(solana_schemaAppliesCertified(&s, &tx, tx.accounts[0], &idx));
+    pages.clear();
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                         "Test", "12345678", true, collect,
+                                         &pages));
+    ASSERT_GE(pages.size(), 3u);
+    EXPECT_EQ("Network fee up to 0.000005026 SOL\nCompute unit limit " +
+                  std::to_string(settings.units) +
+                  "\nLoaded account data limit " +
+                  std::to_string(settings.loaded_bytes) + " bytes\nHeap size " +
+                  std::to_string(settings.heap_bytes) + " bytes",
+              pages[2].body);
+  }
+
+  // The same action alone matches the runtime tier, too.
+  raw[40] = 1;
+  raw.erase(raw.begin() + 222, raw.begin() + 226);  // second header
+  raw.resize(raw.size() - 14);                      // second payload
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_TRUE(solana_schemaApplies(&s, &tx, &idx));
+  std::fill_n(raw.begin() + kV1Keys + 5 * SOL_PUBKEY_SIZE, 8, 0xff);
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_FALSE(solana_buildIntentReview(nullptr, &tx, &s, idx, tx.accounts[0],
+                                        "Test", "12345678", true, collect,
+                                        &pages));
+}
+
+TEST(Solana, IntentOverflowMarksAddressSlotsWithDuplicateLabels) {
+  const std::vector<uint8_t> disc = {66};
+  std::vector<uint8_t> data = {disc[0], 7};
+  data.insert(data.end(), SOL_PUBKEY_SIZE, 0x33);
+  uint8_t raw[256];
+  const size_t len =
+      build_single_instr_tx(raw, kPumpAmmProgram, 3, data.data(), data.size());
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(raw, len, &tx));
+  const std::string account_a = sol_b58(tx.accounts[2]);
+  const std::string account_b = sol_b58(tx.accounts[0]);
+  const std::string argument_d = sol_b58(data.data() + 2);
+  ASSERT_NE(account_a, account_b);
+
+  for (bool overflow : {false, true}) {
+    SCOPED_TRACE(overflow);
+    // Letter assignment is independent of placeholder order and operand index.
+    const auto blob = v3_schema(
+        kPumpAmmProgram, disc, "Sample", "Action",
+        {{SOL_SCHEMA_ARG_U8, "Count", -1, 0},
+         {SOL_SCHEMA_ARG_PUBKEY, "Address label 1", -1, 0}},
+        overflow ? "{a1} to {a0} via {1} from {a1} to {a0} via {1} with {a1}"
+                 : "{a1} to {a0} via {1}",
+        {{2, "Account"}, {0, "Account"}});
+    SolanaInstrSchema schema;
+    ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+    uint8_t idx;
+    ASSERT_TRUE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                         tx.accounts[0], "Test", "12345678",
+                                         true, collect, &pages));
+    ASSERT_EQ(overflow ? 7u : 6u, pages.size());
+    EXPECT_EQ(overflow ? "address B to address A via address D from address B "
+                         "to address A via address D with address B"
+                       : account_b + " to " + account_a + " via " + argument_d,
+              pages[0].body);
+    if (overflow) {
+      EXPECT_EQ("Address label 1", pages[3].title);
+      EXPECT_EQ("Address D\n" + argument_d, pages[3].body);
+    }
+    const size_t account = overflow ? 4 : 3;
+    EXPECT_EQ("Account", pages[account].title);
+    EXPECT_EQ((overflow ? "Address A\n" : "") + account_a, pages[account].body);
+    EXPECT_EQ("Account", pages[account + 1].title);
+    EXPECT_EQ((overflow ? "Address B\n" : "") + account_b, pages[account + 1].body);
+
+    if (overflow) {
+      pages.clear();
+      ASSERT_TRUE(solana_schemaApplies(&schema, &tx, &idx));
+      ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                           tx.accounts[0], "Test", "12345678",
+                                           false, collect, &pages));
+      ASSERT_FALSE(pages.empty());
+      EXPECT_EQ("Test (NOT verified by KeepKey) says:\nAction", pages[0].body);
+    }
+  }
+}
+
+void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
+void kkconfirm_capture_start();
+std::vector<std::string> kkconfirm_capture_finish();
+std::vector<std::string> kkconfirm_captured_titles();
+
+namespace {
+const char* const blind =
+    "Sign unverified Solana transaction? "
+    "The device cannot fully verify the contents.";
+const char* const final_confirm = "Sign this Solana transaction?";
+
+class SolanaNativeReview : public ::testing::Test {
+ protected:
+  std::vector<uint8_t> flash = std::vector<uint8_t>(FLASH_TOTAL_SIZE, 0xff);
+  uint8_t* previous_flash;
+  SolanaSignTx request = {};
+  uint8_t device_key[32];
+  std::string payer;
+
+  void SetUp() override {
+    kk_test_board_init();
+    fsm_init();
+    previous_flash = emulator_flash_base;
+    emulator_flash_base = flash.data();
+    storage_init();
+    LoadDevice load = {};
+    load.has_mnemonic = true;
+    strcpy(load.mnemonic, "all all all all all all all all all all all all");
+    storage_loadDevice(&load);
+    storage_commit();
+
+    const uint32_t path[] = {0x8000002c, 0x800001f5, 0x80000000, 0x80000000};
+    memcpy(request.address_n, path, sizeof(path));
+    request.address_n_count = 4;
+    uint8_t seed[64];
+    mnemonic_to_seed(load.mnemonic, "", seed, nullptr);
+    HDNode node;
+    ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), ED25519_NAME, &node));
+    for (auto index : path) ASSERT_TRUE(hdnode_private_ckd(&node, index));
+    hdnode_fill_public_key(&node);
+    memcpy(device_key, node.public_key + 1, 32);
+    payer = sol_b58(device_key);
+  }
+
+  void TearDown() override {
+    storage_reset();
+    emulator_flash_base = previous_flash;
+  }
+
+  void instruction_titles(size_t count, bool opaque = false) {
+    std::vector<std::string> titles(count, "Instr 1/1");
+    if (opaque) titles.push_back("Blind Sign");
+    titles.push_back("Solana");
+    EXPECT_EQ(titles, kkconfirm_captured_titles());
+  }
+
+  void check(const std::vector<uint8_t>& raw, SolanaTxReview expected,
+             const std::vector<std::string>& bodies, bool certified = false) {
+    SolanaParsedTx tx;
+    ASSERT_EQ(expected, solana_inspectTx(raw.data(), raw.size(), &tx));
+    ASSERT_TRUE(storage_setPolicy(
+        "AdvancedMode", !certified && expected == SOL_TX_REVIEW_OPAQUE));
+    ASSERT_LE(raw.size(), sizeof(request.raw_tx.bytes));
+    request.has_raw_tx = true;
+    request.raw_tx.size = raw.size();
+    memcpy(request.raw_tx.bytes, raw.data(), raw.size());
+    // Only the fee payer is substituted so the fixture can sign the message.
+    memcpy(request.raw_tx.bytes + (tx.is_v1         ? 42
+                                   : raw[0] == 0x80 ? 5
+                                                    : 4),
+           device_key, 32);
+    ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+    bool signed_tx = false;
+    kk_test_set_message_hook([&](MessageType id, const void* response) {
+      if (id == MessageType_MessageType_ButtonRequest)
+        EXPECT_TRUE(kkconfirm_answerButtonRequest(true));
+      if (id != MessageType_MessageType_SolanaSignedTx) return;
+      const auto& sig = static_cast<const SolanaSignedTx*>(response)->signature;
+      signed_tx = sig.size == 64 && !ed25519_sign_open(
+          request.raw_tx.bytes, raw.size(), device_key, sig.bytes);
+    });
+    fsm_test_clearLastFailure();
+    kkconfirm_capture_start();
+    fsm_msgSolanaSignTx(&request);
+    kk_test_set_message_hook({});
+    EXPECT_EQ(bodies, kkconfirm_capture_finish());
+    EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(signed_tx);
+  }
+};
+
+class CompactSwapReview : public SolanaNativeReview {
+ protected:
+  using Bytes = std::vector<uint8_t>;
+  const Bytes root = solana_unhex(kSwapTestRoot);
+  const Bytes genesis = solana_unhex(kSwapGenesis);
+  const std::string jupiter = "SOLANA: JUPITERZ TO ME (5 BPS)";
+  const std::string raydium = "SOLANA: RAYDIUM CPMM";
+  const std::string expiry = "EXPIRES 2030-01-01 00:00:00Z";
+  const std::string confirm = "CONFIRM SWAP";
+  std::vector<std::string> titles, bodies;
+  SolanaReviewFinish finish = {};
+
+  void TearDown() override {
+    solana_review_abort();
+    clearsign_root_set_test_root(nullptr);
+    SolanaNativeReview::TearDown();
+  }
+
+  void load(const char* hex, bool certified) {
+    if (certified) {
+      auto bytes = solana_unhex(kRaydiumRequest);
+      auto in = pb_istream_from_buffer(bytes.data(), bytes.size());
+      ASSERT_TRUE(pb_decode(&in, SolanaSignTx_fields, &request));
+      ASSERT_EQ(33u, root.size());
+      clearsign_root_set_test_root(root.data());
+    }
+    if (hex) {
+      auto raw = solana_unhex(hex);
+      ASSERT_LE(raw.size(), sizeof(request.raw_tx.bytes));
+      request.has_raw_tx = true;
+      request.raw_tx.size = raw.size();
+      memcpy(request.raw_tx.bytes, raw.data(), raw.size());
+    }
+    // JupiterZ's maker pays. The device must sign as the second signer.
+    ASSERT_GE(request.raw_tx.size, 69u);
+    ASSERT_EQ(
+        0, memcmp(request.raw_tx.bytes + (certified ? 5 : 37), device_key, 32));
+  }
+
+  void exchange(const std::function<void()>& send, int approvals,
+                int failure = 0, bool start = false) {
+    const auto& raw = request.raw_tx;
+    const Bytes original(raw.bytes, raw.bytes + raw.size);
+    ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+    int buttons = 0;
+    std::vector<MessageType> replies;
+    kk_test_set_message_hook([&](MessageType id, const void* reply) {
+      if (id == MessageType_MessageType_ButtonRequest) {
+        EXPECT_TRUE(kkconfirm_answerButtonRequest(buttons++ < approvals));
+        return;
+      }
+      replies.push_back(id);
+      if (id == MessageType_MessageType_SolanaRefreshRequest) {
+        auto& c = static_cast<const SolanaRefreshRequest*>(reply)->challenge;
+        ASSERT_EQ(32u, c.size);
+        finish.challenge.size = 32;
+        memcpy(finish.challenge.bytes, c.bytes, 32);
+      }
+      if (id == MessageType_MessageType_SolanaSignedTx) {
+        auto& sig = static_cast<const SolanaSignedTx*>(reply)->signature;
+        ASSERT_EQ(64u, sig.size);
+        EXPECT_EQ(0, ed25519_sign_open(original.data(), original.size(),
+                                       device_key, sig.bytes));
+      }
+    });
+    fsm_test_clearLastFailure();
+    kkconfirm_capture_start();
+    send();
+    kk_test_set_message_hook({});
+    bodies = kkconfirm_capture_finish();
+    titles = kkconfirm_captured_titles();
+    EXPECT_EQ(titles.size(), size_t(buttons));
+    EXPECT_EQ(failure, fsm_test_lastFailureCode())
+        << fsm_test_lastFailureMessage();
+    const MessageType expected =
+        failure ? MessageType_MessageType_Failure
+        : start ? MessageType_MessageType_SolanaRefreshRequest
+                : MessageType_MessageType_SolanaSignedTx;
+    EXPECT_EQ(std::vector<MessageType>{expected}, replies);
+  }
+
+  void consent(bool certified, const std::string& terms) {
+    for (int approvals : {0, 1, 2}) {
+      SCOPED_TRACE(approvals);
+      exchange([&] { fsm_msgSolanaSignTx(&request); }, approvals,
+               approvals == 2 ? 0 : FailureType_Failure_ActionCancelled);
+      std::vector<std::string> pages{certified ? raydium : jupiter};
+      if (approvals) pages.push_back(certified ? confirm : expiry);
+      EXPECT_EQ(pages, titles);
+      ASSERT_EQ(pages.size(), bodies.size());
+      EXPECT_EQ(terms, bodies[0]);
+    }
+  }
+
+  bool compact() {
+    SolanaParsedTx tx = {};
+    auto& raw = request.raw_tx;
+    if (solana_inspectTx(raw.bytes, raw.size, &tx) == SOL_TX_REVIEW_MALFORMED)
+      return false;
+    SolanaSwapReview pages = {};
+    return request.has_schema_payload
+               ? solana_raydiumReview(&request, &tx, genesis.data(), "TEST",
+                                      "563A4F5C", &pages)
+               : solana_jupiterReview(&request, &tx, device_key, &pages);
+  }
+
+  void roles(bool certified) {
+    ASSERT_TRUE(compact());
+    auto& raw = request.raw_tx;
+    auto* p = raw.bytes;
+    SolanaParsedTx tx = {};
+    ASSERT_EQ(SOL_TX_REVIEW_OPAQUE, solana_inspectTx(p, raw.size, &tx));
+    // In these small v0 fixtures every account count takes one byte.
+    std::vector<size_t> refs;
+    for (unsigned i = 0; i < tx.num_instructions; ++i) {
+      auto& ix = tx.instructions[i];
+      size_t off = ix.acct_indices - p;
+      refs.push_back(off - 2);  // program index
+      for (unsigned j = 0; j < ix.num_acct_indices; ++j)
+        refs.push_back(off + j);
+    }
+    const auto original = raw;
+    for (auto off : refs) {
+      SCOPED_TRACE(off);
+      p[off] = (p[off] + 1) % p[4];
+      EXPECT_FALSE(compact());
+      raw = original;
+    }
+    for (unsigned i = 0; i < p[4]; ++i) {
+      SCOPED_TRACE(i);
+      p[5 + i * 32] ^= 1;
+      EXPECT_FALSE(compact());
+      raw = original;
+    }
+    for (int i : {1, 2, 3}) {
+      ++p[i];
+      EXPECT_FALSE(compact());
+      raw = original;
+    }
+    // Reorder keys, preserving the public key at every instruction role.
+    auto remap = [&](const Bytes& to) {
+      raw = original;
+      for (size_t i = 0; i < to.size(); ++i)
+        memcpy(p + 5 + 32 * to[i], original.bytes + 5 + 32 * i, 32);
+      for (auto off : refs) p[off] = to.at(original.bytes[off]);
+      return compact();
+    };
+    const int ro = p[4] - p[3];
+    Bytes order;
+    for (int i = 0; i < p[4]; ++i) order.push_back(i);
+    if (!certified) {
+      do {
+        EXPECT_TRUE(remap(order));
+      } while (std::next_permutation(order.begin() + 2, order.begin() + ro));
+    }
+    for (int i = p[1]; i < ro; ++i) {
+      for (int j = ro; j < p[4]; ++j) {
+        std::swap(order[i], order[j]);
+        EXPECT_FALSE(remap(order)) << i << " <-> " << j;
+        std::swap(order[i], order[j]);
+      }
+    }
+    raw = original;
+  }
+};
+
+TEST_F(CompactSwapReview, JupiterTakerConsent) {
+  const std::string pay = "Pay 0.5 SOL, get 70 USDC\n";
+  const std::string fee = "\nMaker pays 15000 (5000 priority) lamports";
+  load(kJupiterSetup, false);
+  consent(false, pay + "+ SOL rent for my USDC account if new" + fee);
+  load(kJupiterExisting, false);
+  consent(false, pay + "My USDC account, no setup" + fee);
+  load(kJupiterReverse, false);
+  consent(false,
+          "Pay 70 USDC, get 0.5 SOL\nMaker unwraps WSOL for my payout" + fee);
+}
+
+TEST_F(CompactSwapReview, JupiterAccountsAndPrivileges) {
+  for (auto hex : {kJupiterSetup, kJupiterExisting, kJupiterReverse}) {
+    load(hex, false);
+    roles(false);
+  }
+}
+
+TEST_F(CompactSwapReview, RaydiumConsentAndFallback) {
+  for (bool reverse : {false, true}) {
+    load(reverse ? kRaydiumReverse : nullptr, true);
+    consent(true,
+            reverse ? "Pay 70 USDC\nReceive at least 0.5 WSOL\nTo my account"
+                    : "Pay 0.5 WSOL\nReceive at least 70 USDC\nTo my account");
+    roles(true);
+    request.raw_tx.bytes[5 + 32] ^= 1;  // Different pool, expanded review.
+    exchange([&] { fsm_msgSolanaSignTx(&request); }, 2,
+             FailureType_Failure_ActionCancelled);
+    ASSERT_EQ(3u, titles.size());
+    EXPECT_NE(raydium, titles[0]);
+    EXPECT_NE(confirm, titles[1]);
+  }
+}
+
+TEST_F(CompactSwapReview, RaydiumRefreshBindsModeAndConsumesChallenge) {
+  load(nullptr, true);
+  SolanaReviewStart start = {};
+  start.transaction = request;
+  ASSERT_EQ(32u, genesis.size());
+  start.genesis_hash.size = finish.genesis_hash.size = 32;
+  memcpy(start.genesis_hash.bytes, genesis.data(), 32);
+  memcpy(finish.genesis_hash.bytes, genesis.data(), 32);
+  exchange([&] { fsm_msgSolanaReviewStart(&start); }, 0,
+           FailureType_Failure_ActionCancelled);
+  EXPECT_FALSE(solana_review_active());
+  auto submit = [&] { fsm_msgSolanaReviewFinish(&finish); };
+  for (int failure : {int(FailureType_Failure_SyntaxError),
+                      int(FailureType_Failure_ActionCancelled), 0}) {
+    request = start.transaction;
+    exchange([&] { fsm_msgSolanaReviewStart(&start); }, 1, 0, true);
+    ASSERT_EQ(std::vector<std::string>{raydium}, titles);
+    request.raw_tx.bytes[5 + 15 * 32] ^= 1;  // Fresh blockhash.
+    if (failure == FailureType_Failure_SyntaxError)
+      request.raw_tx.bytes[5 + 32] ^= 1;
+    finish.transaction = request;
+    exchange(submit, failure ? 0 : 1, failure);
+    if (failure == FailureType_Failure_SyntaxError)
+      EXPECT_TRUE(titles.empty());
+    else
+      EXPECT_EQ(std::vector<std::string>{confirm}, titles);
+    exchange(submit, 0, FailureType_Failure_UnexpectedMessage);
+    EXPECT_TRUE(titles.empty());
+  }
+  // Hold the refreshed bytes constant. Only the compact digest can match
+  // the compact Start. A mismatch consumes the challenge, so test it last.
+  exchange([&] { fsm_msgSolanaReviewStart(&start); }, 1, 0, true);
+  ASSERT_TRUE(solana_review_take(finish.challenge.bytes, 32, home_clock_ms()));
+  request = start.transaction;
+  request.raw_tx.bytes[5 + 15 * 32] ^= 1;
+  SolanaParsedTx tx = {};
+  auto review =
+      solana_inspectTx(request.raw_tx.bytes, request.raw_tx.size, &tx);
+  for (bool mode : {true, false}) {
+    uint8_t digest[32];
+    ASSERT_TRUE(solana_review_commitment(&request, &tx, review, true, mode,
+                                         device_key, genesis.data(), digest));
+    EXPECT_EQ(mode, solana_review_matches(digest, tx.recent_blockhash,
+                                          home_clock_ms()));
+  }
+}
+
+TEST_F(SolanaNativeReview, ConfidentialBalanceWarningPrecedesMessageSigning) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  const std::string prefix = "solana-conf-bal/v1";
+  const std::string warning =
+      "Private-balance key. Anyone holding this signature can read all "
+      "balances under this key. Never share it.";
+  for (bool binary : {false, true}) {
+    SCOPED_TRACE(binary);
+    const std::string bytes =
+        binary ? prefix + std::string("\x00\xff\x01", 3) : prefix;
+    SolanaSignMessage msg = {};
+    msg.address_n_count = request.address_n_count;
+    memcpy(msg.address_n, request.address_n, sizeof(msg.address_n));
+    msg.has_message = true;
+    msg.message.size = bytes.size();
+    memcpy(msg.message.bytes, bytes.data(), bytes.size());
+
+    // Decline the warning, decline the bytes, then approve both.
+    for (int approvals : {0, 1, 2}) {
+      SCOPED_TRACE(approvals);
+      ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+      int buttons = 0, signatures = 0, failures = 0;
+      kk_test_set_message_hook([&](MessageType id, const void* response) {
+        if (id == MessageType_MessageType_ButtonRequest)
+          EXPECT_TRUE(kkconfirm_answerButtonRequest(buttons++ < approvals));
+        if (id == MessageType_MessageType_Failure) ++failures;
+        if (id != MessageType_MessageType_SolanaMessageSignature) return;
+        ++signatures;
+        EXPECT_EQ(2, buttons);
+        const auto& reply =
+            *static_cast<const SolanaMessageSignature*>(response);
+        EXPECT_TRUE(reply.has_signature);
+        EXPECT_EQ(64u, reply.signature.size);
+        EXPECT_EQ(0, ed25519_sign_open(
+                         reinterpret_cast<const uint8_t*>(bytes.data()),
+                         bytes.size(), device_key, reply.signature.bytes));
+      });
+      fsm_test_clearLastFailure();
+      kkconfirm_capture_start();
+      fsm_msgSolanaSignMessage(&msg);
+      kk_test_set_message_hook({});
+
+      std::vector<std::string> titles{"Private Key Request"}, bodies{warning};
+      if (approvals > 0) {
+        titles.push_back(binary ? "Raw Message" : "Message");
+        bodies.push_back(binary ? prefix + "\\x00\\xFF\\x01" : prefix);
+      }
+      EXPECT_EQ(bodies, kkconfirm_capture_finish());
+      EXPECT_EQ(titles, kkconfirm_captured_titles());
+      EXPECT_EQ(titles.size(), static_cast<size_t>(buttons));
+      EXPECT_EQ(approvals == 2 ? 1 : 0, signatures);
+      EXPECT_EQ(approvals == 2 ? 0 : 1, failures);
+      if (approvals == 2) {
+        EXPECT_EQ(0, fsm_test_lastFailureCode());
+      } else {
+        EXPECT_EQ(FailureType_Failure_ActionCancelled,
+                  fsm_test_lastFailureCode());
+      }
+    }
+  }
+}
+
+std::vector<std::vector<uint8_t>> solana_frames;
+void record_solana_frame(const uint8_t* buffer) {
+  const Canvas* canvas = layout_get_canvas();
+  solana_frames.emplace_back(buffer, buffer + canvas->width * canvas->height);
+}
+
+TEST_F(SolanaNativeReview, CertifiedSummaryKeepsWidePageTitleOnOneRow) {
+  const std::string name(SOL_SCHEMA_NAME_MAX, 'M');
+  const std::vector<uint8_t> disc = {0x0d};
+  const auto payload = v3_schema(kPumpAmmProgram, disc, name.c_str(), "Move",
+                                 {}, "{a0} to {a0} to {a0}", {{1, "Vault"}});
+  uint8_t raw[256];
+  const size_t size =
+      build_single_instr_tx(raw, kPumpAmmProgram, 2, disc.data(), disc.size());
+  memset(raw + 36, 0x66, 32);
+  const std::string addr = sol_b58(raw + 36);
+  ASSERT_EQ(44u, addr.size());
+
+  const uint8_t root_key[32] = {1}, delegate_key[32] = {2};
+  uint8_t root_pub[33], delegate_pub[33], digest[32];
+  ecdsa_get_public_key33(&secp256k1, root_key, root_pub);
+  ecdsa_get_public_key33(&secp256k1, delegate_key, delegate_pub);
+  const auto cert =
+      rootCert(root_key, delegate_pub, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW,
+               CLEARSIGN_SCOPE_SOLANA, KK_CLEARSIGN_MIN_EXPIRY + 1, "Test");
+  request.has_clearsign_certificate = request.has_schema_payload = true;
+  request.clearsign_certificate.size = cert.size();
+  memcpy(request.clearsign_certificate.bytes, cert.data(), cert.size());
+  request.schema_payload.size = payload.size();
+  memcpy(request.schema_payload.bytes, payload.data(), payload.size());
+  request.has_schema_signer_key_id = request.has_schema_signature = true;
+  request.schema_signer_key_id = METADATA_KEYID_DELEGATE;
+  request.schema_signature.size = 64;
+  sha256_Raw(payload.data(), payload.size(), digest);
+  ASSERT_EQ(
+      0, ecdsa_sign_digest(&secp256k1, delegate_key, digest,
+                           request.schema_signature.bytes, nullptr, nullptr));
+
+  char fingerprint[METADATA_FINGERPRINT_LEN];
+  signed_metadata_pubkey_fingerprint(delegate_pub, fingerprint);
+  const std::string continued = addr + " to ";
+  solana_frames.clear();
+  display_set_dump_callback(record_solana_frame);
+  clearsign_root_set_test_root(root_pub);
+  check({raw, raw + size}, SOL_TX_REVIEW_OPAQUE,
+        {continued, continued, addr, "Network fee up to 0.000005000 SOL", addr,
+         "Described by Test " + std::string(fingerprint, 8) +
+             "\ncertified by KeepKey",
+         final_confirm},
+        true);
+  clearsign_root_set_test_root(nullptr);
+  display_set_dump_callback(nullptr);
+
+  bool wide_needed = false;
+  for (unsigned page : {1, 2, 3}) {
+    const auto title = name + " " + std::to_string(page) + "/3";
+    const char* body = (page == 3 ? addr : continued).c_str();
+    Canvas* canvas = layout_get_canvas();
+    const size_t pixels = canvas->width * canvas->height;
+    /* The standard title column cannot hold this title on one row. */
+    layout_standard_notification(title.c_str(), body, NOTIFICATION_REQUEST);
+    const std::vector<uint8_t> narrow(canvas->buffer, canvas->buffer + pixels);
+    layout_standard_notification_wide_title(title.c_str(), body,
+                                            NOTIFICATION_REQUEST);
+    const std::vector<uint8_t> expected(canvas->buffer,
+                                        canvas->buffer + pixels);
+    wide_needed |= narrow != expected;
+    EXPECT_TRUE(std::find(solana_frames.begin(), solana_frames.end(),
+                          expected) != solana_frames.end())
+        << "page " << page << " must show the full title above the body";
+  }
+  EXPECT_TRUE(wide_needed);
+}
+
+TEST_F(SolanaNativeReview, CertifiedLookupBudgetPrecedesConsent) {
+  const auto raw = solana_unhex(kJupiterSolUsdcV0Hex);
+  request.has_raw_tx = true;
+  request.raw_tx.size = raw.size();
+  memcpy(request.raw_tx.bytes, raw.data(), raw.size());
+  request.has_clearsign_certificate = true;
+  request.lut_account_count = SOL_MAX_LUT_ACCOUNTS + 1;
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  kkconfirm_capture_start();
+  fsm_msgSolanaSignTx(&request);
+  EXPECT_TRUE(kkconfirm_capture_finish().empty());
+  kkconfirm_drain();
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Invalid certified Solana LUT proof",
+               fsm_test_lastFailureMessage());
+}
+
+TEST_F(SolanaNativeReview, InlineNewAuthorityDoesNotAcquireLookupMark) {
+  std::vector<uint8_t> raw = {0x80, 1, 0, 1, 3};
+  raw.insert(raw.end(), 32, 0x11);
+  raw.insert(raw.end(), 32, 0x22);
+  raw.insert(raw.end(), SOL_TOKEN_PROGRAM, SOL_TOKEN_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);
+  raw.insert(raw.end(), {1, 2, 2, 1, 0, 35, 6, 1, 1});
+  raw.insert(raw.end(), 32, 0x33);
+  raw.push_back(1);
+  raw.insert(raw.end(), 32, 0xcd);
+  raw.insert(raw.end(), {0, 1, 0});
+  request.lut_account_count = 1;
+  request.lut_account[0].size = 32;
+  memset(request.lut_account[0].bytes, 0x33, 32);
+  check(raw, SOL_TX_REVIEW_OPAQUE,
+        {"Host supplied 1 lookup table account(s). NOT verified by KeepKey.",
+         "Change authority on\n" + sol_b58(raw.data() + 37),
+         "Current authority\n" + payer, "Authority role: Freeze accounts",
+         "New authority\n" + sol_b58(request.lut_account[0].bytes), blind,
+         final_confirm});
+}
+
+TEST_F(SolanaNativeReview, OpaqueTokenReviewsAllOperands) {
+  uint8_t bytes[256], data[9] = {3, 1};
+  size_t size =
+      build_single_instr_tx(bytes, SOL_TOKEN_PROGRAM, 3, data, sizeof(data));
+  std::vector<uint8_t> raw(bytes, bytes + size);
+  const size_t count = raw.size() - 14;
+  raw[count] = 0x80;
+  raw.insert(raw.begin() + count + 1, 2);  // compact-u16 256
+  raw.insert(raw.end() - 10, 253, 1);
+  // A non-minimal, but accepted, compact encoding of the data length.
+  raw[raw.size() - 10] = 0x89;
+  raw.insert(raw.end() - 9, 0);
+  std::vector<std::string> bodies = {
+      "Transfer from token account\n" + payer,
+      "To token account\n" + sol_b58(bytes + 36),
+      "Current authority\n" + sol_b58(bytes + 68)};
+  bodies.insert(bodies.end(), 253,
+                "Additional account\n" + sol_b58(bytes + 36));
+  bodies.insert(
+      bodies.end(),
+      {"1 raw units (token and decimals not stated in this instruction)", blind,
+       final_confirm});
+  check(raw, SOL_TX_REVIEW_OPAQUE, bodies);
+  instruction_titles(257, true);
+}
+
+TEST_F(SolanaNativeReview, PartialAtaDoesNotInventAMint) {
+  const uint8_t tag = 1;
+  uint8_t bytes[256];
+  size_t len = build_single_instr_tx(bytes, SOL_ATA_PROGRAM, 3, &tag, 1);
+  check(
+      {bytes, bytes + len}, SOL_TX_REVIEW_OPAQUE,
+      {"Unknown instruction to program "
+       "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL. Cannot verify contents.",
+       blind, final_confirm});
+}
+
+TEST_F(SolanaNativeReview, AtaReviewChangesWithRentFunder) {
+  const uint8_t owner[SOL_PUBKEY_SIZE] = {0x33};
+  const uint8_t mint[SOL_PUBKEY_SIZE] = {0x44};
+  uint8_t ata[SOL_PUBKEY_SIZE];
+  ASSERT_TRUE(
+      solana_deriveAssociatedTokenAddress(owner, SOL_TOKEN_PROGRAM, mint, ata));
+  std::vector<uint8_t> raw = {2, 0, 5, 8};
+  raw.insert(raw.end(), 32, 0x11);  // Fee payer stays fixed.
+  const size_t funder_offset = raw.size();
+  raw.insert(raw.end(), 32, 0);
+  raw.insert(raw.end(), ata, ata + sizeof(ata));
+  raw.insert(raw.end(), owner, owner + sizeof(owner));
+  raw.insert(raw.end(), mint, mint + sizeof(mint));
+  raw.insert(raw.end(), SOL_SYSTEM_PROGRAM, SOL_SYSTEM_PROGRAM + 32);
+  raw.insert(raw.end(), SOL_TOKEN_PROGRAM, SOL_TOKEN_PROGRAM + 32);
+  raw.insert(raw.end(), SOL_ATA_PROGRAM, SOL_ATA_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  raw.insert(raw.end(), {1, 7, 6, 1, 2, 3, 4, 5, 6, 0});
+  for (uint8_t funder_byte : {0x22, 0x55}) {
+    SCOPED_TRACE(static_cast<unsigned>(funder_byte));
+    uint8_t* funder = raw.data() + funder_offset;
+    memset(funder, funder_byte, SOL_PUBKEY_SIZE);
+    check(raw, SOL_TX_REVIEW_VERIFIED,
+          {"Create token account\n" + sol_b58(ata),
+           "For wallet owner\n" + sol_b58(owner),
+           "Rent, if new, paid by\n" + sol_b58(funder), "Token mint\n" + sol_b58(mint),
+           final_confirm});
+    instruction_titles(4);
+  }
+}
+
+TEST_F(SolanaNativeReview, UncheckedMainnetTransfer) {
+  const std::string dest = "9FMfVs4rXJNiDAiVNGqRggbMGGxTF7qxKbjkwDQ316o3";
+  check(solana_unhex(kUncheckedTransfer), SOL_TX_REVIEW_OPAQUE,
+        {"Set compute unit limit to 8000000?",
+         "Set compute unit price to 1000?", "Create token account\n" + dest,
+         "For wallet owner\nBzgV3fQtas2mGfrUWgHbHozCvwdQn8dsE81ypfApdBBZ",
+         "Rent, if new, paid by\n" + payer,
+         "Token mint\nEs9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+         "Transfer from token "
+         "account\n3UB1ZqSsue4zcKFtKaTNRXjwYNaHbGH4a6yYGKnkXHdr",
+         "To token account\n" + dest, "Current authority\n" + payer,
+         "126746786 raw units (token and decimals not stated in this "
+         "instruction)",
+         "Fee payer\n" + payer, "Max priority fee\n0.000001400 SOL", blind,
+         final_confirm});
+}
+
+TEST_F(SolanaNativeReview, OpaqueLegacyFeeBeforeBlindSign) {
+  std::vector<uint8_t> raw = {1, 0, 2, 5};
+  raw.insert(raw.end(), 32, 0x11);  // Payer and transfer authority.
+  raw.insert(raw.end(), 32, 0x22);  // Source token account.
+  raw.insert(raw.end(), 32, 0x33);  // Destination token account.
+  raw.insert(raw.end(), SOL_TOKEN_PROGRAM, SOL_TOKEN_PROGRAM + 32);
+  raw.insert(raw.end(), SOL_COMPUTE_BUDGET_PROGRAM,
+             SOL_COMPUTE_BUDGET_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  raw.insert(raw.end(), {3, 4, 0, 5, 2, 0x40, 0x0d, 0x03, 0});  // 200,000 CU
+  raw.insert(raw.end(), {4, 0, 9, 3});
+  put_le64(raw, 125001);                         // Micro-lamports per CU.
+  raw.insert(raw.end(), {3, 3, 1, 2, 0, 9, 3});  // Unchecked SPL transfer.
+  put_le64(raw, 42);
+  check(
+      raw, SOL_TX_REVIEW_OPAQUE,
+      {"Set compute unit limit to 200000?", "Set compute unit price to 125001?",
+       "Transfer from token account\n" + sol_b58(raw.data() + 36),
+       "To token account\n" + sol_b58(raw.data() + 68),
+       "Current authority\n" + payer,
+       "42 raw units (token and decimals not stated in this instruction)",
+       "Fee payer\n" + payer, "Max priority fee\n0.000025001 SOL", blind,
+       final_confirm});
+}
+
+TEST_F(SolanaNativeReview, PriorityFeeUnknownWhenInstructionListExceedsLimit) {
+  std::vector<uint8_t> raw = {1, 0, 2, 3};
+  raw.insert(raw.end(), 32, 0x11);  // Fee payer.
+  raw.insert(raw.end(), SOL_COMPUTE_BUDGET_PROGRAM,
+             SOL_COMPUTE_BUDGET_PROGRAM + 32);
+  raw.insert(raw.end(), SOL_MEMO_PROGRAM, SOL_MEMO_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  raw.insert(raw.end(),
+             {SOL_MAX_INSTRUCTIONS + 1, 1, 0, 5, 2, 0x40, 0x0d, 0x03, 0});
+  raw.insert(raw.end(), {1, 0, 9, 3});
+  put_le64(raw, 125001);
+  for (int i = 0; i < SOL_MAX_INSTRUCTIONS - 1; ++i) {
+    raw.insert(raw.end(), {2, 0, 1, 'a'});
+  }
+  const std::vector<std::string> pages = {
+      "Fee payer\n" + payer,
+      "Priority fee could not be determined from this transaction.", blind,
+      final_confirm};
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  EXPECT_EQ(0, tx.num_instructions);
+  check(raw, SOL_TX_REVIEW_OPAQUE, pages);
+
+  raw.insert(raw.begin(), 0x80);
+  raw.push_back(0);  // No address table lookups.
+  check(raw, SOL_TX_REVIEW_OPAQUE, pages);
+}
+
+TEST_F(SolanaNativeReview, PriorityFeeUnknownWithUnresolvedLookupOperand) {
+  std::vector<uint8_t> raw = {0x80, 1, 0, 1, 2};
+  raw.insert(raw.end(), 32, 0x11);  // Fee payer.
+  raw.insert(raw.end(), SOL_COMPUTE_BUDGET_PROGRAM,
+             SOL_COMPUTE_BUDGET_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  // The 1,400,000 CU limit references the first lookup account (index 2).
+  raw.insert(raw.end(), {2, 1, 1, 2, 5, 2, 0xc0, 0x5c, 0x15, 0});
+  raw.insert(raw.end(), {1, 0, 9, 3});
+  put_le64(raw, 1000000);  // Micro-lamports per CU.
+  raw.push_back(1);
+  raw.insert(raw.end(), 32, 0xcd);   // Lookup table key.
+  raw.insert(raw.end(), {0, 1, 0});  // One readonly lookup account.
+  check(raw, SOL_TX_REVIEW_OPAQUE,
+        {"Unknown instruction to program "
+         "ComputeBudget111111111111111111111111111111. Cannot verify contents.",
+         "Set compute unit price to 1000000?", "Fee payer\n" + payer,
+         "Priority fee could not be determined from this transaction.", blind,
+         final_confirm});
+}
+
+TEST_F(SolanaNativeReview, PriorityFeeUnknownWithWrongLengthBudgetInstruction) {
+  std::vector<uint8_t> raw = {1, 0, 1, 2};
+  raw.insert(raw.end(), 32, 0x11);  // Fee payer.
+  raw.insert(raw.end(), SOL_COMPUTE_BUDGET_PROGRAM,
+             SOL_COMPUTE_BUDGET_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0xab);  // Recent blockhash.
+  raw.insert(raw.end(), {2, 1, 0, 5, 2, 0xc0, 0x5c, 0x15, 0});  // 1,400,000 CU.
+  raw.insert(raw.end(), {1, 0, 10, 3});
+  put_le64(raw, 1000000);
+  raw.push_back(0);  // Extra byte makes the price undecodable.
+  check(raw, SOL_TX_REVIEW_OPAQUE,
+        {"Set compute unit limit to 1400000?",
+         "Unknown instruction to program "
+         "ComputeBudget111111111111111111111111111111. Cannot verify contents.",
+         "Fee payer\n" + payer,
+         "Priority fee could not be determined from this transaction.", blind,
+         final_confirm});
+  EXPECT_EQ((std::vector<std::string>{"Instr 1/2", "Instr 2/2", "Fee", "Fee", "Blind Sign", "Solana"}), kkconfirm_captured_titles());
+}
+
+TEST_F(SolanaNativeReview, OpaqueV1FeeBeforeBlindSign) {
+  check(
+      solana_unhex(kV1ActionTransferHex), SOL_TX_REVIEW_OPAQUE,
+      {"Unknown instruction to program "
+       "FW6zUqn4iKRaeopwwhwsquTY6ABWLLgjxtrC3VPnaWBf. Cannot verify contents.",
+       "Transfer from\n" + payer,
+       "Send 0.000001064 SOL to 3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT?",
+       "Fee payer\n" + payer,
+       "Priority fee\n0.000000026 SOL\nCompute unit limit 251\n",
+       "Loaded account data limit 1048576 bytes", blind,
+       final_confirm});
+  EXPECT_EQ((std::vector<std::string>{"Instr 1/2", "Instr 2/2", "Instr 2/2", "Fee",
+                                      "Fee 1/2", "Fee 2/2", "Blind Sign", "Solana"}), kkconfirm_captured_titles());
+}
+
+TEST_F(SolanaNativeReview, V1SettingsShownWithoutPriorityFee) {
+  const auto original = solana_unhex(kV1TransferHex);
+  const std::string send =
+      "Send 0.000114379 SOL to ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49?";
+  for (const auto& settings : v1_settings_cases) {
+    auto raw = original;
+    set_v1_execution_settings(raw, kTransferConfig, settings.units,
+                              settings.loaded_bytes, settings.heap_bytes);
+    check(raw, SOL_TX_REVIEW_VERIFIED,
+          {"Transfer from\n" + payer, send,
+           "Compute unit limit " + std::to_string(settings.units) +
+               "\nLoaded account data limit " +
+               std::to_string(settings.loaded_bytes) + " bytes\nHeap size " +
+               std::to_string(settings.heap_bytes) + " bytes",
+           final_confirm});
+    EXPECT_EQ((std::vector<std::string>{"Instr 1/1", "Instr 1/1", "Fee", "Solana"}), kkconfirm_captured_titles());
+  }
+  auto raw = original;
+  raw[4] = 0;
+  raw.erase(raw.begin() + kTransferConfig, raw.begin() + kTransferHeader);
+  check(raw, SOL_TX_REVIEW_VERIFIED,
+        {"Transfer from\n" + payer, send, final_confirm});
+}
+
+TEST_F(SolanaNativeReview, TokenAuthoritiesAndRawAmounts) {
+  for (uint8_t tag : {4, 6, 7, 8, 14, 15}) {
+    SCOPED_TRACE(unsigned(tag));
+    std::vector<uint8_t> data = {tag, 19, 0, 0, 0, 0, 0, 0, 0};
+    if (tag >= 14) data.push_back(7);
+    if (tag == 6) data = {6, 3, 0};
+    uint8_t bytes[512];
+    size_t size = build_single_instr_tx(bytes, SOL_TOKEN_PROGRAM, 4,
+                                        data.data(), data.size());
+    const std::string second = sol_b58(bytes + 36);
+    const std::string third = sol_b58(bytes + 68);
+    const std::string fourth = sol_b58(bytes + 100);
+    std::vector<std::string> pages;
+    if (tag == 6) {
+      pages = {"Change authority on\n" + payer, "Current authority\n" + second,
+               "Additional account\n" + third,  "Additional account\n" + fourth,
+               "Authority role: Close account", "Closing authority returns to owner"};
+    } else {
+      const bool mint = tag == 7 || tag == 14;
+      const bool approve = tag == 4;
+      pages = {(approve ? "Approve spending from\n"
+                : mint  ? "Mint tokens from mint\n"
+                        : "Burn from token account\n") +
+                   payer,
+               (approve ? "Delegate\n"
+                : mint  ? "To token account\n"
+                        : "Token mint\n") +
+                   second,
+               "Current authority\n" + third, "Additional account\n" + fourth,
+               approve ? "19 raw units (token and decimals not stated in this "
+                         "instruction)"
+               : tag >= 14
+                   ? "19 raw units (signed decimals: 7)"
+                   : "19 raw units (decimals not stated in this instruction)"};
+    }
+    pages.insert(pages.end(), {blind, final_confirm});
+    check({bytes, bytes + size}, SOL_TX_REVIEW_OPAQUE, pages);
+    instruction_titles(tag == 6 ? 6 : 5, true);
+  }
+}
+TEST_F(SolanaNativeReview, ReplaceAuthority) {
+  std::vector<uint8_t> data = {6, 42, 1};
+  data.insert(data.end(), 32, 0x41);
+  uint8_t raw[256];
+  size_t len = build_single_instr_tx(raw, SOL_TOKEN_PROGRAM, 2, data.data(),
+                                     data.size());
+  check({raw, raw + len}, SOL_TX_REVIEW_OPAQUE,
+        {"Change authority on\n" + payer,
+         "Current authority\n" + sol_b58(raw + 36), "Authority role: 42",
+         "New authority\n" + sol_b58(data.data() + 3), blind, final_confirm});
+  instruction_titles(4, true);
+}
+
+TEST_F(SolanaNativeReview, OpaqueTransferShowsDestinationAfterOwnerChange) {
+  request.token_recipient_owner_count = 1;
+  request.token_recipient_owner[0].size = SOL_PUBKEY_SIZE;
+  auto* owner = request.token_recipient_owner[0].bytes;
+  memcpy(owner, device_key, SOL_PUBKEY_SIZE);
+  const uint8_t mint[SOL_PUBKEY_SIZE] = {0x33};
+  uint8_t destination[SOL_PUBKEY_SIZE];
+  ASSERT_TRUE(solana_deriveAssociatedTokenAddress(owner, SOL_TOKEN_PROGRAM,
+                                                  mint, destination));
+
+  std::vector<uint8_t> raw = {1, 0, 2, 5};  // Legacy, one signer, five keys.
+  raw.insert(raw.end(), device_key, device_key + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), destination, destination + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), SOL_PUBKEY_SIZE, 0x44);  // Transfer source
+  raw.insert(raw.end(), mint, mint + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), SOL_TOKEN_PROGRAM, SOL_TOKEN_PROGRAM + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), SOL_PUBKEY_SIZE, 0xab);         // Blockhash
+  raw.insert(raw.end(), {2, 4, 2, 1, 0, 35, 6, 2, 1});  // SetAuthority (owner)
+  const uint8_t new_owner[SOL_PUBKEY_SIZE] = {0x55};
+  raw.insert(raw.end(), new_owner, new_owner + SOL_PUBKEY_SIZE);
+  raw.insert(raw.end(), {4, 4, 2, 3, 1, 0, 10, 12});  // TransferChecked
+  put_le64(raw, 42);
+  raw.push_back(0);  // Decimals
+
+  const auto pages = std::vector<std::string>{
+      "Change authority on\n" + sol_b58(destination),
+      "Current authority\n" + payer,
+      "Authority role: Account owner",
+      "New authority\n" + sol_b58(new_owner),
+      "Transfer from token account\n" + sol_b58(raw.data() + 68),
+      "Token mint\n" + sol_b58(mint),
+      "Send 42 tokens to " + sol_b58(destination) + "?",
+      blind,
+      final_confirm};
+  check(raw, SOL_TX_REVIEW_OPAQUE, pages);
+  // The new owner does not derive this ATA. Opaque review is identical.
+  memcpy(owner, new_owner, SOL_PUBKEY_SIZE);
+  check(raw, SOL_TX_REVIEW_OPAQUE, pages);
+}
+}  // namespace
+
+TEST_F(SolanaNativeReview, CloseAccountNamesTokenProgramAndBalanceDestination) {
+  const uint8_t data[] = {9};
+  for (const uint8_t* program : {SOL_TOKEN_2022_PROGRAM, SOL_TOKEN_PROGRAM}) {
+    const bool token_2022 = program == SOL_TOKEN_2022_PROGRAM;
+    SCOPED_TRACE(token_2022);
+    uint8_t raw[256];
+    const size_t size =
+        build_single_instr_tx(raw, program, 3, data, sizeof(data));
+    const std::string destination = sol_b58(raw + 36);
+    if (token_2022) {
+      // The longer heading leaves the end of the key on the next OLED page.
+      constexpr size_t key_chars_on_first_page = 38;
+      check({raw, raw + size}, SOL_TX_REVIEW_VERIFIED,
+            {"Close Token-2022 account\nMay be a token account or a mint\n" +
+                 payer.substr(0, key_chars_on_first_page),
+             payer.substr(key_chars_on_first_page),
+             "Send SOL balance to\n" + destination, final_confirm});
+      EXPECT_EQ((std::vector<std::string>{"Instr 1/1 1/2", "Instr 1/1 2/2", "Instr 1/1", "Solana"}), kkconfirm_captured_titles());
+    } else {
+      check({raw, raw + size}, SOL_TX_REVIEW_VERIFIED,
+            {"Close token account\n" + payer, "send balance to\n" + destination,
+             final_confirm});
+      instruction_titles(2);
+    }
+  }
+}
+
+TEST_F(SolanaNativeReview, Token2022CheckedTransferShowsSignedFee) {
+  uint8_t raw[512];
+  const size_t size = build_single_instr_tx(
+      raw, SOL_TOKEN_2022_PROGRAM, 4, kCheckedFee, sizeof(kCheckedFee));
+  request.token_recipient_owner_count = 1;
+  request.token_recipient_owner[0].size = SOL_PUBKEY_SIZE;
+  check({raw, raw + size}, SOL_TX_REVIEW_VERIFIED,
+        {"Transfer from Token-2022 account\n" + payer,
+         "Token mint\n" + sol_b58(raw + 36),
+         "Not the supplied wallet's associated token account.",
+         "Transfer fee 0.01 tokens\ndeducted from amount sent",
+         "Token-2022: fees may reduce receipt or token code may run. "
+         "The sending account is debited at most the amount shown.",
+         "Send 1 tokens to " + sol_b58(raw + 68) + "?", final_confirm});
+  EXPECT_EQ((std::vector<std::string>{"Instr 1/1", "Instr 1/1", "Warning",
+             "Instr 1/1", "Instr 1/1", "Instr 1/1", "Solana"}),
+            kkconfirm_captured_titles());
+}
+
+TEST_F(SolanaNativeReview, Token2022MainnetTransfer) {
+  check(solana_unhex(kToken2022Transfer), SOL_TX_REVIEW_VERIFIED,
+        {"Advance nonce account\n5SMQfNtXV4BvJKz4RT8d2q9SWXVZSLJDgxAFi42Fbjby",
+         "Transfer from Token-2022 "
+         "account\n5VMsz4hzdGcoAoTuUhNMV3EdaRwnovuZUvCMaiCsikjW",
+         "Token mint\nENL66PGy8d8j5KNqLtCcg4uidDUac5ibt45wbjH9REzB",
+         "Token-2022: fees may reduce receipt or token code may run. "
+         "The sending account is debited at most the amount shown.",
+         "Send 31.34 tokens to 6rNfVJPdXRHKYNxinJuEdAstsD3WL2PyN2nEgvDRv1qV?",
+         "Set compute unit limit to 180000?",
+         "Set compute unit price to 107000?", "Fee payer\n" + payer,
+         "Max priority fee\n0.000019260 SOL", final_confirm});
+}
+
+TEST_F(SolanaNativeReview, Token2022CheckedTransferReviewsAdditionalAccounts) {
+  uint8_t raw[512], data[10] = {12, 42};
+  const size_t size =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 6, data, sizeof(data));
+  for (uint8_t key_byte : {0x15, 0x55}) {
+    memset(raw + 4 + 4 * SOL_PUBKEY_SIZE, key_byte, SOL_PUBKEY_SIZE);
+    check(
+        {raw, raw + size}, SOL_TX_REVIEW_OPAQUE,
+        {"Transfer from Token-2022 account\n" + payer,
+         "Token mint\n" + sol_b58(raw + 36),
+         "Current authority\n" + sol_b58(raw + 100),
+         "Additional account\n" + sol_b58(raw + 132),
+         "Additional account\n" + sol_b58(raw + 164),
+         "Token-2022: fees may reduce receipt or token code may run. "
+         "The sending account is debited at most the amount shown.",
+         "Send 42 tokens to " + sol_b58(raw + 68) + "?", blind, final_confirm});
+    instruction_titles(7, true);
+  }
+}
+
+TEST(Solana, Token2022BaseAndExtensionClassifications) {
+  struct Case {
+    std::vector<uint8_t> data;
+    int accounts;
+    SolanaTxReview review;
+  };
+  for (const Case& c : std::vector<Case>{
+           {{5}, 2, SOL_TX_REVIEW_VERIFIED},
+           {{9}, 3, SOL_TX_REVIEW_VERIFIED},
+           {{10}, 3, SOL_TX_REVIEW_VERIFIED},
+           {{11}, 3, SOL_TX_REVIEW_VERIFIED},
+           {{17}, 1, SOL_TX_REVIEW_VERIFIED},
+           {{26, 1, 100, 0, 0, 0, 0, 0, 0, 0, 6, 1, 0, 0, 0, 0, 0, 0, 0},
+            4,
+            SOL_TX_REVIEW_VERIFIED},
+           {{3, 1, 0, 0, 0, 0, 0, 0, 0}, 3, SOL_TX_REVIEW_OPAQUE},
+           {{12, 1, 0, 0, 0, 0, 0, 0, 0, 6}, 5, SOL_TX_REVIEW_OPAQUE},
+           {{12, 1, 0, 0, 0, 0, 0, 0, 0, 6}, 3, SOL_TX_REVIEW_OPAQUE},
+           {{12, 1, 0, 0, 0, 0, 0, 0, 0}, 4, SOL_TX_REVIEW_OPAQUE}}) {
+    uint8_t raw[512];
+    size_t len = build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, c.accounts,
+                                       c.data.data(), c.data.size());
+    SolanaParsedTx tx;
+    EXPECT_EQ(c.review, solana_inspectTx(raw, len, &tx)) << unsigned(c.data[0]);
+  }
+}
+
+TEST(Solana, CertifiedWrapRequiresSplTokenProgram) {
+  const auto raw = solana_unhex(kPumpBuy8MessageHex);
+  const auto blob = solana_unhex(kPumpAmmBuySchemaHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  uint8_t idx;
+  ASSERT_TRUE(
+      solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+  bool sync = false, close = false;
+  for (auto& ix : tx.instructions) {
+    if (ix.type != SOL_INSTR_TOKEN_SYNC_NATIVE &&
+        ix.type != SOL_INSTR_TOKEN_CLOSE_ACCOUNT)
+      continue;
+    (ix.type == SOL_INSTR_TOKEN_SYNC_NATIVE ? sync : close) = true;
+    memcpy(ix.program_id, SOL_TOKEN_2022_PROGRAM, 32);
+    EXPECT_FALSE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    EXPECT_FALSE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                          tx.accounts[0], "Test", "12345678",
+                                          true, collect, &pages));
+    memcpy(ix.program_id, SOL_TOKEN_PROGRAM, 32);
+  }
+  EXPECT_TRUE(sync);
+  EXPECT_TRUE(close);
+}
+
+TEST_F(SolanaNativeReview, Token2022UsesItsOwnMintScaleAndRecipientAddress) {
+  uint8_t data[] = {12, 100, 0, 0, 0, 0, 0, 0, 0, 2};
+  uint8_t raw[512];
+  size_t len =
+      build_single_instr_tx(raw, SOL_TOKEN_2022_PROGRAM, 4, data, sizeof(data));
+  const auto usdc = solana_unhex(
+      "c6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d61");
+  memcpy(raw + 36, usdc.data(), 32);
+  request.token_recipient_owner_count = 1;
+  request.token_recipient_owner[0].size = 32;
+  auto owner = request.token_recipient_owner[0].bytes;
+  memset(owner, 0x77, 32);
+  ASSERT_TRUE(solana_deriveAssociatedTokenAddress(owner, SOL_TOKEN_2022_PROGRAM,
+                                                  usdc.data(), raw + 68));
+  check({raw, raw + len}, SOL_TX_REVIEW_VERIFIED,
+        {"Transfer from Token-2022 account\n" + payer,
+         "Token mint\nEPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+         "Token account derived for wallet\n" + sol_b58(owner),
+         "Token-2022: fees may reduce receipt or token code may run. "
+         "The sending account is debited at most the amount shown.",
+         "Send 1 tokens to " + sol_b58(raw + 68) + "?", final_confirm});
+  instruction_titles(5);
+}
+
+TEST(Solana, Token2022AtaDoesNotDescribeAnSplWrap) {
+  const auto raw = solana_unhex(kPumpSellMessageHex);
+  const auto blob = solana_unhex(kPumpAmmSellSchemaHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  const auto& ata = tx.instructions[3];
+  ASSERT_EQ(SOL_INSTR_ATA_CREATE, ata.type);
+  memcpy(tx.accounts[ata.acct_indices[5]], SOL_TOKEN_2022_PROGRAM, 32);
+  uint8_t idx;
+  ASSERT_TRUE(
+      solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+  std::vector<Screen> pages;
+  ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                       tx.accounts[0], "Test", "12345678", true,
+                                       collect, &pages));
+  EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const Screen& screen) {
+    return screen.body ==
+           "May open your token account for "
+           "mint\nSo11111111111111111111111111111111111111112"
+           "\nYou pay its rent deposit if new";
+  }));
+}
+
+TEST(Solana, CertifiedTokenAccountReviewShowsWhenDevicePaysRent) {
+  auto raw = solana_unhex(kPumpBuy9MessageHex);
+  ASSERT_EQ(1, raw[1]);
+  raw[1] = 2;
+  const auto blob = solana_unhex(kPumpAmmBuySchemaHex);
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(9, tx.num_instructions);
+  ASSERT_EQ(SOL_INSTR_ATA_CREATE, tx.instructions[6].type);
+  const size_t funder_slot = tx.instructions[6].acct_indices - raw.data();
+  ASSERT_EQ(0, raw[funder_slot]);
+  const std::string creates = "May open your token account for mint\n" +
+                              sol_b58(tx.instructions[6].mint);
+
+  for (uint8_t funder : {0, 1}) {
+    SCOPED_TRACE(funder);
+    raw[funder_slot] = funder;
+    ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+              solana_inspectTx(raw.data(), raw.size(), &tx));
+    uint8_t idx;
+    ASSERT_TRUE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                         tx.accounts[0], "Test", "12345678",
+                                         true, collect, &pages));
+    std::vector<std::string> effects;
+    for (const auto& screen : pages) {
+      if (screen.title == "Side effects") effects.push_back(screen.body);
+    }
+    const std::vector<std::string> expected = {
+        "Opens your wSOL account if needed, then closes it: all its SOL returns to you",
+        creates + (funder == 0 ? "\nYou pay its rent deposit if new" : "")};
+    EXPECT_EQ(expected, effects);
+  }
+}
+
+TEST(Solana, CertifiedWrapReviewFollowsCreateAndCloseOrder) {
+  const auto raw = solana_unhex(kPumpSellMessageHex);
+  const auto blob = solana_unhex(kPumpAmmSellSchemaHex);
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(6, tx.num_instructions);
+  ASSERT_EQ(SOL_INSTR_ATA_CREATE, tx.instructions[3].type);
+  ASSERT_EQ(SOL_INSTR_TOKEN_CLOSE_ACCOUNT, tx.instructions[5].type);
+  const auto create = tx.instructions[3];
+  const auto close = tx.instructions[5];
+  const std::string account = sol_b58(create.to);
+  const std::string creates = "May open your wSOL account\n" + account +
+                              "\nYou pay its rent deposit if new";
+  const std::string closes =
+      "Closes token account\n" + account + "\nall its SOL returns to you";
+
+  for (bool recreate : {false, true}) {
+    SCOPED_TRACE(recreate ? "create, close, create" : "close, create");
+    tx.instructions[3] = recreate ? create : close;
+    tx.instructions[5] = recreate ? close : create;
+    tx.instructions[6] = create;
+    tx.num_instructions = recreate ? 7 : 6;
+    uint8_t idx;
+    ASSERT_TRUE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+    std::vector<Screen> pages;
+    ASSERT_TRUE(solana_buildIntentReview(nullptr, &tx, &schema, idx,
+                                         tx.accounts[0], "Test", "12345678",
+                                         true, collect, &pages));
+    std::vector<std::string> effects;
+    for (const auto& screen : pages) {
+      if (screen.title == "Side effects") effects.push_back(screen.body);
+    }
+    const std::vector<std::string> expected =
+        recreate ? std::vector<std::string>{creates, closes, creates}
+                 : std::vector<std::string>{closes, creates};
+    EXPECT_EQ(expected, effects);
+  }
+}
+
+namespace {
+std::vector<uint8_t> one_instruction(const uint8_t* program, int accounts,
+                                     const std::vector<uint8_t>& data) {
+  uint8_t raw[640];
+  size_t len =
+      build_single_instr_tx(raw, program, accounts, data.data(), data.size());
+  return {raw, raw + len};
+}
+
+void expect_undecoded(const std::vector<uint8_t>& raw) {
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(1, tx.num_instructions);
+  EXPECT_EQ(SOL_INSTR_UNKNOWN, tx.instructions[0].type);
+}
+
+// Independent construction, including the account address, for the optional
+// base signer and seed boundary cases.
+std::vector<uint8_t> seeded_create(const std::string& seed,
+                                   const uint8_t* owner, unsigned accounts) {
+  std::vector<uint8_t> base(32, accounts == 3 ? 0x13 : 0x11);
+  std::vector<uint8_t> data = {3, 0, 0, 0};
+  data.insert(data.end(), base.begin(), base.end());
+  put_le64(data, seed.size());
+  data.insert(data.end(), seed.begin(), seed.end());
+  put_le64(data, 1000000000);
+  put_le64(data, 2048);
+  data.insert(data.end(), owner, owner + 32);
+  auto raw = one_instruction(SOL_SYSTEM_PROGRAM, accounts, data);
+  if (accounts >= 2) {
+    base.insert(base.end(), seed.begin(), seed.end());
+    base.insert(base.end(), owner, owner + 32);
+    sha256_Raw(base.data(), base.size(), raw.data() + 36);
+  }
+  if (accounts == 3) raw[0] = 3;
+  return raw;
+}
+}  // namespace
+
+TEST_F(SolanaNativeReview, MainnetCreateInitializeDelegate) {
+  auto raw = solana_unhex(kSeededStake);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  ASSERT_EQ(5, tx.num_instructions);
+  ASSERT_EQ(SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED, tx.instructions[2].type);
+  ASSERT_EQ(SOL_INSTR_STAKE_INITIALIZE, tx.instructions[3].type);
+  ASSERT_EQ(SOL_INSTR_STAKE_DELEGATE, tx.instructions[4].type);
+
+  // The payer is also the base. Re-key both and replace the derived address
+  // with SHA256(device key || "stake:4" || Stake program), computed offline.
+  const size_t base = tx.instructions[2].data - raw.data() + 4;
+  memcpy(raw.data() + base, device_key, 32);
+  memcpy(raw.data() + 4, device_key, 32);
+  const auto derived = solana_unhex(
+      "c3a12aa8d6ea92a48c63c8a4b485a8d370e3217b3ce68d4c6a1d7aa27f983d33");
+  memcpy(raw.data() + 36, derived.data(), 32);
+  const std::string stake = "EAf3Bg6ix4bKJtrfkQ1eHsdSRJHKqjRYr2mrK6dBEfZt";
+  const std::string authority = "ABBDCfxnDHRHBezNjJeRbiYfVnAhdEsXnBbNttYsM931";
+  check(raw, SOL_TX_REVIEW_VERIFIED,
+        {"Set compute unit price to 350000?",
+         "Set compute unit limit to 36380?",
+         "Fund from\n" + payer,
+         "Create account\n" + stake,
+         "Base\n" + payer,
+         "Seed: \"stake:4\"",
+         "Fund with 2.522251548 SOL",
+         "Space 200 bytes",
+         "Owner program: Stake",
+         "Initialize stake account\n" + stake,
+         "Staker\n" + authority,
+         "Withdrawer\n" + authority,
+         "Lockup Unix timestamp: 0",
+         "Lockup epoch: 0",
+         "Lockup custodian\n" + authority,
+         "Delegate stake account\n" + stake,
+         "to vote account\n48Za4qpPrYz7v7aDhPhjHZwh7ahtWkye8vjqDYEUy9iV",
+         "Fee payer\n" + payer,
+         "Max priority fee\n0.000012733 SOL",
+         final_confirm});
+}
+
+TEST_F(SolanaNativeReview, OptionalSeedBaseAndOwnerPrograms) {
+  const uint8_t unknown[32] = {0x41};
+  for (const auto& owner : std::vector<std::pair<const uint8_t*, std::string>>{
+           {SOL_SYSTEM_PROGRAM, "Owner program: System"},
+           {SOL_TOKEN_PROGRAM, "Owner program: SPL Token"},
+           {SOL_TOKEN_2022_PROGRAM, "Owner program: Token-2022"},
+           {unknown, "Owner program\n" + sol_b58(unknown)}}) {
+    const std::string seed = owner.first == unknown ? std::string(32, '}') : "";
+    auto raw = seeded_create(seed, owner.first, 3);
+    check(raw, SOL_TX_REVIEW_VERIFIED,
+          {"Fund from\n" + payer, "Create account\n" + sol_b58(raw.data() + 36),
+           "Base\n" + sol_b58(raw.data() + 68), "Seed: \"" + seed + "\"",
+           "Fund with 1.000000000 SOL", "Space 2048 bytes", owner.second,
+           final_confirm});
+    instruction_titles(7);
+  }
+}
+
+TEST(Solana, SeededCreateRejectsSpaceAndAcceptsPrintableBounds) {
+  expect_undecoded(seeded_create("a b", SOL_STAKE_PROGRAM, 2));
+  expect_undecoded(seeded_create("a~b", SOL_STAKE_PROGRAM, 2));
+  for (const char* seed : {"!", "}"}) {
+    SCOPED_TRACE(seed);
+    const auto raw = seeded_create(seed, SOL_STAKE_PROGRAM, 2);
+    SolanaParsedTx tx;
+    ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+              solana_inspectTx(raw.data(), raw.size(), &tx));
+    ASSERT_EQ(1, tx.num_instructions);
+    EXPECT_EQ(SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED,
+              tx.instructions[0].type);
+  }
+}
+
+TEST(Solana, SeededCreateRequiresExactSignedFields) {
+  for (auto seed :
+       {std::string("\x1f"), std::string("\x7f"), std::string(33, 's')})
+    expect_undecoded(seeded_create(seed, SOL_STAKE_PROGRAM, 2));
+  expect_undecoded(seeded_create("s", SOL_STAKE_PROGRAM, 1));
+  auto valid = seeded_create("s", SOL_STAKE_PROGRAM, 3);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_VERIFIED,
+            solana_inspectTx(valid.data(), valid.size(), &tx));
+  const auto data = tx.instructions[0].data - valid.data();
+  const auto slots = tx.instructions[0].acct_indices - valid.data();
+  auto raw = valid;
+  raw[36] ^= 1;  // derived address
+  expect_undecoded(raw);
+  raw = valid;
+  raw[data] = 11;  // TransferWithSeed is a different instruction.
+  expect_undecoded(raw);
+  raw = valid;
+  raw[data + 36 + 7] = 1;  // full u64 seed length
+  expect_undecoded(raw);
+  raw = valid;
+  raw[data - 1]++;
+  raw.push_back(0);
+  expect_undecoded(raw);
+  raw = valid;
+  raw[data - 1] = 91;
+  raw.resize(data + 91);
+  expect_undecoded(raw);
+  raw = valid;
+  raw[slots + 2] = 0;  // optional signer does not match embedded base
+  expect_undecoded(raw);
+  raw = valid;
+  raw[0] = 1;  // base exists but does not sign
+  expect_undecoded(raw);
+  raw = valid;
+  raw.insert(raw.begin() + slots + 3, 0);
+  ++raw[slots - 1];
+  expect_undecoded(raw);
+}
+
+TEST_F(SolanaNativeReview, InitializeCheckedAndLockups) {
+  auto captured = solana_unhex(kSeededStake);
+  const uint8_t* rent = captured.data() + 4 + 5 * 32;
+  auto checked = one_instruction(SOL_STAKE_PROGRAM, 4, {9, 0, 0, 0});
+  // The withdrawer is the payer, the stake account is the fourth key.
+  std::swap(checked[checked.size() - 9], checked[checked.size() - 6]);
+  memcpy(checked.data() + 36, rent, 32);
+  check(checked, SOL_TX_REVIEW_VERIFIED,
+        {"Initialize stake account\n" + sol_b58(checked.data() + 100),
+         "Staker\n" + sol_b58(checked.data() + 68), "Withdrawer\n" + payer,
+         "No lockup", final_confirm});
+  instruction_titles(4);
+  std::vector<uint8_t> data(116, 0);
+  std::fill_n(data.begin() + 4, 32, 0xab);
+  std::fill_n(data.begin() + 36, 32, 0xcd);
+  for (int field : {0, 68, 76, 84}) {
+    auto d = data;
+    if (field) d[field] = 1;
+    if (field == 68) std::fill_n(d.begin() + 69, 7, 0xff);  // -255
+    if (field == 76) d[83] = 1;                             // 2^56 + 1
+    auto raw = one_instruction(SOL_STAKE_PROGRAM, 2, d);
+    memcpy(raw.data() + 36, rent, 32);
+    std::vector<std::string> screens = {
+        "Initialize stake account\n" + payer,
+        "Staker\n" + sol_b58(d.data() + 4),
+        "Withdrawer\n" + sol_b58(d.data() + 36)};
+    if (field) {
+      screens.push_back(field == 68 ? "Lockup Unix timestamp: -255"
+                                    : "Lockup Unix timestamp: 0");
+      screens.push_back(field == 76 ? "Lockup epoch: 72057594037927937"
+                                    : "Lockup epoch: 0");
+      screens.push_back("Lockup custodian\n" + sol_b58(d.data() + 84));
+    } else
+      screens.push_back("No lockup");
+    screens.push_back(final_confirm);
+    check(raw, SOL_TX_REVIEW_VERIFIED, screens);
+    instruction_titles(screens.size() - 1);
+  }
+}
+
+TEST(Solana, StakeInitializeRequiresCanonicalLayout) {
+  const auto captured = solana_unhex(kSeededStake);
+  for (uint8_t tag : {0, 9}) {
+    const int size = tag == 0 ? 116 : 4;
+    const int count = tag == 0 ? 2 : 4;
+    for (auto shape : std::vector<std::pair<int, int>>{{size - 1, count},
+                                                       {size + 1, count},
+                                                       {size, count - 1},
+                                                       {size, count}}) {
+      std::vector<uint8_t> data(shape.first, 0);
+      data[0] = tag;
+      auto raw = one_instruction(SOL_STAKE_PROGRAM, shape.second, data);
+      const bool canonical = shape.first == size && shape.second == count;
+      if (shape.second >= 2 && !canonical)
+        memcpy(raw.data() + 36, captured.data() + 4 + 5 * 32, 32);
+      if (tag == 9 && shape.second >= 4) raw[0] = 4;
+      expect_undecoded(raw);
+      if (canonical && tag == 9) {
+        memcpy(raw.data() + 36, captured.data() + 4 + 5 * 32, 32);
+        raw[0] = 1;
+        expect_undecoded(raw);
+      }
+    }
+  }
+}
+
+TEST(Solana, StakeSetupCannotAccompanyCertifiedSchema) {
+  const auto raw = solana_unhex(kPumpSellMessageHex);
+  const auto blob = solana_unhex(kPumpAmmSellSchemaHex);
+  SolanaParsedTx tx;
+  ASSERT_EQ(SOL_TX_REVIEW_OPAQUE,
+            solana_inspectTx(raw.data(), raw.size(), &tx));
+  SolanaInstrSchema schema;
+  ASSERT_TRUE(solana_parseInstrSchema(blob.data(), blob.size(), &schema));
+  uint8_t idx;
+  ASSERT_TRUE(
+      solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+  for (auto type :
+       {SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED, SOL_INSTR_STAKE_INITIALIZE,
+        SOL_INSTR_STAKE_INITIALIZE_CHECKED}) {
+    tx.instructions[0].type = type;
+    EXPECT_FALSE(
+        solana_schemaAppliesCertified(&schema, &tx, tx.accounts[0], &idx));
+  }
+}
+
+TEST_F(SolanaNativeReview, SignedStakeAuthoritiesKeepTheirProvenance) {
+  const auto captured = solana_unhex(kSeededStake);
+  std::vector<uint8_t> data(116, 0x33);
+  std::fill_n(data.begin(), 4, 0);
+  std::fill_n(data.begin() + 68, 16, 0);
+  auto raw = one_instruction(SOL_STAKE_PROGRAM, 2, data);
+  memcpy(raw.data() + 36, captured.data() + 4 + 5 * 32, 32);
+  raw.insert(raw.begin(), 0x80);
+  raw.push_back(1);
+  raw.insert(raw.end(), 32, 0xcd);
+  raw.insert(raw.end(), {0, 1, 0});
+  request.lut_account_count = 1;
+  request.lut_account[0].size = 32;
+  memset(request.lut_account[0].bytes, 0x33, 32);
+  const auto key = sol_b58(request.lut_account[0].bytes);
+  check(raw, SOL_TX_REVIEW_OPAQUE,
+        {"Host supplied 1 lookup table account(s). NOT verified by KeepKey.",
+         "Initialize stake account\n" + payer, "Staker\n" + key,
+         "Withdrawer\n" + key, "Lockup Unix timestamp: 0", "Lockup epoch: 0",
+         "Lockup custodian\n" + key, blind, final_confirm});
 }

@@ -32,12 +32,15 @@ extern "C" {
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/secp256k1.h"
 #include "trezor/crypto/sha2.h"
+#include "trezor/crypto/base58.h"
 #include "keepkey/firmware/clearsign_root.h"
 
 void setup(void);
 }
 
 #include "clearsign_test_cert.h"
+#include "solana_real_vectors.h"
+#include <algorithm>
 #include "gtest/gtest.h"
 #include "kkconfirm_driver.h"
 #include "test_board.h"
@@ -1937,11 +1940,354 @@ TEST(SolanaTokenDef, TrustedOnlyWithValidAttestation) {
       0xc6, 0xfa, 0x7a, 0xf3, 0xbe, 0xdb, 0xad, 0x3a, 0x3d, 0x65, 0xf3,
       0x6a, 0xab, 0xc9, 0x74, 0x31, 0xb1, 0xbb, 0xe4, 0xc2, 0xd2, 0xf6,
       0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61};
-  const SolanaKnownToken* known = solana_findKnownToken(usdc_mint);
+  const SolanaKnownToken* known =
+      solana_findKnownToken(SOL_TOKEN_PROGRAM, usdc_mint);
   ASSERT_NE(known, nullptr);
   strcpy(ti.symbol, "FAKE");
   EXPECT_STREQ(solana_displaySymbol(&ti, known, 6), "USDC");
   EXPECT_STREQ(solana_displaySymbol(nullptr, known, 6), "USDC");
+
+  signed_metadata_clear_signers();
+  set_advanced_mode_for_test(false);
+}
+
+/* Sign a "KeepKeySolanaTokenDef/1" definition with TEST_PRIV (slot 3). */
+void sign_token_def_v1(SolanaTokenInfo* ti) {
+  std::vector<uint8_t> pre;
+  const char* tag = "KeepKeySolanaTokenDef/1";
+  pre.insert(pre.end(), tag, tag + strlen(tag));
+  pre.insert(pre.end(), ti->mint.bytes, ti->mint.bytes + 32);
+  for (int i = 0; i < 4; i++) pre.push_back((uint8_t)(ti->decimals >> (8 * i)));
+  pre.insert(pre.end(), ti->symbol, ti->symbol + strlen(ti->symbol));
+  uint8_t digest[32];
+  sha256_Raw(pre.data(), pre.size(), digest);
+  uint8_t pby;
+  ASSERT_EQ(0, ecdsa_sign_digest(&secp256k1, TEST_PRIV, digest,
+                                 ti->signature.bytes, &pby, nullptr));
+  ti->has_signature = true;
+  ti->signature.size = 64;
+}
+
+/* A schema TOKEN_AMOUNT takes its scale and symbol only from a definition
+ * trusted in the review's own tier. The runtime signer's definition works on
+ * the runtime (AdvancedMode) review -- the positive control -- and is refused
+ * on the certified one, whose authority is the root certificate alone. The
+ * display-shape rules (decimals <= 9, bare ticker) refuse definitions the
+ * signature alone would accept. */
+TEST(SolanaTokenDef, SchemaTokenTrustStaysInItsTier) {
+  set_advanced_mode_for_test(true);
+  signed_metadata_clear_signers();
+  signed_metadata_store_signer(TEST_KEY_ID, EXPECTED_SLOT3_PUB, TEST_ALIAS,
+                               nullptr, 0, 0, 0, false);
+
+  static SolanaSignTx msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.has_schema_signer_key_id = true;
+  msg.schema_signer_key_id = TEST_KEY_ID;
+  msg.token_info_count = 1;
+  SolanaTokenInfo* ti = &msg.token_info[0];
+  ti->has_mint = true;
+  ti->mint.size = 32;
+  memset(ti->mint.bytes, 0xAB, 32);
+  ti->has_symbol = true;
+  strcpy(ti->symbol, "SDICE");
+  ti->has_decimals = true;
+  ti->decimals = 6;
+  ti->has_signer_key_id = true;
+  ti->signer_key_id = TEST_KEY_ID;
+  sign_token_def_v1(ti);
+  const uint8_t* mint = ti->mint.bytes;
+
+  ASSERT_TRUE(solana_token_info_trusted(ti));
+  EXPECT_EQ(solana_schemaTrustedToken(&msg, mint, false), ti);
+  EXPECT_EQ(solana_schemaTrustedToken(&msg, mint, true), nullptr);
+
+  char buf[96];
+  ASSERT_TRUE(solana_formatSchemaTokenAmount(
+      buf, sizeof(buf), 1000000000ULL, mint,
+      solana_schemaTrustedToken(&msg, mint, false)));
+  EXPECT_STREQ(buf,
+               "1000 SDICE\n"
+               "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t");
+
+  // Validly signed, but not displayable as a bare ticker / exact scale.
+  const struct {
+    const char* symbol;
+    uint32_t decimals;
+  } unsafe[] = {{"SD ICE", 6}, {"SDICE\n", 6}, {".SDICE", 6}, {"SDICE", 10}};
+  for (const auto& u : unsafe) {
+    strcpy(ti->symbol, u.symbol);
+    ti->decimals = u.decimals;
+    sign_token_def_v1(ti);
+    ASSERT_TRUE(solana_token_info_trusted(ti)) << u.symbol;
+    EXPECT_EQ(solana_schemaTrustedToken(&msg, mint, false), nullptr)
+        << u.symbol << " " << u.decimals;
+  }
+
+  // Without AdvancedMode the runtime signer vouches for nothing.
+  strcpy(ti->symbol, "SDICE");
+  ti->decimals = 6;
+  sign_token_def_v1(ti);
+  EXPECT_EQ(solana_schemaTrustedToken(&msg, mint, false), ti);
+  set_advanced_mode_for_test(false);
+  EXPECT_EQ(solana_schemaTrustedToken(&msg, mint, false), nullptr);
+
+  signed_metadata_clear_signers();
+}
+
+/* Base58 of the test mints below: 0xAB x32 and 0xCD x32. */
+const char* const kMintAB58 = "CZ8YUVdk7znjrUmnb5n7kgySk9yRAsQDYmyCxzfSky9t";
+const char* const kMintCD58 = "ErNbLjU6E8tSbZH3REsMeTDP3Z8G52k6YedWwvBpAJ7v";
+
+/* A schema instruction whose accounts 0 and 1 are the mints 0xAB.. and
+ * 0xCD.., held at message keys 2 and 1 (key 0 is a payer, 0x11..), so reading
+ * instruction account 0 against the message's list names a different key; its
+ * data is three u64 amounts: 1,000,000, 2,000,000 and 3,000,000 base units. */
+struct TwoMintInstruction {
+  SolanaParsedTx tx;
+  uint8_t acct_indices[2];
+  uint8_t data[24];
+};
+
+void build_two_mint_instruction(TwoMintInstruction* t) {
+  memset(t, 0, sizeof(*t));
+  t->tx.num_accounts = 3;
+  t->tx.num_static_accounts = 3;
+  memset(t->tx.accounts[0], 0x11, 32);
+  memset(t->tx.accounts[1], 0xCD, 32);
+  memset(t->tx.accounts[2], 0xAB, 32);
+  t->acct_indices[0] = 2;
+  t->acct_indices[1] = 1;
+  for (int a = 0; a < 3; a++) {
+    const uint64_t v = 1000000ULL * (uint64_t)(a + 1);
+    for (int b = 0; b < 8; b++) t->data[8 * a + b] = (uint8_t)(v >> (8 * b));
+  }
+  t->tx.num_instructions = 1;
+  SolanaParsedInstruction* ix = &t->tx.instructions[0];
+  ix->type = SOL_INSTR_UNKNOWN;
+  ix->acct_indices = t->acct_indices;
+  ix->num_acct_indices = 2;
+  ix->data = t->data;
+  ix->data_len = sizeof(t->data);
+}
+
+void fill_token_def(SolanaTokenInfo* ti, uint8_t mint_byte, const char* symbol,
+                    uint32_t decimals) {
+  memset(ti, 0, sizeof(*ti));
+  ti->has_mint = true;
+  ti->mint.size = 32;
+  memset(ti->mint.bytes, mint_byte, 32);
+  ti->has_symbol = true;
+  strcpy(ti->symbol, symbol);
+  ti->has_decimals = true;
+  ti->decimals = decimals;
+  ti->has_signer_key_id = true;
+  ti->signer_key_id = TEST_KEY_ID;
+  sign_token_def_v1(ti);
+}
+
+/* A signed definition binds a symbol to a mint, not the symbol to a token:
+ * anyone can mint a token named "USDT" and have its definition signed. So a
+ * trusted TOKEN_AMOUNT is never shown by symbol alone -- the renderer names
+ * the mint it actually read from the transaction. ("USDC" itself is refused
+ * outright on any mint but Circle's; see the next test.) */
+TEST(SolanaTokenDef, SchemaTrustedSymbolIsAlwaysShownWithItsMint) {
+  set_advanced_mode_for_test(true);
+  signed_metadata_clear_signers();
+  signed_metadata_store_signer(TEST_KEY_ID, EXPECTED_SLOT3_PUB, TEST_ALIAS,
+                               nullptr, 0, 0, 0, false);
+
+  static SolanaSignTx msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.has_schema_signer_key_id = true;
+  msg.schema_signer_key_id = TEST_KEY_ID;
+  msg.token_info_count = 1;
+  fill_token_def(&msg.token_info[0], 0xAB, "USDT", 6);
+
+  static TwoMintInstruction t;
+  build_two_mint_instruction(&t);
+  const SolanaParsedInstruction* ix = &t.tx.instructions[0];
+  ASSERT_EQ(solana_schemaTrustedToken(&msg, t.tx.accounts[2], false),
+            &msg.token_info[0]);
+
+  const SolanaSchemaArg arg = {SOL_SCHEMA_ARG_TOKEN_AMOUNT, "Max wager", 0};
+  SolanaSchemaTokenCache cache = {nullptr, nullptr};
+  char value[96];
+  ASSERT_TRUE(solana_schemaArgValue(&msg, false, &t.tx, ix, &arg, t.data,
+                                    &cache, value, sizeof(value)));
+  EXPECT_EQ(std::string(value), std::string("1 USDT\n") + kMintAB58);
+
+  signed_metadata_clear_signers();
+  set_advanced_mode_for_test(false);
+}
+
+/* A definition may not take a name the firmware's known-token table gives to
+ * another mint. "USDC", in any case, signed for the mint 0xAB.. is trusted on
+ * neither tier: the amount is shown raw beside the mint it was read from. On
+ * the certified tier no definition here is delegate-signed, so that half
+ * cannot tell this rule from a missing signature; the runtime half can. The
+ * controls: a longer symbol is only a lookalike, and "usdc" for Circle's own
+ * mint is trusted. */
+TEST(SolanaTokenDef, SchemaKnownSymbolOnAnotherMintIsNotTrusted) {
+  set_advanced_mode_for_test(true);
+  signed_metadata_clear_signers();
+  signed_metadata_store_signer(TEST_KEY_ID, EXPECTED_SLOT3_PUB, TEST_ALIAS,
+                               nullptr, 0, 0, 0, false);
+
+  static SolanaSignTx msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.has_schema_signer_key_id = true;
+  msg.schema_signer_key_id = TEST_KEY_ID;
+  msg.token_info_count = 1;
+  SolanaTokenInfo* ti = &msg.token_info[0];
+
+  static TwoMintInstruction t;
+  build_two_mint_instruction(&t);
+  const SolanaParsedInstruction* ix = &t.tx.instructions[0];
+  const SolanaSchemaArg arg = {SOL_SCHEMA_ARG_TOKEN_AMOUNT, "Buy-in", 0};
+  const auto render = [&](bool certified) {
+    SolanaSchemaTokenCache cache = {nullptr, nullptr};
+    char value[96] = {0};
+    EXPECT_TRUE(solana_schemaArgValue(&msg, certified, &t.tx, ix, &arg, t.data,
+                                      &cache, value, sizeof(value)));
+    return std::string(value);
+  };
+  const std::string raw =
+      std::string("1000000 base units of mint\n") + kMintAB58;
+
+  for (const char* symbol : {"USDC", "usdc", "UsDc"}) {
+    fill_token_def(ti, 0xAB, symbol, 6);
+    ASSERT_TRUE(solana_token_info_trusted(ti)) << symbol;
+    for (bool certified : {false, true}) {
+      EXPECT_EQ(solana_schemaTrustedToken(&msg, t.tx.accounts[2], certified),
+                nullptr)
+          << symbol << " certified=" << certified;
+      EXPECT_EQ(render(certified), raw) << symbol << " certified=" << certified;
+    }
+  }
+
+  fill_token_def(ti, 0xAB, "USDCX", 6);
+  EXPECT_EQ(render(false), std::string("1 USDCX\n") + kMintAB58);
+
+  /* EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v */
+  static const uint8_t kCircleUsdc[32] = {
+      0xc6, 0xfa, 0x7a, 0xf3, 0xbe, 0xdb, 0xad, 0x3a, 0x3d, 0x65, 0xf3,
+      0x6a, 0xab, 0xc9, 0x74, 0x31, 0xb1, 0xbb, 0xe4, 0xc2, 0xd2, 0xf6,
+      0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61};
+  fill_token_def(ti, 0xAB, "usdc", 6);
+  memcpy(ti->mint.bytes, kCircleUsdc, 32);
+  sign_token_def_v1(ti);
+  memcpy(t.tx.accounts[2], kCircleUsdc, 32);
+  EXPECT_EQ(solana_schemaTrustedToken(&msg, t.tx.accounts[2], false), ti);
+  EXPECT_EQ(render(false),
+            "1 usdc\nEPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+
+  signed_metadata_clear_signers();
+  set_advanced_mode_for_test(false);
+}
+
+/* One review, three TOKEN_AMOUNTs: mint A (trusted), mint B (definition
+ * present but its signature broken), mint A again. Each is rendered from its
+ * own mint's definition; A's symbol never reaches B. On a certified review the
+ * runtime signer's definition counts for nothing, so all three are raw. */
+TEST(SolanaTokenDef, SchemaTokenDefinitionNeverCarriesAcrossMints) {
+  set_advanced_mode_for_test(true);
+  signed_metadata_clear_signers();
+  signed_metadata_store_signer(TEST_KEY_ID, EXPECTED_SLOT3_PUB, TEST_ALIAS,
+                               nullptr, 0, 0, 0, false);
+
+  static SolanaSignTx msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.has_schema_signer_key_id = true;
+  msg.schema_signer_key_id = TEST_KEY_ID;
+  msg.token_info_count = 2;
+  fill_token_def(&msg.token_info[0], 0xAB, "SDICE", 6);
+  fill_token_def(&msg.token_info[1], 0xCD, "SDICE", 6);
+  msg.token_info[1].signature.bytes[10] ^= 0x40;
+
+  static TwoMintInstruction t;
+  build_two_mint_instruction(&t);
+  const SolanaParsedInstruction* ix = &t.tx.instructions[0];
+  const SolanaSchemaArg args[3] = {
+      {SOL_SCHEMA_ARG_TOKEN_AMOUNT, "Buy-in", 0},
+      {SOL_SCHEMA_ARG_TOKEN_AMOUNT, "Allowance", 1},
+      {SOL_SCHEMA_ARG_TOKEN_AMOUNT, "Max wager", 0},
+  };
+  const std::string runtime[3] = {
+      std::string("1 SDICE\n") + kMintAB58,
+      std::string("2000000 base units of mint\n") + kMintCD58,
+      std::string("3 SDICE\n") + kMintAB58,
+  };
+  const std::string certified[3] = {
+      std::string("1000000 base units of mint\n") + kMintAB58,
+      std::string("2000000 base units of mint\n") + kMintCD58,
+      std::string("3000000 base units of mint\n") + kMintAB58,
+  };
+
+  for (bool is_certified : {false, true}) {
+    SolanaSchemaTokenCache cache = {nullptr, nullptr};
+    for (int a = 0; a < 3; a++) {
+      char value[96];
+      ASSERT_TRUE(solana_schemaArgValue(&msg, is_certified, &t.tx, ix, &args[a],
+                                        t.data + 8 * a, &cache, value,
+                                        sizeof(value)));
+      EXPECT_EQ(std::string(value), is_certified ? certified[a] : runtime[a])
+          << args[a].label << " certified=" << is_certified;
+    }
+  }
+
+  signed_metadata_clear_signers();
+  set_advanced_mode_for_test(false);
+}
+
+/* The runtime review names the schema's signer on its first screen. A
+ * definition from any other slot -- however validly signed -- does not scale
+ * or name the amounts shown under that name. Nor does any runtime definition
+ * count on a request addressed to the certificate delegate (0x80), which is
+ * what the certified path requires of every request it renders. */
+TEST(SolanaTokenDef, SchemaRuntimeTokenMustComeFromTheSchemaSigner) {
+  set_advanced_mode_for_test(true);
+  signed_metadata_clear_signers();
+  signed_metadata_store_signer(TEST_KEY_ID, EXPECTED_SLOT3_PUB, TEST_ALIAS,
+                               nullptr, 0, 0, 0, false);
+
+  static SolanaSignTx msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.token_info_count = 1;
+  fill_token_def(&msg.token_info[0], 0xAB, "SDICE", 6);
+  ASSERT_TRUE(solana_token_info_trusted(&msg.token_info[0]));
+
+  static TwoMintInstruction t;
+  build_two_mint_instruction(&t);
+  const SolanaParsedInstruction* ix = &t.tx.instructions[0];
+  const uint8_t* mint = t.tx.accounts[2];
+  const SolanaSchemaArg arg = {SOL_SCHEMA_ARG_TOKEN_AMOUNT, "Buy-in", 0};
+  const std::string raw =
+      std::string("1000000 base units of mint\n") + kMintAB58;
+
+  const struct {
+    bool has;
+    uint32_t schema_signer;
+    bool trusted;
+  } cases[] = {
+      {true, TEST_KEY_ID, true},      /* the positive control */
+      {true, TEST_KEY_ID - 1, false}, /* another runtime slot */
+      {false, TEST_KEY_ID, false},    /* no schema signer named */
+      {true, 0x80, false},            /* certified-shaped request */
+  };
+  for (const auto& c : cases) {
+    msg.has_schema_signer_key_id = c.has;
+    msg.schema_signer_key_id = c.schema_signer;
+    EXPECT_EQ(solana_schemaTrustedToken(&msg, mint, false) != nullptr,
+              c.trusted)
+        << c.has << " " << c.schema_signer;
+    SolanaSchemaTokenCache cache = {nullptr, nullptr};
+    char value[96];
+    ASSERT_TRUE(solana_schemaArgValue(&msg, false, &t.tx, ix, &arg, t.data,
+                                      &cache, value, sizeof(value)));
+    EXPECT_EQ(std::string(value) == raw, !c.trusted)
+        << c.has << " " << c.schema_signer << ": " << value;
+  }
 
   signed_metadata_clear_signers();
   set_advanced_mode_for_test(false);
@@ -2056,15 +2402,15 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   const std::string memo =
       "=:ETH.ETH:0x4E9B2CA2A1Bb8e5c1C5A0bdf0fA7F5F3dDeadBeE";
 
-  /* Legacy message: [payer, program, memo program]; ix0 = schema match
-   * (one-byte discriminator, no args), ix1 = Memo. */
-  std::vector<uint8_t> raw = {1, 0, 2, 3};
+  /* Payer, program, memo program and deposit account. */
+  std::vector<uint8_t> raw = {1, 0, 3, 4};
   raw.insert(raw.end(), node.public_key + 1, node.public_key + 33);
   raw.insert(raw.end(), program, program + 32);
   raw.insert(raw.end(), SOL_MEMO_PROGRAM, SOL_MEMO_PROGRAM + 32);
+  raw.insert(raw.end(), 32, 0x51);
   raw.insert(raw.end(), 32, 0xBB); /* recent blockhash */
   raw.push_back(2);
-  raw.insert(raw.end(), {1, 0, 1, 0x0d});
+  raw.insert(raw.end(), {1, 1, 3, 2, 0x0d, 42});
   raw.insert(raw.end(), {2, 0, (uint8_t)memo.size()});
   raw.insert(raw.end(), memo.begin(), memo.end());
 
@@ -2072,7 +2418,9 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   payload.insert(payload.end(), {'K', 'K', 'S', 'O', 'L', 'S', 'C', '1', 1});
   payload.insert(payload.end(), program, program + 32);
   payload.insert(payload.end(), {1, 0x0d, 5, 'R', 'e', 'l', 'a', 'y', 7, 'd',
-                                 'e', 'p', 'o', 's', 'i', 't', 0, 0});
+                                 'e', 'p', 'o', 's', 'i', 't', 1,
+                                 SOL_SCHEMA_ARG_U8, 5, 'U', 'n', 'i', 't', 's',
+                                 1, 0, 5, 'V', 'a', 'u', 'l', 't'});
   uint8_t digest[32];
   sha256_Raw(payload.data(), payload.size(), digest);
   uint8_t sig[64];
@@ -2094,17 +2442,31 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   msg.has_schema_signer_key_id = true;
   msg.schema_signer_key_id = TEST_KEY_ID;
 
-  /* Schema signer, instruction, memo, blind-sign warning, final confirm. */
-  ASSERT_TRUE(kkconfirm_preload(5, 0));
+  ASSERT_TRUE(kkconfirm_preload(7, 0));
   kkconfirm_capture_start();
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&msg);
   const std::vector<std::string> bodies = kkconfirm_capture_finish();
+  const std::vector<std::string> titles = kkconfirm_captured_titles();
   EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
   EXPECT_EQ(0, kkconfirm_drain());
-  std::string shown;
-  for (const std::string& b : bodies) shown += b;
-  EXPECT_NE(std::string::npos, shown.find(memo)) << shown;
+  /* The runtime signer is named the way the EVM Identity screen names it:
+   * quoted, fingerprinted, and NOT verified by KeepKey. */
+  uint8_t pub_digest[32];
+  sha256_Raw(EXPECTED_SLOT3_PUB, 33, pub_digest);
+  char fp[17];
+  for (int i = 0; i < 8; i++) snprintf(fp + 2 * i, 3, "%02X", pub_digest[i]);
+  ASSERT_FALSE(titles.empty());
+  EXPECT_EQ("Identity", titles[0]);
+  EXPECT_EQ(std::string("'") + TEST_ALIAS + "' (" + fp +
+                ") describes this tx. NOT verified by KeepKey.",
+            bodies[0]);
+  EXPECT_EQ((std::vector<std::string>{"Identity", "Relay", "Units", "Vault",
+                                      "Solana Memo", "Blind Sign", "Solana"}), titles);
+  EXPECT_EQ("deposit", bodies.at(1));
+  EXPECT_EQ("42", bodies.at(2));
+  EXPECT_EQ("6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G", bodies.at(3));
+  EXPECT_EQ(memo, bodies.at(4));
 }
 
 TEST_F(SolanaSchemaSignTest, FeaturesReportLutAttestation) {
@@ -2175,14 +2537,17 @@ TEST_F(SolanaSchemaSignTest,
 
   /* Independently encoded base58 of 32 bytes of 0x51. */
   const char account[] = "6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G";
-  const std::vector<std::string> blind_titles = {"Blind Sign", "Solana"};
+  const std::vector<std::string> blind_titles = {"Instr 1/1", "Blind Sign",
+                                                 "Solana"};
   const std::vector<std::string> blind_bodies = {
+      "Unknown instruction to program 11111111111111111111111111111111. Cannot "
+      "verify contents.",
       "Sign unverified Solana transaction? "
       "The device cannot fully verify the contents.",
       "Sign this Solana transaction?"};
   for (int mutation = 0; mutation < 6; ++mutation) {
     SCOPED_TRACE(mutation);
-    ASSERT_TRUE(kkconfirm_preload(mutation == 0 ? 4 : 2, 0));
+    ASSERT_TRUE(kkconfirm_preload(mutation == 0 ? 5 : 3, 0));
     signed_metadata_clear_signers();
     if (mutation != 5)
       ASSERT_TRUE(signed_metadata_store_signer(
@@ -2191,7 +2556,8 @@ TEST_F(SolanaSchemaSignTest,
     if (mutation == 1) msg.raw_tx.bytes[69] ^= 1;
     if (mutation == 2) msg.lut_account[0].bytes[0] ^= 1;
     if (mutation == 3) msg.lut_signature.bytes[0] ^= 1;
-    if (mutation == 4) msg.lut_signer_key_id = 256 + TEST_KEY_ID; /* aliases the loaded slot */
+    if (mutation == 4)
+      msg.lut_signer_key_id = 256 + TEST_KEY_ID; /* aliases the loaded slot */
     kkconfirm_capture_start();
     fsm_test_clearLastFailure();
     fsm_msgSolanaSignTx(&msg);
@@ -2204,15 +2570,17 @@ TEST_F(SolanaSchemaSignTest,
     EXPECT_EQ(64u, response.signature.size);
     EXPECT_EQ(0, kkconfirm_drain());
     if (mutation == 0) {
-      ASSERT_EQ(4u, bodies.size());
-      EXPECT_EQ((std::vector<std::string>{"Lookup Accounts", "Lookup Account",
-                                          "Blind Sign", "Solana"}),
-                titles);
-      EXPECT_NE(std::string::npos, bodies[0].find(TEST_ALIAS));
-      EXPECT_NE(std::string::npos, bodies[0].find("NOT verified by KeepKey."));
-      EXPECT_EQ(std::string("1/1\n") + account, bodies[1]);
-      EXPECT_EQ(blind_bodies[0], bodies[2]);
+      ASSERT_EQ(5u, bodies.size());
+      EXPECT_EQ(
+          (std::vector<std::string>{"Instr 1/1", "Lookup Accounts",
+                                    "Lookup Account", "Blind Sign", "Solana"}),
+          titles);
+      EXPECT_NE(std::string::npos, bodies[1].find(TEST_ALIAS));
+      EXPECT_NE(std::string::npos, bodies[1].find("NOT verified by KeepKey."));
+      EXPECT_EQ(std::string("1/1\n") + account, bodies[2]);
+      EXPECT_EQ(blind_bodies[0], bodies[0]);
       EXPECT_EQ(blind_bodies[1], bodies[3]);
+      EXPECT_EQ(blind_bodies[2], bodies[4]);
     } else {
       EXPECT_EQ(blind_titles, titles);
       EXPECT_EQ(blind_bodies, bodies);

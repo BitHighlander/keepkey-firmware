@@ -25,7 +25,7 @@ TEST(AppConfirm, AllByteValuesHaveAnUnambiguousVisibleRepresentation) {
     const uint8_t byte = value;
     char actual[5];
     char expected[5];
-    if (value >= 0x21 && value <= 0x7e && value != 0x5c) {
+    if (value >= 0x21 && value < 0x7e && value != 0x5c) {
       expected[0] = value;
       expected[1] = 0;
     } else {
@@ -38,7 +38,7 @@ TEST(AppConfirm, AllByteValuesHaveAnUnambiguousVisibleRepresentation) {
 
 TEST(AppConfirm, PagesPreserveEveryEscapedByteIncludingHiddenSuffix) {
   kk_test_board_init();
-  const std::string input = std::string(200, 'A') + "\n\t\\x00TAIL0199";
+  const std::string input = std::string(200, 'A') + "~" + "\n\t\\x00TAIL0199";
   char escaped[1024];
   ASSERT_TRUE(
       confirm_bytes_escape(reinterpret_cast<const uint8_t*>(input.data()),
