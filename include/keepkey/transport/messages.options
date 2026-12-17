@@ -6,7 +6,7 @@ Features.coins				max_count:0
 Features.revision			max_size:41
 Features.bootloader_hash		max_size:32
 Features.policies			max_count:4
-Features.capabilities		max_count:34
+Features.capabilities		max_count:35
 Features.model              max_size:32
 Features.firmware_variant    max_size:32
 Features.firmware_hash		max_size:32
@@ -159,3 +159,8 @@ ClearsignAttestorPublicKey.public_key   max_size:33
 ClearsignAttestorSign.payload           max_size:5550
 ClearsignAttestorSignature.signature    max_size:64
 ClearsignAttestorSignature.public_key   max_size:33
+
+NearSwapOrder.manager_signature max_size:64
+NearSwapOrder.quote_projection max_size:1536
+NearSwapOrder.payout_address_n max_count:8
+NearSwapOrder.refund_address_n max_count:8

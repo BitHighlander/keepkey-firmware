@@ -45,6 +45,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       cosmos.cpp
       eip712.cpp
       ethereum.cpp
+      near_swap_probe.c
       hive_transfer.cpp
       eip712_stream.cpp
       review_integer.cpp
@@ -85,6 +86,16 @@ if(NOT ${KK_BITCOIN_ONLY})
   if(NOT EIP712_PYTHON_EXECUTABLE)
     message(FATAL_ERROR "Python 3 is required to generate the EIP-712 test corpus")
   endif()
+  set_property(SOURCE near_swap_probe.c APPEND PROPERTY INCLUDE_DIRECTORIES
+               "${CMAKE_BINARY_DIR}/lib/firmware")
+  set(near_orders "${CMAKE_SOURCE_DIR}/deps/python-keepkey/tests/fixtures/near-swap-orders.json")
+  set(near_inc "${CMAKE_CURRENT_BINARY_DIR}/generated/near_swap.inc")
+  add_custom_command(OUTPUT "${near_inc}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+      COMMAND "${EIP712_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/near_swap_gen.py"
+              "${near_orders}" "${near_inc}"
+      DEPENDS near_swap_gen.py "${near_orders}" VERBATIM)
+  set_property(SOURCE fsm.cpp APPEND PROPERTY OBJECT_DEPENDS "${near_inc}")
   set(eip712_corpus_json
       "${CMAKE_SOURCE_DIR}/deps/python-keepkey/tests/eip712_corpus.json")
   set(eip712_corpus_inc
