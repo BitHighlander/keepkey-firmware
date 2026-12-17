@@ -2457,12 +2457,12 @@ struct LongRun {
 };
 
 LongRun signLong(const Bytes& v, bool text, int topup = 0,
-                 bool in_domain = false) {
+                 bool in_domain = false, int screens = 400) {
   g_long = v;
   kkconfirm_capture_start();
   walk("Msg", longTypes(text, in_domain),
-       in_domain ? longDomainValue : longMessageValue, topup ? 64 : 400, false,
-       topup);
+       in_domain ? longDomainValue : longMessageValue, topup ? 64 : screens,
+       false, topup);
   LongRun r;
   r.bodies = kkconfirm_capture_finish();
   r.titles = kkconfirm_captured_titles();
@@ -3132,7 +3132,17 @@ TEST(Eip712Stream, ApprovalSelectorInOrdinaryBytesSignsAsHex) {
     if (!parts) for (const auto& body : r.bodies) shown += body;
     EXPECT_NE(shown.find(hexText(data)), std::string::npos);
   };
-  for (auto id : {"095ea7b3", "39509351", "d73dd623", "a22cb465", "87517c45"}) {
+  // approve and increaseAllowance cut short of their 68 bytes, as on develop.
+  for (auto id : {"095ea7b3", "39509351"}) {
+    for (size_t len : {4u, 37u, 67u}) {
+      Bytes data = approveCall(1, 0xff);
+      std::copy_n(fromHex(id).begin(), 4, data.begin());
+      data.resize(len);
+      check(data);
+    }
+  }
+  // The other selectors, whole or not, dirty or not.
+  for (auto id : {"d73dd623", "a22cb465", "87517c45"}) {
     Bytes data = fromHex(id);
     check(data);
     data.resize(data[0] == 0x87 ? 132 : 68, data[0] == 0xa2 ? 0 : 0xff);
@@ -3141,8 +3151,75 @@ TEST(Eip712Stream, ApprovalSelectorInOrdinaryBytesSignsAsHex) {
     data.resize(1025);
     check(data);
   }
-  check(fromHex("8d80ff0a"));
-  check(multiSendCall(packedCall(kDai, approveCall(1, 0xff))));
+}
+
+// Outside a SafeTx, bytes holding a whole approve or increaseAllowance keep
+// develop's policy: a dirty spender word is refused before any screen of the
+// bytes (pre-0.8 Solidity masks it and still grants the allowance), whole and
+// chunked, whatever the amount; a clean unlimited one warns.
+TEST(Eip712Stream, DirtyApprovalInOrdinaryBytesIsRefused) {
+  for (auto id : {"095ea7b3", "39509351"}) {
+    for (uint8_t fill : {0xff, 0x01}) {
+      for (size_t len : {68u, 1025u}) {
+        SCOPED_TRACE(std::string(id) + " " + std::to_string(fill) + " " +
+                     std::to_string(len));
+        Bytes data = approveCall(1, fill);
+        std::copy_n(fromHex(id).begin(), 4, data.begin());
+        data.resize(len, 0x5a);
+        const LongRun r = signLong(data, false);
+        EXPECT_EQ(r.kind, EIP712_REQ_FAIL);
+        EXPECT_EQ(r.error, "Malformed ERC20 approval");
+        for (const std::string& body : r.bodies)
+          EXPECT_NE(body.compare(0, 4, "data"), 0) << body;
+      }
+    }
+  }
+  Bytes clean = approveCall(0, 0xff);
+  clean.resize(1025, 0x5a);
+  const LongRun r = signLong(clean, false);
+  ASSERT_EQ(r.kind, EIP712_REQ_DONE) << r.error;
+  EXPECT_EQ(std::count(r.titles.begin(), r.titles.end(), "UNLIMITED approval"),
+            1);
+}
+
+// A multiSend in ordinary bytes is read as on develop: an unlimited approve
+// inside it warns once, before the bytes, whole and chunked; declining the
+// warning signs nothing; a dirty spender inside it is refused.
+TEST(Eip712Stream, MultiSendInOrdinaryBytesWarnsBeforeTheBytes) {
+  const Bytes approve = approveCall(0, 0xff);
+  for (bool chunked : {false, true}) {
+    SCOPED_TRACE(chunked);
+    Bytes packed = packedCall(kDai, approve);
+    if (chunked) append(&packed, packedCall(kUsdc, swapCall(1500)));
+    const Bytes data = multiSendCall(packed);
+    ASSERT_EQ(data.size() > EIP712_MAX_LEAF, chunked);
+    const LongRun r = signLong(data, false);
+    ASSERT_EQ(r.kind, EIP712_REQ_DONE) << r.error;
+    EXPECT_EQ(r.message_hash, expectedLongHash(data, false));
+    std::vector<size_t> warned;
+    size_t first_data = SIZE_MAX;
+    for (size_t i = 0; i < r.titles.size(); i++) {
+      if (r.titles[i] == "UNLIMITED approval") warned.push_back(i);
+      if (first_data == SIZE_MAX && r.bodies[i].compare(0, 4, "data") == 0)
+        first_data = i;
+    }
+    ASSERT_EQ(warned.size(), 1u);
+    EXPECT_EQ(r.bodies[warned[0]], allowText(approve, "DAI"));
+    ASSERT_NE(first_data, SIZE_MAX);
+    EXPECT_LT(warned[0], first_data);
+
+    const LongRun declined = signLong(data, false, 0, false, (int)warned[0]);
+    EXPECT_EQ(declined.kind, EIP712_REQ_CANCELLED);
+    ASSERT_EQ(declined.titles.size(), warned[0] + 1);
+    EXPECT_EQ(declined.titles.back(), "UNLIMITED approval");
+    EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
+
+    Bytes dirty = packedCall(kDai, approveCall(1, 0xff));
+    if (chunked) append(&dirty, packedCall(kUsdc, swapCall(1500)));
+    const LongRun refused = signLong(multiSendCall(dirty), false);
+    EXPECT_EQ(refused.kind, EIP712_REQ_FAIL);
+    EXPECT_EQ(refused.error, "Malformed ERC20 approval");
+  }
 }
 
 // Tokens built before Solidity 0.5 zero-pad a cut-short approval, so it is
@@ -3574,6 +3651,103 @@ TEST(Eip712Stream, DecliningADelegatecallWarningSignsNothing) {
     EXPECT_EQ(r.titles.size(), (size_t)before + 1);
     EXPECT_EQ(r.titles.back(), title);
     EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
+  }
+}
+
+namespace {
+
+std::string squeezed(std::string s) {
+  s.erase(std::remove_if(s.begin(), s.end(),
+                         [](unsigned char c) { return std::isspace(c); }),
+          s.end());
+  return s;
+}
+
+}  // namespace
+
+// Each approval page inside a SafeTx ends the walk when declined, before any
+// later screen: Permit2's approve to Permit2 and to another contract,
+// setApprovalForAll, and an unlimited increaseApproval, each batched and as
+// the SafeTx's own data.
+TEST(Eip712Stream, DecliningASafeApprovalScreenSignsNothing) {
+  const char* const permit2 = "000000000022d473030f116ddee9f6b43ac78ba3";
+  Bytes permit = fromHex("87517c45");
+  permit.resize(132, 0);
+  permit[35] = 1;
+  permit[67] = 2;
+  permit[99] = 3;
+  Bytes operator_call = approveCall(0, 0);
+  std::copy_n(fromHex("a22cb465").begin(), 4, operator_call.begin());
+  operator_call[67] = 1;
+  Bytes increase = approveCall(0, 0xff);
+  std::copy_n(fromHex("d73dd623").begin(), 4, increase.begin());
+  struct Case {
+    const char* to;
+    Bytes call;
+    const char* title;
+  };
+  const std::vector<Case> cases = {
+      {permit2, permit, "Permit2 approval"},
+      {kDai, permit, "approve"},
+      {kDai, operator_call, "Operator approval"},
+      {kDai, increase, "UNLIMITED approval"},
+  };
+  for (const Case& c : cases) {
+    for (bool batched : {false, true}) {
+      SCOPED_TRACE(c.title);
+      SCOPED_TRACE(batched);
+      const Bytes data =
+          batched ? multiSendCall(packedCall(c.to, c.call)) : c.call;
+      const char* to = batched ? nullptr : c.to;
+      const MsRun all = signMultiSend(data, 400, -1, false, to);
+      ASSERT_EQ(all.kind, EIP712_REQ_DONE);
+      const auto at = std::find_if(
+          all.titles.begin(), all.titles.end(),
+          [&](const std::string& t) { return t.rfind(c.title, 0) == 0; });
+      ASSERT_NE(at, all.titles.end());
+      const int before = (int)(at - all.titles.begin());
+      const MsRun r = signMultiSend(data, before, -1, false, to);
+      EXPECT_EQ(r.kind, EIP712_REQ_CANCELLED);
+      ASSERT_EQ(r.titles.size(), (size_t)before + 1);
+      EXPECT_EQ(r.titles.back().rfind(c.title, 0), 0u);
+      EXPECT_EQ(r.first_data, SIZE_MAX);
+      EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
+    }
+  }
+}
+
+// MultiSend 1.5.0 runs a call to the zero address as the Safe itself. The
+// scan never names 0x0 as a call's target: the batch is not checked, so the
+// SafeTx delegatecall to MultiSend keeps its warning. Declining "Batch not
+// checked" signs nothing.
+TEST(Eip712Stream, MultiSendZeroDestinationIsNotChecked) {
+  const char* const multisend150 = "218543288004CD07832472D464648173c77D7eB7";
+  const char* const zero = "0000000000000000000000000000000000000000";
+  for (uint8_t op : {0, 1}) {
+    for (bool chunked : {false, true}) {
+      SCOPED_TRACE(op);
+      SCOPED_TRACE(chunked);
+      Bytes packed = packedCall(zero, swapCall(chunked ? 1500 : 100), -1, op);
+      const Bytes data = multiSendCall(packed);
+      const MsRun r = signMultiSend(data, 400, 1, false, multisend150);
+      ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+      ASSERT_EQ(r.unchecked.size(), 1u);
+      EXPECT_LT(r.unchecked[0], r.first_data);
+      EXPECT_TRUE(r.delegated.empty());
+      for (const std::string& body : r.bodies)
+        EXPECT_EQ(squeezed(body).find(std::string("gives0x") + zero),
+                  std::string::npos)
+            << body;
+      EXPECT_EQ(r.safe_delegated.size(), 1u);
+
+      const MsRun declined =
+          signMultiSend(data, (int)r.unchecked[0], 1, false, multisend150);
+      EXPECT_EQ(declined.kind, EIP712_REQ_CANCELLED);
+      ASSERT_EQ(declined.titles.size(), r.unchecked[0] + 1);
+      EXPECT_EQ(declined.titles.back(), "Batch not checked");
+      EXPECT_EQ(declined.first_data, SIZE_MAX);
+      EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
+    }
   }
 }
 
