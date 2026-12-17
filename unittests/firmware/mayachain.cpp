@@ -1020,6 +1020,8 @@ TEST(Mayachain, AnyMemoChecksAllNetworkFields) {
   check("-:BTC.BTC:10000:MAYA.CACAO", "Mayachain withdraw liquidity");
 #define MAYA_ADDR "maya1quvzjwjtt3kharaqk8pd8e84qctjsw22wqttrm"
 #define THOR_ADDR "thor18vhdczjut44gpsy804crfhnd5nq003nzf5s36n"
+#define SMAYA_ADDR "smaya1ls33ayg26kmltw7jjy55p32ghjna09zp2mf0av"
+#define TTHOR_ADDR "tthor1ls33ayg26kmltw7jjy55p32ghjna09zp6z69y8"
   check("+:BTC.BTC:" MAYA_ADDR, "Mayachain add liquidity");
   check("a:BTC.BTC::" MAYA_ADDR, "Mayachain add liquidity");
   for (auto m : {"=:BTC.BTC:" MAYA_ADDR, "s:BTC.BTC:x/" MAYA_ADDR,
@@ -1029,6 +1031,16 @@ TEST(Mayachain, AnyMemoChecksAllNetworkFields) {
   check("=:THOR.RUNE:x/" MAYA_ADDR, nullptr);
   check("wd:MAYA.CACAO:1:THOR.RUNE", nullptr);
   check("ADD:BTC.BTC:" THOR_ADDR ":" MAYA_ADDR, nullptr);
+  // Testnet accounts have a five-character prefix. Check the whole address.
+  check("=:BTC.BTC:x:0:" SMAYA_ADDR ":30", "Mayachain swap");
+  check("=:BTC.BTC:x:0:" TTHOR_ADDR ":30", "Thorchain swap");
+  check("+:BTC.BTC:" SMAYA_ADDR, "Mayachain add liquidity");
+  check("=:THOR.RUNE:x/" SMAYA_ADDR, nullptr);
+  check("=:MAYA.CACAO:x:0:" TTHOR_ADDR ":30", nullptr);
+  check("=:BTC.BTC:" TTHOR_ADDR ":0:" SMAYA_ADDR ":30", nullptr);
+  check("ADD:BTC.BTC:" SMAYA_ADDR ":" TTHOR_ADDR, nullptr);
+  check("=:BTC.BTC:smaya1ls33ayg26kmltw7jjy55p32ghjna09zp2mf0ax",
+        "Thorchain swap");  // Wrong checksum.
   // A name may begin like an address; only a whole address is evidence.
   check("=:GAIA.ATOM:cosmos1dest:0:maya1:30", "Thorchain swap");
   check("=:BTC.BTC:maya1name", "Thorchain swap");
@@ -1040,6 +1052,8 @@ TEST(Mayachain, AnyMemoChecksAllNetworkFields) {
   check("=:BTC.BTC:maya1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq", "Thorchain swap");
 #undef MAYA_ADDR
 #undef THOR_ADDR
+#undef SMAYA_ADDR
+#undef TTHOR_ADDR
 }
 
 TEST(Mayachain, AnyMemoKeepsRefusalAndUnparsedDistinct) {

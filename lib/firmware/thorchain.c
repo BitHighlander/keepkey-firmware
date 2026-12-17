@@ -748,12 +748,16 @@ ThorchainMemoResult thorchain_parseConfirmAnyMemo(const char* memo,
      * a checksummed account address of the network is evidence. */
     size_t n = 0;
     while (i + 1 + n < size && !strchr(":/|", p[n])) n++;
-    if (n == 43 && (swap ? f == 2 || f == 4 || f == 6 || f == 7
-                         : add && (f == 2 || f == 3))) {
-      char address[44] = {0};
-      memcpy(address, p, 43);
-      maya |= tendermint_validateBech32Address(address, "maya");
-      thor |= tendermint_validateBech32Address(address, "thor");
+    // Account addresses have 39 characters after the network prefix.
+    if ((n == 43 || n == 44) && (swap ? f == 2 || f == 4 || f == 6 || f == 7
+                                      : add && (f == 2 || f == 3))) {
+      char address[45];
+      memcpy(address, p, n);
+      address[n] = '\0';
+      maya |=
+          tendermint_validateBech32Address(address, n == 43 ? "maya" : "smaya");
+      thor |=
+          tendermint_validateBech32Address(address, n == 43 ? "thor" : "tthor");
     }
   }
   if (maya && thor) return THORCHAIN_MEMO_UNPARSED;

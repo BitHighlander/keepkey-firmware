@@ -138,19 +138,23 @@ void fsm_msgHiveGetPublicKeys(const HiveGetPublicKeys* msg) {
 
 // ── HiveSignTx (transfer) ─────────────────────────────────────────────────
 
-// A non-mainnet chain id must be part of consent.
-static bool hive_confirm_chain(bool present, const uint8_t* chain) {
-  const uint8_t mainnet[32] = HIVE_CHAIN_ID;
-  if (!present || memcmp(chain, mainnet, sizeof(mainnet)) == 0) return true;
-  char hex[65];
+// All callers validate the length before choosing the consent flow.
+static bool hive_is_mainnet(bool present, const uint8_t* chain) {
+  static const uint8_t mainnet[HIVE_CHAIN_ID_LEN] = HIVE_CHAIN_ID;
+  return !present || memcmp(chain, mainnet, sizeof(mainnet)) == 0;
+}
+
+static bool hive_confirm_custom_chain(const uint8_t* chain) {
+  char hex[2 * HIVE_CHAIN_ID_LEN + 1];
   static const char digits[] = "0123456789abcdef";
-  for (size_t i = 0; i < 32; ++i) {
+  for (size_t i = 0; i < HIVE_CHAIN_ID_LEN; ++i) {
     hex[2 * i] = digits[chain[i] >> 4];
     hex[2 * i + 1] = digits[chain[i] & 15];
   }
-  hex[64] = 0;
+  hex[sizeof(hex) - 1] = 0;
   return confirm_bytes(ButtonRequestType_ButtonRequest_ProtectCall,
-                       "Custom Hive chain", (const uint8_t*)hex, 64);
+                       "Custom Hive chain", (const uint8_t*)hex,
+                       sizeof(hex) - 1);
 }
 
 void fsm_msgHiveSignTx(const HiveSignTx* msg) {
@@ -180,7 +184,9 @@ void fsm_msgHiveSignTx(const HiveSignTx* msg) {
     return;
   }
 
-  if (!hive_confirm_chain(msg->has_chain_id, msg->chain_id.bytes)) {
+  const bool is_mainnet =
+      hive_is_mainnet(msg->has_chain_id, msg->chain_id.bytes);
+  if (!is_mainnet && !hive_confirm_custom_chain(msg->chain_id.bytes)) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();
     return;
@@ -208,10 +214,7 @@ void fsm_msgHiveSignTx(const HiveSignTx* msg) {
   bn_format_uint64(msg->amount, NULL, suffix, prec, 0, false, amount_str,
                    sizeof(amount_str));
 
-  const uint8_t contact_mainnet[32] = HIVE_CHAIN_ID;
-  if ((!msg->has_chain_id ||
-       memcmp(msg->chain_id.bytes, contact_mainnet, 32) == 0) &&
-      !contact_book_confirm_address("hive:beeab0de", msg->to)) {
+  if (is_mainnet && !contact_book_confirm_address("hive:beeab0de", msg->to)) {
     memzero(node, sizeof(*node));
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();
@@ -274,7 +277,8 @@ static HDNode* hive_prepare_account_keys(
     layoutHome();
     return NULL;
   }
-  if (!hive_confirm_chain(has_chain_id, chain_id)) {
+  if (!hive_is_mainnet(has_chain_id, chain_id) &&
+      !hive_confirm_custom_chain(chain_id)) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();
     return NULL;
@@ -765,9 +769,9 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
     return;
   }
 
-  /* On the stack, not static: 7.17 has ~120 B of SRAM above the 16 KiB
-   * stack/heap reserve and this is ~740 B. The handler's chain stays far
-   * below the deepest one (Solana). Slices borrow from the decoded msg. */
+  /* Keep the parsed operations local to this request. Their slices borrow
+   * from the decoded message. Check the linked image's SRAM budget and
+   * stack-depth reports for the current memory margins. */
   HiveParsedTx parsed;
   const char* parse_err = hive_parseOperations(
       msg->serialized_tx.bytes, msg->serialized_tx.size, &parsed);
@@ -796,7 +800,9 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
 
   // Same consent as every other Hive signing flow: a custom signing domain is
   // shown before anything is derived or approved.
-  if (!hive_confirm_chain(msg->has_chain_id, msg->chain_id.bytes)) {
+  const bool is_mainnet =
+      hive_is_mainnet(msg->has_chain_id, msg->chain_id.bytes);
+  if (!is_mainnet && !hive_confirm_custom_chain(msg->chain_id.bytes)) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();
     return;
@@ -808,10 +814,6 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
   hdnode_fill_public_key(node);
 
   // Confirm operation summaries and payloads, then show a final sign prompt.
-  const uint8_t contact_mainnet_id[32] = HIVE_CHAIN_ID;
-  const bool contact_mainnet =
-      !msg->has_chain_id ||
-      memcmp(msg->chain_id.bytes, contact_mainnet_id, 32) == 0;
   for (uint8_t i = 0; i < parsed.num_ops; i++) {
     const HiveTxOp* op = &parsed.ops[i];
     char name[17];  // hive account names are <= 16 chars, length-validated
@@ -890,7 +892,9 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
                                  "Custom JSON ID", op->target, op->target_len);
         }
         HiveVscSwap swap;
-        if (approved && op->needs_active && op->n_auths == 1 &&
+        // The JSON's network and contract IDs only identify the expected
+        // router within the Hive mainnet signing domain.
+        if (approved && is_mainnet && op->needs_active && op->n_auths == 1 &&
             op->target_len == 8 && memcmp(op->target, "vsc.call", 8) == 0 &&
             hive_vsc_swap_decode(op->detail, op->detail_len, op->auth_acct[0],
                                  op->auth_acct_len[0], &swap)) {
@@ -906,9 +910,8 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
         char amount[40], target[17];
         hive_format_asset(op->assets[0], amount, sizeof(amount));
         hive_copy_slice(target, sizeof(target), op->target, op->target_len);
-        if (contact_mainnet &&
-            !contact_book_confirm_address("hive:beeab0de",
-                                          op->target_len ? target : name))
+        if (is_mainnet && !contact_book_confirm_address(
+                              "hive:beeab0de", op->target_len ? target : name))
           break;
         approved =
             op->target_len == 0
@@ -1007,7 +1010,7 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
         bool deposit = (op->op_type == HIVE_OP_TRANSFER_TO_SAVINGS);
         hive_format_asset(op->assets[0], amount, sizeof(amount));
         hive_copy_slice(target, sizeof(target), op->target, op->target_len);
-        if (contact_mainnet &&
+        if (is_mainnet &&
             !contact_book_confirm_address("hive:beeab0de", target))
           break;
         // One variable per row. A 16-character account name sharing a row
@@ -1055,7 +1058,7 @@ void fsm_msgHiveSignOperations(const HiveSignOperations* msg) {
         char amount[40], target[17];
         hive_format_asset(op->assets[0], amount, sizeof(amount));
         hive_copy_slice(target, sizeof(target), op->target, op->target_len);
-        if (contact_mainnet && hive_assetAmount(op->assets[0]) > 0 &&
+        if (is_mainnet && hive_assetAmount(op->assets[0]) > 0 &&
             !contact_book_confirm_address("hive:beeab0de", target))
           break;
         approved =
