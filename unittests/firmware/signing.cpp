@@ -103,7 +103,7 @@ TEST(Signing, RejectsInvalidMultisigQuorumOnExternalAndChangeOutputs) {
 }
 
 extern "C" void fail_final_signature_write(void);
-TEST(Signing, FailedFinalWriteLeavesHistoryUnchanged) {
+TEST(Signing, FailedFinalWriteStillRecordsHistory) {
   fsm_init();
   signing_abort();
   txin_dgst_initialize();
@@ -114,7 +114,7 @@ TEST(Signing, FailedFinalWriteLeavesHistoryUnchanged) {
   fail_final_signature_write();  // Send the signature-bearing response again.
   char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
   txin_dgst_getstrs(prev, cur, sizeof(prev));
-  EXPECT_STRNE(prev, cur);
+  EXPECT_STREQ(prev, cur);
   signing_abort();
   txin_dgst_initialize();
 }

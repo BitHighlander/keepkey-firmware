@@ -6,6 +6,9 @@
 #include "keepkey/board/confirm_sm.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/transaction.h"
+#include "keepkey/firmware/ton.h"
+#include "keepkey/firmware/solana.h"
+#include "trezor/crypto/base58.h"
 
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/memzero.h"
@@ -21,7 +24,39 @@
 
 static bool proof_available;
 static bool proof_consuming;
-static ContactBookEntry proof_entry;
+static bool is_order;
+static union {
+  ContactBookEntry entry;
+  NearDeposit order;
+} proof;
+
+void contact_book_store_order(const NearDeposit* deposit) {
+  contact_book_clear();
+  proof.order = *deposit;
+  is_order = proof_available = true;
+}
+
+bool contact_book_is_order(void) { return is_order; }
+
+bool contact_book_confirm_evm(uint32_t chain, const uint8_t recipient[20]) {
+  char network[20];
+  uint8_t address[20];
+  snprintf(network, sizeof(network), "eip155:%lu", (unsigned long)chain);
+  return !is_order || !recipient ||
+         strcmp(network, proof.order.source->network) ||
+         !near_swap_evm_address(proof.order.address, address) ||
+         memcmp(address, recipient, 20) || near_swap_confirm(&proof.order);
+}
+
+bool contact_book_confirm_ata(const uint8_t program[32], const uint8_t mint[32],
+                              const uint8_t recipient[32]) {
+  uint8_t owner[32], ata[32];
+  size_t len = sizeof(owner);
+  return !is_order || proof.order.source->kind != NEAR_SOL ||
+         !b58tobin(owner, &len, proof.order.address) || len != 32 ||
+         !solana_deriveAssociatedTokenAddress(owner, program, mint, ata) ||
+         memcmp(ata, recipient, 32) || near_swap_confirm(&proof.order);
+}
 
 static bool bitcoin_witness(const char* network, const uint8_t* address,
                             size_t len) {
@@ -308,7 +343,7 @@ bool contact_book_process_proof(const uint8_t* data, size_t data_len,
     memzero(&entry, sizeof(entry));
     return false;
   }
-  proof_entry = entry;
+  proof.entry = entry;
   proof_available = true;
   memzero(&entry, sizeof(entry));
   return true;
@@ -316,38 +351,40 @@ bool contact_book_process_proof(const uint8_t* data, size_t data_len,
 
 bool contact_book_match(const char* network, uint8_t destination_type,
                         const uint8_t* destination, size_t destination_len) {
+  if (is_order) return false;
   if (proof_available && network && destination &&
       destination_type == CONTACT_BOOK_DEST_ADDRESS_TEXT &&
       bitcoin_witness(network, destination, destination_len) &&
       destination[0] < 'a') {
     // The signing path has validated the witness program and checksum.
-    if (strcmp(network, proof_entry.network) ||
-        proof_entry.destination_type != destination_type ||
-        proof_entry.destination_len != destination_len)
+    if (strcmp(network, proof.entry.network) ||
+        proof.entry.destination_type != destination_type ||
+        proof.entry.destination_len != destination_len)
       return false;
     for (size_t i = 0; i < destination_len; ++i) {
       uint8_t c = destination[i];
       if (c >= 'a' && c <= 'z') return false;
       if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-      if (c != proof_entry.destination[i]) return false;
+      if (c != proof.entry.destination[i]) return false;
     }
     return true;
   }
   return proof_available && network && destination &&
-         strcmp(proof_entry.network, network) == 0 &&
-         proof_entry.destination_type == destination_type &&
-         proof_entry.destination_len == destination_len &&
-         memcmp(proof_entry.destination, destination, destination_len) == 0;
+         strcmp(proof.entry.network, network) == 0 &&
+         proof.entry.destination_type == destination_type &&
+         proof.entry.destination_len == destination_len &&
+         memcmp(proof.entry.destination, destination, destination_len) == 0;
 }
 
 const char* contact_book_label(void) {
-  return proof_available ? proof_entry.label : NULL;
+  return proof_available && !is_order ? proof.entry.label : NULL;
 }
 
 void contact_book_clear(void) {
   proof_available = false;
   proof_consuming = false;
-  memzero(&proof_entry, sizeof(proof_entry));
+  is_order = false;
+  memzero(&proof, sizeof(proof));
 }
 
 void contact_book_begin(void) {
@@ -358,11 +395,24 @@ void contact_book_begin(void) {
 bool contact_book_consuming(void) { return proof_consuming; }
 
 bool contact_book_confirm_address(const char* network, const char* address) {
+  if (is_order && address && network &&
+      !strcmp(network, proof.order.source->network)) {
+    const char* signed_address = proof.order.address;
+    char raw[70];
+    if (proof.order.source->kind == NEAR_TON) {
+      if (!ton_contact_address(signed_address, raw)) return false;
+      signed_address = raw;
+    } else if (!strcmp(proof.order.source->prefix, "bch")) {
+      if (!strncmp(signed_address, "bitcoincash:", 12)) signed_address += 12;
+      if (!strncmp(address, "bitcoincash:", 12)) address += 12;
+    }
+    return strcmp(signed_address, address) || near_swap_confirm(&proof.order);
+  }
   if (!address || !contact_book_match(network, CONTACT_BOOK_DEST_ADDRESS_TEXT,
                                       (const uint8_t*)address, strlen(address)))
     return true;
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                 "Certified contact", "%s\n%s", proof_entry.label, network);
+                 "Certified contact", "%s\n%s", proof.entry.label, network);
 }
 
 bool contact_book_confirm_chain(const char* family, const char* chain,

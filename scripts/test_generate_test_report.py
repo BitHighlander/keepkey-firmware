@@ -201,6 +201,33 @@ class RenderedReports(unittest.TestCase):
 class DeviceControls(unittest.TestCase):
     VERSION = "7.17.0"
 
+    def test_1click_requires_native_and_wire_proofs_on_the_right_product(self):
+        full = report.device_controls("full", self.VERSION)
+        bitcoin = report.device_controls("bitcoin-only", self.VERSION)
+        native = {case for case in full if case.startswith("NearSwap.")}
+        wire = report.python_cases("test_msg_near_swap")
+        self.assertGreaterEqual(len(native), 3)
+        self.assertGreaterEqual(len(wire), 3)
+        self.assertLessEqual(native | wire, full - bitcoin)
+        self.assertIn("test_msg_bitcoin_only_variant.TestBitcoinOnlyVariant."
+                      "test_near_swap_has_no_capability_or_handler", bitcoin - full)
+
+    def test_compatibility_branches_cannot_skip_717_reviews(self):
+        full = report.device_controls("full", self.VERSION)
+        bitcoin = report.device_controls("bitcoin-only", self.VERSION)
+        safe = report.python_cases("test_msg_ethereum_erc7730_safe_batch")
+        self.assertGreaterEqual(len(safe), 9)
+        self.assertLessEqual(safe, full - bitcoin)
+        for module, method in (
+                ("test_msg_solana_lut_attestation",
+                 "test_attested_accounts_are_shown_and_blind_sign_still_follows"),
+                ("test_msg_solana_signtx", "test_solana_sign_x402_zero_lut_usdc_payment")):
+            cases = {case for case in report.python_cases(module) if case.endswith("." + method)}
+            self.assertEqual(1, len(cases))
+            self.assertLessEqual(cases, full - bitcoin)
+        self.assertIn("test_storage_version_gate.TestStorageVersionGateSource."
+                      "test_last_shipped_never_moves_backwards", full & bitcoin)
+
     def test_each_product_requires_its_controls_exactly_once(self):
         for product in ("full", "bitcoin-only"):
             required = report.device_controls(product, self.VERSION)
