@@ -28,6 +28,7 @@ static void u2f_rx_callback(usbd_device* dev, uint8_t ep) {
     memzero(buf, sizeof(buf));
     return;
   }
+  u2f_reader_absent = false;
 
   if (user_u2f_rx_callback) {
     user_u2f_rx_callback(tiny, (const U2FHID_FRAME*)(void*)buf);
