@@ -178,6 +178,9 @@ static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
   const char* destination;
   switch (pi->type) {
     case SOL_INSTR_TOKEN_TRANSFER:
+      if (contact_book_is_order() &&
+          !solana_confirm_contact(tx->accounts[pi->acct_indices[1]]))
+        return false;
       source = "Transfer from token account";
       destination = "To token account";
       break;
@@ -346,7 +349,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       return solana_confirm_account(title, "Advance nonce account", pi->from);
 
     case SOL_INSTR_SYSTEM_WITHDRAW_NONCE: {
-      if (!solana_confirm_contact(pi->to)) return false;
+      if (!contact_book_is_order() && !solana_confirm_contact(pi->to))
+        return false;
       /* Withdrawing the full balance can destroy the nonce account. */
       if (!solana_confirm_account(title, "Nonce account", pi->from)) {
         return false;
@@ -486,6 +490,10 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       }
 
       if (!recipient_matches && !solana_confirm_contact(pi->to)) return false;
+      if (!recipient_matches && can_derive && contact_book_is_order() &&
+          !solana_isHostLutKey(solana_review_host_lut, pi->program_id) &&
+          !contact_book_confirm_ata(pi->program_id, pi->mint, pi->to))
+        return false;
 
       /* Aliases are host-chosen and not unique; the fingerprint identifies the
        * attesting key. symbol_verified implies the signer is loaded, and that
@@ -537,7 +545,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                                     pi->from);
 
     case SOL_INSTR_TOKEN_CLOSE_ACCOUNT: {
-      if (!solana_confirm_contact(pi->to)) return false;
+      if (!contact_book_is_order() && !solana_confirm_contact(pi->to))
+        return false;
       /* Closing sweeps the ENTIRE lamport balance (invisible to the device). */
       if (memcmp(pi->program_id, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) ==
           0) {

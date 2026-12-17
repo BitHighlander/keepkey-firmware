@@ -73,6 +73,12 @@ static inline bool contact_book_confirm_coin(const char* coin,
   return true;
 }
 #else
+#include "keepkey/firmware/near_swap.h"
+void contact_book_store_order(const NearDeposit* deposit);
+bool contact_book_is_order(void);
+bool contact_book_confirm_evm(uint32_t chain, const uint8_t recipient[20]);
+bool contact_book_confirm_ata(const uint8_t program[32], const uint8_t mint[32],
+                              const uint8_t recipient[32]);
 bool contact_book_confirm_address(const char* network, const char* address);
 bool contact_book_confirm_coin(const char* coin, const char* address);
 bool contact_book_confirm_chain(const char* family, const char* chain,
