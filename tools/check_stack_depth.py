@@ -486,9 +486,10 @@ def stored_pointers(data, base, is_code):
             yield value & ~1
 
 
-def read_elf(path):
+def read_elf(path, byte_tables={}):
     """Function symbols, RAM symbols, and every word that could be a code
-    address (odd, so a Thumb function pointer) stored in a loaded section."""
+    address (odd, so a Thumb function pointer) stored in a loaded section,
+    outside the named byte tables."""
     from elftools.elf.elffile import ELFFile  # pip install pyelftools
 
     with open(path, "rb") as stream:
@@ -502,6 +503,7 @@ def read_elf(path):
         objects = set()  # addresses that start data, not code
         ram = {}
         marks, extents = [], []
+        tables = set()
         for sym in symtab.iter_symbols():
             kind = sym["st_info"]["type"]
             if kind == "STT_FUNC" and sym["st_value"]:
@@ -512,6 +514,9 @@ def read_elf(path):
                 objects.add(sym["st_value"])
             elif sym.name[:2] in ("$t", "$d", "$a"):
                 marks.append((sym["st_value"], sym.name))
+            if sym.name in byte_tables:  # assembly symbols carry no size
+                tables.update(range(sym["st_value"],
+                                    sym["st_value"] + byte_tables[sym.name]))
             if sym.name in ("_ebss", "_stack"):
                 ram[sym.name] = sym["st_value"]
         missing = {"_ebss", "_stack"} - set(ram)
@@ -533,7 +538,9 @@ def read_elf(path):
                     if data[off + 1] >= 0xe8:
                         off += 2
                 off += 2
-            stored.update(stored_pointers(data, section["sh_addr"], is_code))
+            stored.update(stored_pointers(
+                data, section["sh_addr"],
+                lambda addr: is_code(addr) or addr in tables))
     return funcs, objects, ram, stored, required
 
 
@@ -914,7 +921,8 @@ def main(argv=None):
     with open(args.config) as stream:
         config = json.load(stream)
     try:
-        funcs, objects, ram, stored, required = read_elf(args.elf)
+        funcs, objects, ram, stored, required = read_elf(
+            args.elf, config.get("byte_tables", {}).get("sizes", {}))
         with open(args.disasm) as stream:
             if any(re.match(r"^\s*[0-9a-f]+:\t[0-9a-f]{4}(?: [0-9a-f]{4})? *\t", line) for line in stream):
                 raise Failure("raw instruction bytes: use objdump -d --no-show-raw-insn")
