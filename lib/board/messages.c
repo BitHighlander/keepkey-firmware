@@ -218,25 +218,7 @@ const pb_field_t* message_fields(MessageMapType type, MessageType msg_id,
 static bool pb_parse(const MessagesMap_t* entry, const uint8_t* msg,
                      uint32_t msg_size, uint8_t* buf) {
   pb_istream_t stream = pb_istream_from_buffer(msg, msg_size);
-  if (!pb_decode(&stream, entry->fields, buf)) return false;
-#if !BITCOIN_ONLY
-  if (entry->msg_id == MessageType_MessageType_EthereumSignNearDeposit) {
-    /* v1 has one encoding. Reject duplicate, unknown, overlong and trailing
-     * fields, including inside payment. Leave legacy protobufs unchanged. */
-    /* PB_BUFFER_ONLY. Borrow the unused tail of dispatch's decode buffer;
-     * msg_release_decode_buffer wipes both regions on every exit. */
-    _Static_assert(
-        sizeof(EthereumSignNearDeposit) + EthereumSignNearDeposit_size <=
-            MAX_DECODE_SIZE,
-        "1Click canonical frame exceeds request arena");
-    uint8_t* encoded = buf + sizeof(EthereumSignNearDeposit);
-    pb_ostream_t out =
-        pb_ostream_from_buffer(encoded, EthereumSignNearDeposit_size);
-    return !stream.bytes_left && pb_encode(&out, entry->fields, buf) &&
-           out.bytes_written == msg_size && !memcmp(encoded, msg, msg_size);
-  }
-#endif
-  return true;
+  return pb_decode(&stream, entry->fields, buf);
 }
 
 /* Firmware supplies the authorization boundary; board-only targets use these

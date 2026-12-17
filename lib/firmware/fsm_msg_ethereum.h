@@ -3,7 +3,6 @@
 #include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/erc7730_workflow.h"
 #include "keepkey/firmware/contact_book.h"
-#include "keepkey/firmware/near_deposit.h"
 
 /* Defined in fsm_msg_clearsign_attestor.h, included later into fsm.c. */
 static HDNode* attestor_getNode(void);
@@ -1616,24 +1615,6 @@ void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
   if (!ethereum_signing_isInProgress() &&
       !erc7730_workflow_active(erc7730_workflow_state()))
     signed_metadata_tokens_clear();
-}
-
-void fsm_msgEthereumSignNearDeposit(EthereumSignNearDeposit* msg) {
-  CHECK_INITIALIZED
-
-  if (!near_deposit_supported(msg)) {
-    fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    _("Invalid 1Click request"));
-    layoutHome();
-    return;
-  }
-
-  CHECK_PIN
-  const HDNode* node = fsm_getDerivedNode(SECP256K1_NAME, msg->address_n,
-                                          msg->address_n_count, NULL);
-  if (!node) return;
-  ethereum_sign_near_deposit(msg, node);
-  fsm_clearDerivedNode();
 }
 
 void fsm_msgEthereumTxAck(EthereumTxAck* msg) {

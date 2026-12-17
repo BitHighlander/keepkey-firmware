@@ -148,7 +148,7 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
                  "Token contract %s", contract_str))
       return false;
   }
-  if (!approve && token &&
+  if (!approve && (token || contact_book_is_order()) &&
       !contact_book_confirm_address("tron:0x2b6653dc", to_str))
     return false;
   const char* asset = approve && token ? token->symbol : NULL;

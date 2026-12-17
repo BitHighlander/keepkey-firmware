@@ -30,7 +30,6 @@
 #include "keepkey/firmware/crypto.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
-#include "keepkey/firmware/near_deposit.h"
 #include "keepkey/firmware/eip712.h"
 #include "keepkey/firmware/ethereum_contracts.h"
 #include "keepkey/firmware/erc7730_workflow.h"
@@ -1108,9 +1107,8 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
           ethereum_confirmDelegatecall(msg));
 }
 
-static void ethereum_signing_begin(EthereumSignTx* msg, const HDNode* node,
-                                   bool needs_confirm,
-                                   const NearDepositReview* deposit) {
+void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
+                           bool needs_confirm) {
   char confirm_body_message[ETHEREUM_CONFIRM_BODY_SIZE] = {0};
 
   ethereum_signing = true;
@@ -1459,6 +1457,8 @@ static void ethereum_signing_begin(EthereumSignTx* msg, const HDNode* node,
                  !signed_metadata_available() &&
                  erc7730_workflow_state()->phase == ERC7730_WORKFLOW_IDLE &&
                  (token == NULL ? data_total == 0 : token != UnknownToken);
+  const bool order = contact_book_is_order();
+  if (order) contact = false;
   const uint8_t* recipient = NULL;
   const char* call_title = NULL;
   if (needs_confirm) {
@@ -1520,7 +1520,10 @@ static void ethereum_signing_begin(EthereumSignTx* msg, const HDNode* node,
       title = "Send";
       BRT = ButtonRequestType_ButtonRequest_ConfirmOutput;
     }
-    if (!confirm(BRT, title, "%s", confirm_body_message)) {
+    if ((order && !is_approve && wanchain_tx_type == 0 && msg->has_chain_id &&
+         msg->to.size == 20 && (data_total == 0 || token) &&
+         !contact_book_confirm_evm(chain_id, recipient)) ||
+        !confirm(BRT, title, "%s", confirm_body_message)) {
       contact_book_clear();
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Signing cancelled by user");
@@ -1602,19 +1605,7 @@ static void ethereum_signing_begin(EthereumSignTx* msg, const HDNode* node,
   }
   char transaction_title[sizeof(deferred_fee_title)];
   ethereum_transactionTitle(msg, transaction_title, sizeof(transaction_title));
-  if (deposit) {
-    /* A 1Click review only replaces output and gas prompts for this one
-     * complete, verified payment. No stream or secondary decoder may use it. */
-    if (data_total != msg->data_initial_chunk.size || data_hash_pending ||
-        signed_metadata_ur_pending() || signed_metadata_relied() ||
-        erc7730_workflow_state()->phase != ERC7730_WORKFLOW_IDLE ||
-        !near_deposit_confirm(deposit, msg)) {
-      fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                      _("1Click review cancelled"));
-      ethereum_signing_abort();
-      return;
-    }
-  } else if (signed_metadata_ur_pending()) {
+  if (signed_metadata_ur_pending()) {
     /* The swap is not reviewed yet: confirm the fee after it, never before. */
     memcpy(deferred_fee_title, transaction_title, sizeof(deferred_fee_title));
     memcpy(deferred_fee_body, confirm_body_message, sizeof(deferred_fee_body));
@@ -1746,29 +1737,6 @@ static void ethereum_signing_begin(EthereumSignTx* msg, const HDNode* node,
   } else {
     confirm_deferred_fee_and_sign();
   }
-}
-
-void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
-                           bool needs_confirm) {
-  ethereum_signing_begin(msg, node, needs_confirm, NULL);
-}
-
-void ethereum_sign_near_deposit(EthereumSignNearDeposit* msg,
-                                const HDNode* node) {
-  uint8_t account[20];
-  NearDepositReview terms;
-  if (!hdnode_get_ethereum_pubkeyhash(node, account) ||
-      !near_deposit_verify(msg, account, &terms)) {
-    fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    _("Invalid 1Click quote or payment"));
-    layoutHome();
-  } else {
-    /* Keep the ordinary transaction policy, fee bounds, RLP encoder,
-     * EIP-155 replay protection and signature response. */
-    ethereum_signing_begin(&msg->payment, node, false, &terms);
-  }
-  memzero(account, sizeof(account));
-  memzero(&terms, sizeof(terms));
 }
 
 void ethereum_signing_txack(EthereumTxAck* tx) {
