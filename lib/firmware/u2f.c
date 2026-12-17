@@ -345,6 +345,14 @@ void u2fhid_read_start(const U2FHID_FRAME* f) {
     return;
   }
 
+  /* A U2F session exits to home. Keep a signer waiting for the host (the
+   * Solana refresh and its one-use approval included) on its own screen
+   * until it finishes, is cancelled or expires. */
+  if (fsm_workflowInProgress()) {
+    send_u2fhid_error(f->cid, ERR_CHANNEL_BUSY);
+    return;
+  }
+
   U2F_ReadBuffer readbuffer = {.buf = msg_acquire_decode_buffer()};
   if (readbuffer.buf == NULL) {
     send_u2fhid_error(f->cid, ERR_CHANNEL_BUSY);
