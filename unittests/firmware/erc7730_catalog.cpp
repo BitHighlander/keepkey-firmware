@@ -22,6 +22,7 @@ void setup(void);
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -554,8 +555,9 @@ TEST_F(Erc7730SigningHandlers,
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
-// Header byte 6 holds flags. TRAILING_DATA (bit 0) is the only one, and only
-// for calldata definitions; the identity carries it to the runtime.
+// Header byte 6 holds flags: TRAILING_DATA (bit 0), for calldata definitions
+// only, which the identity carries to the runtime; and SETTLEMENT (bit 1),
+// for typed data only.
 TEST(Erc7730Catalog, TrailingDataFlagIsCalldataOnly) {
   SignedFixture fixture;
   loadRuntimeSigner(&fixture, "Flag signer");
@@ -1842,7 +1844,7 @@ TEST(Erc7730Catalog, ZeroDeploymentIsTypedDataBoundToItsDomainName) {
   // Version pinned but no name: refused.
   p = with(typed, {2, 0, 4, 2, 1, 0, 0}, 1);
   EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
-  // Name only required to be present (operation 2), not equal: refused.
+  // Name required to be absent (operation 2), not pinned: refused.
   p = with(typed, {2, 0, 4, 1, 2, 0xff, 0xff}, 1);
   EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
   // A calldata definition can never list the zero deployment, even with a
@@ -3028,11 +3030,13 @@ void signingMessage(bool dispatch, MessageType type, Handler handler,
 
 // Preloads `e`, then signs a call of minimalProgram()'s selector with
 // `args` on `chain`. `tamper_signing_pass` changes one byte the host sends on
-// the final, signing pass.
-SignRun signWithDefinition(const std::vector<uint8_t>& e,
-                           const std::vector<uint8_t>& args, uint64_t chain = 1,
-                           bool tamper_signing_pass = false,
-                           bool dispatch = false) {
+// the final, signing pass. `interrupt`, when set, runs once in place of the
+// host's answer to the first definition chunk the device asks for.
+SignRun signWithDefinition(
+    const std::vector<uint8_t>& e, const std::vector<uint8_t>& args,
+    uint64_t chain = 1, bool tamper_signing_pass = false, bool dispatch = false,
+    std::function<void(const EthereumClearSignDefinitionChunk&)> interrupt =
+        {}) {
   SignRun run;
   fsm_test_clearLastFailure();
   EXPECT_TRUE(kkconfirm_preload(kScreenBudget, 0));
@@ -3096,6 +3100,11 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
       chunk.data.size = (pb_size_t)std::min<size_t>(ERC7730_TRANSPORT_CHUNK_MAX,
                                                     total - offset);
       memcpy(chunk.data.bytes, e.data() + offset, chunk.data.size);
+      if (interrupt) {
+        interrupt(chunk);
+        interrupt = {};
+        continue;
+      }
       signingMessage(dispatch,
                      MessageType_MessageType_EthereumClearSignDefinitionChunk,
                      fsm_msgEthereumClearSignDefinitionChunk, &chunk);
@@ -3199,6 +3208,77 @@ TEST(Erc7730Certified, CachedDispatchKeepsHostProofAndReview) {
   const SignRun changed = signWithDefinition(e, word(42), 1, true, true);
   EXPECT_EQ("ERC-7730 calldata does not match definition", changed.message);
   EXPECT_FALSE(changed.signature);
+}
+
+// A message through the dispatch gate, as signingMessage() sends it; the
+// handler runs only if the gate lets it through. True when it did.
+template <typename T, typename Handler>
+bool dispatched(MessageType type, Handler handler, T* message) {
+  auto* buffer = msg_acquire_decode_buffer();
+  EXPECT_NE(nullptr, buffer);
+  if (!buffer) return false;
+  memcpy(buffer, message, sizeof(T));
+  const bool allowed = keepkey_before_message_dispatch(type);
+  if (allowed) handler(reinterpret_cast<T*>(buffer));
+  keepkey_after_message_dispatch();
+  msg_release_decode_buffer();
+  return allowed;
+}
+
+// The cached replay ends with its session. After a Cancel, or an EthereumTxAck
+// the device did not ask for, the definition chunk it had asked for is
+// refused as stale and nothing is signed. A transport reset alone ends
+// nothing: the replay goes on and signs exactly what it would have.
+TEST(Erc7730Certified, CachedReplayEndsWithItsSession) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  TestRoot root(fixture.root_pubkey);
+  ScopedWallet wallet;
+  const auto e =
+      certifiedEnvelope(fixture, minimalProgram(),
+                        rootCert(fixture.root_key, fixture.delegate.pubkey));
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const SignRun local = signWithDefinition(e, word(42), 1, false, true);
+  ASSERT_TRUE(local.signature) << local.message;
+
+  auto stale = [](const EthereumClearSignDefinitionChunk& asked) {
+    EthereumClearSignDefinitionChunk chunk = asked;
+    EXPECT_FALSE(
+        dispatched(MessageType_MessageType_EthereumClearSignDefinitionChunk,
+                   fsm_msgEthereumClearSignDefinitionChunk, &chunk));
+    EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
+              fsm_test_lastFailureCode());
+    EXPECT_EQ(ERC7730_WORKFLOW_IDLE, erc7730_workflow_state()->phase);
+  };
+  const SignRun cancelled = signWithDefinition(
+      e, word(42), 1, false, true,
+      [&](const EthereumClearSignDefinitionChunk& asked) {
+        Cancel cancel{};
+        dispatched(MessageType_MessageType_Cancel, fsm_msgCancel, &cancel);
+        stale(asked);
+      });
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, cancelled.code);
+  EXPECT_FALSE(cancelled.signature);
+
+  const SignRun unasked = signWithDefinition(
+      e, word(42), 1, false, true,
+      [&](const EthereumClearSignDefinitionChunk& asked) {
+        EthereumTxAck ack{};
+        ack.has_data_chunk = true;
+        ack.data_chunk.size = 1;
+        EXPECT_FALSE(dispatched(MessageType_MessageType_EthereumTxAck,
+                                fsm_msgEthereumTxAck, &ack));
+        stale(asked);
+      });
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, unasked.code);
+  EXPECT_FALSE(unasked.signature);
+
+  const SignRun interrupted = signWithDefinition(
+      e, word(42), 1, false, true,
+      [](const EthereumClearSignDefinitionChunk&) { msg_transport_reset(); });
+  ASSERT_TRUE(interrupted.signature) << interrupted.message;
+  EXPECT_EQ(local.bodies, interrupted.bodies);
+  EXPECT_EQ(local.signed_hash, interrupted.signed_hash);
 }
 
 TEST(Erc7730Certified, RuntimeSignerStaysOnTheAdvancedModePath) {
