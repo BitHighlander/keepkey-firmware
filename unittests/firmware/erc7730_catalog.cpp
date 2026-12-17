@@ -1816,7 +1816,8 @@ TEST(Erc7730Catalog, VerifierRejectsDuplicateDomainFieldLikeLoader) {
 // exchange) may list the zero deployment, and only when the definition also
 // pins the domain name to a signed string. Calldata still can never name 0x0.
 TEST(Erc7730Catalog, ZeroDeploymentIsTypedDataBoundToItsDomainName) {
-  auto typed = programWithTable(4, {1, 0, 1, 7}, 1);
+  // Literal 0: a string literal naming string 0 ("Test").
+  auto typed = programWithTable(4, {4, 0, 2, 0, 0}, 1);
   typed[7] = ERC7730_DEFINITION_EIP712;
   for (size_t i = 38; i < 70; i++) typed[i] = 0x5a;  // a type hash
   typed[18] = 0;  // zero ("domain-wide") header contract
@@ -1857,6 +1858,16 @@ TEST(Erc7730Catalog, ZeroDeploymentIsTypedDataBoundToItsDomainName) {
   both.insert(both.end(), listed.begin(), listed.end());
   p = replaceTable(typed, 8, both, 2);
   EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // Block 6 evm-decode.5: the name bound to a literal that is no string (the
+  // integer 7) pins nothing: the runtime never matches a name to it, so the
+  // definition is refused here rather than at every signature.
+  auto integer = typed;
+  integer = replaceTable(integer, 4, {1, 0, 1, 7}, 1);
+  p = with(integer, {2, 0, 4, 1, 1, 0, 0, 2, 0, 4, 2, 2, 0xff, 0xff}, 2);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // The same integer literal beside a listed nonzero deployment needs no pin.
+  p = replaceTable(integer, 8, listed, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
 }
 
 // Phase 0 of the ERC-7730 formatter plan: the preload verifier and the
@@ -2590,6 +2601,36 @@ TEST(Erc7730Catalog, CertifiedSeaportOrderNeedsTheSettlementReview) {
   EXPECT_EQ(feedIdentity(signedEnvelope(fixture, typed(seaport, 0)), &identity),
             ERC7730_CATALOG_COMPLETE);
   EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
+}
+
+// Block 6 p1.2: a SETTLE role reads every element of an array. A definition
+// that marked Seaport's offer.[0] alone would list the first item given and
+// leave the others out of "You give:"; it is refused at preload.
+TEST(Erc7730Catalog, ReviewB6SettlementRolesReadEveryElement) {
+  const std::vector<uint8_t> field_a = {4, 0, 0, 0, 0, 0, 0xff, 0xff};
+  const std::vector<uint8_t> begin_a = {7, 0, 0, 0, 0xff, 0xff, 0, 3};
+  const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
+  const uint8_t to = ERC7730_FORMATTER_FLAG_SETTLE_TO;
+  for (uint8_t flags : {(uint8_t)0, to}) {
+    SCOPED_TRACE((int)flags);
+    // a.[0]: one element picked, shown outside any iteration.
+    auto p = iterationProgram(displays({field_a}), 3, 0);
+    p = replaceTable(p, 3,
+                     {1, 2, 0xff, 0xff, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,  // a.[0]
+                      1, 2, 0xff, 0xff, 1, 0, 0, 0, 1, 2},             // b.[]
+                     2);
+    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    p[6] = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+    p[7] = ERC7730_DEFINITION_EIP712;
+    EXPECT_EQ(feedAll(envelope(p), 11),
+              flags ? ERC7730_CATALOG_BAD_PROGRAM : ERC7730_CATALOG_UNTRUSTED);
+    // Control: a.[], every element, in an iteration.
+    p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
+    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    p[6] = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+    p[7] = ERC7730_DEFINITION_EIP712;
+    EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
+  }
 }
 
 // Phase D: an iteration walks one array, reached through tuples only, in a
