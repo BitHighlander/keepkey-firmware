@@ -605,6 +605,7 @@ def device_controls(product, fw_version):
                      "test_solana_sign_x402_zero_lut_usdc_payment")
     elif product == "bitcoin-only":
         required.remove("Storage.BitcoinOnlyBandRefused")
+        required.remove("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish")
         for method in _FULL_AUTO_LOCK:
             required.remove("AutoLockProgress." + method)
         required.update(python_cases("test_msg_bitcoin_only_variant"))
