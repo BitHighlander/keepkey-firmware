@@ -129,6 +129,13 @@ KK_TRANSPORT_DEBUG=kkemu:11045 \
 pytest -v /kkemu/scripts/emulator/test_stack12_regressions.py \
   --junitxml=/kkemu/test-reports/python-keepkey/junit-stack12.xml || RC=1
 
+if [ "$KK_FIRMWARE_VARIANT" = full ]; then
+  PYTHONPATH=/kkemu/deps/python-keepkey:/kkemu/deps/python-keepkey/tests \
+  KK_FORCE_UDP=1 KK_TRANSPORT_MAIN=kkemu:11044 KK_TRANSPORT_DEBUG=kkemu:11045 \
+  pytest -v /kkemu/scripts/emulator/test_cosmos_memos.py \
+    --junitxml=/kkemu/test-reports/python-keepkey/junit-cosmos-memos.xml || RC=1
+fi
+
 echo "=== Stack 13 entropy contract regressions ==="
 KK_FORCE_UDP=1 \
 KK_TRANSPORT_MAIN=kkemu:11044 \
