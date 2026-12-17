@@ -122,7 +122,7 @@ void fsm_msgApplyPolicies(ApplyPolicies* msg);
 // ethereum
 void fsm_msgEthereumGetAddress(EthereumGetAddress* msg);
 void fsm_msgEthereumSignTx(EthereumSignTx* msg);
-void fsm_msgEthereumSignNearDeposit(EthereumSignNearDeposit* msg);
+void fsm_msgNearSwapOrder(NearSwapOrder* msg);
 void fsm_msgEthereumTxAck(EthereumTxAck* msg);
 void fsm_msgEthereumSignMessage(EthereumSignMessage* msg);
 void fsm_msgEthereumVerifyMessage(const EthereumVerifyMessage* msg);
