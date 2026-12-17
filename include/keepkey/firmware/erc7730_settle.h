@@ -14,16 +14,20 @@
  * consideration[]). An item without TO is one the order gives away. As the
  * review shows those fields, the device keeps what is paid to the signing
  * address it derived itself and what it gives. After the definition's last
- * field it shows both sides on a screen the definition cannot change or skip:
- * "You give:" (every item given: NFTs by ID and contract, coins with their
- * amounts) and "You receive:" (net of the same coin given; the chain's
- * wrapped native coin nets as the native coin). The device has no prices, so
+ * field it shows both sides on a screen the definition cannot skip or word:
+ * "You give:" (every item the definition marks as given: NFTs by ID and
+ * contract, coins with their amounts) and "You receive:" (net of the same
+ * coin given; the chain's wrapped native coin nets as the native coin). It
+ * counts only the items the definition marks, so a SETTLE role reads every
+ * element of an array, never one picked, and the screen is titled WARNING
+ * for a definition not certified by KeepKey. The device has no prices, so
  * that screen never says an order is fair: it is a warning only on what the
  * device can tell from the order itself, one line each:
  *  - nothing is received net, or only unknown tokens or NFTs, for what is
  *    given, or every known coin received is under a floor (0.0001 of one for
  *    more than six decimals, 0.01 for three to six, one unit below that);
- *  - a given item the device could not read;
+ *  - a given item the device could not read, or no item given at all (the
+ *    device never states that an order gives nothing);
  *  - an NFT item naming a coin of the firmware's table, or of a short list
  *    of ERC-20s the table does not list (chain 1: cbBTC, PYUSD, XAUt, EURC,
  *    stETH, wstETH, USDe, APE), or 0xEeee...EEeE;
@@ -128,6 +132,9 @@ void erc7730_settle_amount(Erc7730Settle* settle, const uint8_t amount[32],
 void erc7730_settle_to(Erc7730Settle* settle, bool signer);
 /* A value the device could not read where a role expected a word. */
 void erc7730_settle_unreadable(Erc7730Settle* settle);
+/* 0xEeee...EEeE, the native coin's placeholder: no contract. An ERC-20
+ * item naming it is never shown as an amount of the native coin. */
+bool erc7730_settle_native_placeholder(const uint8_t token[20]);
 /* True when the item being reviewed is a coin, or showed no TYPE (it is
  * then not read): its AMOUNT is a token amount. */
 bool erc7730_settle_item_is_coin(const Erc7730Settle* settle);
