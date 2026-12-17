@@ -12,6 +12,9 @@ extern "C" {
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/recovery_cipher.h"
 #include "keepkey/firmware/reset.h"
+#if !BITCOIN_ONLY
+#include "keepkey/firmware/solana_review.h"
+#endif
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/u2f.h"
 #include "keepkey/firmware/u2f/u2f.h"
@@ -723,6 +726,35 @@ U2FHID_FRAME ping_frame() {
 }
 
 }  // namespace
+
+#if !BITCOIN_ONLY
+TEST_F(U2FWait, SolanaRefreshKeepsTheDisplayUntilFinish) {
+  const uint8_t digest[32] = {1}, challenge[32] = {2}, blockhash[32] = {3};
+  ASSERT_TRUE(solana_review_arm(digest, challenge, blockhash, home_clock_ms()));
+  layoutProgress("Refreshing Solana", 0);
+  const auto before = screen();
+  const U2FHID_FRAME ping = ping_frame();
+  U2FHID_FRAME info = ping;
+  info.init.cmd = U2FHID_CBOR;
+  info.init.bcntl = 1;
+  info.init.data[0] = CTAP2_CMD_GET_INFO;
+  usb_test_receive_u2f(&ping);
+  usb_test_receive_u2f(&info);
+  EXPECT_EQ(2u, count(U2FHID_ERROR, ERR_CHANNEL_BUSY));
+  EXPECT_EQ(2u, u2f_replies.size());
+  EXPECT_EQ(before, screen());
+  EXPECT_TRUE(solana_review_take(challenge, 32, home_clock_ms()));
+  usb_test_receive_u2f(&ping);
+  EXPECT_EQ(3u, count(U2FHID_ERROR, ERR_CHANNEL_BUSY));
+  const uint8_t fresh[32] = {4};
+  EXPECT_TRUE(solana_review_matches(digest, fresh, home_clock_ms()));
+  solana_review_abort();
+
+  usb_test_receive_u2f(&ping);
+  ASSERT_EQ(4u, u2f_reply_cmds.size());
+  EXPECT_EQ(U2FHID_PING, u2f_reply_cmds.back());
+}
+#endif
 
 TEST_F(U2FWait, ReceiveBufferIsExclusiveAndWipedOnRelease) {
   auto* active = msg_acquire_decode_buffer();

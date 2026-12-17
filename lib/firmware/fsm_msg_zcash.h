@@ -904,7 +904,11 @@ static void zcash_final_gate(void) {
     ZcashTransparentSigned* t_resp = (ZcashTransparentSigned*)msg_resp;
     memcpy(t_resp, &signing_session_arena.zcash.pending_transparent,
            sizeof(ZcashTransparentSigned));
-    msg_write(MessageType_MessageType_ZcashTransparentSigned, t_resp);
+    if (!msg_write(MessageType_MessageType_ZcashTransparentSigned, t_resp)) {
+      zcash_signing_abort();
+      layoutHome();
+      return;
+    }
   }
 
   ZcashSignedPCZT* resp_signed = (ZcashSignedPCZT*)msg_resp;

@@ -16,10 +16,6 @@ EthereumSignTx.token_value              max_size:32
 EthereumSignTx.token_to                 max_size:0
 EthereumSignTx.token_shortcut           max_size:8
 
-EthereumSignNearDeposit.address_n           max_count:5
-EthereumSignNearDeposit.manager_signature   max_size:64
-EthereumSignNearDeposit.quote_projection    max_size:1536
-
 EthereumTxRequest.signature_r		max_size:32
 EthereumTxRequest.signature_s		max_size:32
 EthereumTxRequest.hash			max_size:32

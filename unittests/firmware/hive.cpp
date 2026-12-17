@@ -1502,14 +1502,19 @@ class HiveScreens : public ::testing::Test {
     return msg;
   }
 
-  void sign_ops(const std::vector<uint8_t>& tx, uint32_t role,
-                uint32_t account) {
+  void sign_ops(const std::vector<uint8_t>& tx, uint32_t role, uint32_t account,
+                const uint8_t* chain_id = nullptr) {
     static HiveSignOperations msg;
     msg = {};
     const uint32_t path[5] = {HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK, role,
                               0x80000000u | account, 0x80000000u};
     msg.address_n_count = 5;
     memcpy(msg.address_n, path, sizeof(path));
+    if (chain_id) {
+      msg.has_chain_id = true;
+      msg.chain_id.size = HIVE_CHAIN_ID_LEN;
+      memcpy(msg.chain_id.bytes, chain_id, HIVE_CHAIN_ID_LEN);
+    }
     msg.has_serialized_tx = true;
     msg.serialized_tx.size = tx.size();
     memcpy(msg.serialized_tx.bytes, tx.data(), tx.size());
@@ -1838,6 +1843,47 @@ TEST_F(HiveScreens, MagiSwapRefusalStopsBeforeSigning) {
   });
   EXPECT_EQ("Sell 10.000 HBD\nfrom @alice\nRC limit 2400", body("Magi Swap"));
   EXPECT_EQ("Receive at least\n276.198 HIVE\non HIVE", body("Magi Minimum"));
+}
+
+TEST_F(HiveScreens, MagiSwapRequiresHiveMainnet) {
+  const std::string json = vsc_json("alice", "HBD", "HIVE", "10000", "276198",
+                                    "hive:alice", kDestHive, "10.000", "hbd");
+  const auto tx = wrap_ops({custom_json_op({"alice"}, {}, "vsc.call", json)});
+  uint8_t chain[HIVE_CHAIN_ID_LEN];
+  memcpy(chain, HIVE_CHAIN_ID, sizeof(chain));
+  auto run = [&] { sign_ops(tx, HIVE_ROLE_ACTIVE, 0, chain); };
+
+  // An explicit mainnet ID gets the same summary as an omitted one.
+  refuse_after(2, run);
+  ASSERT_EQ(1, count("Magi Swap"));
+
+  // The identical JSON on a different chain must be reviewed in full.
+  chain[sizeof(chain) - 1] ^= 1;
+  ASSERT_TRUE(kkconfirm_preload(200, 0));
+  kkconfirm_capture_start();
+  run();
+  kkconfirm_capture_finish();
+  const int n = (int)kkconfirm_captured_titles().size();
+  kkconfirm_drain();
+  approve(n, run);
+  ASSERT_EQ(static_cast<size_t>(n), titles.size());
+  ASSERT_EQ(titles.size(), screens.size());
+  ASSERT_GT(titles.size(), 4u);
+  EXPECT_EQ(0u, titles.front().find("Custom Hive chain"));
+  EXPECT_EQ("Sign Transaction", titles.back());
+  std::string raw;
+  int first_page = -1;
+  for (int i = 0; i < n; ++i) {
+    EXPECT_NE(0u, titles[i].find("Magi "));
+    if (titles[i].find("Custom JSON 1/") == 0) first_page = i;
+    if (first_page >= 0 && i < n - 1) raw += screens[i];
+  }
+  std::string escaped;
+  for (char ch : json) escaped += ch == '\\' ? "\\x5C" : std::string(1, ch);
+  EXPECT_EQ(escaped, raw);
+  ASSERT_GT(first_page, 0);
+  EXPECT_EQ("Custom JSON ID", titles[first_page - 1]);
+  refuse_after(first_page, run);
 }
 
 TEST_F(HiveScreens, MagiSwapOffTemplateKeepsTheRawJsonScreens) {

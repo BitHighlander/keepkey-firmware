@@ -30,6 +30,9 @@ extern "C" {
 #include "keepkey/firmware/fsm.h"
 #if !BITCOIN_ONLY
 #include "keepkey/firmware/hive.h"
+#include "keepkey/firmware/ripple.h"
+#include "trezor/crypto/address.h"
+#include "trezor/crypto/base58.h"
 #endif
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/mayachain.h"
@@ -74,6 +77,7 @@ extern "C" {
 #include "test_board.h"
 void kk_test_set_poll_hook(std::function<void()>);
 void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
+bool kkconfirm_answerButtonRequest(bool accept);
 bool kkconfirm_preload(int nYes, int nNo);
 bool kkconfirm_preload_no_sentinel(int nYes, int nNo);
 int kkconfirm_drain(void);
@@ -4606,6 +4610,786 @@ class ContactBookSigning : public ::testing::Test {
 };
 }  // namespace
 
+extern "C" bool test_near_path(const NearChain*, const uint32_t*, size_t,
+                               InputScriptType, char*);
+extern "C" bool test_near_own(const NearChain*, const char*, const uint32_t*,
+                              size_t);
+extern "C" int test_near_scale(const char*, const char*);
+extern "C" bool test_near_parse(const char*);
+extern "C" bool test_near_verify(const NearSwapOrder*);
+
+namespace {
+struct OrderFixture {
+  const char *name, *terms, *signature;
+  std::vector<uint32_t> payout, refund;
+};
+const OrderFixture orders[] = {
+#include "generated/near_swap.inc"
+};
+
+InputScriptType orderScript(const std::vector<uint32_t>& path) {
+  if (!path.empty()) switch (path[0] & 0x7fffffff) {
+      case 49:
+        return InputScriptType_SPENDP2SHWITNESS;
+      case 84:
+        return InputScriptType_SPENDWITNESS;
+      case 86:
+        return InputScriptType_SPENDTAPROOT;
+    }
+  return InputScriptType_SPENDADDRESS;
+}
+NearSwapOrder orderMessage(const OrderFixture& o) {
+  NearSwapOrder m = {};
+  m.version = 1;
+  m.manager_signature.size = 64;
+  memcpy(m.manager_signature.bytes, contactHex(o.signature).data(), 64);
+  m.quote_projection.size = strlen(o.terms);
+  memcpy(m.quote_projection.bytes, o.terms, m.quote_projection.size);
+  m.payout_address_n_count = o.payout.size();
+  m.refund_address_n_count = o.refund.size();
+  std::copy(o.payout.begin(), o.payout.end(), m.payout_address_n);
+  std::copy(o.refund.begin(), o.refund.end(), m.refund_address_n);
+  m.has_payout_script_type = m.has_refund_script_type = true;
+  m.payout_script_type = orderScript(o.payout);
+  m.refund_script_type = orderScript(o.refund);
+  return m;
+}
+std::vector<std::string> loadOrder(const NearSwapOrder& m, int yes = 10) {
+  fsm_test_clearLastFailure();
+  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  kkconfirm_capture_start();
+  receiveMessage(MessageType_MessageType_NearSwapOrder, NearSwapOrder_fields,
+                 &m);
+  auto screens = kkconfirm_capture_finish();
+  kkconfirm_drain();
+  return screens;
+}
+}  // namespace
+
+TEST(NearSwap, Scales) {
+  EXPECT_EQ(8, test_near_scale("20000000000", "200.0"));
+  EXPECT_EQ(8, test_near_scale("2183342", "0.02183342"));
+  EXPECT_EQ(24, test_near_scale("1", "0.000000000000000000000001"));
+  EXPECT_EQ(36, test_near_scale("1", "0.000000000000000000000000000000000001"));
+  EXPECT_EQ(-1,
+            test_near_scale("1", "0.0000000000000000000000000000000000001"));
+  EXPECT_EQ(-1, test_near_scale("0", "0.0"));
+  EXPECT_EQ(-1, test_near_scale("123", "12.4"));
+}
+TEST(NearSwap, AuthenticatedCorpus) {
+  ASSERT_EQ(48u, sizeof(orders) / sizeof(orders[0]));
+  for (const auto& o : orders) {
+    SCOPED_TRACE(o.name);
+    auto m = orderMessage(o);
+    ASSERT_TRUE(test_near_verify(&m));
+    if (strcmp(o.name, "eth-zec") && strcmp(o.name, "ton-eth") &&
+        strcmp(o.name, "usdcsol-eth"))
+      continue;
+    for (size_t i = 0; i < strlen(o.terms); i++) {
+      m.quote_projection.size = i;
+      ASSERT_FALSE(test_near_verify(&m)) << i;
+      m.quote_projection.size = strlen(o.terms);
+      // Check every position in CI. The exhaustive run tries all 255
+      // replacements per position (over 600,000 Ed25519 verifications).
+      unsigned limit = getenv("KK_NEAR_EXHAUSTIVE") ? 256 : 2;
+      for (unsigned mask = 1; mask < limit; mask++) {
+        m.quote_projection.bytes[i] ^= mask;
+        ASSERT_FALSE(test_near_verify(&m)) << i << " mask " << mask;
+        m.quote_projection.bytes[i] ^= mask;
+      }
+    }
+  }
+}
+TEST(NearSwap, StrictTerms) {
+  std::string terms = orders[0].terms;
+  auto change = [&](std::string key, std::string value) {
+    auto s = terms;
+    return test_near_parse(s.replace(s.find(key), key.size(), value).c_str());
+  };
+  ASSERT_TRUE(test_near_parse(terms.c_str()));
+  EXPECT_TRUE(
+      change("\"recipient\":", "\"quoteWaitingTimeMs\":123,\"recipient\":"));
+  EXPECT_TRUE(
+      change("\"refundFee\":", "\"referral\":\"test-1\",\"refundFee\":"));
+  for (auto k : {"depositMemo", "virtualChainRecipient", "customRecipientMsg",
+                 "recipient", "unknown"})
+    EXPECT_FALSE(change("\"recipient\":",
+                        "\"" + std::string(k) + "\":\"x\",\"recipient\":"));
+  EXPECT_FALSE(change("arb.omft", "fake.omft"));
+  EXPECT_FALSE(change("nep141:arb.omft.near",
+                      "nep245:v2_1.omni.hot.tg:1100_11111111111111111111"));
+  EXPECT_FALSE(change("nep141:arb.omft.near",
+                      "nep245:v2_1.omni.hot.tg:9999_11111111111111111111"));
+  EXPECT_TRUE(change("nep141:arb.omft.near",
+                     "nep245:v2_1.omni.hot.tg:10_11111111111111111111"));
+  EXPECT_TRUE(change("nep141:arb.omft.near", "nep141:base.omdep.near"));
+  EXPECT_TRUE(change("nep141:arb.omft.near", "1cs_v1:eth:native:coin"));
+  EXPECT_FALSE(change(
+      "nep141:arb.omft.near",
+      "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near"));
+  EXPECT_TRUE(change("1cs_v1:btc:native:coin", "nep141:sui.omft.near"));
+  EXPECT_FALSE(change("1cs_v1:btc:native:coin", "nep141:eth.omft.near"));
+  EXPECT_FALSE(change("1cs_v1:btc:native:coin", std::string(129, 'x')));
+  EXPECT_TRUE(change("1cs_v1:btc:native:coin", std::string(128, 'x')));
+  EXPECT_FALSE(change("1cs_v1:btc:native:coin", "invalid id"));
+  EXPECT_FALSE(change("Tolerance\":100", "Tolerance\":01"));
+  EXPECT_TRUE(change("Tolerance\":100", "Tolerance\":10000"));
+  EXPECT_TRUE(change("Tolerance\":100", "Tolerance\":0"));
+  EXPECT_FALSE(change("arb.omft", "btc.omft"));
+  EXPECT_FALSE(change("arb.omft", "arb.omft.extra"));
+  EXPECT_FALSE(change("0.01", "0.1"));
+  EXPECT_FALSE(change("false", "true"));
+  EXPECT_FALSE(change("EXACT_INPUT", "EXACT_OUTPUT"));
+  EXPECT_FALSE(change("Tolerance\":100", "Tolerance\":10001"));
+  EXPECT_FALSE(change("minAmountOut\":\"", "minAmountOut\":\"99999"));
+}
+namespace {
+NearSwapOrder namedOrder(const std::string& name) {
+  for (const auto& o : orders)
+    if (name == o.name) return orderMessage(o);
+  ADD_FAILURE() << name;
+  return {};
+}
+
+NearOrder verifiedOrder(const std::string& name) {
+  auto m = namedOrder(name);
+  NearOrder order = {};
+  EXPECT_TRUE(near_swap_verify(&m, &order));
+  return order;
+}
+
+void expectEmptySlot() {
+  EXPECT_FALSE(contact_book_is_order());
+  EXPECT_FALSE(contact_book_consuming());
+  EXPECT_EQ(nullptr, contact_book_label());
+}
+}  // namespace
+
+TEST_F(ContactBookSigning, NearSwapPaths) {
+  constexpr uint32_t h = 0x80000000;
+  const struct {
+    const char* pair;
+    std::vector<uint32_t> path;
+    const char* label;
+  } cases[] = {
+      {"eth-btc", {h + 84, h, h, 0, 0}, "Bitcoin Account #0"},
+      {"eth-btc", {h + 84, h, h, 0, 5}, "Bitcoin Account #0 Address #5"},
+      {"eth-btc", {h + 84, h, h, 1, 0}, "Bitcoin Account #0 Change #0"},
+      {"eth-btc", {h + 84, h, h, 1, 5}, "Bitcoin Account #0 Change #5"},
+      {"eth-btc",
+       {h + 84, h, h, 0, 1000000},
+       "Bitcoin Account #0 Address #1000000"},
+      {"eth-btc", {h + 84, h, h, 0, 1000001}, nullptr},
+      {"eth-btc", {h + 84, h, h, 0, 0x7fffffff}, nullptr},
+      {"eth-sol", {h + 44, h + 501, h, h}, "Solana Account #0"},
+      {"eth-sol", {h + 44, h + 501, h}, nullptr},
+      {"eth-sol", {h + 44, h + 501, h, h + 1}, nullptr},
+      {"eth-sol", {h + 44, h + 501, h, h + 1234567890}, nullptr},
+      {"eth-ton", {h + 44, h + 607, h, h, h, h}, nullptr},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::PrintToString(c.path));
+    char name[64] = {};
+    EXPECT_EQ(c.label != nullptr,
+              test_near_path(verifiedOrder(c.pair).destination, c.path.data(),
+                             c.path.size(), orderScript(c.path), name));
+    if (c.label) EXPECT_STREQ(c.label, name);
+  }
+}
+
+TEST_F(ContactBookSigning, NearSwapIndexedOwner) {
+  for (auto pair : {"eth-base", "eth-xrp"}) {
+    auto m = namedOrder(pair);
+    auto chain = verifiedOrder(pair).destination;
+    for (unsigned index : {0u, 5u}) {
+      SCOPED_TRACE(pair);
+      auto path = m.payout_address_n;
+      path[4] = index;
+      HDNode node = {};
+      ASSERT_TRUE(storage_getRootNode(SECP256K1_NAME, true, &node));
+      ASSERT_TRUE(hdnode_private_ckd_cached(&node, path, 5, nullptr));
+      hdnode_fill_public_key(&node);
+      char address[64] = "0x";
+      if (chain->kind == NEAR_EVM) {
+        uint8_t hash[20];
+        ASSERT_TRUE(hdnode_get_ethereum_pubkeyhash(&node, hash));
+        ethereum_address_checksum(hash, address + 2, false, 1);
+      } else {
+        ASSERT_TRUE(ripple_getAddress(node.public_key, address));
+      }
+      EXPECT_EQ(index == 0, test_near_own(chain, address, path, 5));
+    }
+  }
+}
+
+namespace {
+// Cancel the actual prompt, and ensure the order never reaches review.
+void cancelOrderPrompt(MessageType prompt, FailureType failure) {
+  ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+  ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr, 0));
+  auto m = namedOrder("eth-ua");
+  std::vector<MessageType> replies;
+  kk_test_set_message_hook(
+      [&](MessageType id, const void*) { replies.push_back(id); });
+  fsm_test_clearLastFailure();
+  receiveMessage(MessageType_MessageType_NearSwapOrder, NearSwapOrder_fields,
+                 &m);
+  kk_test_set_message_hook({});
+  EXPECT_EQ((std::vector<MessageType>{prompt, MessageType_MessageType_Failure}),
+            replies);
+  EXPECT_EQ(failure, fsm_test_lastFailureCode());
+  expectEmptySlot();
+}
+}  // namespace
+
+#if ZCASH_PRIVACY
+TEST_F(ContactBookSigning, NearSwapOrchardUnavailable) {
+  const char* error = "Orchard key derivation failed (seed unavailable?)";
+  storage_setPassphraseProtected(true);
+  cancelOrderPrompt(MessageType_MessageType_PassphraseRequest,
+                    FailureType_Failure_NotInitialized);
+  EXPECT_STREQ(error, fsm_test_lastFailureMessage());
+
+  LoadDevice imported = {};
+  imported.has_node = true;
+  storage_loadDevice(&imported);
+  ASSERT_TRUE(storage_isInitialized());
+  ASSERT_FALSE(storage_hasMnemonic());
+  EXPECT_TRUE(loadOrder(namedOrder("eth-ua")).empty());
+  EXPECT_EQ(FailureType_Failure_NotInitialized, fsm_test_lastFailureCode());
+  EXPECT_STREQ(error, fsm_test_lastFailureMessage());
+  expectEmptySlot();
+}
+#endif
+
+TEST_F(ContactBookSigning, NearSwapDeviceState) {
+  auto m = namedOrder("btc-eth");
+  loadOrder(m);
+  ASSERT_TRUE(contact_book_is_order());
+  msg_transport_reset();
+  expectEmptySlot();
+  storage_setPin("1234");
+  session_clear(true);
+  ASSERT_FALSE(session_isPinCached());
+  cancelOrderPrompt(MessageType_MessageType_PinMatrixRequest,
+                    FailureType_Failure_PinCancelled);
+  storage_reset();
+  ASSERT_FALSE(storage_isInitialized());
+  EXPECT_TRUE(loadOrder(m).empty());
+  EXPECT_EQ(FailureType_Failure_NotInitialized, fsm_test_lastFailureCode());
+  expectEmptySlot();
+}
+
+TEST_F(ContactBookSigning, NearSwapMalformedDuringReview) {
+  auto m = namedOrder("eth-zec");
+  const auto expected = loadOrder(m);
+  ASSERT_FALSE(expected.empty());
+  ASSERT_TRUE(kkconfirm_preload(10, 0));
+  fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
+  bool injected = false;
+  kk_test_set_poll_hook([&] {
+    if (!injected && !kkconfirm_captured_titles().empty()) {
+      injected = true;
+      const uint8_t shortFrame[] = {'?', '#', '#'};
+      usb_test_receive(shortFrame, sizeof(shortFrame));
+    }
+  });
+  receiveMessage(MessageType_MessageType_NearSwapOrder, NearSwapOrder_fields,
+                 &m);
+  auto pages = kkconfirm_capture_finish();
+  kk_test_set_poll_hook({});
+  EXPECT_TRUE(injected);
+  EXPECT_GT(kkconfirm_drain(), 0);
+  EXPECT_EQ(std::vector<std::string>{expected.front()}, pages);
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Malformed tiny packet", fsm_test_lastFailureMessage());
+  expectEmptySlot();
+}
+
+TEST_F(ContactBookSigning, NearSwapBadEnvelope) {
+  const auto valid = namedOrder("btc-eth");
+  for (auto change : {0, 1, 2}) {
+    auto m = valid;
+    if (change == 0) m.version = 2;
+    if (change == 1) m.refund_script_type = InputScriptType_SPENDADDRESS;
+    if (change == 2) m.manager_signature.size = 63;
+    EXPECT_TRUE(loadOrder(m).empty());
+    EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+    expectEmptySlot();
+  }
+  // Encode over-limit lengths on the wire, never past a nanopb array.
+  for (bool signature : {true, false}) {
+    uint8_t wire[1800] = {};
+    auto stream = pb_ostream_from_buffer(wire, sizeof(wire));
+    ASSERT_TRUE(
+        pb_encode_tag(&stream, PB_WT_VARINT, NearSwapOrder_version_tag));
+    ASSERT_TRUE(pb_encode_varint(&stream, 1));
+    auto field = [&](unsigned tag, const uint8_t* data, size_t len,
+                     size_t extra) {
+      std::vector<uint8_t> bytes(data, data + len);
+      bytes.resize(len + extra);
+      ASSERT_TRUE(pb_encode_tag(&stream, PB_WT_STRING, tag));
+      ASSERT_TRUE(pb_encode_string(&stream, bytes.data(), bytes.size()));
+    };
+    field(NearSwapOrder_manager_signature_tag, valid.manager_signature.bytes,
+          64, signature ? 1 : 0);
+    const auto& proof = valid.quote_projection;
+    field(NearSwapOrder_quote_projection_tag, proof.bytes, proof.size,
+          signature ? 0 : sizeof(proof.bytes) + 1 - proof.size);
+    loadOrder(valid);
+    ASSERT_TRUE(contact_book_is_order());
+    fsm_test_clearLastFailure();
+    receiveEncodedMessage(MessageType_MessageType_NearSwapOrder, wire,
+                          stream.bytes_written);
+    EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
+              fsm_test_lastFailureCode());
+    EXPECT_STREQ("Could not parse protocol buffer message",
+                 fsm_test_lastFailureMessage());
+    expectEmptySlot();
+  }
+}
+
+namespace {
+enum class Payment {
+  Eth,
+  Erc20,
+  Base,
+  Wan,
+  Approve,
+  Trx,
+  Trc20,
+  TronApprove,
+  Ton,
+  Xrp,
+  Bitcoin,
+  Sol,
+  Transfer,
+  Checked,
+  Close,
+  Withdraw
+};
+
+void solanaPayment(Payment kind, const NearOrder& order) {
+  const bool token = kind != Payment::Sol && kind != Payment::Withdraw;
+  const bool checked = kind == Payment::Checked;
+  const uint8_t program = kind == Payment::Withdraw ? 5 : checked ? 4 : 3;
+  SolanaSignTx tx = {};
+  const uint32_t path[] = {0x8000002c, 0x800001f5, 0x80000000, 0x80000000};
+  tx.address_n_count = 4;
+  memcpy(tx.address_n, path, sizeof(path));
+  tx.has_raw_tx = true;
+  auto raw = tx.raw_tx.bytes;
+  raw[0] = 1;  // legacy, one signer
+  raw[2] = program - 2;
+  raw[3] = program + 1;
+  auto key = [&](int i) { return raw + 4 + 32 * i; };
+  auto decode = [&](int i, const char* address) {
+    size_t n = 32;
+    ASSERT_TRUE(b58tobin(key(i), &n, address));
+    ASSERT_EQ(32u, n);
+  };
+  decode(0, order.refund);
+  memset(key(1), 0x11, 32);  // token or nonce account
+  decode(2, order.deposit.address);
+  if (token) decode(program, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+  if (checked) {
+    decode(3, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    uint8_t ata[32];
+    ASSERT_TRUE(
+        solana_deriveAssociatedTokenAddress(key(2), key(program), key(3), ata));
+    memcpy(key(2), ata, 32);
+  }
+  if (kind == Payment::Withdraw) {
+    decode(3, "SysvarRecentB1ockHashes11111111111111111111");
+    decode(4, "SysvarRent111111111111111111111111111111111");
+  }
+  // Account indices followed by the instruction length, opcode and data.
+  std::vector<uint8_t> ix;
+  switch (kind) {
+    case Payment::Transfer:
+      ix = {3, 1, 2, 0, 9, 3, 1, 0, 0, 0, 0, 0, 0, 0};
+      break;
+    case Payment::Checked:
+      ix = {4, 1, 3, 2, 0, 10, 12, 1, 0, 0, 0, 0, 0, 0, 0, 6};
+      break;
+    case Payment::Close:
+      ix = {3, 1, 2, 0, 1, 9};
+      break;
+    case Payment::Withdraw:
+      ix = {5, 1, 2, 3, 4, 0, 12, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+      break;
+    case Payment::Sol:
+      ix = {2, 0, 2, 12, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+      break;
+    default:
+      FAIL();
+  }
+  auto p = key(program + 2);  // skip blockhash
+  *p++ = 1;
+  *p++ = program;
+  tx.raw_tx.size = std::copy(ix.begin(), ix.end(), p) - raw;
+  receiveMessage(MessageType_MessageType_SolanaSignTx, SolanaSignTx_fields,
+                 &tx);
+}
+
+void bitcoinPayment(const char* address) {
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  receiveMessage(MessageType_MessageType_SignTx, SignTx_fields, &start);
+  TxAck ack = {};
+  ack.has_tx = true;
+  ack.tx.inputs_count = 1;
+  auto& input = ack.tx.inputs[0];
+  input.prev_hash.size = 32;
+  input.has_script_type = input.has_amount = true;
+  input.amount = 110000;
+  input.script_type = InputScriptType_SPENDWITNESS;
+  input.address_n_count = 5;
+  input.address_n[0] = 0x80000054;
+  input.address_n[1] = input.address_n[2] = 0x80000000;
+  receiveMessage(MessageType_MessageType_TxAck, TxAck_fields, &ack);
+  ack = {};
+  ack.has_tx = true;
+  ack.tx.outputs_count = 1;
+  auto& out = ack.tx.outputs[0];
+  out.amount = 100000;
+  out.has_address = true;
+  strcpy(out.address, address);
+  out.script_type = OutputScriptType_PAYTOADDRESS;
+  receiveMessage(MessageType_MessageType_TxAck, TxAck_fields, &ack);
+}
+
+void sendPayment(Payment kind, const NearOrder& order) {
+  // Serialized by near_payments.payment using the matching signed terms.
+  auto wire = [](MessageType id, std::string hex) {
+    auto bytes = contactHex(hex.c_str());
+    receiveEncodedMessage(id, bytes.data(), bytes.size());
+  };
+  switch (kind) {
+    case Payment::Bitcoin:
+      return bitcoinPayment(order.deposit.address);
+    case Payment::Trx:
+      return wire(
+          MessageType_MessageType_TronSignTx,
+          "08ac8080800808c381808008088080808008080008001a87010a02abcd22084242"
+          "4242424242424080d095ffbc315a69080112650a2d747970652e676f6f676c6561"
+          "7069732e636f6d2f70726f746f636f6c2e5472616e73666572436f6e7472616374"
+          "12340a1541f2cd810c48c401d392ead3c6e1e1cb9f57750a58121541b16dc9722b"
+          "b7d424630a6f9eb517d6ef0710a858188088debe0170f08195ffbc31");
+    case Payment::TronApprove:
+    case Payment::Trc20:
+      return wire(
+          MessageType_MessageType_TronSignTx,
+          std::string("08ac8080800808c381808008088080808008080008001ad3010a02ab"
+                      "cd22084242"
+                      "4242424242424080d095ffbc315aae01081f12a9010a31747970652e"
+                      "676f6f676c"
+                      "65617069732e636f6d2f70726f746f636f6c2e54726967676572536d"
+                      "617274436f"
+                      "6e747261637412740a1541f2cd810c48c401d392ead3c6e1e1cb9f57"
+                      "750a581215"
+                      "41a614f803b6fd780986a42c78ec9c7f77e6ded13c2244") +
+              (kind == Payment::TronApprove ? "095ea7b3" : "a9059cbb") +
+              "0000000000000000000000002aab7ffd2d4cc9fb4e2c071c44a8ceaf147b75ba"
+              "00"
+              "00000000000000000000000000000000000000000000000000000007270e0070"
+              "f0"
+              "8195ffbc3190018087a70e");
+    case Payment::Ton:
+      return wire(
+          MessageType_MessageType_TonSignTx,
+          "08ac8080800808df848080080880808080081a20689b5216e24432b3ee608c39c9"
+          "b114bdcbc91862d97c17364c6dd7953e9a7de22080e2cfaa0628013a3055514248"
+          "6d593178554731334e2d494a376b6f5a4d477a65624a62536a53556e77616e345a"
+          "526175695078516a665265408090dfc04a4801");
+    case Payment::Xrp:
+      return wire(
+          MessageType_MessageType_RippleSignTx,
+          "08ac80808008089081808008088080808008080008001064188080808008201932"
+          "290880dac40912227242684a476776465636566b42704677337566397242555455"
+          "6d6e6a63704273707a");
+    case Payment::Eth:
+    case Payment::Base:
+    case Payment::Erc20:
+    case Payment::Approve:
+    case Payment::Wan: {
+      uint8_t dest[20];
+      ASSERT_TRUE(near_swap_evm_address(order.deposit.address, dest));
+      EthereumSignTx tx = contactTx(dest);
+      if (kind == Payment::Wan) {
+        tx.has_tx_type = true;
+        tx.tx_type = 1;
+      } else if (kind != Payment::Eth) {
+        bool base = kind == Payment::Base;
+        tx.chain_id = base ? 8453 : 1;
+        auto contract =
+            contactHex(base ? "833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+                            : "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+        memcpy(tx.to.bytes, contract.data(), 20);
+        tx.value.size = 0;
+        tx.has_data_length = tx.has_data_initial_chunk = true;
+        tx.data_length = tx.data_initial_chunk.size = 68;
+        auto data = tx.data_initial_chunk.bytes;
+        memcpy(
+            data,
+            kind == Payment::Approve ? "\x09\x5e\xa7\xb3" : "\xa9\x05\x9c\xbb",
+            4);
+        memcpy(data + 16, dest, 20);
+        data[67] = 1;
+      }
+      return receiveMessage(MessageType_MessageType_EthereumSignTx,
+                            EthereumSignTx_fields, &tx);
+    }
+    default:
+      return solanaPayment(kind, order);
+  }
+}
+
+struct PaymentCase {
+  const char* pair;
+  Payment kind;
+};
+enum class Decision { Accept, DeclineDeposit, Reset };
+using Pages = std::vector<std::pair<std::string, std::string>>;
+Pages paymentReview(PaymentCase c, Decision action) {
+  const auto order = verifiedOrder(c.pair);
+  EXPECT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+  fsm_test_clearLastFailure();
+  std::vector<MessageType> replies;
+  kk_test_set_message_hook([&](MessageType id, const void* msg) {
+    if (id == MessageType_MessageType_TxRequest) {
+      auto req = static_cast<const TxRequest*>(msg);
+      EXPECT_FALSE(req->has_serialized && req->serialized.has_signature);
+    } else if (id != MessageType_MessageType_ButtonRequest)
+      replies.push_back(id);
+  });
+  size_t answered = 0, declined = 0;
+  kkconfirm_capture_start();
+  kk_test_set_poll_hook([&] {
+    auto titles = kkconfirm_captured_titles();
+    if (titles.size() == answered) return;
+    answered = titles.size();
+    bool deposit = titles.back().find("NEAR 1CLICK") == 0;
+    if (action == Decision::Reset && answered == 1) {
+      EXPECT_TRUE(contact_book_is_order());
+      msg_transport_reset();
+      EXPECT_FALSE(contact_book_is_order());
+    }
+    if (!declined && action == Decision::DeclineDeposit && deposit)
+      declined = answered;
+    EXPECT_TRUE(kkconfirm_answerButtonRequest(!declined));
+  });
+  sendPayment(c.kind, order);
+  kk_test_set_poll_hook({});
+  kk_test_set_message_hook({});
+  auto titles = kkconfirm_captured_titles();
+  auto bodies = kkconfirm_capture_finish();
+  EXPECT_EQ(-2, kkconfirm_drain());  // No trailing sentinel pair.
+  EXPECT_FALSE(titles.empty()) << fsm_test_lastFailureMessage();
+  if (action == Decision::Accept) {
+    EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+    EXPECT_EQ(1u, replies.size());
+  } else {
+    EXPECT_EQ(std::vector<MessageType>{MessageType_MessageType_Failure},
+              replies);
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode())
+        << fsm_test_lastFailureMessage();
+    EXPECT_FALSE(signing_is_active());
+    EXPECT_FALSE(ethereum_signing_isInProgress());
+    if (action == Decision::DeclineDeposit) {
+      EXPECT_GT(declined, 0u);
+      EXPECT_EQ(declined, titles.size());
+    }
+  }
+  expectEmptySlot();
+  Pages pages;
+  for (size_t i = 0; i < titles.size(); ++i)
+    pages.emplace_back(titles[i], bodies[i]);
+  return pages;
+}
+}  // namespace
+
+TEST_F(ContactBookSigning, NearSwapDepositReset) {
+  const PaymentCase cases[] = {{"eth-zec", Payment::Eth},
+                               {"usdcbase-btc", Payment::Base}};
+  for (auto c : cases) {
+    SCOPED_TRACE(c.pair);
+    loadOrder(namedOrder(c.pair));
+    ASSERT_TRUE(contact_book_is_order());
+    auto pages = paymentReview(c, Decision::Reset);
+    ASSERT_EQ(c.kind == Payment::Eth ? 1u : 2u, pages.size());
+    std::string body;
+    for (size_t i = 0; i < pages.size(); i++) {
+      EXPECT_EQ("NEAR 1CLICK " + std::to_string(i + 1) + "/2", pages[i].first);
+      EXPECT_FALSE(pages[i].second.empty());
+      body += pages[i].second;
+    }
+    EXPECT_EQ(std::string("~ Verified deposit\nSend ") +
+                  verifiedOrder(c.pair).deposit.send +
+                  (c.kind == Payment::Eth ? "\n" : ""),
+              body);
+  }
+}
+
+TEST_F(ContactBookSigning, NearSwapDeclineDeposit) {
+  const PaymentCase cases[] = {
+      {"usdcsol-eth", Payment::Transfer}, {"usdcsol-eth", Payment::Checked},
+      {"sol-zec", Payment::Sol},          {"trx-eth", Payment::Trx},
+      {"usdttrx-eth", Payment::Trc20},    {"ton-eth", Payment::Ton},
+      {"xrp-eth", Payment::Xrp},          {"btc-eth", Payment::Bitcoin},
+      {"usdceth-zec", Payment::Erc20}};
+  for (auto c : cases) {
+    SCOPED_TRACE(c.pair);
+    SCOPED_TRACE(static_cast<int>(c.kind));
+    loadOrder(namedOrder(c.pair));
+    ASSERT_TRUE(contact_book_is_order());
+    auto pages = paymentReview(c, Decision::DeclineDeposit);
+    ASSERT_FALSE(pages.empty());
+    EXPECT_EQ(0u, pages.back().second.find("~ Verified deposit\nSend "));
+  }
+}
+
+TEST_F(ContactBookSigning, NearSwapNonPayments) {
+  const PaymentCase cases[] = {{"usdceth-zec", Payment::Approve},
+                               {"usdttrx-eth", Payment::TronApprove},
+                               {"usdcsol-eth", Payment::Close},
+                               {"sol-zec", Payment::Withdraw},
+                               {"eth-zec", Payment::Wan}};
+  for (auto c : cases) {
+    SCOPED_TRACE(c.pair);
+    auto baseline = paymentReview(c, Decision::Accept);
+    loadOrder(namedOrder(c.pair));
+    ASSERT_TRUE(contact_book_is_order());
+    auto pages = paymentReview(c, Decision::Accept);
+    EXPECT_EQ(baseline, pages);
+    for (const auto& page : pages)
+      EXPECT_EQ(std::string::npos, page.first.find("NEAR 1CLICK"));
+  }
+}
+
+TEST_F(ContactBookSigning, NearSwapOwners) {
+  for (const auto& o : orders) {
+    SCOPED_TRACE(o.name);
+    auto m = orderMessage(o);
+    auto pages = loadOrder(m);
+    ASSERT_TRUE(contact_book_is_order()) << fsm_test_lastFailureMessage();
+    ASSERT_FALSE(pages.empty());
+    contact_book_clear();
+    if (!o.payout.empty()) {
+      m.payout_address_n[2]++;
+      EXPECT_TRUE(loadOrder(m).empty());
+      EXPECT_FALSE(contact_book_is_order());
+      m.payout_address_n[2]--;
+      m.payout_address_n[0] = 0x8000002f;
+      EXPECT_TRUE(loadOrder(m).empty());
+      m = orderMessage(o);
+      m.payout_script_type = InputScriptType_SPENDMULTISIG;
+      EXPECT_TRUE(loadOrder(m).empty());
+    }
+    m = orderMessage(o);
+    m.refund_address_n[2]++;
+    EXPECT_TRUE(loadOrder(m).empty());
+    m.refund_address_n_count = m.payout_address_n_count = 0;
+    pages = loadOrder(m);
+    ASSERT_TRUE(contact_book_is_order());
+    EXPECT_GE(pages.size(), 2u);
+    contact_book_clear();
+  }
+}
+TEST_F(ContactBookSigning, NearSwapRecipient) {
+  const auto o = std::find_if(
+      std::begin(orders), std::end(orders),
+      [](const OrderFixture& x) { return !strcmp(x.name, "eth-zec"); });
+  ASSERT_NE(o, std::end(orders));
+  auto m = orderMessage(*o);
+  auto recipient = contactHex("0248A01A85E0936D100B25cbD045F331D2223995");
+  auto tx = contactTx(recipient.data());
+  const auto baseline = contactReview(tx, 0);
+  std::vector<std::string> screens;
+  for (int yes = 0; yes < 2; yes++) {
+    loadOrder(m);
+    screens = contactReview(tx, yes);
+    ASSERT_EQ((size_t)yes + 1, screens.size());
+    EXPECT_EQ("~ Verified deposit\nSend 0.01 ETH\n", screens.front());
+    if (yes)
+      EXPECT_EQ("0x0248A01A85E0936D100B25cbD045F331D2223995", screens.back());
+    EXPECT_FALSE(contact_book_is_order());
+    EXPECT_EQ(baseline, contactReview(tx, 0));
+  }
+  loadOrder(m);
+  tx.chain_id = 8453;
+  screens = contactReview(tx, 0);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(std::string::npos, screens.front().find("Verified deposit"));
+  loadOrder(m);
+  tx.chain_id = 1;
+  tx.has_data_length = tx.has_data_initial_chunk = true;
+  tx.data_length = tx.data_initial_chunk.size = 4;
+  screens = contactReview(tx, 0);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(std::string::npos, screens.front().find("Verified deposit"));
+  loadOrder(m);
+  m.manager_signature.bytes[1] ^= 1;
+  EXPECT_TRUE(loadOrder(m).empty());
+  EXPECT_FALSE(contact_book_is_order());
+}
+
+TEST_F(ContactBookSigning, NearSwapLifetime) {
+  loadAllWallet();
+  auto m = orderMessage(orders[0]);
+  auto own = loadOrder(m);
+  for (size_t i = 0; i < own.size(); i++) {
+    EXPECT_EQ(i + 1, loadOrder(m, i).size());
+    EXPECT_FALSE(contact_book_is_order());
+    EXPECT_EQ(own, loadOrder(m));
+  }
+  m.refund_address_n_count = m.payout_address_n_count = 0;
+  auto pages = loadOrder(m);
+  ASSERT_GE(pages.size(), 2u);
+  for (size_t i = 0; i < pages.size(); i++) {
+    EXPECT_EQ(i + 1, loadOrder(m, i).size());
+    EXPECT_FALSE(contact_book_is_order());
+    EXPECT_EQ(pages, loadOrder(m));
+    ASSERT_TRUE(contact_book_is_order());
+  }
+  sendContactProof(PROOF3_0);
+  EXPECT_FALSE(contact_book_is_order());
+  EXPECT_STREQ("Alice", contact_book_label());
+  loadOrder(m);
+  EXPECT_EQ(nullptr, contact_book_label());
+  ASSERT_TRUE(contact_book_is_order());
+  session_clear(true);
+  EXPECT_FALSE(contact_book_is_order());
+  for (auto id : {MessageType_MessageType_Cancel, MessageType_MessageType_Ping,
+                  MessageType_MessageType_GetAddress,
+                  MessageType_MessageType_GetFeatures}) {
+    loadOrder(m);
+    ASSERT_TRUE(contact_book_is_order());
+    keepkey_before_message_dispatch(id);
+    EXPECT_FALSE(contact_book_is_order());
+  }
+  loadOrder(m);
+  fsm_sendFailure(FailureType_Failure_Other, "failed");
+  EXPECT_FALSE(contact_book_is_order());
+  loadOrder(m);
+  contact_book_begin();
+  EXPECT_TRUE(contact_book_consuming());
+  contact_book_begin();
+  EXPECT_FALSE(contact_book_is_order());
+  SignTx start = {};
+  start.inputs_count = start.outputs_count = 1;
+  HDNode root = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &root));
+  signing_init(&start, coinByName("Bitcoin"), &root);
+  ASSERT_TRUE(signing_is_active());
+  EXPECT_FALSE(
+      keepkey_before_message_dispatch(MessageType_MessageType_NearSwapOrder));
+  EXPECT_FALSE(contact_book_is_order());
+  signing_abort();
+}
+
 TEST_F(ContactBookSigning, BadCoinPageBetweenTxAcksKeepsProof) {
   sendContactProof(PROOF3_0);
   ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_SignTx));
@@ -5538,7 +6322,7 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_UNVERIFIED_TX_CONFIRM,
       Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
-      Features_Capability_CAPABILITY_NEAR_1CLICK_EVM_V1,
+      Features_Capability_CAPABILITY_NEAR_SWAP_ORDER,
 #endif
 #if MONERO_SIGNING
       Features_Capability_CAPABILITY_MONERO_SIGNING,

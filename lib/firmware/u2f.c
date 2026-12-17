@@ -39,6 +39,9 @@
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/recovery_cipher.h"
 #include "keepkey/firmware/reset.h"
+#if !BITCOIN_ONLY
+#include "keepkey/firmware/solana_review.h"
+#endif
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/u2f/u2f.h"
 #include "keepkey/firmware/u2f/u2f_keys.h"
@@ -344,6 +347,15 @@ void u2fhid_read_start(const U2FHID_FRAME* f) {
     send_u2fhid_error(f->cid, ERR_INVALID_LEN);
     return;
   }
+
+#if !BITCOIN_ONLY
+  /* A U2F session exits to home. Keep the Solana refresh screen and its
+   * one-use approval together until Finish, cancellation or expiry. */
+  if (solana_review_active()) {
+    send_u2fhid_error(f->cid, ERR_CHANNEL_BUSY);
+    return;
+  }
+#endif
 
   U2F_ReadBuffer readbuffer = {.buf = msg_acquire_decode_buffer()};
   if (readbuffer.buf == NULL) {

@@ -159,3 +159,8 @@ ClearsignAttestorPublicKey.public_key   max_size:33
 ClearsignAttestorSign.payload           max_size:5550
 ClearsignAttestorSignature.signature    max_size:64
 ClearsignAttestorSignature.public_key   max_size:33
+
+NearSwapOrder.manager_signature max_size:64
+NearSwapOrder.quote_projection max_size:1536
+NearSwapOrder.payout_address_n max_count:8
+NearSwapOrder.refund_address_n max_count:8

@@ -3,27 +3,44 @@ import copy
 import json
 import unittest
 from datetime import datetime
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import device_test as host
 
 
-DATA = host.ROOT / "deps/python-keepkey/tests/fixtures/near-1click.json"
-ACCOUNT = "0x73d0385F4d8E00C5e6504C6030F47BF6212736A8"
-DEADLINE = "2026-12-16T04:15:05.000Z"
+DATA = host.ROOT / "deps/python-keepkey/tests/fixtures/near-swap-orders.json"
+REQUEST = ("dry", "swapType", "slippageTolerance", "originAsset", "depositType",
+           "destinationAsset", "amount", "refundTo", "refundType", "recipient", "recipientType")
+
+
+def envelope(sample):
+    # Reconstruct provider defaults outside the signed projection.
+    quote = sample["terms"].copy()
+    order = {key: quote.pop(key) for key in REQUEST}
+    issued = quote.pop("timestamp")
+    order["deadline"] = (host.timestamp(issued) + host.timedelta(minutes=15)).strftime(
+        "%Y-%m-%dT%H:%M:%S.000Z")
+    request = dict(order, depositMode="SIMPLE", confidentiality="public",
+                   appFees=[], insured=False, quoteWaitingTimeMs=0)
+    signature = host.tools.b58encode(bytes.fromhex(sample["signature"]))
+    return order, dict(quote=quote, quoteRequest=request, timestamp=issued,
+                       signature="ed25519:" + signature)
 
 
 class HostChecks(unittest.TestCase):
     def setUp(self):
         self.fixtures = json.loads(DATA.read_text())
-        self.order = host.order_for("eth", ACCOUNT, DEADLINE)
-        self.reply = self.fixtures["eth"]
+        self.order, self.reply = envelope(self.fixtures["eth-zec"])
         self.proof = host.verify_quote(self.reply, self.order)
 
     def test_status_normalizes_only_omitted_defaults(self):
-        for asset, reply in self.fixtures.items():
-            order = host.order_for(asset, ACCOUNT, DEADLINE)
+        for sample in self.fixtures.values():
+            # Signed referrals use 3% slippage, outside this runner's 1% policy.
+            if "referral" in sample["terms"]:
+                continue
+            order, reply = envelope(sample)
             proof = host.verify_quote(reply, order)
+            self.assertEqual(proof[0], host.canonical(sample["terms"]))
             status = copy.deepcopy(reply)
             request = status["quoteRequest"]
             del request["insured"], request["quoteWaitingTimeMs"]
@@ -47,7 +64,7 @@ class HostChecks(unittest.TestCase):
                 bad[group][key] = value
                 with self.assertRaises(host.Refused):
                     host.verify_quote(bad, self.order)
-        bad = dict(self.reply, signature=self.fixtures["usdt"]["signature"])
+        bad = dict(self.reply, signature=envelope(self.fixtures["usdttrx-eth"])[1]["signature"])
         with self.assertRaises(host.Refused):
             host.verify_quote(bad, self.order)
         with self.assertRaises(host.Refused):
@@ -69,20 +86,20 @@ class HostChecks(unittest.TestCase):
                 pending()
             with patch.dict(status["swapDetails"], depositedAmount="1"), self.assertRaises(host.Refused):
                 pending()
-            with patch.dict(status, quoteResponse=self.fixtures["usdt"]), self.assertRaises(host.Refused):
+            with patch.dict(status, quoteResponse=envelope(self.fixtures["usdttrx-eth"])[1]), self.assertRaises(host.Refused):
                 pending()
             with self.assertRaises(host.Refused):
-                host.check_pending(self.order, self.reply, self.proof, started - 60)
-            clock.now.return_value += host.timedelta(seconds=60)
+                host.check_pending(self.order, self.reply, self.proof, started - 601)
+            clock.now.return_value += host.timedelta(seconds=601)
             with self.assertRaises(host.Refused):
                 pending()
 
-    def test_mismatched_firmware_and_reply_are_terminal(self):
+    def test_mismatched_firmware_is_terminal(self):
         revision = b"a" * 40
-        payload = b"NEAR 1CLICK / ETHEREUM" + revision
+        payload = b"NEAR 1CLICK" + revision
         image = b"KPKY" + len(payload).to_bytes(4, "little") + bytes(248) + payload
         features = host.proto.Features(major_version=7, minor_version=17, patch_version=0,
-                                       revision=revision, capabilities=[37],
+                                       revision=revision, capabilities=[38],
                                        firmware_hash=host.hashlib.sha256(image).digest())
         host.check_image(features, image)
         with self.assertRaises(host.Refused):
@@ -90,12 +107,6 @@ class HostChecks(unittest.TestCase):
         del features.capabilities[:]
         with self.assertRaises(host.Refused):
             host.check_image(features, image)
-        client = Mock()
-        tx = host.payment("eth", self.reply["quote"]["depositAddress"], False)
-        with self.assertRaises(host.Refused):
-            host.review(client, tx, *self.proof, "sign")
-        client.ethereum_sign_near_deposit.assert_called_once()
-        client.ethereum_sign_tx.assert_not_called()
 
 
 if __name__ == "__main__":
