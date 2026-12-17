@@ -26,6 +26,7 @@ static bool proof_available;
 static bool proof_consuming;
 static bool is_order;
 static bool covered;
+static bool matched; /* a payment of this request covered the deposit */
 static int8_t paid; /* 1 the order's amount, -1 another, 0 not comparable */
 static union {
   ContactBookEntry entry;
@@ -37,7 +38,8 @@ bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
   uint8_t any = 0, diff = 0;
   paid = 0;
   covered = false;
-  for (size_t i = 0; i < 32 && is_order; i++) {
+  if (!is_order || len != proof.order.token_len) return true;
+  for (size_t i = 0; i < 32; i++) {
     if (proof.order.token[i] != (i < len ? token[i] : 0)) return true;
     any |= proof.order.amount[i];
     diff |= proof.order.amount[i] ^ (i + size < 32 ? 0 : amount[i + size - 32]);
@@ -65,14 +67,16 @@ static int8_t payment(void) {
   return p;
 }
 
-/* A different amount of the signed asset to the deposit is refused. */
+/* A different amount of the signed asset to the deposit, or a second
+ * payment of it in the same request, is refused. */
 static bool deposit(int8_t p) {
-  if (p < 0) {
+  if (p < 0 || (p > 0 && matched)) {
     contact_book_clear();
     return false;
   }
   if (!near_swap_confirm(&proof.order)) return false;
   covered = p > 0 && is_order;
+  matched |= covered;
   return true;
 }
 
@@ -432,7 +436,7 @@ void contact_book_clear(void) {
   proof_available = false;
   proof_consuming = false;
   is_order = false;
-  covered = false;
+  covered = matched = false;
   paid = 0;
   memzero(&proof, sizeof(proof));
 }
