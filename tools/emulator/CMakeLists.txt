@@ -6,20 +6,7 @@ if(${KK_EMULATOR})
   include_directories(
       ${CMAKE_SOURCE_DIR}/include
       ${CMAKE_BINARY_DIR}/include
-      ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-crypto)
-
-  set(FIRMWARE_LIBS
-      kkfirmware
-      kkfirmware.keepkey
-      kkboard
-      kkboard.keepkey
-      kkvariant.keepkey
-      kkvariant.salt
-      kktransport
-      trezorcrypto
-      qrcodegenerator
-      SecAESSTM32
-      kkrand)
+      ${CMAKE_SOURCE_DIR}/deps/crypto/trezor-firmware/crypto)
 
   # Standalone emulator binary — UDP sockets on :11044/:11045 (used by firmware
   # CI: python-keepkey UDP tests + OLED screenshots). NOT built on Windows: it
@@ -35,5 +22,4 @@ if(${KK_EMULATOR})
 
     target_link_libraries(kkemu ${FIRMWARE_LIBS} kkemulator)
   endif()
-
 endif()

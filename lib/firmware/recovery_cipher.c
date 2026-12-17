@@ -57,10 +57,14 @@ static const char english_alphabet[ENGLISH_ALPHABET_BUF] =
 static CONFIDENTIAL char cipher[ENGLISH_ALPHABET_BUF];
 static int uncyphered_word_count = 0;
 static bool definitely_using_cipher = false;
-/* Set after a delete steps back into an earlier word: its typed (ciphered)
- * characters cannot be recomputed. */
+/* The cipher is re-scrambled before every character, so coded_word can only
+ * hold what the user actually typed. After a delete steps back into an
+ * earlier word, those characters are gone and this is set until the word
+ * ends. */
 static bool coded_word_unknown = false;
-/* Current-word accumulators, kept in sync with backspaces. */
+/* Accumulators for the word currently being entered. File-scope so
+ * recovery_delete_character() can keep them synchronized with backspaces.
+ * last_completed_word backs the previous-word indicator. */
 static CONFIDENTIAL char coded_word[12];
 static CONFIDENTIAL char decoded_word[12];
 static CONFIDENTIAL char last_completed_word[12];
@@ -108,6 +112,29 @@ void recovery_cipher_reset(void) {
  * cancelled ceremony, that line was a storage reset a host could reach with
  * no button press at all. Aborting is a memzero, and nothing else. */
 void recovery_cipher_abort(void) { setup_abort(); }
+
+/* Every word decodes to a BIP-39 word by this point, so a failed
+ * mnemonic_check() can only mean the checksum: name it, or users read the
+ * failure as a cipher or device fault. */
+#define CHECKSUM_FAILED_TITLE "Checksum Failed"
+#define CHECKSUM_FAILED_BODY                                      \
+  "Every word is a real BIP-39 word, but together they fail the " \
+  "checksum. A word is wrong or out of order."
+
+/* Rejects a word that decodes to no BIP-39 word. The device names the word
+ * and shows the letters it decoded -- the entry screen already showed them --
+ * while the host learns only the word number. The caller has already aborted
+ * the ceremony. One stack buffer serves both, so no static RAM is added. */
+static void reject_non_word(uint32_t word_num, const char* letters) {
+  char msg[64];
+  snprintf(msg, sizeof(msg),
+           "Word not found in BIP39 wordlist (word %" PRIu32 ")", word_num);
+  fsm_sendFailure(FailureType_Failure_SyntaxError, msg);
+  snprintf(msg, sizeof(msg), "Word %" PRIu32 " \"%s\" is not a BIP-39 word",
+           word_num, letters);
+  layout_warning_static(msg);
+  memzero(msg, sizeof(msg));
+}
 
 /// Formats the passed word to show position in mnemonic as well as characters
 /// left.
@@ -273,7 +300,6 @@ bool attempt_auto_complete(char* partial_word) {
  *     - pin_protection: whether to use pin protection
  *     - language: language for device
  *     - label: label for device
- *     - _enforce_wordlist: ignored; BIP-39 words are always enforced
  * OUTPUT
  *     none
  */
@@ -292,6 +318,10 @@ void recovery_cipher_init(uint32_t _word_count, bool passphrase_protection,
     return;
   }
 
+  if (_dry_run && !storage_hasMnemonic()) {
+    fsm_sendFailure(FailureType_Failure_Other, "No stored recovery phrase");
+    return;
+  }
   /* Stage before anything else, dry run included: staging is what claims the
    * ceremony slot, and a dry run must not be startable on top of an armed
    * ResetDevice either. setup_stage() zeroes the recovery statics below, so
@@ -302,20 +332,21 @@ void recovery_cipher_init(uint32_t _word_count, bool passphrase_protection,
   }
 
   word_count = _word_count;
-  /* Wire flag ignored: its false default would store mistyped words as a
-   * seed. Every recovery requires valid BIP-39 words and checksum. */
+  /* The wire flag is ignored. Its default (omitted = false) let any host that
+   * forgot it store mistyped words as a seed; cipher entry autocompletes to
+   * BIP-39 anyway, so every recovery requires valid words and checksum. */
   (void)_enforce_wordlist;
   enforce_wordlist = true;
   dry_run = _dry_run;
 
   if (!dry_run) {
     if (!setup_stagePin(pin_protection)) {
+      /* setup_stagePin already sent the one terminal Failure. */
       setup_abort();
-      fsm_sendFailure(FailureType_Failure_ActionCancelled, "PINs do not match");
       layoutHome();
       return;
     }
-  } else if (!pin_protect("Enter Your PIN")) {
+  } else if (!pin_protect("Enter\nYour PIN")) {
     setup_abort();
     layoutHome();
     return;
@@ -380,7 +411,7 @@ void next_character(void) {
     recovery_cipher_abort();
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     "Words were not entered correctly. Make sure you are using "
-                    "the substition cipher.");
+                    "the substitution cipher.");
     layoutHome();
     return;
   }
@@ -419,8 +450,9 @@ void recovery_cipher_prev_word_info(char* buf, size_t len, uint32_t word_pos,
 }
 
 static void render_current_cipher(bool animate_cipher) {
-  /* Redraw the SAME cipher; next_character() would invalidate the one the
-   * user is reading. */
+  /* An unrelated request may have replaced the screen while preserving the
+   * ceremony. Render the SAME input and mapping: next_character() would
+   * silently invalidate the cipher that the user is still reading. */
   get_current_word(current_word_scratch);
   const uint32_t word_pos = get_current_word_pos();
 
@@ -451,6 +483,7 @@ static void render_current_cipher(bool animate_cipher) {
                                    last_completed_word);
   }
 
+  /* Show cipher and partial word */
   layout_cipher(formatted_word_scratch, cipher, prev_info, animate_cipher);
   cipher_layout_generation = layout_get_generation();
   cipher_layout_visible = true;
@@ -530,25 +563,30 @@ void recovery_character(const char* character) {
         recovery_cipher_abort();
         fsm_sendFailure(FailureType_Failure_SyntaxError,
                         "Words were not entered correctly. Make sure you are "
-                        "using the substition cipher.");
+                        "using the substitution cipher.");
         layoutHome();
         return;
       }
     }
   } else {
-    /* Per-word BIP-39 check on the real (post-edit) decoded word. */
+    /* Per-word BIP39 validation: reject immediately if the decoded word
+     * doesn't match any entry in the wordlist. decoded_word is kept in sync
+     * with backspaces by recovery_delete_character(), so a corrected word is
+     * validated on its real (post-edit) value. */
     if (strlen(decoded_word) > 0) {
       static CONFIDENTIAL char check_word[CURRENT_WORD_BUF];
       strlcpy(check_word, decoded_word, sizeof(check_word));
       bool valid = attempt_auto_complete(check_word);
       if (enforce_wordlist && !valid) {
-        memzero(check_word, sizeof(check_word));
+        /* Aborting resets the word count and scrubs decoded_word: copy both
+         * first. */
+        const uint32_t word_num = words_entered;
+        strlcpy(check_word, decoded_word, sizeof(check_word));
         memzero(coded_word, sizeof(coded_word));
         memzero(decoded_word, sizeof(decoded_word));
         recovery_cipher_abort();
-        fsm_sendFailure(FailureType_Failure_SyntaxError,
-                        "Word not found in BIP39 wordlist");
-        layout_warning_static("Word not in wordlist");
+        reject_non_word(word_num, check_word);
+        memzero(check_word, sizeof(check_word));
         return;
       }
       /* Record the just-completed (auto-expanded) word for the "previous
@@ -585,8 +623,10 @@ void recovery_character(const char* character) {
   if (setup_isArmedAs(SETUP_RECOVERY)) note_workflow_progress();
 }
 
-/* decoded_word is rebuilt from the mnemonic; coded_word cannot be recomputed
- * (the cipher changes per character). */
+/* Resync the current-word accumulators with the edited mnemonic so a
+ * corrected word is validated on its real value. decoded_word comes from the
+ * mnemonic. coded_word keeps only characters the user actually typed: it
+ * cannot be recomputed, because the cipher changes after every character. */
 static void resync_current_word_after_delete(void) {
   char cur[CURRENT_WORD_BUF];
   get_current_word(cur);
@@ -689,7 +729,9 @@ void recovery_cipher_finalize(void) {
     }
   }
 
-  /* Ceremony over: a later packet must not redraw the mutated mnemonic. */
+  /* The input ceremony is over. Finalization mutates mnemonic in place and
+   * may display a dry-run review; a rejected tiny packet there must not
+   * redraw that intermediate buffer as an input screen. */
   awaiting_character = false;
   volatile bool auto_completed = true;
 
@@ -698,12 +740,22 @@ void recovery_cipher_finalize(void) {
 
   /* Attempt to autocomplete each word */
   uint32_t words_committed = 0;
+  uint32_t bad_word_num = 0;
+  char bad_word_letters[CURRENT_WORD_BUF];
+  memzero(bad_word_letters, sizeof(bad_word_letters));
   char* tok = strtok(mnemonic, " ");
 
   while (tok) {
     strlcpy(temp_word_scratch, tok, CURRENT_WORD_BUF);
 
-    auto_completed &= attempt_auto_complete(temp_word_scratch);
+    const bool word_ok = attempt_auto_complete(temp_word_scratch);
+    auto_completed &= word_ok;
+    /* Words before the last are checked as they are entered, so this is
+     * normally the last word, which ends with "done" rather than a space. */
+    if (!word_ok && !bad_word_num) {
+      bad_word_num = words_committed + 1;
+      strlcpy(bad_word_letters, tok, sizeof(bad_word_letters));
+    }
 
     strlcat(final_mnemonic_scratch, temp_word_scratch, MNEMONIC_BUF);
     strlcat(final_mnemonic_scratch, " ", MNEMONIC_BUF);
@@ -712,14 +764,11 @@ void recovery_cipher_finalize(void) {
     tok = strtok(NULL, " ");
   }
 
-  /* words_entered counts SEPARATORS, and strtok() collapses runs of them, so a
-   * ceremony driven with nothing but spaces satisfies the count gate above
-   * while producing no words at all. The phrase that then reaches the commit
-   * is empty; only mnemonic_check() would then stand between it and a seed
-   * every attacker can derive. Require emitted == claimed on every path.
-   */
+  /* strtok collapses repeated separators. Require the claimed number of
+   * nonempty words before checking the dictionary or checksum. */
   if (words_committed != words_entered) {
     memzero(final_mnemonic_scratch, sizeof(final_mnemonic_scratch));
+    memzero(bad_word_letters, sizeof(bad_word_letters));
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     "Not enough words entered");
     setup_abort();
@@ -730,13 +779,13 @@ void recovery_cipher_finalize(void) {
 
   /* Always on: recovery_cipher_init() ignores the wire flag. */
   if (enforce_wordlist && !auto_completed) {
-    fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    "Words were not entered correctly. Make sure you are using "
-                    "the substition cipher.");
+    memzero(final_mnemonic_scratch, sizeof(final_mnemonic_scratch));
     setup_abort();
-    layoutHome();
+    reject_non_word(bad_word_num, bad_word_letters);
+    memzero(bad_word_letters, sizeof(bad_word_letters));
     return;
   }
+  memzero(bad_word_letters, sizeof(bad_word_letters));
 
   /* Truncate additional space at the end */
   final_mnemonic_scratch[MAX(1u, strnlen(final_mnemonic_scratch,
@@ -760,23 +809,31 @@ void recovery_cipher_finalize(void) {
       fsm_sendSuccess("The seed is valid and matches the one in the device.");
     } else if (mnemonic_check(final_mnemonic_scratch)) {
       review(ButtonRequestType_ButtonRequest_Other, "Recovery Dry Run",
-             "The seed is valid, but DOES NOT MATCH the one in the device.");
+             "A valid phrase, but for a different wallet. It DOES NOT MATCH "
+             "the one in the device.");
       fsm_sendFailure(
           FailureType_Failure_Other,
           "The seed is valid, but does not match the one in the device.");
     } else {
-      review(ButtonRequestType_ButtonRequest_Other, "Recovery Dry Run",
-             "The seed is INVALID, and DOES NOT MATCH the one in the device.");
-      fsm_sendFailure(
-          FailureType_Failure_Other,
-          "The seed is invalid, and does not match the one in the device.");
+      review(ButtonRequestType_ButtonRequest_Other, CHECKSUM_FAILED_TITLE,
+             CHECKSUM_FAILED_BODY);
+      fsm_sendFailure(FailureType_Failure_Other,
+                      "The seed is invalid (checksum failed), and does not "
+                      "match the one in the device.");
     }
     memzero(final_mnemonic_scratch, sizeof(final_mnemonic_scratch));
   } else {
     /* Nothing reached storage: the staged settings and the mnemonic are
-     * still only in RAM, and the common cleanup below discards both. */
+     * still only in RAM; discard both. Leave the checksum screen up instead
+     * of returning home. */
     fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    "Invalid mnemonic, are words in correct order?");
+                    "Invalid mnemonic (checksum failed), are words in correct "
+                    "order?");
+    memzero(final_mnemonic_scratch, sizeof(final_mnemonic_scratch));
+    setup_abort();
+    layout_standard_notification(CHECKSUM_FAILED_TITLE, CHECKSUM_FAILED_BODY,
+                                 NOTIFICATION_INFO);
+    return;
   }
 
   memzero(final_mnemonic_scratch, sizeof(final_mnemonic_scratch));
