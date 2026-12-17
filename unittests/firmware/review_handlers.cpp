@@ -2440,8 +2440,9 @@ NearDeposit nearTestDeposit(const char* pair);
 
 // A transparent-only ZEC payment to the signed 1Click deposit (0.05 ZEC):
 // the matched amount shows the NEAR 1CLICK page in place of the "Zcash
-// Output" page, another amount is refused before any signature, and a later
-// output of the same request is reviewed as before.
+// Output" page, another amount or a second payment to the deposit is refused
+// before any signature, and a later output of the same request is reviewed
+// as before.
 TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
   const NearDeposit deposit = nearTestDeposit("zec-eth");
   uint8_t raw[22];
@@ -2452,9 +2453,9 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
   const std::string page =
       std::string("Send transparent ZEC?\n") + deposit.address;
 
-  enum Case { kBaseline, kMatched, kMore, kLess, kOneTime, kOther };
+  enum Case { kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice };
   std::vector<std::string> baseline;
-  for (Case c : {kBaseline, kMatched, kMore, kLess, kOneTime, kOther}) {
+  for (Case c : {kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice}) {
     SCOPED_TRACE(c);
     auto t = zcashTexStep2(false);
     const uint64_t amount = 5000000 + (c == kMore) - (c == kLess);
@@ -2464,6 +2465,7 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
       outputs.push_back(zcashOutput(t.input_script, 20000));
       zcashSetPath(outputs[1].address_n, &outputs[1].address_n_count, 0, 2, 0);
     }
+    if (c == kTwice) outputs.push_back(outputs[0]);
     t.msg.n_transparent_outputs = outputs.size();
     t.input.amount = kZcashTexStep2Fee;
     std::vector<ZcashTransparentOutputDigestInfo> info;
@@ -2485,12 +2487,12 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
 
     const auto run = zcashRunTex(t.msg, outputs, {t.input}, {});
     const bool shown = zcashShown(run, "~ Verified deposit\nSend 0.05 ZEC");
-    if (c == kMore || c == kLess) {
+    if (c == kMore || c == kLess || c == kTwice) {
       EXPECT_EQ(FailureType_Failure_ActionCancelled,
                 fsm_test_lastFailureCode());
       EXPECT_FALSE(run.signed_pczt);
       EXPECT_TRUE(run.transparent.empty());
-      EXPECT_FALSE(shown);
+      EXPECT_EQ(c == kTwice, shown);
       EXPECT_FALSE(contact_book_is_order());
       continue;
     }
