@@ -554,9 +554,10 @@ static void show_erc7730_field(Erc7730Workflow* workflow,
 
 /* After a settlement definition's last field: what the order gives and
  * pays this wallet, said by the device. The definition cannot skip or word
- * it; a decline aborts. False when the review has ended (a Failure was
- * sent). */
-static bool confirm_erc7730_settle(Erc7730Workflow* workflow) {
+ * it, but picks the items it counts: only a KeepKey-certified definition
+ * (`trusted`) gets the neutral title. A decline aborts. False when the
+ * review has ended (a Failure was sent). */
+static bool confirm_erc7730_settle(Erc7730Workflow* workflow, bool trusted) {
   erc7730_settle_end_item(&workflow->settle, workflow->identity.chain_id);
   Erc7730SettleVerdict verdict;
   char body[ERC7730_SETTLE_BODY_MAX];
@@ -564,9 +565,10 @@ static bool confirm_erc7730_settle(Erc7730Workflow* workflow) {
       erc7730_settle_review(&workflow->settle, workflow->identity.chain_id,
                             &verdict, body, sizeof(body));
   const bool shown =
-      ok && confirm_erc7730_text(
-                verdict == ERC7730_SETTLE_CALM ? "Order summary" : "WARNING",
-                NULL, body);
+      ok && confirm_erc7730_text(verdict == ERC7730_SETTLE_CALM && trusted
+                                     ? "Order summary"
+                                     : "WARNING",
+                                 NULL, body);
   memzero(body, sizeof(body));
   if (!shown) {
     abort_erc7730_review(workflow);
@@ -668,6 +670,8 @@ static void show_erc7730_value(Erc7730Workflow* workflow, const char* text) {
                                                 formatted, sizeof(formatted));
         else
           ok = field->has_address &&
+               !(settle_amount &&
+                 erc7730_settle_native_placeholder(field->address)) &&
                erc7730_format_token_amount(
                    field->value, field->address, field->token_native, chain_id,
                    text ? escaped : NULL, formatted, sizeof(formatted));
@@ -2004,11 +2008,12 @@ void fsm_msgEthereumClearSignDefinitionChunk(
           fail_erc7730_ui(workflow, ui);
           return;
         }
-        if (workflow->identity.settlement && !confirm_erc7730_settle(workflow))
-          return;
         const bool trusted =
             erc7730_workflow_certified(workflow) &&
             erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY;
+        if (workflow->identity.settlement &&
+            !confirm_erc7730_settle(workflow, trusted))
+          return;
         erc7730_workflow_abort(workflow);
         if (eip712_stream_next()->kind == EIP712_REQ_DONE
                 ? !(trusted ? eip712_stream_show_rest()
