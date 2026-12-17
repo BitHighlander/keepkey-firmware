@@ -36,9 +36,9 @@ typedef struct {
   char recipient[256], refund[256], minimum[209];
 } NearOrder;
 
-bool near_swap_verify(const NearSwapOrder* msg, NearOrder* order);
+bool near_swap_verify(const NearSwapOrder* msg, NearOrder* v);
 bool near_swap_evm_address(const char* text, uint8_t out[20]);
-bool near_swap_review(const NearOrder* order, const char* payout,
+bool near_swap_review(const NearOrder* v, const char* payout,
                       const char* refund);
 bool near_swap_confirm(const NearDeposit* deposit);
 #endif
