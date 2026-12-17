@@ -1045,6 +1045,8 @@ bool eip712_stream_cover_safe_data(void) {
   return true;
 }
 
+bool eip712_stream_safe_data_covered(void) { return e712.safe_data_covered; }
+
 #define EIP712_FIXED(name, text, digest) static const uint8_t name[32] = digest;
 #include "keepkey/firmware/eip712_fixed.def"
 #undef EIP712_FIXED
@@ -1428,14 +1430,16 @@ bool eip712_stream_safe_multisend(const uint8_t address[20],
  *
  * Only the canonical packing (MultiSend 1.1.1 on) is read: each operation
  * 0 or 1, each call inside `length`, `length` inside the value. Anything
- * else (v1.0.0's ABI words, a cut header, a call running past `length`)
- * stops the scan with the "Batch not checked" warning, before the bytes
- * that follow; the bytes themselves are always shown in full. */
+ * else (v1.0.0's ABI words, a cut header, a call running past `length`, a
+ * call to 0x0, which MultiSend 1.5.0 runs as the Safe itself) stops the scan
+ * with the "Batch not checked" warning, before the bytes that follow; the bytes
+ * themselves are always shown in full. */
 enum { MS_OFF, MS_SELECTOR, MS_OFFSET, MS_LENGTH, MS_HEADER, MS_DATA };
 #define MS_HEADER_LEN 85
 #define MS_SEEN_HUGE 1      /* dataLength exceeds 32 bits */
 #define MS_SEEN_DELEGATE 2  /* this call's operation is 1 */
 #define MS_SEEN_MIGRATION 4 /* four bytes of a pinned SafeMigration call */
+#define MS_SEEN_TO 8        /* this call's `to` is not zero */
 #define MS_FACT_CLEAN 1     /* read to its end, every call canonical */
 #define MS_FACT_DELEGATE 2  /* some inner call is a delegatecall */
 
@@ -1456,7 +1460,7 @@ static bool multisend_begin(const Eip712FieldType* field, const uint8_t* value,
                             size_t len) {
   memzero(&e712.multisend, sizeof(e712.multisend));
   if (field->data_type == EthereumTypedDataStructAck_EthereumDataType_BYTES &&
-      !field->has_size && safe_data() && len >= 4 &&
+      !field->has_size && len >= 4 &&
       memcmp(value, "\x8d\x80\xff\x0a", 4) == 0) {
     if (e712.permit2 == 1 && !permit2_flush()) return false;
     e712.multisend.phase = MS_SELECTOR;
@@ -1527,6 +1531,7 @@ static MultisendScan multisend_byte(uint8_t b) {
         ms->seen = b ? MS_SEEN_DELEGATE : 0;
       } else if (at <= 20) {
         ms->to[at - 1] = b;
+        if (b) ms->seen |= MS_SEEN_TO;
       } else if (at >= 53 && at < 81) {
         if (b != 0) ms->seen |= MS_SEEN_HUGE;
       } else if (at >= 81) {
@@ -1535,8 +1540,9 @@ static MultisendScan multisend_byte(uint8_t b) {
       ms->left--;
       if (at < MS_HEADER_LEN - 1)
         return ms->left ? MS_SCAN_OK : multisend_unchecked();
-      /* The call's data must end inside the batch. */
-      if ((ms->seen & MS_SEEN_HUGE) || ms->need > ms->left)
+      /* A named `to`, and the call's data ending inside the batch. */
+      if ((ms->seen & (MS_SEEN_HUGE | MS_SEEN_TO)) != MS_SEEN_TO ||
+          ms->need > ms->left)
         return multisend_unchecked();
       if ((ms->seen & MS_SEEN_DELEGATE) && ms->need == 4 && e712.root == 1 &&
           e712.depth == 1 && e712.safe_schema &&
@@ -2976,14 +2982,13 @@ static bool review_leaf_approval(const Eip712FieldType* field,
   if (field->data_type != EthereumTypedDataStructAck_EthereumDataType_BYTES ||
       field->has_size)
     return true;
-  /* Retain legacy approve/increaseAllowance warnings for ordinary bytes. */
+  /* Ordinary bytes keep develop's approve/increaseAllowance policy. */
   if (!safe_data() && (len < 68 || (memcmp(value, "\x09\x5e\xa7\xb3", 4) &&
                                     memcmp(value, "\x39\x50\x93\x51", 4))))
     return true;
   const Eip712LeafResult result =
       review_embedded_approval(value, len, safe_tx_to());
   if (result == EIP712_LEAF_INVALID) {
-    if (!safe_data()) return true;
     fail("Malformed ERC20 approval");
     return false;
   }
