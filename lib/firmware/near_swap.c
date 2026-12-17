@@ -7,6 +7,7 @@
 #include "keepkey/board/layout.h"
 #include "trezor/crypto/base58.h"
 #include "trezor/crypto/ed25519-donna/ed25519.h"
+#include "trezor/crypto/memzero.h"
 #include "trezor/crypto/sha2.h"
 
 #include <stdio.h>
@@ -136,16 +137,36 @@ static const NearChain chains[] = {
 };
 #undef EVM
 
+/* Solana mints EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v and
+ * Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB, TRON contract
+ * TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t. A payment names its token this way. */
+static const uint8_t usdc_sol[32] = {
+    0xc6, 0xfa, 0x7a, 0xf3, 0xbe, 0xdb, 0xad, 0x3a, 0x3d, 0x65, 0xf3,
+    0x6a, 0xab, 0xc9, 0x74, 0x31, 0xb1, 0xbb, 0xe4, 0xc2, 0xd2, 0xf6,
+    0xe0, 0xe4, 0x7c, 0xa6, 0x02, 0x03, 0x45, 0x2f, 0x5d, 0x61};
+static const uint8_t usdt_sol[32] = {
+    0xce, 0x01, 0x0e, 0x60, 0xaf, 0xed, 0xb2, 0x27, 0x17, 0xbd, 0x63,
+    0x19, 0x2f, 0x54, 0x14, 0x5a, 0x3f, 0x96, 0x5a, 0x33, 0xbb, 0x82,
+    0xd2, 0xc7, 0x02, 0x9e, 0xb2, 0xce, 0x1e, 0x20, 0x82, 0x64};
+static const uint8_t usdt_trx[21] = {0x41, 0xa6, 0x14, 0xf8, 0x03, 0xb6, 0xfd,
+                                     0x78, 0x09, 0x86, 0xa4, 0x2c, 0x78, 0xec,
+                                     0x9c, 0x7f, 0x77, 0xe6, 0xde, 0xd1, 0x3c};
+
 static const struct {
   const char* id;
   const char* symbol;
+  const uint8_t* key;
+  uint8_t len;
 } tokens_other[] = {
-    {"nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near", "USDC"},
-    {"nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near", "USDT"},
-    {"nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near", "USDT"},
+    {"nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near", "USDC",
+     usdc_sol, 32},
+    {"nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near", "USDT",
+     usdt_sol, 32},
+    {"nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near", "USDT",
+     usdt_trx, 21},
     {"nep245:v2_1.omni.hot.tg:1117_"
      "3tsdfyziyc7EJbP2aULWSKU4toBaAcN4FdTgfm5W1mC4ouR",
-     "USDT"},
+     "USDT", NULL, 0},
 };
 
 static bool number(bytes* s, bytes* out, bool fraction) {
@@ -238,15 +259,18 @@ static bool format_units(bytes value, int places, const char* symbol,
   return strlcpy(out + pos, symbol, 209 - pos) < 209 - pos;
 }
 
-static bool asset(const char* id, int places, bytes value, bool source,
+/* A source keeps its amount, as an integer, only with a known asset. */
+static bool asset(const char* id, int places, bytes value, NearDeposit* source,
                   const NearChain** chain, char out[209]) {
   if (places < 0 || *value.p == '0') return false;
   const char* symbol = id;
+  const uint8_t* key = NULL;
+  size_t len = 0;
+  uint8_t contract[32];
   *chain = NULL;
   for (size_t i = 0; i < sizeof(chains) / sizeof(chains[0]); i++) {
     const NearChain* c = &chains[i];
     bytes s = {(const uint8_t*)id, strlen(id)};
-    uint8_t contract[20];
     bool native = false, evm = false;
     if (take(&s, "nep141:")) {
       if (!take(&s, c->prefix)) continue;
@@ -268,9 +292,12 @@ static bool asset(const char* id, int places, bytes value, bool source,
       if (!native) {
         if (c->kind == NEAR_EVM && (take(&s, "erc20:") || take(&s, "bep20:")))
           evm = addr(&s, contract);
-        else if (c->kind == NEAR_SOL && take(&s, "spl:") && s.n)
+        else if (c->kind == NEAR_SOL && take(&s, "spl:") && s.n) {
+          len = sizeof(contract);
+          if (b58tobin(contract, &len, (const char*)s.p) && len == 32)
+            key = contract;
           s.n = 0;
-        else
+        } else
           continue;
       }
       if (s.n) continue;
@@ -283,7 +310,7 @@ static bool asset(const char* id, int places, bytes value, bool source,
       native =
           (!s.n && c->kind == NEAR_TON) || (s.n && strspn(text, "1") == s.n);
       if (!native) {
-        size_t len = sizeof(contract);
+        size_t n = 20;
         if (!s.n ||
             strspn(
                 text,
@@ -291,7 +318,7 @@ static bool asset(const char* id, int places, bytes value, bool source,
                 s.n)
           continue;
         if (c->kind == NEAR_EVM) {
-          if (!b58tobin(contract, &len, text) || len != 20) continue;
+          if (!b58tobin(contract, &n, text) || n != 20) continue;
           evm = true;
         }
       }
@@ -301,7 +328,11 @@ static bool asset(const char* id, int places, bytes value, bool source,
     if (native) {
       if (places != c->decimals) return false;
       symbol = c->symbol;
+      key = contract;
+      len = 0;
     } else if (evm) {
+      key = contract;
+      len = 20;
       uint32_t network = 0;
       for (const char* p = c->network + 7; *p; p++)
         network = network * 10 + *p - '0';
@@ -316,9 +347,26 @@ static bool asset(const char* id, int places, bytes value, bool source,
         if (!strcmp(id, tokens_other[j].id)) {
           if (places != 6) return false;
           symbol = tokens_other[j].symbol;
+          key = tokens_other[j].key;
+          len = tokens_other[j].len;
         }
     }
     break;
+  }
+  if (source && key) {
+    memcpy(source->token, key, len);
+    for (size_t i = 0; i < value.n; i++) {
+      unsigned carry = value.p[i] - '0';
+      for (size_t j = 32; j--;) {
+        carry += source->amount[j] * 10u;
+        source->amount[j] = (uint8_t)carry;
+        carry >>= 8;
+      }
+      if (carry) {
+        memzero(source->amount, 32);
+        break;
+      }
+    }
   }
   return (!source || *chain) && format_units(value, places, symbol, out);
 }
@@ -366,9 +414,9 @@ static bool decode_terms(bytes s, NearOrder* v) {
   if (compare(requested, in) || compare(in, min_in) ||
       compare(minimum, out) > 0 || strcmp(issued, inactive) >= 0 ||
       strcmp(inactive, deadline) > 0 ||
-      !asset(origin, scale(in, fin), in, true, &v->deposit.source,
+      !asset(origin, scale(in, fin), in, &v->deposit, &v->deposit.source,
              v->deposit.send) ||
-      !asset(destination, scale(out, fout), minimum, false, &v->destination,
+      !asset(destination, scale(out, fout), minimum, NULL, &v->destination,
              v->minimum))
     return false;
   uint8_t address[20];
@@ -428,6 +476,7 @@ static bool review_address(const char* title, char body[BODY_CHAR_MAX],
 
 bool near_swap_review(const NearOrder* v, const char* payout,
                       const char* refund) {
+  if (!near_swap_confirm(&v->deposit)) return false;
   const char* title = payout ? "NEAR SWAP PAYOUT" : "PAYOUT NOT THIS KEEPKEY";
   char body[BODY_CHAR_MAX];
   /* Addresses and symbols repeat across EVM networks. Name every network but
