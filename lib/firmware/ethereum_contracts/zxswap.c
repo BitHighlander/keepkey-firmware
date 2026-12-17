@@ -142,8 +142,8 @@ static bool zxswap_resolveBothTokens(const EthereumSignTx* msg,
    *
    * Resolve it on the same terms as the endpoints, and hold it to the same
    * chain-scoped check: an unresolvable hop makes the whole call
-   * undisplayable, so it falls through to the AdvancedMode raw-calldata path
-   * rather than being shown as a two-token trade it is not. */
+   * undisplayable, so it falls through to the NOT VERIFIED review with the
+   * calldata hash rather than being shown as a two-token trade it is not. */
   const TokenType* v = NULL;
   if (adder) {
     v = tokenByChainAddress(msg->chain_id,
@@ -180,9 +180,9 @@ bool zx_isZxSwap(const EthereumSignTx* msg) {
   if (!isSellToUniswapCall(msg)) return false;
 
   /* Claim the transaction only if the screen can name both assets. Refusing
-     here is what makes it fall through to the raw-calldata path, which is
-     AdvancedMode-gated and shows the bytes; refusing in the confirm would be
-     read as a user cancel (see ethereum.c, ethereum_contractConfirmed). */
+     here is what makes it fall through to the NOT VERIFIED review with the
+     calldata hash; refusing in the confirm would be read as a user cancel
+     (see ethereum.c, ethereum_contractConfirmed). */
   return zxswap_resolveBothTokens(msg, NULL, NULL, NULL, NULL);
 }
 

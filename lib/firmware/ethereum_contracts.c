@@ -57,14 +57,18 @@ bool ethereum_contractHandled(uint32_t data_total, const EthereumSignTx* msg,
                               const HDNode* node) {
   (void)node;
 
+  /* A Wanchain request (tx_type) is signed as a Wanchain transaction. No
+   * decoder here describes one, whatever its chain id. */
+  if (msg->has_tx_type) return false;
+
   /* Every handler parses and displays fixed offsets inside the initial chunk
    * only. If the calldata does not fit in that chunk, the remainder streams
    * in via EthereumTxAck and is hashed into the signature without ever being
    * shown, so refuse to claim the tx and fall through to the generic raw-data
    * disclosure path. This gate runs BEFORE any decoder, including 0x
    * transformERC20, so a transformERC20 whose transformations[] tail exceeds
-   * one 1024-byte chunk is NOT clear-signed blind: it falls through to raw
-   * disclosure (AdvancedMode-gated). */
+   * one 1024-byte chunk is NOT clear-signed blind: it falls through to the
+   * NOT VERIFIED review with the calldata hash. */
   if (data_total != msg->data_initial_chunk.size) return false;
 
   /* Every predicate compares msg->to.bytes. A `to` sent twice, the second
