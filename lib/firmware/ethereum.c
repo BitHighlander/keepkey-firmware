@@ -174,9 +174,10 @@ static bool ethereum_isERC20ApproveCall(const EthereumSignTx* msg) {
   return false;
 }
 
-/* approve(spender, amount) and increaseAllowance(spender, amount) share a
- * layout and either can grant everything, so the allowance policy covers
- * both. len < 4 matches a selector prefix. */
+/* approve(spender, amount), increaseAllowance(spender, amount) and
+ * d73dd623 increaseApproval(spender, amount) share a layout and each can grant
+ * everything, so the allowance policy covers all three. len < 4 matches a
+ * selector prefix. */
 bool ethereum_isAllowanceSelector(const uint8_t* data, size_t len) {
   return memcmp(data, "\x09\x5e\xa7\xb3", len) == 0 ||
          memcmp(data, "\x39\x50\x93\x51", len) == 0 ||
@@ -312,27 +313,22 @@ bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
   const bool approve = ethereum_isStandardERC20Approve(msg);
   bignum256 raw_value;
   bn_from_bytes(msg->data_initial_chunk.bytes + 36, 32, &raw_value);
-  const bool unlimited = approve && ethereum_allowanceIsUnlimited(msg);
   char amount[96];
-  if (unlimited) {
-    strlcpy(amount, "UNLIMITED", sizeof(amount));
-  } else if (bn_format(&raw_value, NULL, approve ? NULL : " base units", 0, 0,
-                       false, amount, sizeof(amount)) == 0) {
+  if (bn_format(&raw_value, NULL, approve ? NULL : " base units", 0, 0, false,
+                amount, sizeof(amount)) == 0) {
     return false;
   }
 
-  /* ERC-721 approve(to, tokenId) shares this selector. */
+  /* ERC-721 approve(to, tokenId) shares this selector, so the number is shown
+   * whole even when, as an amount, it reads UNLIMITED. */
   const int written =
-      unlimited
+      approve
           ? snprintf(buf, buflen,
-                     "Unknown token contract %s\nAllow %s to withdraw up to "
-                     "%s?",
-                     contract, counterparty, amount)
-      : approve
-          ? snprintf(buf, buflen,
-                     "Unknown token contract %s\nAllow %s amount or token ID: "
-                     "%s?",
-                     contract, counterparty, amount)
+                     "Unknown token contract %s\nAllow %s %samount or token "
+                     "ID: %s?",
+                     contract, counterparty,
+                     ethereum_allowanceIsUnlimited(msg) ? "UNLIMITED " : "",
+                     amount)
           : snprintf(buf, buflen, "Unknown token contract %s\nSend %s to %s?",
                      contract, amount, counterparty);
   return written >= 0 && (size_t)written < buflen;
