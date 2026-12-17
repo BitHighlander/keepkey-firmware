@@ -566,6 +566,7 @@ static bool monero_initializing;
 #endif
 
 bool keepkey_transport_interrupted(void) {
+  if (contact_book_is_order()) contact_book_clear();
   solana_review_interrupt();
 #if MONERO_SIGNING
   if (monero_session_invalidate() || monero_initializing) return true;
@@ -602,6 +603,7 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       break;
   }
   if (msg_id != MessageType_MessageType_GetFeatures &&
+      msg_id != MessageType_MessageType_NearSwapOrder &&
       msg_id != MessageType_MessageType_EthereumTxMetadata &&
       msg_id != MessageType_MessageType_LoadClearsignSigner &&
       msg_id != MessageType_MessageType_GetCoinTable) {
@@ -612,6 +614,9 @@ static bool fsm_dispatchGate(MessageType msg_id) {
     case MessageType_MessageType_GetFeatures:
     case MessageType_MessageType_GetCoinTable:
     case MessageType_MessageType_Ping:
+#if !BITCOIN_ONLY
+      if (contact_book_is_order()) contact_book_clear();
+#endif
       return true;
     case MessageType_MessageType_TxAck:
       if (!signing_is_active())
@@ -629,6 +634,11 @@ static bool fsm_dispatchGate(MessageType msg_id) {
     case MessageType_MessageType_SolanaReviewFinish:
       if (!solana_review_active())
         return reject_stale_continuation("No pending Solana review");
+      return true;
+    case MessageType_MessageType_NearSwapOrder:
+      if (fsm_workflowInProgress())
+        return reject_stale_continuation("Order not allowed during signing");
+      fsm_abort_signing_workflows();
       return true;
     case MessageType_MessageType_EthereumTxMetadata:
       /* Metadata must arrive before signing starts: signed_metadata_process()
@@ -914,7 +924,7 @@ static void write_failure(FailureType code, const char* text) {
 
 void fsm_sendFailure(FailureType code, const char* text) {
 #if !BITCOIN_ONLY
-  if (contact_book_consuming()) contact_book_clear();
+  if (contact_book_consuming() || contact_book_is_order()) contact_book_clear();
 #endif
   write_failure(code, text);
 }
@@ -1017,6 +1027,7 @@ static void step_reply(MessageType id, const void* response) {
 #include "fsm_msg_tron.h"
 #include "fsm_msg_ton.h"
 #include "fsm_msg_solana.h"
+#include "fsm_msg_near_swap.h"
 /* After fsm_msg_solana.h: reuses its base58 helper and the KKSOLSC1 parser. */
 #include "fsm_msg_clearsign_attestor.h"
 #include "fsm_msg_hive.h"
