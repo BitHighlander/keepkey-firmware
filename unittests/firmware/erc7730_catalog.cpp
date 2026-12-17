@@ -1809,7 +1809,8 @@ TEST(Erc7730Catalog, VerifierRejectsDuplicateDomainFieldLikeLoader) {
 // exchange) may list the zero deployment, and only when the definition also
 // pins the domain name to a signed string. Calldata still can never name 0x0.
 TEST(Erc7730Catalog, ZeroDeploymentIsTypedDataBoundToItsDomainName) {
-  auto typed = programWithTable(4, {1, 0, 1, 7}, 1);
+  // Literal 0: a string literal naming string 0 ("Test").
+  auto typed = programWithTable(4, {4, 0, 2, 0, 0}, 1);
   typed[7] = ERC7730_DEFINITION_EIP712;
   for (size_t i = 38; i < 70; i++) typed[i] = 0x5a;  // a type hash
   typed[18] = 0;  // zero ("domain-wide") header contract
@@ -1850,6 +1851,16 @@ TEST(Erc7730Catalog, ZeroDeploymentIsTypedDataBoundToItsDomainName) {
   both.insert(both.end(), listed.begin(), listed.end());
   p = replaceTable(typed, 8, both, 2);
   EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // Block 6 evm-decode.5: the name bound to a literal that is no string (the
+  // integer 7) pins nothing: the runtime never matches a name to it, so the
+  // definition is refused here rather than at every signature.
+  auto integer = typed;
+  integer = replaceTable(integer, 4, {1, 0, 1, 7}, 1);
+  p = with(integer, {2, 0, 4, 1, 1, 0, 0, 2, 0, 4, 2, 2, 0xff, 0xff}, 2);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // The same integer literal beside a listed nonzero deployment needs no pin.
+  p = replaceTable(integer, 8, listed, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
 }
 
 // Phase 0 of the ERC-7730 formatter plan: the preload verifier and the
@@ -2585,6 +2596,36 @@ TEST(Erc7730Catalog, CertifiedSeaportOrderNeedsTheSettlementReview) {
   EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
 }
 
+// Block 6 p1.2: a SETTLE role reads every element of an array. A definition
+// that marked Seaport's offer.[0] alone would list the first item given and
+// leave the others out of "You give:"; it is refused at preload.
+TEST(Erc7730Catalog, ReviewB6SettlementRolesReadEveryElement) {
+  const std::vector<uint8_t> field_a = {4, 0, 0, 0, 0, 0, 0xff, 0xff};
+  const std::vector<uint8_t> begin_a = {7, 0, 0, 0, 0xff, 0xff, 0, 3};
+  const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
+  const uint8_t to = ERC7730_FORMATTER_FLAG_SETTLE_TO;
+  for (uint8_t flags : {(uint8_t)0, to}) {
+    SCOPED_TRACE((int)flags);
+    // a.[0]: one element picked, shown outside any iteration.
+    auto p = iterationProgram(displays({field_a}), 3, 0);
+    p = replaceTable(p, 3,
+                     {1, 2, 0xff, 0xff, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,  // a.[0]
+                      1, 2, 0xff, 0xff, 1, 0, 0, 0, 1, 2},             // b.[]
+                     2);
+    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    p[6] = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+    p[7] = ERC7730_DEFINITION_EIP712;
+    EXPECT_EQ(feedAll(envelope(p), 11),
+              flags ? ERC7730_CATALOG_BAD_PROGRAM : ERC7730_CATALOG_UNTRUSTED);
+    // Control: a.[], every element, in an iteration.
+    p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
+    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    p[6] = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+    p[7] = ERC7730_DEFINITION_EIP712;
+    EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
+  }
+}
+
 // Phase D: an iteration walks one array, reached through tuples only, in a
 // calldata or (7.17) typed-data definition; every field inside reads that
 // array, and a field that iterates appears only inside an iteration.
@@ -3299,7 +3340,13 @@ struct EmbeddedCatalog {
   void add(const char* name) {
     for (const auto& p : e7730v::kPrograms) {
       if (strcmp(p.name, name) != 0) continue;
-      const auto program = unhex(p.hex);
+      add(unhex(p.hex));
+      return;
+    }
+    ADD_FAILURE() << name;
+  }
+  void add(const std::vector<uint8_t>& program) {
+    {
       EmbeddedEntry entry;
       entry.envelope =
           certified ? certifiedEnvelope(
@@ -3310,9 +3357,7 @@ struct EmbeddedCatalog {
       entry.contract.assign(program.begin() + 18, program.begin() + 38);
       entry.selector.assign(program.begin() + 38, program.begin() + 42);
       entries.push_back(entry);
-      return;
     }
-    ADD_FAILURE() << name;
   }
   const EmbeddedEntry* byId(const uint8_t* id) const {
     for (const auto& e : entries)
@@ -3333,6 +3378,7 @@ struct EmbeddedRun {
   FailureType code = (FailureType)0;
   std::string message;
   bool signature = false;
+  std::vector<uint8_t> sig;  // r, s and v
   std::vector<std::string> titles;
   std::vector<std::string> bodies;
   std::vector<uint32_t> depths;  // recursion_depth of each inner lookup
@@ -3369,7 +3415,7 @@ void chunkFrom(const EmbeddedEntry& entry, uint32_t offset, uint32_t length,
 EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
                          const e7730v::Tx& tx,
                          const std::vector<uint8_t>* data = nullptr,
-                         const char* value = nullptr) {
+                         const char* value = nullptr, int accepted = 96) {
   EmbeddedRun run;
   const auto calldata = data ? *data : unhex(tx.data);
   const std::vector<uint8_t> args(calldata.begin() + 4, calldata.end());
@@ -3383,11 +3429,18 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
         run.depths.push_back(request.recursion_depth);
     } else if (id == MessageType_MessageType_EthereumTxRequest) {
       const auto* r = (const EthereumTxRequest*)msg;
-      if (r->has_signature_r && r->has_signature_s) run.signature = true;
+      if (r->has_signature_r && r->has_signature_s) {
+        run.signature = true;
+        run.sig.assign(r->signature_r.bytes,
+                       r->signature_r.bytes + r->signature_r.size);
+        run.sig.insert(run.sig.end(), r->signature_s.bytes,
+                       r->signature_s.bytes + r->signature_s.size);
+        run.sig.push_back((uint8_t)r->signature_v);
+      }
     }
   });
   fsm_test_clearLastFailure();
-  EXPECT_TRUE(kkconfirm_preload(96, 0));
+  EXPECT_TRUE(kkconfirm_preload(accepted, 0));
   kkconfirm_capture_start();
 
   const EmbeddedEntry* first = nullptr;
@@ -3395,6 +3448,8 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
     if (strcmp(p.name, outer) == 0)
       first =
           catalog.byLookup(unhex(p.contract).data(), unhex(p.hex).data() + 38);
+  // A program outside the generated vectors: the one for this call.
+  if (!first) first = catalog.byLookup(unhex(tx.to).data(), calldata.data());
   EXPECT_NE(first, nullptr) << outer;
   for (uint32_t offset = 0; first && offset < first->envelope.size();) {
     EthereumClearSignDefinitionChunk part;
@@ -4020,6 +4075,100 @@ TEST_F(EmbeddedTest, CowOrderSellsExactlyTheTransactionValue) {
   EXPECT_EQ(other.code, FailureType_Failure_SyntaxError) << dump(other);
   EXPECT_EQ(other.message, "ERC-7730 value does not match the call");
   EXPECT_FALSE(other.signature);
+
+  // Block 6 tests-docs.6: the Transaction page is the last consent once the
+  // Send screen is dropped. Declining it signs nothing.
+  int before = 0;
+  while (before < (int)run.titles.size() &&
+         run.titles[before].compare(0, 11, "Transaction") != 0)
+    before++;
+  ASSERT_LT(before, (int)run.titles.size()) << dump(run);
+  const EmbeddedRun declined =
+      signEmbedded(catalog, "cow_ethflow", tx, nullptr, nullptr, before);
+  EXPECT_EQ(declined.code, FailureType_Failure_ActionCancelled)
+      << dump(declined);
+  EXPECT_FALSE(declined.signature);
+  EXPECT_EQ(declined.bodies.size(), (size_t)before + 1) << dump(declined);
+
+  // The compact review signs what the runtime tier's full review signs.
+  EmbeddedCatalog runtime;
+  runtime.fixture = catalog.fixture;
+  runtime.certified = false;
+  runtime.add("cow_ethflow");
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  ASSERT_TRUE(signed_metadata_store_signer(3, catalog.fixture.delegate.pubkey,
+                                           "Approved signer", nullptr, 0, 0, 0,
+                                           false));
+  const EmbeddedRun full = signEmbedded(runtime, "cow_ethflow", tx);
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  ASSERT_EQ(full.code, (FailureType)0) << dump(full);
+  EXPECT_TRUE(
+      hasScreen(full, "Send",
+                "Send 10 ETH to 0xbA3cB449bD2B4ADddBc894D8697F5170800EAdeC"))
+      << dump(full);
+  EXPECT_EQ(run.sig.size(), 65u);
+  EXPECT_EQ(run.sig, full.sig);
+}
+
+// Block 6 tests-docs.6: ERC-721 approve(to, tokenId) shares approve()'s
+// selector. A KeepKey-certified definition that shows the second word as an
+// nftName token id lifts the UNLIMITED warning an ENS-style id of 2^255 or
+// more would get; the runtime tier never does. Both sign the same bytes.
+TEST_F(EmbeddedTest, ReviewB6CertifiedNftApprovalOfAHighTokenId) {
+  // compile_calldata("approve(address to,uint256 tokenId)", chain 1, the
+  // collection): Operator (addressName), Token (nftName, collection @.to).
+  static const char kNftApprove[] =
+      "433737330102000100000000000000000001387c41b0b2f1128de44db1bcf8baad085f"
+      "26392c095ea7b30000000000000000000000000000000000000000000000000000000"
+      "0c3c6fbb4afcb074b28066982502c78c6b580de1827f15dc594b9e30600593aa6ad99"
+      "f01f8f87d432c0e2f4ffe92e6c5611aa7ec3e5811e4721a8045a20cf0c98e3b0c4429"
+      "8fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8550000000100000000"
+      "000000000701000000200003000b417070726f7665204e465400084f70657261746f72"
+      "0005546f6b656e020000001d000308000000010002000003000000000000000001010000"
+      "0000000000030000001800030101ffff01000000000101ffff01000000010200000206"
+      "0000001400020a00010101000004000201010001030100020700000022000401000000"
+      "ffffffff040000010000ffff040000020001ffff0a00ffffffffffff08000000210001"
+      "01001c0000000000000001387c41b0b2f1128de44db1bcf8baad085f26392c09000000"
+      "160003000300030000000000020004000102000000000b";
+  // approve(0x1111...1111, 2^255 + 1001) on the collection.
+  static const e7730v::Tx kTx = {
+      "nft_approve",
+      "test",
+      1,
+      "387c41b0b2f1128de44db1bcf8baad085f26392c",
+      "0x0",
+      "095ea7b300000000000000000000000011111111111111111111111111111111111111"
+      "1180000000000000000000000000000000000000000000000000000000000003e9"};
+  const auto program = unhex(kNftApprove);
+  TestRoot root(catalog.fixture.root_pubkey);
+  ScopedWallet wallet;
+  catalog.add(program);
+  const EmbeddedRun run = signEmbedded(catalog, "nft_approve", kTx);
+  ASSERT_EQ(run.code, (FailureType)0) << dump(run);
+  EXPECT_TRUE(run.signature);
+  const std::vector<std::string> titles = titlesOf(run);
+  EXPECT_EQ(titles[0], "Token approval") << dump(run);
+  EXPECT_EQ(std::count(titles.begin(), titles.end(), "Verified by KeepKey"), 1);
+  EXPECT_FALSE(run.shows("UNLIMITED")) << dump(run);
+  EXPECT_TRUE(
+      run.shows("57896044618658097711785492504343953926634992332820282"
+                "019728792003956564820969"))
+      << dump(run);
+
+  EmbeddedCatalog runtime;
+  runtime.fixture = catalog.fixture;
+  runtime.certified = false;
+  runtime.add(program);
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  ASSERT_TRUE(signed_metadata_store_signer(3, catalog.fixture.delegate.pubkey,
+                                           "Approved signer", nullptr, 0, 0, 0,
+                                           false));
+  const EmbeddedRun warned = signEmbedded(runtime, "nft_approve", kTx);
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  ASSERT_EQ(warned.code, (FailureType)0) << dump(warned);
+  EXPECT_EQ(titlesOf(warned)[0], "UNLIMITED approval") << dump(warned);
+  EXPECT_EQ(run.sig.size(), 65u);
+  EXPECT_EQ(run.sig, warned.sig);
 }
 
 // On the runtime tier the same definition annotates only: the amount screen

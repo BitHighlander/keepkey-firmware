@@ -217,6 +217,13 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
       --python-keepkey /kkemu/deps/python-keepkey \
       --junit /kkemu/test-reports/python-keepkey/junit-jupiter-rfq.xml \
       --minimum-cases 99 --tests /kkemu/scripts/emulator/solana/test_jupiter_rfq.py || RC=1
+    echo "=== Block 06 settlement regressions (isolated test root) ==="
+    python3 /kkemu/scripts/emulator/test_contacts_clearsign.py \
+      --emulator "$KK_EMULATOR_BIN" \
+      --python-keepkey /kkemu/deps/python-keepkey \
+      --junit /kkemu/test-reports/python-keepkey/junit-block06-settlement.xml \
+      --minimum-cases 5 --case-timeout 900 \
+      --tests /kkemu/scripts/emulator/test_block06_settlement.py || RC=1
   fi
 
   pytest -v --tb=short \

@@ -129,6 +129,8 @@ const char* kCriteria =
     "This wallet gives an item by criteria: the buyer picks its ID (on a "
     "token, ERC-721 IDs are amounts).";
 const char* kMoreItems = "This wallet gives more items than this screen lists.";
+const char* kUnread = "Some outgoing items are not listed.";
+const char* kNotListed = "+ items not listed here";
 
 }  // namespace
 
@@ -205,12 +207,14 @@ TEST(Erc7730Settle, OnlyUnknownTokensOrNftsForWhatIsGivenWarns) {
           .pay(2, kNft, "1", "1", true, "7")
           .review(1, ERC7730_SETTLE_UNVALUED),
       screen({kUnknown}, kSellerNft, std::string("NFT ID 7\n") + kNftAddress));
-  // Without anything given, the same receipt is not a warning.
-  EXPECT_EQ(
-      Order().pay(1, kWorthless, "5", true).review(1, ERC7730_SETTLE_CALM),
-      screen({}, "Nothing",
-             "5\nunknown token\n"
-             "0x1111111111111111111111111111111111111111"));
+  // Without anything given described, the receipt is listed and the side
+  // given is not stated as nothing (block 6 p1.2).
+  EXPECT_EQ(Order()
+                .pay(1, kWorthless, "5", true)
+                .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+            screen({kUnread}, kNotListed,
+                   "5\nunknown token\n"
+                   "0x1111111111111111111111111111111111111111"));
 }
 
 // Dust is a fact the device states, never a reason to be calm: a coin under
@@ -322,11 +326,11 @@ TEST(Erc7730Settle, NftsAndTotalsAreListed) {
                 .review(1, ERC7730_SETTLE_CALM),
             screen({}, kSellerNft,
                    std::string("0.003 ETH\n4 of NFT ID 7\n") + kNftAddress));
-  EXPECT_EQ(
-      Order()
-          .pay(4, kNft, "1", "1", true, "12345")
-          .review(1, ERC7730_SETTLE_CALM),
-      screen({}, "Nothing", std::string("1 NFT by criteria\n") + kNftAddress));
+  EXPECT_EQ(Order()
+                .pay(4, kNft, "1", "1", true, "12345")
+                .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+            screen({kUnread}, kNotListed,
+                   std::string("1 NFT by criteria\n") + kNftAddress));
   // More distinct items than the device lists: summed up, never valued.
   EXPECT_EQ(
       Order()
@@ -341,6 +345,7 @@ TEST(Erc7730Settle, NftsAndTotalsAreListed) {
                  std::string(kNftAddress) + "\n+ items not listed here"));
   // A total that overflows is not listed.
   EXPECT_NE(Order()
+                .give()
                 .pay(0, kZero, kMax, true)
                 .pay(0, kZero, "1", true)
                 .review(1, ERC7730_SETTLE_CALM)
@@ -543,9 +548,10 @@ TEST(Erc7730Settle, AnItemWithoutRecipientIsGiven) {
   EXPECT_TRUE(order.settle.gives);
   EXPECT_EQ(order.pay(0, kZero, "1", true).review(1, ERC7730_SETTLE_DUST),
             screen({kUnderEth}, kSellerNft, "1 Wei"));
-  // Control: nothing given, the same receipt is not a warning.
-  EXPECT_EQ(Order().pay(0, kZero, "1", true).review(1, ERC7730_SETTLE_CALM),
-            screen({}, "Nothing", "1 Wei"));
+  // Nothing given described: no dust line, and never "You give: Nothing".
+  EXPECT_EQ(
+      Order().pay(0, kZero, "1", true).review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+      screen({kUnread}, kNotListed, "1 Wei"));
 }
 
 namespace {
@@ -1446,4 +1452,28 @@ TEST(Erc7730Settle, ReviewR3NeverAnNft) {
       .give(2, kLdo, "1", nullptr, "1000000")
       .pay(0, kZero, kCent, true)
       .review(1, ERC7730_SETTLE_CALM);
+}
+
+// Block 6 p1.2 / p1.3: a definition that omits the offer (a certified
+// authoring mistake, or a runtime signer) described no item given. The real
+// listing's payment then read "Order summary | You give: Nothing | You
+// receive: 0.5534078319 ETH" while the order gave the NFT. The device never
+// states that an order gives nothing: the side given is not listed, and the
+// screen warns.
+TEST(Erc7730Settle, ReviewB6NoItemGivenDescribedIsNeverNothing) {
+  EXPECT_EQ(Order()
+                .pay(0, kZero, "553407831900000000", true)
+                .pay(0, kZero, "5590000000000000", false)
+                .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+            screen({kUnread}, kNotListed, "0.5534078319 ETH"));
+  // Nothing described on either side.
+  EXPECT_EQ(Order().review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+            screen({kUnread}, kNotListed, "Nothing"));
+  // Control: the same listing with its offer described stays neutral.
+  EXPECT_EQ(Order()
+                .give()
+                .pay(0, kZero, "553407831900000000", true)
+                .pay(0, kZero, "5590000000000000", false)
+                .review(1, ERC7730_SETTLE_CALM),
+            screen({}, kSellerNft, "0.5534078319 ETH"));
 }

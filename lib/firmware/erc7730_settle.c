@@ -145,7 +145,7 @@ static const char* coin_ticker(uint64_t chain_id, const uint8_t token[20]) {
 }
 
 /* 0xEeee...EEeE: a router's name for the native coin, not a contract. */
-static bool native_placeholder(const uint8_t token[20]) {
+bool erc7730_settle_native_placeholder(const uint8_t token[20]) {
   for (size_t i = 0; i < 20; i++)
     if (token[i] != 0xee) return false;
   return true;
@@ -250,7 +250,7 @@ void erc7730_settle_end_item(Erc7730Settle* settle, uint64_t chain_id) {
       /* A coin is the native coin exactly when its token is 0x0. */
       readable = readable &&
                  settle->item_native == (item->kind == ERC7730_SETTLE_NATIVE) &&
-                 !native_placeholder(item->token);
+                 !erc7730_settle_native_placeholder(item->token);
       memzero(item->id, sizeof(item->id));
     } else {
       readable = readable && (seen & ERC7730_FORMATTER_FLAG_SETTLE_ID);
@@ -428,7 +428,7 @@ bool erc7730_settle_format_nft_amount(Erc7730Settle* settle,
     return false;
   /* No NFT is a coin. ERC-721 calls move the ID as a token amount. The
    * table's 0xEeee...EEeE "ETH" is no contract at all. */
-  if (native_placeholder(token)) {
+  if (erc7730_settle_native_placeholder(token)) {
     settle->nft_placeholder = true;
     return true;
   }
@@ -514,9 +514,12 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
       net_count++;
     }
   }
+  /* A definition that describes no item given has not said the order gives
+   * nothing: the device never states "Nothing" for it. */
+  const bool unread = settle->given_unread || !settle->gives;
   Erc7730SettleVerdict base = ERC7730_SETTLE_CALM;
   const char* receipt = NULL;
-  if (settle->given_unread) {
+  if (unread) {
     base = ERC7730_SETTLE_GIVEN_UNREAD;
   } else if (net_count == 0 && !settle->unlisted) {
     base = ERC7730_SETTLE_NOTHING;
@@ -558,7 +561,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
                 "Token given is not on the device's built-in list. If it is "
                 "an ERC-721 collection, Seaport moves the NFT whose ID is the "
                 "amount.");
-  if (ok && settle->given_unread)
+  if (ok && unread)
     ok = append(body, body_size, &used, "Some outgoing items are not listed.");
   if (ok && settle->given_nft_more)
     ok = append(body, body_size, &used,
@@ -586,9 +589,8 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   for (size_t i = 0; ok && i < settle->given_count; i++)
     ok = format_item(&settle->given[i], chain_id, line, sizeof(line)) &&
          append(body, body_size, &used, line);
-  if (ok && settle->given_unread)
+  if (ok && unread)
     ok = append(body, body_size, &used, "+ items not listed here");
-  if (ok && !settle->gives) ok = append(body, body_size, &used, "Nothing");
   if (ok) ok = append(body, body_size, &used, "You receive:");
   for (size_t i = 0; ok && i < net_count; i++)
     ok = format_item(&net[i], chain_id, line, sizeof(line)) &&
@@ -604,7 +606,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
              : settle->gives_by_criteria   ? ERC7730_SETTLE_GIVES_BY_CRITERIA
              : settle->large_nft_id        ? ERC7730_SETTLE_LARGE_NFT_ID
              : settle->gives_unknown_token ? ERC7730_SETTLE_GIVES_UNKNOWN_TOKEN
-             : settle->given_unread        ? ERC7730_SETTLE_GIVEN_UNREAD
+             : unread                      ? ERC7730_SETTLE_GIVEN_UNREAD
              : settle->given_nft_more      ? ERC7730_SETTLE_GIVEN_UNLISTED
                                            : base;
   memzero(line, sizeof(line));
