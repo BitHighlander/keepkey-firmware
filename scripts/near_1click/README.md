@@ -22,6 +22,7 @@ Wire 1714 preloads one authenticated order. Its review shows the deposit
 first, then the payout and refund. The deposit mark verifies the recipient on
 its network. The send amount on that page is the quote amount. A payment of
 exactly that amount of the order's asset to the deposit shows the deposit page
-in place of the signer's own output page (capability 39), and any other amount
-of it there is refused. Check fees independently. The device has no trusted UTC
+in place of the signer's own output page (capability 39), and another amount
+or asset to the deposit, a second payment of it, or another spelling of the
+deposit is refused with a NEAR 1CLICK REFUSED page. Check fees independently. The device has no trusted UTC
 clock. Clients must check freshness and unfunded status.
