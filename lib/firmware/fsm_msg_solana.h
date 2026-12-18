@@ -192,9 +192,6 @@ static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
   const char* destination;
   switch (pi->type) {
     case SOL_INSTR_TOKEN_TRANSFER:
-      if (contact_book_is_order() &&
-          !solana_confirm_contact(tx->accounts[pi->acct_indices[1]]))
-        return false;
       source = "Transfer from token account";
       destination = "To token account";
       break;
