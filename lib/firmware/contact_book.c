@@ -35,13 +35,15 @@ static union {
 
 bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
                       size_t size) {
-  uint8_t any = 0, diff = 0;
+  uint8_t any = 0, diff = len != proof.order.token_len;
   paid = 0;
   covered = false;
-  if (!is_order || len != proof.order.token_len) return true;
+  if (!is_order) return true;
+  /* An order whose asset the device knows has an amount: another asset or
+   * amount to its deposit is refused. */
   for (size_t i = 0; i < 32; i++) {
-    if (proof.order.token[i] != (i < len ? token[i] : 0)) return true;
     any |= proof.order.amount[i];
+    diff |= proof.order.token[i] ^ (i < len ? token[i] : 0);
     diff |= proof.order.amount[i] ^ (i + size < 32 ? 0 : amount[i + size - 32]);
   }
   if (any) paid = diff ? -1 : 1;
@@ -67,11 +69,14 @@ static int8_t payment(void) {
   return p;
 }
 
-/* A different amount of the signed asset to the deposit, or a second
- * payment of it in the same request, is refused. */
+/* Another asset or amount to the deposit, or a second payment of it in the
+ * same request, is refused, and the device says so. */
 static bool deposit(int8_t p) {
   if (p < 0 || (p > 0 && matched)) {
     contact_book_clear();
+    review(ButtonRequestType_ButtonRequest_Other, "NEAR 1CLICK REFUSED",
+           "This pays the swap deposit another coin or amount than the signed "
+           "order, or pays it twice. Nothing is signed.");
     return false;
   }
   if (!near_swap_confirm(&proof.order)) return false;
