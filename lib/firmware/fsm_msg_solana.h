@@ -1356,9 +1356,9 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
     }
   }
 
-  /* A 1Click order is for the next request, its deposit: a certified or
-   * compact (Raydium, Jupiter) review never checks one, so it is refused. */
-  if (contact_book_is_order() && (compact || certified_request) &&
+  /* A Solana 1Click order is for the next request, its deposit: a certified
+   * or compact (Raydium, Jupiter) review never checks one, so it is refused. */
+  if (contact_book_is_sol_order() && (compact || certified_request) &&
       !contact_book_refuse_request()) {
     memzero(node, sizeof(*node));
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
