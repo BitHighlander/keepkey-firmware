@@ -132,9 +132,11 @@ void erc7730_settle_amount(Erc7730Settle* settle, const uint8_t amount[32],
 void erc7730_settle_to(Erc7730Settle* settle, bool signer);
 /* A value the device could not read where a role expected a word. */
 void erc7730_settle_unreadable(Erc7730Settle* settle);
-/* 0xEeee...EEeE, the native coin's placeholder: no contract. An ERC-20
- * item naming it is never shown as an amount of the native coin. */
-bool erc7730_settle_native_placeholder(const uint8_t token[20]);
+/* True when an AMOUNT naming `token` must not be shown: 0xEeee...EEeE (no
+ * contract), or 0x0 on an item whose TYPE was not shown as the native coin.
+ * Either would read as an amount of the native coin. */
+bool erc7730_settle_placeholder_refused(const Erc7730Settle* settle,
+                                        const uint8_t token[20]);
 /* True when the item being reviewed is a coin, or showed no TYPE (it is
  * then not read): its AMOUNT is a token amount. */
 bool erc7730_settle_item_is_coin(const Erc7730Settle* settle);

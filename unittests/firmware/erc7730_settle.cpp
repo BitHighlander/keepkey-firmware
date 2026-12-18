@@ -1477,3 +1477,27 @@ TEST(Erc7730Settle, ReviewB6NoItemGivenDescribedIsNeverNothing) {
                 .review(1, ERC7730_SETTLE_CALM),
             screen({}, kSellerNft, "0.5534078319 ETH"));
 }
+
+// Block 6 evm-decode.1 follow-up: an ERC-20 item naming 0x0 read "1 ETH" on
+// its amount page (0x0 is the definition's native alias) and no "Signer
+// native alias" line said so. 0x0 is the native coin only on an item whose
+// TYPE was shown as the native coin; 0xEeee...EEeE never is. The device
+// refuses the field otherwise.
+TEST(Erc7730Settle, ReviewB6ANativePlaceholderOnlyNamesANativeItem) {
+  const auto zero = address(kZero);
+  const auto eeee = address(kEeee);
+  const auto weth = address(kWeth);
+  for (unsigned type = 0; type <= ERC7730_SETTLE_CRITERIA_MAX; type++) {
+    SCOPED_TRACE(type);
+    Erc7730Settle settle{};
+    erc7730_settle_type(&settle, word(std::to_string(type).c_str()).data());
+    EXPECT_EQ(erc7730_settle_placeholder_refused(&settle, zero.data()),
+              type != ERC7730_SETTLE_NATIVE);
+    EXPECT_TRUE(erc7730_settle_placeholder_refused(&settle, eeee.data()));
+    EXPECT_FALSE(erc7730_settle_placeholder_refused(&settle, weth.data()));
+  }
+  // An amount shown before its item's TYPE is no native coin's either.
+  Erc7730Settle untyped{};
+  EXPECT_TRUE(erc7730_settle_placeholder_refused(&untyped, zero.data()));
+  EXPECT_FALSE(erc7730_settle_placeholder_refused(&untyped, weth.data()));
+}

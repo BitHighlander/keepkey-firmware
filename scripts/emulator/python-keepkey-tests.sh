@@ -222,7 +222,7 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
       --emulator "$KK_EMULATOR_BIN" \
       --python-keepkey /kkemu/deps/python-keepkey \
       --junit /kkemu/test-reports/python-keepkey/junit-block06-settlement.xml \
-      --minimum-cases 5 --case-timeout 900 \
+      --minimum-cases 6 --case-timeout 900 \
       --tests /kkemu/scripts/emulator/test_block06_settlement.py || RC=1
   fi
 

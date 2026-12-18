@@ -670,8 +670,8 @@ static void show_erc7730_value(Erc7730Workflow* workflow, const char* text) {
                                                 formatted, sizeof(formatted));
         else
           ok = field->has_address &&
-               !(settle_amount &&
-                 erc7730_settle_native_placeholder(field->address)) &&
+               !(settle_amount && erc7730_settle_placeholder_refused(
+                                      &workflow->settle, field->address)) &&
                erc7730_format_token_amount(
                    field->value, field->address, field->token_native, chain_id,
                    text ? escaped : NULL, formatted, sizeof(formatted));
