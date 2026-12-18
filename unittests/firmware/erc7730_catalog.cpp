@@ -3457,18 +3457,16 @@ struct EmbeddedCatalog {
     ADD_FAILURE() << name;
   }
   void add(const std::vector<uint8_t>& program) {
-    {
-      EmbeddedEntry entry;
-      entry.envelope =
-          certified ? certifiedEnvelope(
-                          fixture, program,
-                          rootCert(fixture.root_key, fixture.delegate.pubkey))
-                    : signedEnvelope(fixture.delegate, program);
-      entry.id = digest(entry.envelope);
-      entry.contract.assign(program.begin() + 18, program.begin() + 38);
-      entry.selector.assign(program.begin() + 38, program.begin() + 42);
-      entries.push_back(entry);
-    }
+    EmbeddedEntry entry;
+    entry.envelope =
+        certified ? certifiedEnvelope(
+                        fixture, program,
+                        rootCert(fixture.root_key, fixture.delegate.pubkey))
+                  : signedEnvelope(fixture.delegate, program);
+    entry.id = digest(entry.envelope);
+    entry.contract.assign(program.begin() + 18, program.begin() + 38);
+    entry.selector.assign(program.begin() + 38, program.begin() + 42);
+    entries.push_back(entry);
   }
   const EmbeddedEntry* byId(const uint8_t* id) const {
     for (const auto& e : entries)
@@ -3527,7 +3525,7 @@ void chunkFrom(const EmbeddedEntry& entry, uint32_t offset, uint32_t length,
 EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
                          const e7730v::Tx& tx,
                          const std::vector<uint8_t>* data = nullptr,
-                         const char* value = nullptr, int accepted = 96) {
+                         const char* value = nullptr, int accept = 96) {
   EmbeddedRun run;
   const auto calldata = data ? *data : unhex(tx.data);
   const std::vector<uint8_t> args(calldata.begin() + 4, calldata.end());
@@ -3552,7 +3550,7 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
     }
   });
   fsm_test_clearLastFailure();
-  EXPECT_TRUE(kkconfirm_preload(accepted, 0));
+  EXPECT_TRUE(kkconfirm_preload(accept, 0));
   kkconfirm_capture_start();
 
   const EmbeddedEntry* first = nullptr;
@@ -3714,6 +3712,9 @@ std::vector<uint8_t> withByte(const std::vector<uint8_t>& data, size_t at,
 struct EmbeddedTest : public ::testing::Test {
   EmbeddedCatalog catalog;
   void SetUp() override {
+    // The first preload of the process initialises the board, fsm and USB:
+    // prime it here so each case passes alone (as HiveScreens::SetUp).
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
     makeCertifiedFixture(&catalog.fixture);
     ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   }
@@ -4257,8 +4258,9 @@ TEST_F(EmbeddedTest, ReviewB6CertifiedNftApprovalOfAHighTokenId) {
   catalog.add(program);
   const EmbeddedRun run = signEmbedded(catalog, "nft_approve", kTx);
   ASSERT_EQ(run.code, (FailureType)0) << dump(run);
-  EXPECT_TRUE(run.signature);
+  ASSERT_TRUE(run.signature) << dump(run);
   const std::vector<std::string> titles = titlesOf(run);
+  ASSERT_FALSE(titles.empty()) << dump(run);
   EXPECT_EQ(titles[0], "Token approval") << dump(run);
   EXPECT_EQ(std::count(titles.begin(), titles.end(), "Verified by KeepKey"), 1);
   EXPECT_FALSE(run.shows("UNLIMITED")) << dump(run);
@@ -4278,7 +4280,9 @@ TEST_F(EmbeddedTest, ReviewB6CertifiedNftApprovalOfAHighTokenId) {
   const EmbeddedRun warned = signEmbedded(runtime, "nft_approve", kTx);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   ASSERT_EQ(warned.code, (FailureType)0) << dump(warned);
-  EXPECT_EQ(titlesOf(warned)[0], "UNLIMITED approval") << dump(warned);
+  const std::vector<std::string> warned_titles = titlesOf(warned);
+  ASSERT_FALSE(warned_titles.empty()) << dump(warned);
+  EXPECT_EQ(warned_titles[0], "UNLIMITED approval") << dump(warned);
   EXPECT_EQ(run.sig.size(), 65u);
   EXPECT_EQ(run.sig, warned.sig);
 }
@@ -4501,19 +4505,15 @@ EthereumTypedDataStructAck safeTxStruct(const char* name) {
   return ack;
 }
 
-struct TypedRun : EmbeddedRun {
-  std::vector<uint8_t> signature_bytes;
-};
-
 // Signs `tx` as typed data: with `program` certified and preloaded, inner
 // definitions answered from `catalog` as signEmbedded() answers them, or with
 // no program streamed plainly. The first `accept` pages are approved and the
 // next one is declined. `inject`, when set, runs before each host answer and
 // returns true once it has sent something of its own.
-TypedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
-                    const SafeTx& tx, int accept = 200,
-                    std::function<bool()> inject = {}) {
-  TypedRun run;
+EmbeddedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
+                       const SafeTx& tx, int accept = 200,
+                       std::function<bool()> inject = {}) {
+  EmbeddedRun run;
   EmbeddedEntry outer;
   if (program) {
     const auto bytes = unhex(program);
@@ -4531,8 +4531,8 @@ TypedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
     } else if (id == MessageType_MessageType_EthereumTypedDataSignature) {
       const auto* r = (const EthereumTypedDataSignature*)msg;
       run.signature = true;
-      run.signature_bytes.assign(r->signature.bytes,
-                                 r->signature.bytes + r->signature.size);
+      run.sig.assign(r->signature.bytes,
+                     r->signature.bytes + r->signature.size);
     }
   });
   fsm_test_clearLastFailure();
@@ -4651,15 +4651,15 @@ TEST_F(EmbeddedTest, SafeTxLeavesTheDeviceReplacesStayInTheLastWalk) {
   memcpy(tx.m[kGasPrice].data() + 24, gas_price, 8);
   tx.m[kRefundReceiver] = filled(20, 0x66);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
-  const TypedRun plain = signSafeTx(catalog, nullptr, tx);
+  const EmbeddedRun plain = signSafeTx(catalog, nullptr, tx);
   ASSERT_TRUE(plain.signature) << dump(plain);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
 
   for (const char* program : {kSafeTxProgram, kSafeTxGasRolesProgram}) {
-    const TypedRun run = signSafeTx(catalog, program, tx);
+    const EmbeddedRun run = signSafeTx(catalog, program, tx);
     ASSERT_EQ(run.code, (FailureType)0) << dump(run);
     ASSERT_TRUE(run.signature) << dump(run);
-    EXPECT_EQ(run.signature_bytes, plain.signature_bytes);
+    EXPECT_EQ(run.sig, plain.sig);
     EXPECT_TRUE(run.shows("Value 7 Wei")) << dump(run);
     EXPECT_TRUE(run.shows("123456789000000000")) << dump(run);
     EXPECT_TRUE(run.shows("0x6666666666666666666666666666666666666666"))
@@ -4709,14 +4709,14 @@ TEST_F(EmbeddedTest, DecliningASafeBatchCallSignsNothing) {
   SafeTx tx(unhex("a238cbeb142c10ef7ad8442c6d1f9e89e07e7761"), data);
   tx.m[kOperation] = {1};
 
-  const TypedRun all = signSafeTx(catalog, kSafeTxProgram, tx);
+  const EmbeddedRun all = signSafeTx(catalog, kSafeTxProgram, tx);
   ASSERT_EQ(all.code, (FailureType)0) << dump(all);
   ASSERT_TRUE(all.signature) << dump(all);
   EXPECT_TRUE(hasScreen(all, "Safe batch", "Call 1 of 2")) << dump(all);
   EXPECT_TRUE(hasScreen(all, "Safe batch", "Call 2 of 2")) << dump(all);
   const int page = pageOf(all, "Safe batch");
   ASSERT_GE(page, 0);
-  const TypedRun run = signSafeTx(catalog, kSafeTxProgram, tx, page);
+  const EmbeddedRun run = signSafeTx(catalog, kSafeTxProgram, tx, page);
   EXPECT_EQ(run.code, FailureType_Failure_ActionCancelled) << dump(run);
   EXPECT_FALSE(run.signature);
   ASSERT_EQ(run.titles.size(), (size_t)page + 1u) << dump(run);
@@ -4731,14 +4731,14 @@ TEST_F(EmbeddedTest, AnEthereumTxAckDuringATypedInnerReplayIsRefused) {
   ScopedWallet wallet;
   catalog.add("token_transfer");
   const SafeTx tx(kToken, tokenTransfer(5));
-  const TypedRun control = signSafeTx(catalog, kSafeTxProgram, tx);
+  const EmbeddedRun control = signSafeTx(catalog, kSafeTxProgram, tx);
   ASSERT_EQ(control.code, (FailureType)0) << dump(control);
   EXPECT_TRUE(control.signature);
   EXPECT_TRUE(hasScreen(control, "Inner action", "Send")) << dump(control);
 
   Erc7730Workflow* workflow = erc7730_workflow_state();
   bool injected = false;
-  const TypedRun run = signSafeTx(catalog, kSafeTxProgram, tx, 200, [&] {
+  const EmbeddedRun run = signSafeTx(catalog, kSafeTxProgram, tx, 200, [&] {
     if (!workflow->typed_root || workflow->depth == 0 ||
         workflow->phase != ERC7730_WORKFLOW_CALLDATA ||
         eip712_stream_waiting() != EIP712_WANT_VALUE)
