@@ -5420,11 +5420,10 @@ TEST_F(ContactBookSigning, NearSwapDepositReset) {
 
 TEST_F(ContactBookSigning, NearSwapDeclineDeposit) {
   const PaymentCase cases[] = {
-      {"usdcsol-eth", Payment::Transfer}, {"usdcsol-eth", Payment::Checked},
-      {"sol-zec", Payment::Sol},          {"trx-eth", Payment::Trx},
-      {"usdttrx-eth", Payment::Trc20},    {"ton-eth", Payment::Ton},
-      {"xrp-eth", Payment::Xrp},          {"btc-eth", Payment::Bitcoin},
-      {"usdceth-zec", Payment::Erc20}};
+      {"usdcsol-eth", Payment::Checked}, {"sol-zec", Payment::Sol},
+      {"trx-eth", Payment::Trx},         {"usdttrx-eth", Payment::Trc20},
+      {"ton-eth", Payment::Ton},         {"xrp-eth", Payment::Xrp},
+      {"btc-eth", Payment::Bitcoin},     {"usdceth-zec", Payment::Erc20}};
   for (auto c : cases) {
     SCOPED_TRACE(c.pair);
     SCOPED_TRACE(static_cast<int>(c.kind));
@@ -5437,7 +5436,8 @@ TEST_F(ContactBookSigning, NearSwapDeclineDeposit) {
 }
 
 TEST_F(ContactBookSigning, NearSwapNonPayments) {
-  const PaymentCase cases[] = {{"usdttrx-eth", Payment::TronApprove}};
+  const PaymentCase cases[] = {{"usdceth-zec", Payment::Approve},
+                               {"usdttrx-eth", Payment::TronApprove}};
   for (auto c : cases) {
     SCOPED_TRACE(c.pair);
     auto baseline = paymentReview(c, Decision::Accept);
@@ -5503,7 +5503,7 @@ bool isDeposit(const std::pair<std::string, std::string>& page) {
 // Refused before any signature, and the device's last page says why.
 void expectRefusal(const PaymentRun& run) {
   EXPECT_EQ(FailureType_Failure_ActionCancelled, run.failure);
-  EXPECT_STREQ("Refused: payment does not match the signed 1Click order",
+  EXPECT_STREQ("Refused: not the signed 1Click payment",
                fsm_test_lastFailureMessage());
   std::string why;
   for (const auto& page : run.pages)
@@ -5511,8 +5511,8 @@ void expectRefusal(const PaymentRun& run) {
   ASSERT_FALSE(run.pages.empty());
   EXPECT_TRUE(isRefusal(run.pages.back())) << run.pages.back().first;
   EXPECT_EQ(
-      "This pays the swap deposit another coin or amount than the signed "
-      "order, or pays it twice. Nothing is signed.",
+      "Not the signed order's coin or amount, or a second payment. "
+      "Nothing is signed.",
       why);
 }
 
@@ -5663,41 +5663,28 @@ TEST_F(ContactBookSigning, NearSwapSameAmountElsewhereIsReviewedAsToday) {
   }
 }
 
-// An unchecked SPL transfer to the deposit's token account: its amount is
-// compared, and its own pages still follow the deposit page.
-TEST_F(ContactBookSigning, NearSwapUncheckedTransferShowsBothPages) {
-  const struct {
-    const char* pair;
-    Payment kind;
-  } cases[] = {{"usdcsol-eth", Payment::Transfer}};
-  for (const auto& c : cases) {
-    SCOPED_TRACE(c.pair);
-    SCOPED_TRACE(static_cast<int>(c.kind));
-    const auto order = verifiedOrder(c.pair);
-    const auto baseline = runPayment(c.kind, order);
+// An unchecked SPL transfer names no mint, so the device cannot tell the
+// deposit's token account: its own pages only, at any amount (flash budget).
+TEST_F(ContactBookSigning, NearSwapUncheckedTransferIsNotCompared) {
+  const auto order = verifiedOrder("usdcsol-eth");
+  for (int delta : {0, 1}) {
+    SCOPED_TRACE(delta);
+    const auto baseline = runPayment(Payment::Transfer, order, delta);
     ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
-    loadOrder(namedOrder(c.pair));
-    const auto run = runPayment(c.kind, order);
+    loadOrder(namedOrder("usdcsol-eth"));
+    const auto run = runPayment(Payment::Transfer, order, delta);
     EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
-    EXPECT_GE(depositPages(run.pages), 1u);
-    EXPECT_TRUE(missingPages(baseline.pages, run.pages).empty());
-    EXPECT_EQ(baseline.pages.size() + depositPages(run.pages),
-              run.pages.size());
+    EXPECT_EQ(baseline.pages, run.pages);
     contact_book_clear();
-    loadOrder(namedOrder(c.pair));
-    expectRefusal(runPayment(c.kind, order, 1));
-    expectEmptySlot();
   }
 }
 
 // Lamports or value moved to the deposit by anything but a payment (a nonce
-// withdrawal, an account close, a Wanchain-type request), or an approval of
-// the deposit, are refused.
+// withdrawal, an account close, a Wanchain-type request) are refused.
 TEST_F(ContactBookSigning, NearSwapOtherMovesToTheDepositAreRefused) {
   const PaymentCase cases[] = {{"usdcsol-eth", Payment::Close},
                                {"sol-zec", Payment::Withdraw},
-                               {"eth-zec", Payment::Wan},
-                               {"usdceth-zec", Payment::Approve}};
+                               {"eth-zec", Payment::Wan}};
   for (auto c : cases) {
     SCOPED_TRACE(c.pair);
     const auto order = verifiedOrder(c.pair);
