@@ -528,7 +528,11 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
     }
   }
   /* A definition that describes no item given has not said the order gives
-   * nothing: the device never states "Nothing" for it. */
+   * nothing: the device never states "Nothing" for it. Its receipts are still
+   * netted, on purpose, against the empty given list, so they show gross: an
+   * order that really gives nothing lands here too, and for it gross is net.
+   * The WARNING title and "+ items not listed here" say the given side is
+   * unknown. */
   const bool unread = settle->given_unread || !settle->gives;
   Erc7730SettleVerdict base = ERC7730_SETTLE_CALM;
   const char* receipt = NULL;

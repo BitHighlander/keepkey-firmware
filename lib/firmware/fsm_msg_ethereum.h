@@ -3039,7 +3039,8 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
       msg->value.bytes[1] == 0;
   if (workflow->phase == ERC7730_WORKFLOW_TYPED_DATA && !captured &&
       workflow->calldata.capture_found && !empty_count &&
-      (workflow->field.kind != 13 || workflow->field.pending_role < 17) &&
+      !(workflow->field.kind == 13 && (workflow->field.pending_role == 17 ||
+                                       workflow->field.pending_role == 18)) &&
       erc7730_workflow_certified(workflow) &&
       erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY)
     eip712_stream_leaf_covered();
