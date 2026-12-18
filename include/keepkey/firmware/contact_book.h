@@ -84,6 +84,8 @@ static inline bool contact_book_covered(void) { return false; }
 #include "keepkey/firmware/near_swap.h"
 void contact_book_store_order(const NearDeposit* deposit);
 bool contact_book_is_order(void);
+/* An order whose deposit is on Solana. */
+bool contact_book_is_sol_order(void);
 /* The payment to the recipient of the next confirm call: its token (contract
  * or mint, NULL for the coin) and big-endian base units, at most 32 bytes.
  * That call refuses a different amount of the order's asset to the deposit.
@@ -91,6 +93,13 @@ bool contact_book_is_order(void);
 bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
                       size_t size);
 bool contact_book_pay_u64(const uint8_t* token, size_t len, uint64_t amount);
+/* The next confirm call is a move that never pays the deposit: refused if its
+ * recipient is the deposit. Always true. */
+bool contact_book_refuse(void);
+/* Clears the order and shows why; false. The request must then fail. */
+bool contact_book_refuse_request(void);
+/* True once after a refusal: the Failure then says the device refused. */
+bool contact_book_refused(void);
 /* True once, right after that call showed the deposit page for exactly the
  * order's asset and amount: the signer then skips its own output page. */
 bool contact_book_covered(void);

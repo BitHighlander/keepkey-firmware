@@ -27,7 +27,9 @@ static bool proof_consuming;
 static bool is_order;
 static bool covered;
 static bool matched; /* a payment of this request covered the deposit */
-static int8_t paid;  /* 1 the order's amount, -1 another, 0 not comparable */
+static bool refused; /* the next Failure says the device refused */
+/* 1 the order's amount, -1 refused, 2 a payment not comparable, 0 none */
+static int8_t paid;
 static union {
   ContactBookEntry entry;
   NearDeposit order;
@@ -35,17 +37,34 @@ static union {
 
 bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
                       size_t size) {
-  uint8_t any = 0, diff = 0;
+  uint8_t any = 0, diff = len != proof.order.token_len;
   paid = 0;
   covered = false;
-  if (!is_order || len != proof.order.token_len) return true;
+  if (!is_order) return true;
+  /* An order whose asset the device knows has an amount: another asset or
+   * amount to its deposit is refused. */
   for (size_t i = 0; i < 32; i++) {
-    if (proof.order.token[i] != (i < len ? token[i] : 0)) return true;
     any |= proof.order.amount[i];
+    diff |= proof.order.token[i] ^ (i < len ? token[i] : 0);
     diff |= proof.order.amount[i] ^ (i + size < 32 ? 0 : amount[i + size - 32]);
   }
   if (any) paid = diff ? -1 : 1;
+  /* Without an amount the coin is still known not to be a token order's. */
+  else
+    paid = !len && proof.order.token_len ? -1 : 2;
   return true;
+}
+
+bool contact_book_refuse(void) {
+  paid = -1;
+  covered = false;
+  return true;
+}
+
+bool contact_book_refused(void) {
+  const bool r = refused;
+  refused = false;
+  return r;
 }
 
 bool contact_book_pay_u64(const uint8_t* token, size_t len, uint64_t amount) {
@@ -67,16 +86,22 @@ static int8_t payment(void) {
   return p;
 }
 
-/* A different amount of the signed asset to the deposit, or a second
- * payment of it in the same request, is refused. */
+bool contact_book_refuse_request(void) {
+  contact_book_clear();
+  refused = true;
+  review(ButtonRequestType_ButtonRequest_Other, "NEAR 1CLICK REFUSED",
+         "Not the signed order's coin or amount, or a second payment. "
+         "Nothing is signed.");
+  return false;
+}
+
+/* Another asset or amount to the deposit, or a second payment of it in the
+ * same request, is refused, and the device says so. */
 static bool deposit(int8_t p) {
-  if (p < 0 || (p > 0 && matched)) {
-    contact_book_clear();
-    return false;
-  }
+  if (p < 0 || (p > 0 && matched)) return contact_book_refuse_request();
   if (!near_swap_confirm(&proof.order)) return false;
-  covered = p > 0 && is_order;
-  matched |= covered;
+  covered = p == 1 && is_order;
+  matched |= p > 0;
   return true;
 }
 
@@ -87,6 +112,10 @@ void contact_book_store_order(const NearDeposit* deposit) {
 }
 
 bool contact_book_is_order(void) { return is_order; }
+
+bool contact_book_is_sol_order(void) {
+  return is_order && proof.order.source->kind == NEAR_SOL;
+}
 
 bool contact_book_confirm_evm(uint32_t chain, const uint8_t recipient[20]) {
   char network[20];
@@ -459,9 +488,15 @@ bool contact_book_confirm_address(const char* network, const char* address) {
       signed_address = raw;
     } else if (!strcmp(proof.order.source->prefix, "bch")) {
       if (!strncmp(signed_address, "bitcoincash:", 12)) signed_address += 12;
-      if (!strncmp(address, "bitcoincash:", 12)) address += 12;
+      if (!strncasecmp(address, "bitcoincash:", 12)) address += 12;
     }
-    return strcmp(signed_address, address) || deposit(p);
+    /* Another spelling of the deposit (letter case, a destination tag) is
+     * refused, not compared as some other address. */
+    const size_t n = strlen(signed_address);
+    if (strncasecmp(signed_address, address, n) ||
+        (address[n] && address[n] != '?'))
+      return true;
+    return deposit(strcmp(signed_address, address) ? -1 : p);
   }
   if (!address || !contact_book_match(network, CONTACT_BOOK_DEST_ADDRESS_TEXT,
                                       (const uint8_t*)address, strlen(address)))

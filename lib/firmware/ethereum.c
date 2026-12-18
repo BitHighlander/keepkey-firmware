@@ -1520,12 +1520,17 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     const bool deposit = order && !is_approve && wanchain_tx_type == 0 &&
                          msg->has_chain_id && msg->to.size == 20 &&
                          (data_total == 0 || token);
-    if ((deposit &&
-         !(contact_book_pay(
-               token ? msg->to.bytes : NULL, token ? 20 : 0,
-               token ? msg->data_initial_chunk.bytes + 36 : msg->value.bytes,
-               token ? 32 : msg->value.size) &&
-           contact_book_confirm_evm(chain_id, recipient))) ||
+    /* Any other request whose contract is the deposit (calldata, a Wanchain
+     * type) never pays it as signed, so it is refused. */
+    if ((order && msg->to.size == 20 &&
+         !((deposit
+                ? contact_book_pay(token ? msg->to.bytes : NULL, token ? 20 : 0,
+                                   token ? msg->data_initial_chunk.bytes + 36
+                                         : msg->value.bytes,
+                                   token ? 32 : msg->value.size)
+                : contact_book_refuse()) &&
+           contact_book_confirm_evm(chain_id,
+                                    deposit ? recipient : msg->to.bytes))) ||
         // cppcheck-suppress knownConditionTrueFalse
         (!(deposit && contact_book_covered()) &&
          !confirm(BRT, title, "%s", confirm_body_message))) {
