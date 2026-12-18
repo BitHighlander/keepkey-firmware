@@ -94,6 +94,8 @@ bool contact_book_pay_u64(const uint8_t* token, size_t len, uint64_t amount);
 /* The next confirm call is a move that never pays the deposit: refused if its
  * recipient is the deposit. Always true. */
 bool contact_book_refuse(void);
+/* Clears the order and shows why; false. The request must then fail. */
+bool contact_book_refuse_request(void);
 /* True once after a refusal: the Failure then says the device refused. */
 bool contact_book_refused(void);
 /* An unchecked SPL transfer: compared when the recipient is the deposit's

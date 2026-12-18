@@ -83,7 +83,8 @@ static bool solana_confirm_contact(const uint8_t key[SOL_PUBKEY_SIZE]) {
 
 /* Lamports moved by anything but a transfer never pay a 1Click deposit. */
 static bool solana_confirm_move(const uint8_t key[SOL_PUBKEY_SIZE]) {
-  return contact_book_refuse() && solana_confirm_contact(key);
+  return solana_isHostLutKey(solana_review_host_lut, key) ||
+         (contact_book_refuse() && solana_confirm_contact(key));
 }
 
 /* Inline keys are signed bytes even if a lookup entry has the same value. */
@@ -192,9 +193,13 @@ static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
   switch (pi->type) {
     case SOL_INSTR_TOKEN_TRANSFER:
       if (contact_book_is_order() &&
-          !contact_book_confirm_spl(
-              pi->program_id, tx->accounts[pi->acct_indices[1]], pi->amount))
-        return false;
+          !solana_isHostLutKey(solana_review_host_lut,
+                               tx->accounts[pi->acct_indices[1]])) {
+        if (!contact_book_confirm_spl(
+                pi->program_id, tx->accounts[pi->acct_indices[1]], pi->amount))
+          return false;
+        (void)contact_book_covered(); /* its own pages follow */
+      }
       source = "Transfer from token account";
       destination = "To token account";
       break;
@@ -1351,6 +1356,16 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
     }
   }
 
+  /* A 1Click order is for the next request, its deposit: a certified or
+   * compact (Raydium, Jupiter) review never checks one, so it is refused. */
+  if (contact_book_is_order() && (compact || certified_request) &&
+      !contact_book_refuse_request()) {
+    memzero(node, sizeof(*node));
+    fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                    _("Signing cancelled"));
+    layoutHome();
+    return;
+  }
   if (step == SOL_REVIEW_FINISH) {
     /* The original Start completed every applicable screen below. */
   } else if (compact) {
