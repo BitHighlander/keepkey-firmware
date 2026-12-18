@@ -91,6 +91,15 @@ bool contact_book_is_order(void);
 bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
                       size_t size);
 bool contact_book_pay_u64(const uint8_t* token, size_t len, uint64_t amount);
+/* The next confirm call is a move that never pays the deposit: refused if its
+ * recipient is the deposit. Always true. */
+bool contact_book_refuse(void);
+/* True once after a refusal: the Failure then says the device refused. */
+bool contact_book_refused(void);
+/* An unchecked SPL transfer: compared when the recipient is the deposit's
+ * token account of the order's mint. */
+bool contact_book_confirm_spl(const uint8_t program[32],
+                              const uint8_t recipient[32], uint64_t amount);
 /* True once, right after that call showed the deposit page for exactly the
  * order's asset and amount: the signer then skips its own output page. */
 bool contact_book_covered(void);
