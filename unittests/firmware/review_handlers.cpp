@@ -2679,8 +2679,8 @@ void zcashCheckTransparentBranch(uint32_t branch) {
   zcashSpecV6Sighash(t.msg, input_digest, nu63);
   ASSERT_EQ(zcashHex(kZcashTexStep2V6Sighash),
             std::vector<uint8_t>(nu63, nu63 + 32));
-  zcashSetBranch(t.msg, branch == kZcashBranchNu7 ? kZcashBranchNu8
-                                                 : kZcashBranchNu7);
+  zcashSetBranch(t.msg,
+                 branch == kZcashBranchNu7 ? kZcashBranchNu8 : kZcashBranchNu7);
   zcashSpecV6Sighash(t.msg, input_digest, other);
   zcashSetBranch(t.msg, branch);
   zcashSpecV6Sighash(t.msg, input_digest, requested);
@@ -2915,12 +2915,9 @@ TEST_F(ReviewHandlers, ZcashIronwoodSessionNeedsAnIronwoodBranch) {
   const struct {
     uint32_t branch;
     bool admitted;
-  } cases[] = {{kZcashBranchNu63, true},
-               {kZcashBranchNu7, true},
-               {kZcashBranchNu8, true},
-               {0x9230E142, false},
-               {kZcashBranchNu62, false},
-               {0, false},
+  } cases[] = {{kZcashBranchNu63, true},  {kZcashBranchNu7, true},
+               {kZcashBranchNu8, true},   {0x9230E142, false},
+               {kZcashBranchNu62, false}, {0, false},
                {0x77190AD8, false}};
   for (const auto& tc : cases) {
     SCOPED_TRACE(tc.branch);
