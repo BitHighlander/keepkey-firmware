@@ -746,13 +746,17 @@ def contracts(variant):
         jupiter = python_cases("test_jupiter_rfq", solana)
         if len(jupiter) < 115:
             fail("incomplete Jupiter RFQ control list")
+        settle = python_cases("test_block06_settlement", ROOT / "scripts" / "emulator")
+        if len(settle) < 8:
+            fail("incomplete block 6 settlement control list")
         for suite, cases in (
                 ("safe-incident", python_cases("test_msg_ethereum_erc7730_safe")),
                 ("native-contacts", python_cases("test_msg_native_certified_contacts") |
                  python_cases("test_msg_ethereum_certified_contacts")),
                 ("isolated-reviews", isolated_review_cases()),
                 ("solana-compact", compact),
-                ("jupiter-rfq", jupiter)):
+                ("jupiter-rfq", jupiter),
+                ("block06-settlement", settle)):
             yield f"junit-{suite}.xml", {variant: dict.fromkeys(sorted(cases), "pass")}
 
 
