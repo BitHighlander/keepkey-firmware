@@ -18,7 +18,6 @@ in one item (a zero word marked TYPE before the amounts, the real ERC-20
 type after them).
 """
 
-import copy
 import os
 import re
 import unittest
@@ -168,12 +167,14 @@ class TestBlock06Settlement(Erc7730Harness, common.KeepKeyTest):
         # order signed. The second TYPE is refused: the amounts were shown,
         # the type page is not, and nothing is signed.
         descriptor = settlement.seaport_descriptor()
+        fields = None
         for field in descriptor["display"]["formats"][
                 settlement.ORDER_FORMAT]["fields"]:
             if field["path"] == "consideration.[]":
                 fields = field["fields"]
                 fields[1]["params"] = {"settlement": "type"}
                 fields.insert(3, fields.pop(0))
+        self.assertIsNotNone(fields)
         self.assertEqual([f["path"] for f in fields],
                          ["identifierOrCriteria", "startAmount", "endAmount",
                           "itemType", "recipient"])
