@@ -25,10 +25,60 @@
 static bool proof_available;
 static bool proof_consuming;
 static bool is_order;
+static bool covered;
+static bool matched; /* a payment of this request covered the deposit */
+static int8_t paid;  /* 1 the order's amount, -1 another, 0 not comparable */
 static union {
   ContactBookEntry entry;
   NearDeposit order;
 } proof;
+
+bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
+                      size_t size) {
+  uint8_t any = 0, diff = 0;
+  paid = 0;
+  covered = false;
+  if (!is_order || len != proof.order.token_len) return true;
+  for (size_t i = 0; i < 32; i++) {
+    if (proof.order.token[i] != (i < len ? token[i] : 0)) return true;
+    any |= proof.order.amount[i];
+    diff |= proof.order.amount[i] ^ (i + size < 32 ? 0 : amount[i + size - 32]);
+  }
+  if (any) paid = diff ? -1 : 1;
+  return true;
+}
+
+bool contact_book_pay_u64(const uint8_t* token, size_t len, uint64_t amount) {
+  uint8_t be[8];
+  for (int i = 8; i--; amount >>= 8) be[i] = (uint8_t)amount;
+  return contact_book_pay(token, len, be, sizeof(be));
+}
+
+bool contact_book_covered(void) {
+  const bool c = covered;
+  covered = false;
+  return c;
+}
+
+static int8_t payment(void) {
+  const int8_t p = paid;
+  paid = 0;
+  covered = false;
+  return p;
+}
+
+/* A different amount of the signed asset to the deposit, or a second
+ * payment of it in the same request, is refused. */
+static bool deposit(int8_t p) {
+  if (p < 0 || (p > 0 && matched)) {
+    contact_book_clear();
+    return false;
+  }
+  if (!near_swap_confirm(&proof.order)) return false;
+  covered = p > 0 && is_order;
+  matched |= covered;
+  return true;
+}
 
 void contact_book_store_order(const NearDeposit* deposit) {
   contact_book_clear();
@@ -41,21 +91,23 @@ bool contact_book_is_order(void) { return is_order; }
 bool contact_book_confirm_evm(uint32_t chain, const uint8_t recipient[20]) {
   char network[20];
   uint8_t address[20];
+  const int8_t p = payment();
   snprintf(network, sizeof(network), "eip155:%lu", (unsigned long)chain);
   return !is_order || !recipient ||
          strcmp(network, proof.order.source->network) ||
          !near_swap_evm_address(proof.order.address, address) ||
-         memcmp(address, recipient, 20) || near_swap_confirm(&proof.order);
+         memcmp(address, recipient, 20) || deposit(p);
 }
 
 bool contact_book_confirm_ata(const uint8_t program[32], const uint8_t mint[32],
                               const uint8_t recipient[32]) {
   uint8_t owner[32], ata[32];
   size_t len = sizeof(owner);
+  const int8_t p = payment();
   return !is_order || proof.order.source->kind != NEAR_SOL ||
          !b58tobin(owner, &len, proof.order.address) || len != 32 ||
          !solana_deriveAssociatedTokenAddress(owner, program, mint, ata) ||
-         memcmp(ata, recipient, 32) || near_swap_confirm(&proof.order);
+         memcmp(ata, recipient, 32) || deposit(p);
 }
 
 static bool bitcoin_witness(const char* network, const uint8_t* address,
@@ -384,6 +436,8 @@ void contact_book_clear(void) {
   proof_available = false;
   proof_consuming = false;
   is_order = false;
+  covered = matched = false;
+  paid = 0;
   memzero(&proof, sizeof(proof));
 }
 
@@ -395,6 +449,7 @@ void contact_book_begin(void) {
 bool contact_book_consuming(void) { return proof_consuming; }
 
 bool contact_book_confirm_address(const char* network, const char* address) {
+  const int8_t p = payment();
   if (is_order && address && network &&
       !strcmp(network, proof.order.source->network)) {
     const char* signed_address = proof.order.address;
@@ -406,7 +461,7 @@ bool contact_book_confirm_address(const char* network, const char* address) {
       if (!strncmp(signed_address, "bitcoincash:", 12)) signed_address += 12;
       if (!strncmp(address, "bitcoincash:", 12)) address += 12;
     }
-    return strcmp(signed_address, address) || near_swap_confirm(&proof.order);
+    return strcmp(signed_address, address) || deposit(p);
   }
   if (!address || !contact_book_match(network, CONTACT_BOOK_DEST_ADDRESS_TEXT,
                                       (const uint8_t*)address, strlen(address)))

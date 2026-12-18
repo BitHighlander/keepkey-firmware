@@ -28,6 +28,12 @@ typedef struct {
   const NearChain* source;
   char address[256];
   char send[209]; /* 78 digits, point, space, 128-byte id and NUL */
+  /* amountIn as a big-endian integer, and the source token's contract or mint
+   * and its length (0 for the coin). A zero amount: the asset or amount is
+   * not known. */
+  uint8_t amount[32];
+  uint8_t token[32];
+  uint8_t token_len;
 } NearDeposit;
 
 typedef struct {

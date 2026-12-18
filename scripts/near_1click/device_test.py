@@ -222,7 +222,7 @@ def run_trial(client, source, dest):
             print("PASS   Order reviewed only. Nothing was signed.")
             return
         require_fresh(order, reply, started)
-        print("Only approve if NEAR 1CLICK and the normal signing details match.")
+        print("Only approve if NEAR 1CLICK and the remaining signing details match.")
         result = client.call(payment(source, refund_path, dict(order, **quote)))
         if source in EVM:
             require(len(result.signature_r) == len(result.signature_s) == 32,

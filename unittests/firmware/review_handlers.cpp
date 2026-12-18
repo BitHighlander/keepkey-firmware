@@ -14,6 +14,9 @@ extern "C" {
 #include "keepkey/firmware/bip85.h"
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/eip712_stream.h"
+#if !BITCOIN_ONLY
+#include "keepkey/firmware/contact_book.h"
+#endif
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/secp256k1.h"
 #include "trezor/crypto/sha2.h"
@@ -2406,6 +2409,93 @@ void zcashTexClaimDigest(ZcashTexStep2& t) {
       &in, 1, &out, 1, t.msg.transparent_digest.bytes));
 }
 }  // namespace
+
+#if !BITCOIN_ONLY
+NearDeposit nearTestDeposit(const char* pair);
+
+// A transparent-only ZEC payment to the signed 1Click deposit (0.05 ZEC):
+// the matched amount shows the NEAR 1CLICK page in place of the "Zcash
+// Output" page, another amount or a second payment to the deposit is refused
+// before any signature, and a later output of the same request is reviewed
+// as before.
+TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
+  const NearDeposit deposit = nearTestDeposit("zec-eth");
+  uint8_t raw[22];
+  ASSERT_EQ(22, base58_decode_check(deposit.address, HASHER_SHA2D, raw, 22));
+  std::vector<uint8_t> script = {0x76, 0xa9, 0x14};
+  script.insert(script.end(), raw + 2, raw + 22);
+  script.insert(script.end(), {0x88, 0xac});
+  const std::string page =
+      std::string("Send transparent ZEC?\n") + deposit.address;
+
+  enum Case { kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice };
+  std::vector<std::string> baseline;
+  for (Case c : {kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice}) {
+    SCOPED_TRACE(c);
+    auto t = zcashTexStep2(false);
+    const uint64_t amount = 5000000 + (c == kMore) - (c == kLess);
+    std::vector<ZcashTransparentOutput> outputs = {
+        zcashOutput(c == kOther ? t.output_script : script, amount)};
+    if (c == kOneTime) {
+      outputs.push_back(zcashOutput(t.input_script, 20000));
+      zcashSetPath(outputs[1].address_n, &outputs[1].address_n_count, 0, 2, 0);
+    }
+    if (c == kTwice) outputs.push_back(outputs[0]);
+    t.msg.n_transparent_outputs = outputs.size();
+    t.input.amount = kZcashTexStep2Fee;
+    std::vector<ZcashTransparentOutputDigestInfo> info;
+    for (const auto& o : outputs) {
+      t.input.amount += o.amount;
+      info.push_back({o.amount, o.script_pubkey.bytes, o.script_pubkey.size});
+    }
+    ZcashTransparentInputDigestInfo in = {
+        t.input.prevout_txid.bytes, 0,
+        t.input.sequence,           t.input.amount,
+        t.input_script.data(),      t.input_script.size()};
+    t.msg.has_transparent_digest = t.msg.has_sapling_digest = true;
+    t.msg.transparent_digest.size = 32;
+    ASSERT_TRUE(zcash_compute_orchard_transparent_sig_digest(
+        &in, 1, info.data(), info.size(), t.msg.transparent_digest.bytes));
+    zcashSet(t.msg.sapling_digest, std::vector<uint8_t>(32));
+    zcashPersonal("ZTxIdSaplingHash", {}, t.msg.sapling_digest.bytes);
+    if (c != kBaseline) contact_book_store_order(&deposit);
+
+    const auto run = zcashRunTex(t.msg, outputs, {t.input}, {});
+    const bool shown = zcashShown(run, "~ Verified deposit\nSend 0.05 ZEC");
+    if (c == kMore || c == kLess || c == kTwice) {
+      EXPECT_EQ(FailureType_Failure_ActionCancelled,
+                fsm_test_lastFailureCode());
+      EXPECT_FALSE(run.signed_pczt);
+      EXPECT_TRUE(run.transparent.empty());
+      EXPECT_EQ(c == kTwice, shown);
+      EXPECT_FALSE(contact_book_is_order());
+      continue;
+    }
+    ASSERT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+        << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(run.signed_pczt);
+    EXPECT_EQ(1u, run.transparent.size());
+    EXPECT_EQ(c == kMatched || c == kOneTime, shown);
+    EXPECT_EQ(c == kBaseline, zcashShown(run, page));
+    EXPECT_EQ(c == kOther, zcashShown(run, "Send transparent ZEC?\nt1VmmGiy"));
+    EXPECT_EQ(c == kOneTime, zcashShown(run, "To your one-time address:\n"));
+    if (c == kBaseline) baseline = run.screens;
+    if (c == kMatched) {
+      // Only the output page was replaced: fee and input pages remain.
+      std::vector<std::string> rest;
+      for (const auto& s : run.screens)
+        if (s.find("~ Verified deposit") != 0 && s != deposit.address &&
+            s.find(deposit.address) != 0)
+          rest.push_back(s);
+      std::vector<std::string> expected;
+      for (const auto& s : baseline)
+        if (s.find(page) != 0) expected.push_back(s);
+      EXPECT_EQ(expected, rest);
+    }
+    contact_book_clear();
+  }
+}
+#endif
 
 TEST_F(OfflineHandlers, ZcashFailedReplyReleasesArena) {
   auto t = zcashTexStep2(false);
