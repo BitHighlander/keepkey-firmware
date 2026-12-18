@@ -145,10 +145,19 @@ static const char* coin_ticker(uint64_t chain_id, const uint8_t token[20]) {
 }
 
 /* 0xEeee...EEeE: a router's name for the native coin, not a contract. */
-bool erc7730_settle_native_placeholder(const uint8_t token[20]) {
+static bool native_placeholder(const uint8_t token[20]) {
   for (size_t i = 0; i < 20; i++)
     if (token[i] != 0xee) return false;
   return true;
+}
+
+bool erc7730_settle_placeholder_refused(const Erc7730Settle* settle,
+                                        const uint8_t token[20]) {
+  return native_placeholder(token) ||
+         (all_zero(token, 20) &&
+          !(settle &&
+            (settle->item_seen & ERC7730_FORMATTER_FLAG_SETTLE_TYPE) &&
+            settle->item.kind == ERC7730_SETTLE_NATIVE));
 }
 
 void erc7730_settle_type(Erc7730Settle* settle, const uint8_t word[32]) {
@@ -250,7 +259,7 @@ void erc7730_settle_end_item(Erc7730Settle* settle, uint64_t chain_id) {
       /* A coin is the native coin exactly when its token is 0x0. */
       readable = readable &&
                  settle->item_native == (item->kind == ERC7730_SETTLE_NATIVE) &&
-                 !erc7730_settle_native_placeholder(item->token);
+                 !native_placeholder(item->token);
       memzero(item->id, sizeof(item->id));
     } else {
       readable = readable && (seen & ERC7730_FORMATTER_FLAG_SETTLE_ID);
@@ -428,7 +437,7 @@ bool erc7730_settle_format_nft_amount(Erc7730Settle* settle,
     return false;
   /* No NFT is a coin. ERC-721 calls move the ID as a token amount. The
    * table's 0xEeee...EEeE "ETH" is no contract at all. */
-  if (erc7730_settle_native_placeholder(token)) {
+  if (native_placeholder(token)) {
     settle->nft_placeholder = true;
     return true;
   }
