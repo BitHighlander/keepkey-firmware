@@ -1366,6 +1366,25 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
     return;
   }
 
+  /* With a 1Click order loaded, a request that is not a plain payment or
+   * token transfer is refused if its contract or an address word of its
+   * first data chunk is the deposit: it would not pay it as signed. */
+  if (contact_book_is_order() && data_total && msg->to.size == 20 &&
+      !ethereum_isStandardERC20Transfer(msg)) {
+    bool ok = contact_book_refuse() &&
+              contact_book_confirm_evm(chain_id, msg->to.bytes);
+    for (size_t i = 16; ok && i + 20 <= msg->data_initial_chunk.size; i += 32)
+      ok =
+          contact_book_refuse() &&
+          contact_book_confirm_evm(chain_id, msg->data_initial_chunk.bytes + i);
+    if (!ok) {
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      "Signing cancelled by user");
+      ethereum_signing_abort();
+      return;
+    }
+  }
+
   bool data_needs_confirm = true;
   bool fee_names_to = false;
   if (ethereum_contractHandled(data_total, msg, node)) {
