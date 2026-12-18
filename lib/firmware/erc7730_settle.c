@@ -157,16 +157,20 @@ bool erc7730_settle_placeholder_refused(const Erc7730Settle* settle,
          (all_zero(token, 20) &&
           !(settle &&
             (settle->item_seen & ERC7730_FORMATTER_FLAG_SETTLE_TYPE) &&
+            !settle->item_unreadable &&
             settle->item.kind == ERC7730_SETTLE_NATIVE));
 }
 
-void erc7730_settle_type(Erc7730Settle* settle, const uint8_t word[32]) {
-  if (!settle) return;
+bool erc7730_settle_type(Erc7730Settle* settle, const uint8_t word[32]) {
+  if (!settle) return true;
+  /* A second TYPE could change the kind an amount was shown as. */
+  if (settle->item_seen & ERC7730_FORMATTER_FLAG_SETTLE_TYPE) return false;
   /* An item type beyond Seaport's is not one the device can value. */
   if (!all_zero(word, 31) || word[31] > ERC7730_SETTLE_CRITERIA_MAX)
     settle->item_unreadable = true;
   settle->item.kind = word[31];
   settle->item_seen |= ERC7730_FORMATTER_FLAG_SETTLE_TYPE;
+  return true;
 }
 
 void erc7730_settle_id(Erc7730Settle* settle, const uint8_t word[32]) {
