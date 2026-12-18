@@ -5129,12 +5129,17 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
   memset(key(1), 0x11, 32);  // token or nonce account
   decode(2, to);
   if (token) decode(program, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
-  if (checked) {
-    decode(3, zeroToken ? "11111111111111111111111111111111"
-                        : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
-    uint8_t ata[32];
+  if (checked || kind == Payment::Transfer) {
+    // The deposit's token account; an unchecked transfer names no mint.
+    uint8_t mint[32], ata[32];
+    size_t n = 32;
+    ASSERT_TRUE(b58tobin(mint, &n,
+                         zeroToken
+                             ? "11111111111111111111111111111111"
+                             : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"));
+    if (checked) memcpy(key(3), mint, 32);
     ASSERT_TRUE(
-        solana_deriveAssociatedTokenAddress(key(2), key(program), key(3), ata));
+        solana_deriveAssociatedTokenAddress(key(2), key(program), mint, ata));
     memcpy(key(2), ata, 32);
   }
   if (kind == Payment::Withdraw) {
@@ -5162,10 +5167,11 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
     default:
       FAIL();
   }
-  if (kind == Payment::Sol || kind == Payment::Checked) {
+  if (kind == Payment::Sol || kind == Payment::Checked ||
+      kind == Payment::Transfer) {
     uint64_t amount = orderUnits64(order, delta);
-    for (int i = 0; i < 8; i++, amount >>= 8)
-      ix[kind == Payment::Sol ? 8 + i : 7 + i] = (uint8_t)amount;
+    const int at = kind == Payment::Sol ? 8 : kind == Payment::Checked ? 7 : 6;
+    for (int i = 0; i < 8; i++, amount >>= 8) ix[at + i] = (uint8_t)amount;
   }
   auto p = key(program + 2);  // skip blockhash
   *p++ = repeat;
@@ -5432,10 +5438,7 @@ TEST_F(ContactBookSigning, NearSwapDeclineDeposit) {
 
 TEST_F(ContactBookSigning, NearSwapNonPayments) {
   const PaymentCase cases[] = {{"usdceth-zec", Payment::Approve},
-                               {"usdttrx-eth", Payment::TronApprove},
-                               {"usdcsol-eth", Payment::Close},
-                               {"sol-zec", Payment::Withdraw},
-                               {"eth-zec", Payment::Wan}};
+                               {"usdttrx-eth", Payment::TronApprove}};
   for (auto c : cases) {
     SCOPED_TRACE(c.pair);
     auto baseline = paymentReview(c, Decision::Accept);
@@ -5501,6 +5504,8 @@ bool isDeposit(const std::pair<std::string, std::string>& page) {
 // Refused before any signature, and the device's last page says why.
 void expectRefusal(const PaymentRun& run) {
   EXPECT_EQ(FailureType_Failure_ActionCancelled, run.failure);
+  EXPECT_STREQ("Refused: payment does not match the signed 1Click order",
+               fsm_test_lastFailureMessage());
   std::string why;
   for (const auto& page : run.pages)
     if (isRefusal(page)) why += page.second;
@@ -5659,9 +5664,9 @@ TEST_F(ContactBookSigning, NearSwapSameAmountElsewhereIsReviewedAsToday) {
   }
 }
 
-// A deposit page without a comparable amount, an unpriced instruction:
-// both pages, as before. Another asset is refused (NearSwapAnotherAsset...).
-TEST_F(ContactBookSigning, NearSwapUnstatedAmountShowsBothPages) {
+// An unchecked SPL transfer to the deposit's token account: its amount is
+// compared, and its own pages still follow the deposit page.
+TEST_F(ContactBookSigning, NearSwapUncheckedTransferShowsBothPages) {
   const struct {
     const char* pair;
     Payment kind;
@@ -5680,6 +5685,28 @@ TEST_F(ContactBookSigning, NearSwapUnstatedAmountShowsBothPages) {
     EXPECT_EQ(baseline.pages.size() + depositPages(run.pages),
               run.pages.size());
     contact_book_clear();
+    loadOrder(namedOrder(c.pair));
+    expectRefusal(runPayment(c.kind, order, 1));
+    expectEmptySlot();
+  }
+}
+
+// Lamports or value moved to the deposit by anything but a payment (a nonce
+// withdrawal, an account close, a Wanchain-type request) are refused.
+TEST_F(ContactBookSigning, NearSwapOtherMovesToTheDepositAreRefused) {
+  const PaymentCase cases[] = {{"usdcsol-eth", Payment::Close},
+                               {"sol-zec", Payment::Withdraw},
+                               {"eth-zec", Payment::Wan}};
+  for (auto c : cases) {
+    SCOPED_TRACE(c.pair);
+    const auto order = verifiedOrder(c.pair);
+    ASSERT_EQ(0, runPayment(c.kind, order).failure)
+        << fsm_test_lastFailureMessage();
+    loadOrder(namedOrder(c.pair));
+    const auto run = runPayment(c.kind, order);
+    expectRefusal(run);
+    EXPECT_EQ(0u, depositPages(run.pages));
+    expectEmptySlot();
   }
 }
 

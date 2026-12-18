@@ -27,6 +27,7 @@ static bool proof_consuming;
 static bool is_order;
 static bool covered;
 static bool matched; /* a payment of this request covered the deposit */
+static bool refused; /* the next Failure says the device refused */
 static int8_t paid;  /* 1 the order's amount, -1 another, 0 not comparable */
 static union {
   ContactBookEntry entry;
@@ -47,7 +48,29 @@ bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
     diff |= proof.order.amount[i] ^ (i + size < 32 ? 0 : amount[i + size - 32]);
   }
   if (any) paid = diff ? -1 : 1;
+  /* Without an amount the coin is still known not to be a token order's. */
+  else if (!len && proof.order.token_len)
+    paid = -1;
   return true;
+}
+
+bool contact_book_refuse(void) {
+  paid = -1;
+  covered = false;
+  return true;
+}
+
+bool contact_book_refused(void) {
+  const bool r = refused;
+  refused = false;
+  return r;
+}
+
+bool contact_book_confirm_spl(const uint8_t program[32],
+                              const uint8_t recipient[32], uint64_t amount) {
+  return !is_order || proof.order.token_len != 32 ||
+         (contact_book_pay_u64(proof.order.token, 32, amount) &&
+          contact_book_confirm_ata(program, proof.order.token, recipient));
 }
 
 bool contact_book_pay_u64(const uint8_t* token, size_t len, uint64_t amount) {
@@ -74,6 +97,7 @@ static int8_t payment(void) {
 static bool deposit(int8_t p) {
   if (p < 0 || (p > 0 && matched)) {
     contact_book_clear();
+    refused = true;
     review(ButtonRequestType_ButtonRequest_Other, "NEAR 1CLICK REFUSED",
            "This pays the swap deposit another coin or amount than the signed "
            "order, or pays it twice. Nothing is signed.");
@@ -466,7 +490,13 @@ bool contact_book_confirm_address(const char* network, const char* address) {
       if (!strncmp(signed_address, "bitcoincash:", 12)) signed_address += 12;
       if (!strncmp(address, "bitcoincash:", 12)) address += 12;
     }
-    return strcmp(signed_address, address) || deposit(p);
+    /* Another spelling of the deposit (letter case, a destination tag) is
+     * refused, not compared as some other address. */
+    const size_t n = strlen(signed_address);
+    if (strncasecmp(signed_address, address, n) ||
+        (address[n] && address[n] != '?'))
+      return true;
+    return deposit(strcmp(signed_address, address) ? -1 : p);
   }
   if (!address || !contact_book_match(network, CONTACT_BOOK_DEST_ADDRESS_TEXT,
                                       (const uint8_t*)address, strlen(address)))
