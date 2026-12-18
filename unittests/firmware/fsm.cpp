@@ -5902,6 +5902,19 @@ TEST_F(ContactBookSigning, NearSwapUnknownTokenIsPaidOnce) {
   }
 }
 
+// Only a Solana order makes certified and Jupiter Solana reviews refuse.
+TEST_F(ContactBookSigning, NearSwapSolanaOrderIsKnown) {
+  for (const char* pair : {"sol-zec", "usdcsol-eth", "btc-eth", "eth-zec"}) {
+    SCOPED_TRACE(pair);
+    loadOrder(namedOrder(pair));
+    ASSERT_TRUE(contact_book_is_order());
+    EXPECT_EQ(std::string(pair).find("sol") != std::string::npos,
+              contact_book_is_sol_order());
+    contact_book_clear();
+  }
+  EXPECT_FALSE(contact_book_is_sol_order());
+}
+
 TEST_F(ContactBookSigning, NearSwapSecondOutputIsReviewed) {
   const auto order = verifiedOrder("btc-eth");
   const char* other = order.refund;
