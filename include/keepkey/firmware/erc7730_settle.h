@@ -106,13 +106,14 @@ typedef struct {
   const char* coin_as_nft;
 } Erc7730Settle;
 
-/* The screen's title: CALM is the neutral "Order summary", any other is a
- * WARNING; the verdict names its first warning line. */
+/* The screen's title: CALM is the neutral "Order summary" for a
+ * KeepKey-certified definition; a runtime definition, or any other verdict, is
+ * titled WARNING. The verdict names its first warning line. */
 typedef enum {
   ERC7730_SETTLE_CALM = 0,
   ERC7730_SETTLE_NOTHING,             /* nothing is paid to this wallet */
   ERC7730_SETTLE_UNVALUED,            /* only unknown tokens or NFTs */
-  ERC7730_SETTLE_GIVEN_UNREAD,        /* a given item the device did not read */
+  ERC7730_SETTLE_GIVEN_UNREAD,        /* given items unread or not described */
   ERC7730_SETTLE_COIN_AS_NFT,         /* an NFT item names a coin's contract */
   ERC7730_SETTLE_GIVES_UNKNOWN_TOKEN, /* gives an ERC-20 the table lacks */
   ERC7730_SETTLE_DUST,                /* every known coin is under the floor */
