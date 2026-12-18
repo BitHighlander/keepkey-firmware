@@ -711,7 +711,7 @@ static void show_erc7730_value(Erc7730Workflow* workflow, const char* text) {
         if (ok && workflow->identity.settlement &&
             (field->flags & ERC7730_FORMATTER_FLAG_SETTLE_TYPE)) {
           if (field->value_class == ERC7730_ABI_UINT)
-            erc7730_settle_type(&workflow->settle, field->value);
+            ok = erc7730_settle_type(&workflow->settle, field->value);
           else
             erc7730_settle_unreadable(&workflow->settle);
         }
@@ -866,15 +866,16 @@ static void deliver_erc7730_capture(Erc7730Workflow* workflow) {
             ? workflow->field.flags & (ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
                                        ERC7730_FORMATTER_FLAG_SETTLE_ID)
             : 0u;
+    bool ok = true;
     if (role && (cls != ERC7730_ABI_UINT || capture.length != 32))
       erc7730_settle_unreadable(&workflow->settle);
     else if (role == ERC7730_FORMATTER_FLAG_SETTLE_TYPE)
-      erc7730_settle_type(&workflow->settle, capture.data);
+      ok = erc7730_settle_type(&workflow->settle, capture.data);
     else if (role == ERC7730_FORMATTER_FLAG_SETTLE_ID)
       erc7730_settle_id(&workflow->settle, capture.data);
     char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
-    if (!erc7730_workflow_format_captured_raw(workflow, formatted,
-                                              sizeof(formatted))) {
+    if (!ok || !erc7730_workflow_format_captured_raw(workflow, formatted,
+                                                     sizeof(formatted))) {
       fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                          _("Unable to format ERC-7730 field"));
     } else {
