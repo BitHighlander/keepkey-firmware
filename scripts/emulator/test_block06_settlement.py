@@ -11,7 +11,8 @@ order gave away the NFT. The device now never says an order gives nothing,
 and only a KeepKey-certified definition gets the neutral title.
 
 evm-decode.1: an ERC-20 item naming 0xEeee...EEeE, the token table's mainnet
-"ETH" sentinel, read "1 ETH" on its amount page. It is refused.
+"ETH" sentinel, read "1 ETH" on its amount page; so did one naming 0x0, the
+definition's native alias. Both are refused.
 """
 
 import copy
@@ -102,10 +103,9 @@ class TestBlock06Settlement(Erc7730Harness, common.KeepKeyTest):
             self._certified(LISTING, settlement.seaport_descriptor()),
             [(SUMMARY, LISTING_BODY)])
 
-    def test_an_erc20_item_naming_the_native_placeholder_is_refused(self):
-        doc = settlement._paid(
-            LISTING, (1, settlement.EEEE, "1000000000000000000",
-                      settlement.SIGNER))
+    def _refused(self, doc):
+        """`doc` under the runtime-tier settlement definition: the device
+        refuses a field, and no page reads "1 ETH"."""
         program = erc7730_compiler.compile_eip712(
             settlement.seaport_descriptor(), doc,
             capabilities=EXTENDED_CAPABILITIES)
@@ -118,11 +118,30 @@ class TestBlock06Settlement(Erc7730Harness, common.KeepKeyTest):
                        "Unable to format ERC-7730 field")
         self.assertFalse([text for _, text in self.screens
                           if re.search(r"\b1 +ETH\b", text)], self.screens)
+
+    def test_an_erc20_item_naming_the_native_placeholder_is_refused(self):
+        self._refused(settlement._paid(
+            LISTING, (1, settlement.EEEE, "1000000000000000000",
+                      settlement.SIGNER)))
         # Control: WETH, the same amount, reads as WETH.
         pages = self._sign(settlement._paid(
             LISTING, (1, settlement.WETH, "1000000000000000000",
                       settlement.SIGNER)))
         self.assertIn("1 WETH", "\n".join(text for _, text in pages))
+
+    def test_an_erc20_item_naming_the_zero_address_is_refused(self):
+        # 0x0 is the definition's native alias: on an ERC-20 item it read
+        # "Payment type: ERC-20 (1)", then "Payment amount: 1 ETH", with no
+        # "Signer native alias" line, and the order signed.
+        self._refused(settlement._paid(
+            LISTING, (1, settlement.ZERO, "1000000000000000000",
+                      settlement.SIGNER),
+            (0, settlement.ZERO, "1000000000000000", settlement.SIGNER)))
+        # Control: the native coin item, the same amount, reads as ETH.
+        pages = self._sign(settlement._paid(
+            LISTING, (0, settlement.ZERO, "1000000000000000000",
+                      settlement.SIGNER)))
+        self.assertIn("1 ETH", "\n".join(text for _, text in pages))
 
 
 if __name__ == "__main__":
