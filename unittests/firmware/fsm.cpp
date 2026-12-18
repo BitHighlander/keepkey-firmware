@@ -5069,10 +5069,12 @@ enum class Payment {
   Withdraw
 };
 
-// Test variants: an all-zero token contract or mint, and a Solana payment
-// instruction repeated in one transaction.
+// Test variants: an all-zero token contract or mint, a Solana payment
+// instruction repeated in one transaction, and an unchecked SPL transfer to
+// the deposit wallet itself instead of its token account.
 bool zeroToken = false;
 int repeat = 1;
+bool depositWallet = false;
 
 // The signed amountIn of a fixture, plus delta, as a 256-bit big-endian word.
 std::vector<uint8_t> orderUnits(const NearOrder& order, int delta) {
@@ -5140,7 +5142,7 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
     if (checked) memcpy(key(3), mint, 32);
     ASSERT_TRUE(
         solana_deriveAssociatedTokenAddress(key(2), key(program), mint, ata));
-    memcpy(key(2), ata, 32);
+    if (!depositWallet) memcpy(key(2), ata, 32);
   }
   if (kind == Payment::Withdraw) {
     decode(3, "SysvarRecentB1ockHashes11111111111111111111");
@@ -5665,17 +5667,26 @@ TEST_F(ContactBookSigning, NearSwapSameAmountElsewhereIsReviewedAsToday) {
 
 // An unchecked SPL transfer names no mint, so the device cannot tell the
 // deposit's token account: its own pages only, at any amount (flash budget).
+// Even a transfer whose destination is the deposit wallet itself is never
+// shown as the verified deposit.
 TEST_F(ContactBookSigning, NearSwapUncheckedTransferIsNotCompared) {
+  struct Reset {
+    ~Reset() { depositWallet = false; }
+  } reset;
   const auto order = verifiedOrder("usdcsol-eth");
-  for (int delta : {0, 1}) {
-    SCOPED_TRACE(delta);
-    const auto baseline = runPayment(Payment::Transfer, order, delta);
-    ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
-    loadOrder(namedOrder("usdcsol-eth"));
-    const auto run = runPayment(Payment::Transfer, order, delta);
-    EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
-    EXPECT_EQ(baseline.pages, run.pages);
-    contact_book_clear();
+  for (bool wallet : {false, true}) {
+    depositWallet = wallet;
+    for (int delta : {0, 1}) {
+      SCOPED_TRACE(testing::Message() << wallet << " " << delta);
+      const auto baseline = runPayment(Payment::Transfer, order, delta);
+      ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
+      loadOrder(namedOrder("usdcsol-eth"));
+      const auto run = runPayment(Payment::Transfer, order, delta);
+      EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
+      EXPECT_EQ(baseline.pages, run.pages);
+      EXPECT_EQ(0u, depositPages(run.pages));
+      contact_book_clear();
+    }
   }
 }
 

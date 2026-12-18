@@ -45,6 +45,8 @@
 #include "keepkey/rand/rng.h"
 #include "trezor/crypto/rand.h"
 
+#include <locale.h>
+#include <reent.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -97,7 +99,6 @@ __attribute__((used, noreturn)) void _free_r(struct _reent *r, void *p) {
 /* newlib's printf asks for the locale only for the ' grouping flag. The
  * firmware runs in the C locale; answering with it here keeps newlib's
  * locale tables (__global_locale, 364 B of .data) out of the image. */
-#include <locale.h>
 __attribute__((used)) struct lconv *_localeconv_r(struct _reent *r) {
   static const struct lconv c_locale = {.decimal_point = (char *)".",
                                         .thousands_sep = (char *)"",
@@ -111,14 +112,15 @@ __attribute__((used)) struct lconv *_localeconv_r(struct _reent *r) {
  * keep the block in .bss instead of newlib's initialised impure_data (the
  * stdio and rand48 fields it initialises are never used: no stdio, no rand48).
  * Same RAM, 1 KB less flash. */
-#include <reent.h>
 static struct _reent kk_reent;
 struct _reent *_impure_ptr = &kk_reent;
 
 /* newlib's word-at-a-time strcmp is 444 B; a byte loop gives the same
- * result sign. Neither is constant-time: callers that compare secrets for
- * equality (PIN re-entry, the BIP-39 cache) compare values the user typed,
- * and the stored PIN check uses memcmp_cst. */
+ * result sign. Neither is constant-time. The callers that compare secrets
+ * with strcmp never relied on that: PIN and wipe code re-entry compare PINs
+ * the user typed, and the BIP-39 cache (upstream trezor-crypto) compares the
+ * stored mnemonic with the cached one. The stored PIN check uses memcmp_s,
+ * which on the device is built on memcmp_cst. */
 __attribute__((used)) int strcmp(const char *a, const char *b) {
   const unsigned char *x = (const unsigned char *)a,
                       *y = (const unsigned char *)b;
