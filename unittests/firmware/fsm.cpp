@@ -5437,8 +5437,7 @@ TEST_F(ContactBookSigning, NearSwapDeclineDeposit) {
 }
 
 TEST_F(ContactBookSigning, NearSwapNonPayments) {
-  const PaymentCase cases[] = {{"usdceth-zec", Payment::Approve},
-                               {"usdttrx-eth", Payment::TronApprove}};
+  const PaymentCase cases[] = {{"usdttrx-eth", Payment::TronApprove}};
   for (auto c : cases) {
     SCOPED_TRACE(c.pair);
     auto baseline = paymentReview(c, Decision::Accept);
@@ -5692,11 +5691,13 @@ TEST_F(ContactBookSigning, NearSwapUncheckedTransferShowsBothPages) {
 }
 
 // Lamports or value moved to the deposit by anything but a payment (a nonce
-// withdrawal, an account close, a Wanchain-type request) are refused.
+// withdrawal, an account close, a Wanchain-type request), or an approval of
+// the deposit, are refused.
 TEST_F(ContactBookSigning, NearSwapOtherMovesToTheDepositAreRefused) {
   const PaymentCase cases[] = {{"usdcsol-eth", Payment::Close},
                                {"sol-zec", Payment::Withdraw},
-                               {"eth-zec", Payment::Wan}};
+                               {"eth-zec", Payment::Wan},
+                               {"usdceth-zec", Payment::Approve}};
   for (auto c : cases) {
     SCOPED_TRACE(c.pair);
     const auto order = verifiedOrder(c.pair);
@@ -5707,6 +5708,30 @@ TEST_F(ContactBookSigning, NearSwapOtherMovesToTheDepositAreRefused) {
     expectRefusal(run);
     EXPECT_EQ(0u, depositPages(run.pages));
     expectEmptySlot();
+  }
+}
+
+// An order whose token the device cannot name has no amount to compare: its
+// first payment shows both pages, a second one is refused.
+TEST_F(ContactBookSigning, NearSwapUnknownTokenIsPaidOnce) {
+  struct Reset {
+    ~Reset() { repeat = 1; }
+  } reset;
+  const auto order = verifiedOrder("usdcsol-eth");
+  NearDeposit unknown = order.deposit;
+  memset(unknown.amount, 0, sizeof(unknown.amount));
+  unknown.token_len = 1;
+  for (int n : {1, 2}) {
+    SCOPED_TRACE(n);
+    repeat = n;
+    contact_book_store_order(&unknown);
+    const auto run = runPayment(Payment::Checked, order);
+    EXPECT_GE(depositPages(run.pages), 1u);
+    if (n == 1)
+      EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
+    else
+      expectRefusal(run);
+    contact_book_clear();
   }
 }
 

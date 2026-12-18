@@ -28,7 +28,8 @@ static bool is_order;
 static bool covered;
 static bool matched; /* a payment of this request covered the deposit */
 static bool refused; /* the next Failure says the device refused */
-static int8_t paid;  /* 1 the order's amount, -1 another, 0 not comparable */
+/* 1 the order's amount, -1 refused, 2 a payment not comparable, 0 none */
+static int8_t paid;
 static union {
   ContactBookEntry entry;
   NearDeposit order;
@@ -49,8 +50,8 @@ bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
   }
   if (any) paid = diff ? -1 : 1;
   /* Without an amount the coin is still known not to be a token order's. */
-  else if (!len && proof.order.token_len)
-    paid = -1;
+  else
+    paid = !len && proof.order.token_len ? -1 : 2;
   return true;
 }
 
@@ -92,20 +93,22 @@ static int8_t payment(void) {
   return p;
 }
 
+bool contact_book_refuse_request(void) {
+  contact_book_clear();
+  refused = true;
+  review(ButtonRequestType_ButtonRequest_Other, "NEAR 1CLICK REFUSED",
+         "This pays the swap deposit another coin or amount than the signed "
+         "order, or pays it twice. Nothing is signed.");
+  return false;
+}
+
 /* Another asset or amount to the deposit, or a second payment of it in the
  * same request, is refused, and the device says so. */
 static bool deposit(int8_t p) {
-  if (p < 0 || (p > 0 && matched)) {
-    contact_book_clear();
-    refused = true;
-    review(ButtonRequestType_ButtonRequest_Other, "NEAR 1CLICK REFUSED",
-           "This pays the swap deposit another coin or amount than the signed "
-           "order, or pays it twice. Nothing is signed.");
-    return false;
-  }
+  if (p < 0 || (p > 0 && matched)) return contact_book_refuse_request();
   if (!near_swap_confirm(&proof.order)) return false;
-  covered = p > 0 && is_order;
-  matched |= covered;
+  covered = p == 1 && is_order;
+  matched |= p > 0;
   return true;
 }
 
@@ -488,7 +491,7 @@ bool contact_book_confirm_address(const char* network, const char* address) {
       signed_address = raw;
     } else if (!strcmp(proof.order.source->prefix, "bch")) {
       if (!strncmp(signed_address, "bitcoincash:", 12)) signed_address += 12;
-      if (!strncmp(address, "bitcoincash:", 12)) address += 12;
+      if (!strncasecmp(address, "bitcoincash:", 12)) address += 12;
     }
     /* Another spelling of the deposit (letter case, a destination tag) is
      * refused, not compared as some other address. */
