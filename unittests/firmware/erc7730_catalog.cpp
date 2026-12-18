@@ -2982,6 +2982,10 @@ struct ScopedWallet {
   uint8_t* previous = emulator_flash_base;
   ScopedWallet() {
     emulator_flash_base = bytes.data();
+    // The first preload of the process initialises the board, fsm and USB,
+    // which resets storage: do it before the wallet is loaded, so a test
+    // passes alone as it does after another suite (as HiveScreens::SetUp).
+    EXPECT_TRUE(kkconfirm_preload(0, 0));
     storage_init();
     storage_setMnemonic("all all all all all all all all all all all all");
   }
