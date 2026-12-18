@@ -438,7 +438,7 @@ KNOWN_CAPABILITIES = frozenset((
     "evm-certified-intent", "evm-max-amount-review", "evm-tx-metadata",
     "evm-signed-token-identity", "evm-unknown-token-review", "hive-release-review",
     "legacy-evm-router-signing", "maya-single-message", "monero-signing",
-    "near-swap-order", "osmosis-wire-guards",
+    "near-swap-matched", "near-swap-order", "osmosis-wire-guards",
     "permit2-review", "prompt-workflow-unwind", "protected-ping-presence",
     "ripple-memo-policy", "session-trust-lifetime", "solana-certified-review",
     "solana-lut-attestation", "solana-runtime-review", "solana-two-step-signing",
@@ -507,7 +507,7 @@ RELEASE_CAPABILITIES["7.17.0"] = {
         "erc7730-typed-iteration", "erc7730-typed-settlement",
         "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
         "unverified-tx-confirm", "evm-signed-token-identity",
-        "solana-two-step-signing", "near-swap-order",
+        "solana-two-step-signing", "near-swap-order", "near-swap-matched",
     },
 }
 
