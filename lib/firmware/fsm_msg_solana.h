@@ -81,6 +81,11 @@ static bool solana_confirm_contact(const uint8_t key[SOL_PUBKEY_SIZE]) {
   return solana_confirm_paid(key, NULL, NULL);
 }
 
+/* Lamports moved by anything but a transfer never pay a 1Click deposit. */
+static bool solana_confirm_move(const uint8_t key[SOL_PUBKEY_SIZE]) {
+  return contact_book_refuse() && solana_confirm_contact(key);
+}
+
 /* Inline keys are signed bytes even if a lookup entry has the same value. */
 static bool solana_confirm_inline_key(const char* title, const char* label,
                                       const uint8_t key[SOL_PUBKEY_SIZE]) {
@@ -187,7 +192,8 @@ static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
   switch (pi->type) {
     case SOL_INSTR_TOKEN_TRANSFER:
       if (contact_book_is_order() &&
-          !solana_confirm_contact(tx->accounts[pi->acct_indices[1]]))
+          !contact_book_confirm_spl(
+              pi->program_id, tx->accounts[pi->acct_indices[1]], pi->amount))
         return false;
       source = "Transfer from token account";
       destination = "To token account";
@@ -358,8 +364,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       return solana_confirm_account(title, "Advance nonce account", pi->from);
 
     case SOL_INSTR_SYSTEM_WITHDRAW_NONCE: {
-      if (!contact_book_is_order() && !solana_confirm_contact(pi->to))
-        return false;
+      if (!solana_confirm_move(pi->to)) return false;
       /* Withdrawing the full balance can destroy the nonce account. */
       if (!solana_confirm_account(title, "Nonce account", pi->from)) {
         return false;
@@ -560,8 +565,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                                     pi->from);
 
     case SOL_INSTR_TOKEN_CLOSE_ACCOUNT: {
-      if (!contact_book_is_order() && !solana_confirm_contact(pi->to))
-        return false;
+      if (!solana_confirm_move(pi->to)) return false;
       /* Closing sweeps the ENTIRE lamport balance (invisible to the device). */
       if (memcmp(pi->program_id, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) ==
           0) {
@@ -609,6 +613,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
     }
 
     case SOL_INSTR_STAKE_WITHDRAW: {
+      if (contact_book_is_order() && !solana_confirm_move(pi->to)) return false;
       if (!solana_confirm_account(title, "Withdraw from stake", pi->from)) {
         return false;
       }
@@ -674,6 +679,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
     }
 
     case SOL_INSTR_VOTE_WITHDRAW: {
+      if (contact_book_is_order() && !solana_confirm_move(pi->to)) return false;
       if (!solana_confirm_account(title, "Withdraw from vote", pi->from)) {
         return false;
       }

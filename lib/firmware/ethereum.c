@@ -1552,6 +1552,10 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                token ? msg->data_initial_chunk.bytes + 36 : msg->value.bytes,
                token ? 32 : msg->value.size) &&
            contact_book_confirm_evm(chain_id, recipient))) ||
+        /* Any other request whose contract is the deposit never pays it. */
+        (order && !deposit && msg->to.size == 20 &&
+         !(contact_book_refuse() &&
+           contact_book_confirm_evm(chain_id, msg->to.bytes))) ||
         // cppcheck-suppress knownConditionTrueFalse
         (!(deposit && contact_book_covered()) &&
          !confirm(BRT, title, "%s", confirm_body_message))) {

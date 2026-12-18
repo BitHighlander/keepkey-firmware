@@ -353,6 +353,7 @@ static bool asset(const char* id, int places, bytes value, NearDeposit* source,
     }
     break;
   }
+  if (source && !key) source->token_len = 1; /* a token, not the coin */
   if (source && key) {
     memcpy(source->token, key, len);
     source->token_len = len;
