@@ -923,6 +923,10 @@ static bool consume_formatter_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
     else
       v->second_word_other = true;
   }
+  /* A SETTLE role reads every element of an array, never one picked. */
+  if (role == 1 && (v->formatter_flags & ERC7730_FORMATTER_FLAGS_SETTLE) &&
+      v->path_arrays[index] == 0xff)
+    return false;
   if (source == 1) {
     const uint8_t argument_array = v->path_arrays[index];
     if (argument_array != 0xff) v->formatter_any_array = true;
@@ -1115,7 +1119,9 @@ static bool finish_binding(Erc7730CatalogVerifier* v) {
         return false;
       v->binding_domain_fields |= (uint8_t)(1u << field);
       /* Field 1 is the domain name, operation 1 an exact signed string. */
-      if (field == 1 && operation == 1) v->binding_name_pinned = true;
+      if (field == 1 && operation == 1 &&
+          literal_class(v, literal) == ERC7730_CLASS_STRING_REF)
+        v->binding_name_pinned = true;
       break;
     }
     case 3: {

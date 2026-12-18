@@ -99,7 +99,8 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
                 self.assertEqual([t for t, _ in self._first_pages()],
                                  [title, "Transaction"])
         # 2^255 is UNLIMITED for the warning too: it comes first, then the
-        # approve screen states the allowance as UNLIMITED.
+        # approve screen states UNLIMITED and the whole number (an ERC-721
+        # token ID).
         self._signed(self._tx(True, 1 << 255))
         pages = self._first_pages()
         self.assertTrue(pages[0][1].startswith(
@@ -107,7 +108,7 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
         self.assertIn(
             ("Approve",
              "Unknown token contract 0x" + "42" * 20 + "\nAllow 0x" + "24" * 20 +
-             " to withdraw up to UNLIMITED?"), pages)
+             " UNLIMITED amount or token ID: " + str(1 << 255) + "?"), pages)
 
     def test_padded_zero_value_keeps_exact_token_review(self):
         for approve in (False, True):

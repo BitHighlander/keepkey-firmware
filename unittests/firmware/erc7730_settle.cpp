@@ -129,6 +129,8 @@ const char* kCriteria =
     "This wallet gives an item by criteria: the buyer picks its ID (on a "
     "token, ERC-721 IDs are amounts).";
 const char* kMoreItems = "This wallet gives more items than this screen lists.";
+const char* kUnread = "Some outgoing items are not listed.";
+const char* kNotListed = "+ items not listed here";
 
 }  // namespace
 
@@ -205,12 +207,14 @@ TEST(Erc7730Settle, OnlyUnknownTokensOrNftsForWhatIsGivenWarns) {
           .pay(2, kNft, "1", "1", true, "7")
           .review(1, ERC7730_SETTLE_UNVALUED),
       screen({kUnknown}, kSellerNft, std::string("NFT ID 7\n") + kNftAddress));
-  // Without anything given, the same receipt is not a warning.
-  EXPECT_EQ(
-      Order().pay(1, kWorthless, "5", true).review(1, ERC7730_SETTLE_CALM),
-      screen({}, "Nothing",
-             "5\nunknown token\n"
-             "0x1111111111111111111111111111111111111111"));
+  // Without anything given described, the receipt is listed and the side
+  // given is not stated as nothing (block 6 p1.2).
+  EXPECT_EQ(Order()
+                .pay(1, kWorthless, "5", true)
+                .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+            screen({kUnread}, kNotListed,
+                   "5\nunknown token\n"
+                   "0x1111111111111111111111111111111111111111"));
 }
 
 // Dust is a fact the device states, never a reason to be calm: a coin under
@@ -322,11 +326,11 @@ TEST(Erc7730Settle, NftsAndTotalsAreListed) {
                 .review(1, ERC7730_SETTLE_CALM),
             screen({}, kSellerNft,
                    std::string("0.003 ETH\n4 of NFT ID 7\n") + kNftAddress));
-  EXPECT_EQ(
-      Order()
-          .pay(4, kNft, "1", "1", true, "12345")
-          .review(1, ERC7730_SETTLE_CALM),
-      screen({}, "Nothing", std::string("1 NFT by criteria\n") + kNftAddress));
+  EXPECT_EQ(Order()
+                .pay(4, kNft, "1", "1", true, "12345")
+                .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+            screen({kUnread}, kNotListed,
+                   std::string("1 NFT by criteria\n") + kNftAddress));
   // More distinct items than the device lists: summed up, never valued.
   EXPECT_EQ(
       Order()
@@ -341,6 +345,7 @@ TEST(Erc7730Settle, NftsAndTotalsAreListed) {
                  std::string(kNftAddress) + "\n+ items not listed here"));
   // A total that overflows is not listed.
   EXPECT_NE(Order()
+                .give()
                 .pay(0, kZero, kMax, true)
                 .pay(0, kZero, "1", true)
                 .review(1, ERC7730_SETTLE_CALM)
@@ -543,9 +548,10 @@ TEST(Erc7730Settle, AnItemWithoutRecipientIsGiven) {
   EXPECT_TRUE(order.settle.gives);
   EXPECT_EQ(order.pay(0, kZero, "1", true).review(1, ERC7730_SETTLE_DUST),
             screen({kUnderEth}, kSellerNft, "1 Wei"));
-  // Control: nothing given, the same receipt is not a warning.
-  EXPECT_EQ(Order().pay(0, kZero, "1", true).review(1, ERC7730_SETTLE_CALM),
-            screen({}, "Nothing", "1 Wei"));
+  // Nothing given described: no dust line, and never "You give: Nothing".
+  EXPECT_EQ(
+      Order().pay(0, kZero, "1", true).review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+      screen({kUnread}, kNotListed, "1 Wei"));
 }
 
 namespace {
@@ -1446,4 +1452,84 @@ TEST(Erc7730Settle, ReviewR3NeverAnNft) {
       .give(2, kLdo, "1", nullptr, "1000000")
       .pay(0, kZero, kCent, true)
       .review(1, ERC7730_SETTLE_CALM);
+}
+
+// Block 6 p1.2 / p1.3: a definition that omits the offer (a certified
+// authoring mistake, or a runtime signer) described no item given. The real
+// listing's payment then read "Order summary | You give: Nothing | You
+// receive: 0.5534078319 ETH" while the order gave the NFT. The device never
+// states that an order gives nothing: the side given is not listed, and the
+// screen warns.
+TEST(Erc7730Settle, ReviewB6NoItemGivenDescribedIsNeverNothing) {
+  EXPECT_EQ(Order()
+                .pay(0, kZero, "553407831900000000", true)
+                .pay(0, kZero, "5590000000000000", false)
+                .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+            screen({kUnread}, kNotListed, "0.5534078319 ETH"));
+  // Nothing described on either side.
+  EXPECT_EQ(Order().review(1, ERC7730_SETTLE_GIVEN_UNREAD),
+            screen({kUnread}, kNotListed, "Nothing"));
+  // Control: the same listing with its offer described stays neutral.
+  EXPECT_EQ(Order()
+                .give()
+                .pay(0, kZero, "553407831900000000", true)
+                .pay(0, kZero, "5590000000000000", false)
+                .review(1, ERC7730_SETTLE_CALM),
+            screen({}, kSellerNft, "0.5534078319 ETH"));
+}
+
+// Block 6 evm-decode.1 follow-up: an ERC-20 item naming 0x0 read "1 ETH" on
+// its amount page (0x0 is the definition's native alias) and no "Signer
+// native alias" line said so. 0x0 is the native coin only on an item whose
+// TYPE was shown as the native coin; 0xEeee...EEeE never is. The device
+// refuses the field otherwise.
+TEST(Erc7730Settle, ReviewB6ANativePlaceholderOnlyNamesANativeItem) {
+  const auto zero = address(kZero);
+  const auto eeee = address(kEeee);
+  const auto weth = address(kWeth);
+  for (unsigned type = 0; type <= ERC7730_SETTLE_CRITERIA_MAX; type++) {
+    SCOPED_TRACE(type);
+    Erc7730Settle settle{};
+    erc7730_settle_type(&settle, word(std::to_string(type).c_str()).data());
+    EXPECT_EQ(erc7730_settle_placeholder_refused(&settle, zero.data()),
+              type != ERC7730_SETTLE_NATIVE);
+    EXPECT_TRUE(erc7730_settle_placeholder_refused(&settle, eeee.data()));
+    EXPECT_FALSE(erc7730_settle_placeholder_refused(&settle, weth.data()));
+  }
+  // An amount shown before its item's TYPE is no native coin's either.
+  Erc7730Settle untyped{};
+  EXPECT_TRUE(erc7730_settle_placeholder_refused(&untyped, zero.data()));
+  EXPECT_FALSE(erc7730_settle_placeholder_refused(&untyped, weth.data()));
+}
+
+// Block 6 evm-decode.1, second follow-up: the item's kind was the low byte of
+// its last TYPE word. A TYPE word of 256 read as the native coin, and a
+// second TYPE role (the first on a zero word, the real one after the
+// amounts) let an ERC-20 item naming 0x0 read "1 ETH". An item is native only
+// when its one TYPE word is exactly 0 and nothing in it was unreadable; a
+// second TYPE in one item is refused.
+TEST(Erc7730Settle, ReviewB6A2OnlyAWholeZeroTypeWordIsNative) {
+  const auto zero = address(kZero);
+  const auto weth = address(kWeth);
+  for (const char* type : {"256", "512", kMax}) {
+    SCOPED_TRACE(type);
+    Erc7730Settle wide{};
+    EXPECT_TRUE(erc7730_settle_type(&wide, word(type).data()));
+    EXPECT_TRUE(erc7730_settle_placeholder_refused(&wide, zero.data()));
+  }
+
+  Erc7730Settle twice{};
+  EXPECT_TRUE(erc7730_settle_type(&twice, word("0").data()));
+  EXPECT_FALSE(erc7730_settle_placeholder_refused(&twice, zero.data()));
+  EXPECT_FALSE(erc7730_settle_type(&twice, word("1").data()));
+  EXPECT_FALSE(erc7730_settle_type(&twice, word("0").data()));
+  // The next item has its own TYPE.
+  erc7730_settle_end_item(&twice, 1);
+  EXPECT_TRUE(erc7730_settle_type(&twice, word("1").data()));
+
+  // An amount shown before a TYPE of 0 left the item unreadable.
+  Erc7730Settle late{};
+  erc7730_settle_amount(&late, word("1").data(), weth.data(), false);
+  EXPECT_TRUE(erc7730_settle_type(&late, word("0").data()));
+  EXPECT_TRUE(erc7730_settle_placeholder_refused(&late, zero.data()));
 }

@@ -151,13 +151,26 @@ static bool native_placeholder(const uint8_t token[20]) {
   return true;
 }
 
-void erc7730_settle_type(Erc7730Settle* settle, const uint8_t word[32]) {
-  if (!settle) return;
+bool erc7730_settle_placeholder_refused(const Erc7730Settle* settle,
+                                        const uint8_t token[20]) {
+  return native_placeholder(token) ||
+         (all_zero(token, 20) &&
+          !(settle &&
+            (settle->item_seen & ERC7730_FORMATTER_FLAG_SETTLE_TYPE) &&
+            !settle->item_unreadable &&
+            settle->item.kind == ERC7730_SETTLE_NATIVE));
+}
+
+bool erc7730_settle_type(Erc7730Settle* settle, const uint8_t word[32]) {
+  if (!settle) return true;
+  /* A second TYPE could change the kind an amount was shown as. */
+  if (settle->item_seen & ERC7730_FORMATTER_FLAG_SETTLE_TYPE) return false;
   /* An item type beyond Seaport's is not one the device can value. */
   if (!all_zero(word, 31) || word[31] > ERC7730_SETTLE_CRITERIA_MAX)
     settle->item_unreadable = true;
   settle->item.kind = word[31];
   settle->item_seen |= ERC7730_FORMATTER_FLAG_SETTLE_TYPE;
+  return true;
 }
 
 void erc7730_settle_id(Erc7730Settle* settle, const uint8_t word[32]) {
@@ -514,9 +527,12 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
       net_count++;
     }
   }
+  /* A definition that describes no item given has not said the order gives
+   * nothing: the device never states "Nothing" for it. */
+  const bool unread = settle->given_unread || !settle->gives;
   Erc7730SettleVerdict base = ERC7730_SETTLE_CALM;
   const char* receipt = NULL;
-  if (settle->given_unread) {
+  if (unread) {
     base = ERC7730_SETTLE_GIVEN_UNREAD;
   } else if (net_count == 0 && !settle->unlisted) {
     base = ERC7730_SETTLE_NOTHING;
@@ -558,7 +574,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
                 "Token given is not on the device's built-in list. If it is "
                 "an ERC-721 collection, Seaport moves the NFT whose ID is the "
                 "amount.");
-  if (ok && settle->given_unread)
+  if (ok && unread)
     ok = append(body, body_size, &used, "Some outgoing items are not listed.");
   if (ok && settle->given_nft_more)
     ok = append(body, body_size, &used,
@@ -586,9 +602,8 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   for (size_t i = 0; ok && i < settle->given_count; i++)
     ok = format_item(&settle->given[i], chain_id, line, sizeof(line)) &&
          append(body, body_size, &used, line);
-  if (ok && settle->given_unread)
+  if (ok && unread)
     ok = append(body, body_size, &used, "+ items not listed here");
-  if (ok && !settle->gives) ok = append(body, body_size, &used, "Nothing");
   if (ok) ok = append(body, body_size, &used, "You receive:");
   for (size_t i = 0; ok && i < net_count; i++)
     ok = format_item(&net[i], chain_id, line, sizeof(line)) &&
@@ -604,7 +619,7 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
              : settle->gives_by_criteria   ? ERC7730_SETTLE_GIVES_BY_CRITERIA
              : settle->large_nft_id        ? ERC7730_SETTLE_LARGE_NFT_ID
              : settle->gives_unknown_token ? ERC7730_SETTLE_GIVES_UNKNOWN_TOKEN
-             : settle->given_unread        ? ERC7730_SETTLE_GIVEN_UNREAD
+             : unread                      ? ERC7730_SETTLE_GIVEN_UNREAD
              : settle->given_nft_more      ? ERC7730_SETTLE_GIVEN_UNLISTED
                                            : base;
   memzero(line, sizeof(line));

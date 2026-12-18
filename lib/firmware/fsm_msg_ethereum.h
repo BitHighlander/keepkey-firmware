@@ -554,9 +554,10 @@ static void show_erc7730_field(Erc7730Workflow* workflow,
 
 /* After a settlement definition's last field: what the order gives and
  * pays this wallet, said by the device. The definition cannot skip or word
- * it; a decline aborts. False when the review has ended (a Failure was
- * sent). */
-static bool confirm_erc7730_settle(Erc7730Workflow* workflow) {
+ * it, but picks the items it counts: only a KeepKey-certified definition
+ * (`trusted`) gets the neutral title. A decline aborts. False when the
+ * review has ended (a Failure was sent). */
+static bool confirm_erc7730_settle(Erc7730Workflow* workflow, bool trusted) {
   erc7730_settle_end_item(&workflow->settle, workflow->identity.chain_id);
   Erc7730SettleVerdict verdict;
   char body[ERC7730_SETTLE_BODY_MAX];
@@ -564,9 +565,10 @@ static bool confirm_erc7730_settle(Erc7730Workflow* workflow) {
       erc7730_settle_review(&workflow->settle, workflow->identity.chain_id,
                             &verdict, body, sizeof(body));
   const bool shown =
-      ok && confirm_erc7730_text(
-                verdict == ERC7730_SETTLE_CALM ? "Order summary" : "WARNING",
-                NULL, body);
+      ok && confirm_erc7730_text(verdict == ERC7730_SETTLE_CALM && trusted
+                                     ? "Order summary"
+                                     : "WARNING",
+                                 NULL, body);
   memzero(body, sizeof(body));
   if (!shown) {
     abort_erc7730_review(workflow);
@@ -668,6 +670,8 @@ static void show_erc7730_value(Erc7730Workflow* workflow, const char* text) {
                                                 formatted, sizeof(formatted));
         else
           ok = field->has_address &&
+               !(settle_amount && erc7730_settle_placeholder_refused(
+                                      &workflow->settle, field->address)) &&
                erc7730_format_token_amount(
                    field->value, field->address, field->token_native, chain_id,
                    text ? escaped : NULL, formatted, sizeof(formatted));
@@ -707,7 +711,7 @@ static void show_erc7730_value(Erc7730Workflow* workflow, const char* text) {
         if (ok && workflow->identity.settlement &&
             (field->flags & ERC7730_FORMATTER_FLAG_SETTLE_TYPE)) {
           if (field->value_class == ERC7730_ABI_UINT)
-            erc7730_settle_type(&workflow->settle, field->value);
+            ok = erc7730_settle_type(&workflow->settle, field->value);
           else
             erc7730_settle_unreadable(&workflow->settle);
         }
@@ -767,7 +771,8 @@ static void show_erc7730_safe_to_l2(Erc7730Workflow* workflow) {
 }
 
 /* A raw bytes/string value longer than the device captures: refused in
- * calldata; typed data has already shown it in full during its walk. */
+ * calldata; typed data has already shown it in full during its walk, or,
+ * for SafeTx.data an embedded field covered, decoded it. */
 static void show_erc7730_long_value(Erc7730Workflow* workflow, size_t length) {
   if (!workflow->typed_data) {
     fail_erc7730_field(workflow, FailureType_Failure_Other,
@@ -780,7 +785,9 @@ static void show_erc7730_long_value(Erc7730Workflow* workflow, size_t length) {
     return;
   }
   char formatted[48];
-  snprintf(formatted, sizeof(formatted), "Shown above in full: %lu bytes",
+  snprintf(formatted, sizeof(formatted),
+           eip712_stream_safe_data_covered() ? "Decoded above: %lu bytes"
+                                             : "Shown above in full: %lu bytes",
            (unsigned long)length);
   show_erc7730_field(workflow, formatted);
 }
@@ -859,15 +866,16 @@ static void deliver_erc7730_capture(Erc7730Workflow* workflow) {
             ? workflow->field.flags & (ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
                                        ERC7730_FORMATTER_FLAG_SETTLE_ID)
             : 0u;
+    bool ok = true;
     if (role && (cls != ERC7730_ABI_UINT || capture.length != 32))
       erc7730_settle_unreadable(&workflow->settle);
     else if (role == ERC7730_FORMATTER_FLAG_SETTLE_TYPE)
-      erc7730_settle_type(&workflow->settle, capture.data);
+      ok = erc7730_settle_type(&workflow->settle, capture.data);
     else if (role == ERC7730_FORMATTER_FLAG_SETTLE_ID)
       erc7730_settle_id(&workflow->settle, capture.data);
     char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
-    if (!erc7730_workflow_format_captured_raw(workflow, formatted,
-                                              sizeof(formatted))) {
+    if (!ok || !erc7730_workflow_format_captured_raw(workflow, formatted,
+                                                     sizeof(formatted))) {
       fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                          _("Unable to format ERC-7730 field"));
     } else {
@@ -2004,11 +2012,12 @@ void fsm_msgEthereumClearSignDefinitionChunk(
           fail_erc7730_ui(workflow, ui);
           return;
         }
-        if (workflow->identity.settlement && !confirm_erc7730_settle(workflow))
-          return;
         const bool trusted =
             erc7730_workflow_certified(workflow) &&
             erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY;
+        if (workflow->identity.settlement &&
+            !confirm_erc7730_settle(workflow, trusted))
+          return;
         erc7730_workflow_abort(workflow);
         if (eip712_stream_next()->kind == EIP712_REQ_DONE
                 ? !(trusted ? eip712_stream_show_rest()
@@ -3021,13 +3030,16 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
   }
   /* This value is the field's: the field shows it, the last walk does not.
    * An iteration's count is shown by its fields' "i of n" titles, so an
-   * empty array, which shows no field, is left for the last walk. */
+   * empty array, which shows no field, is left for the last walk. A Safe
+   * call shows its own value and authority, not the leaves its definition
+   * names for them (erc7730_workflow_safe_exec_field): those stay. */
   const bool empty_count =
       workflow->display_stage == ERC7730_DISPLAY_ITERATION &&
       msg->value.size == 2 && msg->value.bytes[0] == 0 &&
       msg->value.bytes[1] == 0;
   if (workflow->phase == ERC7730_WORKFLOW_TYPED_DATA && !captured &&
       workflow->calldata.capture_found && !empty_count &&
+      (workflow->field.kind != 13 || workflow->field.pending_role < 17) &&
       erc7730_workflow_certified(workflow) &&
       erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY)
     eip712_stream_leaf_covered();

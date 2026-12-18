@@ -661,6 +661,25 @@ TEST(Erc7730Workflow, InnerTokenCallsAreReadNativelyOnlyWhenWhole) {
   ASSERT_TRUE(locateEmbedded(&workflow, other));
   workflow.field.has_address = true;
   EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+
+  // As at top level (ethereum.c), a token call moves no native value, and
+  // 0xEeee..EEeE, the usual stand-in for the chain's coin, is no token.
+  for (const auto& call : {innerTransfer(0x2a), innerApprove(0x01)}) {
+    ASSERT_TRUE(locateEmbedded(&workflow, call));
+    workflow.field.has_address = true;
+    workflow.field.has_value = true;
+    EXPECT_TRUE(erc7730_workflow_inner_token_call(&workflow));  // value 0
+    workflow.field.value[31] = 1;
+    EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+    workflow.field.value[31] = 0;
+    workflow.field.value[0] = 1;
+    EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+    workflow.field.value[0] = 0;
+    memset(workflow.field.address, 0xee, 20);
+    EXPECT_FALSE(erc7730_workflow_inner_token_call(&workflow));
+    workflow.field.address[19] = 0xef;  // a neighbour is an ordinary contract
+    EXPECT_TRUE(erc7730_workflow_inner_token_call(&workflow));
+  }
 }
 
 // The review's inner calls are bounded: ERC7730_EMBED_MAX_CALLS, then no more.
