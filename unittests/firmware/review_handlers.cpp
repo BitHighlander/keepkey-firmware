@@ -2652,8 +2652,8 @@ void zcashCheckTransparentBranch(uint32_t branch) {
   zcashSpecV6Sighash(t.msg, input_digest, nu63);
   ASSERT_EQ(zcashHex(kZcashTexStep2V6Sighash),
             std::vector<uint8_t>(nu63, nu63 + 32));
-  zcashSetBranch(t.msg, branch == kZcashBranchNu7 ? kZcashBranchNu8
-                                                 : kZcashBranchNu7);
+  zcashSetBranch(t.msg,
+                 branch == kZcashBranchNu7 ? kZcashBranchNu8 : kZcashBranchNu7);
   zcashSpecV6Sighash(t.msg, input_digest, other);
   zcashSetBranch(t.msg, branch);
   zcashSpecV6Sighash(t.msg, input_digest, requested);
@@ -2800,22 +2800,23 @@ TEST_F(ReviewHandlers, ZcashRefusesBundlesConsensusRejects) {
        "Too many Orchard actions"},
   };
   for (uint32_t branch : {kZcashBranchNu63, kZcashBranchNu7, kZcashBranchNu8})
-  for (const auto& tc : cases) {
-    SCOPED_TRACE(branch);
-    SCOPED_TRACE(tc.name);
-    ZcashSignPCZT msg = zcashV6Request(2, orchard_digest, 0x03, 1015000, 15000);
-    zcashSetBranch(msg, branch);
-    zcashAddIronwood(msg, 1, ironwood_digest, 0x07, -1000000);
-    tc.mutate(msg);
-    ASSERT_TRUE(kkconfirm_preload(1, 0));
-    fsm_test_clearLastFailure();
-    kkconfirm_capture_start();
-    fsm_msgZcashSignPCZT(&msg);
-    EXPECT_TRUE(kkconfirm_capture_finish().empty());
-    EXPECT_STREQ(tc.failure, fsm_test_lastFailureMessage());
-    EXPECT_FALSE(zcash_signing_is_active());
-    (void)kkconfirm_drain();
-  }
+    for (const auto& tc : cases) {
+      SCOPED_TRACE(branch);
+      SCOPED_TRACE(tc.name);
+      ZcashSignPCZT msg =
+          zcashV6Request(2, orchard_digest, 0x03, 1015000, 15000);
+      zcashSetBranch(msg, branch);
+      zcashAddIronwood(msg, 1, ironwood_digest, 0x07, -1000000);
+      tc.mutate(msg);
+      ASSERT_TRUE(kkconfirm_preload(1, 0));
+      fsm_test_clearLastFailure();
+      kkconfirm_capture_start();
+      fsm_msgZcashSignPCZT(&msg);
+      EXPECT_TRUE(kkconfirm_capture_finish().empty());
+      EXPECT_STREQ(tc.failure, fsm_test_lastFailureMessage());
+      EXPECT_FALSE(zcash_signing_is_active());
+      (void)kkconfirm_drain();
+    }
 }
 
 // NU7 and NU8 (ZIP 280) keep the Ironwood pool, so the ZIP 318
@@ -2887,12 +2888,9 @@ TEST_F(ReviewHandlers, ZcashIronwoodSessionNeedsAnIronwoodBranch) {
   const struct {
     uint32_t branch;
     bool admitted;
-  } cases[] = {{kZcashBranchNu63, true},
-               {kZcashBranchNu7, true},
-               {kZcashBranchNu8, true},
-               {0x9230E142, false},
-               {kZcashBranchNu62, false},
-               {0, false},
+  } cases[] = {{kZcashBranchNu63, true},  {kZcashBranchNu7, true},
+               {kZcashBranchNu8, true},   {0x9230E142, false},
+               {kZcashBranchNu62, false}, {0, false},
                {0x77190AD8, false}};
   for (const auto& tc : cases) {
     SCOPED_TRACE(tc.branch);
