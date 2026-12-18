@@ -5100,6 +5100,9 @@ Bytes text(const char* s) { return Bytes(s, s + strlen(s)); }
 // The message values the definition's fields capture: the runtime tells the
 // stream so (eip712_stream_leaf_covered) as each is read.
 std::set<std::vector<uint32_t>> g_covered;
+// Set: SafeTx.data (path 1.2) is located for an embedded field, as the
+// runtime does before handing it over (eip712_stream_cover_safe_data).
+bool g_cover_safe_data;
 
 // Answer every request until the walk pauses or ends. False on a failure or
 // a cancel.
@@ -5116,6 +5119,8 @@ bool pumpWalk(const std::map<std::string, Struct>& types,
       std::vector<uint32_t> path(next->member_path,
                                  next->member_path + next->member_path_len);
       EthereumTypedDataValueAck ack = valueAck(value(path), next);
+      if (g_cover_safe_data && path == std::vector<uint32_t>{1, 2})
+        EXPECT_TRUE(eip712_stream_cover_safe_data());
       if (!eip712_stream_on_value(&ack)) return false;
       if (g_covered.count(path)) eip712_stream_leaf_covered();
     } else {
@@ -5224,6 +5229,55 @@ Bytes cowValue(const std::vector<uint32_t>& path) {
 }
 
 }  // namespace
+
+// SafeTx.data that an embedded field decoded is not shown raw, and the
+// runtime can tell (a later raw field on it says "Decoded above", not "Shown
+// above in full"). Showing it raw, as when an inner call lowers the tier,
+// ends the cover.
+namespace {
+Bytes coveredSafeTxValue(const std::vector<uint32_t>& path) {
+  if (path[0] == 0) return word(1);
+  if (path[1] == 0) return fromHex(kUsdc);
+  return path[1] == 2 ? swapCall(200) : word(0);
+}
+}  // namespace
+
+TEST(Eip712Stream, CoveredSafeDataIsReportedUntilShownRaw) {
+  std::map<std::string, Struct> types;
+  addMember(types["EIP712Domain"], "chainId",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  addMember(types["SafeTx"], "to",
+            mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS));
+  addMember(types["SafeTx"], "value",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  addMember(types["SafeTx"], "data",
+            mk(EthereumTypedDataStructAck_EthereumDataType_BYTES));
+  auto data_screens = [](const std::vector<std::string>& bodies) {
+    return std::count_if(
+        bodies.begin(), bodies.end(),
+        [](const std::string& b) { return b.compare(0, 4, "data") == 0; });
+  };
+  for (bool cover : {false, true}) {
+    SCOPED_TRACE(cover);
+    g_cover_safe_data = cover;
+    const std::vector<Phase> phases =
+        certifiedWalk("SafeTx", types, coveredSafeTxValue, 2);
+    g_cover_safe_data = false;
+    ASSERT_EQ(phases.size(), 3u);
+    EXPECT_EQ(
+        data_screens(phases[1].bodies) + data_screens(phases[2].bodies) == 0,
+        cover);
+    EXPECT_EQ(eip712_stream_safe_data_covered(), cover);
+    ASSERT_TRUE(kkconfirm_preload(50, 0));
+    kkconfirm_capture_start();
+    ASSERT_TRUE(eip712_stream_show_raw());
+    EXPECT_TRUE(pumpWalk(types, coveredSafeTxValue));
+    EXPECT_GT(data_screens(kkconfirm_capture_finish()), 0);
+    EXPECT_FALSE(eip712_stream_safe_data_covered());
+    EXPECT_GE(kkconfirm_drain(), 0);
+    eip712_stream_abort();
+  }
+}
 
 // Five fields of a CoW order take eight walks (two tokenAmounts read their
 // token too). The domain is shown as before; no walk shows a leaf, and every
