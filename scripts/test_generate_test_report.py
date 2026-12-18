@@ -244,6 +244,7 @@ class DeviceControls(unittest.TestCase):
         full = report.device_controls("full", self.VERSION)
         btc = report.device_controls("bitcoin-only", self.VERSION)
         self.assertIn("Storage.BitcoinOnlyBandRefused", full - btc)
+        self.assertIn("U2FWait.TypedDataSignsTheSameAfterU2FIsAnsweredBusy", full - btc)
         self.assertIn("Storage.BitcoinOnlyBandMigrates", btc - full)
         self.assertEqual(12, sum(k.startswith("AutoLockProgress.") for k in full - btc))
         rows = [passed(key) for key in full | report.BASE_REQUIRED_CASES |
@@ -350,7 +351,7 @@ class ContractEvidence(unittest.TestCase):
         evidence = report.validate_contract_junit(self.root)
         self.assertTrue({"junit-safe-incident.xml", "junit-native-contacts.xml",
                          "junit-isolated-reviews.xml", "junit-solana-compact.xml",
-                         "junit-jupiter-rfq.xml"}
+                         "junit-jupiter-rfq.xml", "junit-block06-settlement.xml"}
                         <= {Path(i["path"]).name for i in evidence})
         self.assertEqual(len(self.paths), len(evidence))
         self.assertEqual({"full", "bitcoin-only"},
