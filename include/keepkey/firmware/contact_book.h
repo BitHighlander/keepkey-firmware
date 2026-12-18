@@ -88,7 +88,8 @@ bool contact_book_is_order(void);
 bool contact_book_is_sol_order(void);
 /* The payment to the recipient of the next confirm call: its token (contract
  * or mint, NULL for the coin) and big-endian base units, at most 32 bytes.
- * That call refuses a different amount of the order's asset to the deposit.
+ * That call refuses another asset or amount to the deposit, or a second
+ * payment of it.
  * Always true, to precede the confirm call in one expression. */
 bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
                       size_t size);
