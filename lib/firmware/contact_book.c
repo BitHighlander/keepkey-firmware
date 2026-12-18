@@ -67,13 +67,6 @@ bool contact_book_refused(void) {
   return r;
 }
 
-bool contact_book_confirm_spl(const uint8_t program[32],
-                              const uint8_t recipient[32], uint64_t amount) {
-  return !is_order || proof.order.token_len != 32 ||
-         (contact_book_pay_u64(proof.order.token, 32, amount) &&
-          contact_book_confirm_ata(program, proof.order.token, recipient));
-}
-
 bool contact_book_pay_u64(const uint8_t* token, size_t len, uint64_t amount) {
   uint8_t be[8];
   for (int i = 8; i--; amount >>= 8) be[i] = (uint8_t)amount;
@@ -97,8 +90,8 @@ bool contact_book_refuse_request(void) {
   contact_book_clear();
   refused = true;
   review(ButtonRequestType_ButtonRequest_Other, "NEAR 1CLICK REFUSED",
-         "This pays the swap deposit another coin or amount than the signed "
-         "order, or pays it twice. Nothing is signed.");
+         "Not the signed order's coin or amount, or a second payment. "
+         "Nothing is signed.");
   return false;
 }
 
