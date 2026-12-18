@@ -193,13 +193,8 @@ static bool solana_confirm_opaque_token(const SolanaParsedTx* tx,
   switch (pi->type) {
     case SOL_INSTR_TOKEN_TRANSFER:
       if (contact_book_is_order() &&
-          !solana_isHostLutKey(solana_review_host_lut,
-                               tx->accounts[pi->acct_indices[1]])) {
-        if (!contact_book_confirm_spl(
-                pi->program_id, tx->accounts[pi->acct_indices[1]], pi->amount))
-          return false;
-        (void)contact_book_covered(); /* its own pages follow */
-      }
+          !solana_confirm_contact(tx->accounts[pi->acct_indices[1]]))
+        return false;
       source = "Transfer from token account";
       destination = "To token account";
       break;
@@ -1358,18 +1353,11 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
 
   /* A Solana 1Click order is for the next request, its deposit: a certified
    * or compact (Raydium, Jupiter) review never checks one, so it is refused. */
-  if (contact_book_is_sol_order() && (compact || certified_request) &&
-      !contact_book_refuse_request()) {
-    memzero(node, sizeof(*node));
-    fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                    _("Signing cancelled"));
-    layoutHome();
-    return;
-  }
   if (step == SOL_REVIEW_FINISH) {
     /* The original Start completed every applicable screen below. */
   } else if (compact) {
-    if (!review_immediate(ButtonRequestType_ButtonRequest_Other, swap.title,
+    if ((contact_book_is_sol_order() && !contact_book_refuse_request()) ||
+        !review_immediate(ButtonRequestType_ButtonRequest_Other, swap.title,
                           "%s", swap.terms)) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
@@ -1382,7 +1370,8 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
     /* Summary, limits, side effects, details, provenance (SRS-7.16 §3.7). */
     const uint8_t* reviewed_signer =
         step == SOL_REVIEW_START ? parsed.accounts[0] : node->public_key + 1;
-    if (!(bundle
+    if ((contact_book_is_sol_order() && !contact_book_refuse_request()) ||
+        !(bundle
               ? solana_buildBundleReview(
                     msg, &parsed, msg->schema_payload.bytes,
                     msg->schema_payload.size, &bundle_match, &schema,

@@ -923,8 +923,7 @@ static void write_failure(FailureType code, const char* text) {
 
 void fsm_sendFailure(FailureType code, const char* text) {
 #if !BITCOIN_ONLY
-  if (contact_book_refused())
-    text = "Refused: payment does not match the signed 1Click order";
+  if (contact_book_refused()) text = "Refused: not the signed 1Click payment";
   if (contact_book_consuming() || contact_book_is_order()) contact_book_clear();
 #endif
   write_failure(code, text);

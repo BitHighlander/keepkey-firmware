@@ -100,10 +100,6 @@ bool contact_book_refuse(void);
 bool contact_book_refuse_request(void);
 /* True once after a refusal: the Failure then says the device refused. */
 bool contact_book_refused(void);
-/* An unchecked SPL transfer: compared when the recipient is the deposit's
- * token account of the order's mint. */
-bool contact_book_confirm_spl(const uint8_t program[32],
-                              const uint8_t recipient[32], uint64_t amount);
 /* True once, right after that call showed the deposit page for exactly the
  * order's asset and amount: the signer then skips its own output page. */
 bool contact_book_covered(void);
