@@ -66,7 +66,7 @@ static bool near_own(const NearChain* chain, const char* address,
   if (!count) return true;
   if (!near_standard_path(chain, path, count, script, name)) return false;
   char derived[MAX_ADDR_SIZE];
-  if (path[0] == 0x80000020) {
+  if (path[0] == 0x80000000 + 32) {
 #if ZCASH_PRIVACY
     ZcashOrchardKeys keys;
     const uint8_t index[11] = {0};
