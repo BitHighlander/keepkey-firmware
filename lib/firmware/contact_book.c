@@ -27,7 +27,7 @@ static bool proof_consuming;
 static bool is_order;
 static bool covered;
 static bool matched; /* a payment of this request covered the deposit */
-static int8_t paid; /* 1 the order's amount, -1 another, 0 not comparable */
+static int8_t paid;  /* 1 the order's amount, -1 another, 0 not comparable */
 static union {
   ContactBookEntry entry;
   NearDeposit order;
