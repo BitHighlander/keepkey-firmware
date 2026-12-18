@@ -1530,6 +1530,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                token ? msg->data_initial_chunk.bytes + 36 : msg->value.bytes,
                token ? 32 : msg->value.size) &&
            contact_book_confirm_evm(chain_id, recipient))) ||
+        // cppcheck-suppress knownConditionTrueFalse
         (!(deposit && contact_book_covered()) &&
          !confirm(BRT, title, "%s", confirm_body_message))) {
       contact_book_clear();

@@ -593,6 +593,7 @@ int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
 
     if (!(contact_book_pay_u64(NULL, 0, in->amount) &&
           contact_book_confirm_coin(coin->coin_name, in->address)) ||
+        // cppcheck-suppress knownConditionTrueFalse
         (!contact_book_covered() &&
          !confirm_transaction_output(
              ButtonRequestType_ButtonRequest_ConfirmOutput, amount_str,
