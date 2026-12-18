@@ -12,7 +12,10 @@ and only a KeepKey-certified definition gets the neutral title.
 
 evm-decode.1: an ERC-20 item naming 0xEeee...EEeE, the token table's mainnet
 "ETH" sentinel, read "1 ETH" on its amount page; so did one naming 0x0, the
-definition's native alias. Both are refused.
+definition's native alias. Both are refused. So is 0x0 on an item whose
+TYPE word is not exactly 0 (256 read as the native coin), and a second TYPE
+in one item (a zero word marked TYPE before the amounts, the real ERC-20
+type after them).
 """
 
 import copy
@@ -103,11 +106,12 @@ class TestBlock06Settlement(Erc7730Harness, common.KeepKeyTest):
             self._certified(LISTING, settlement.seaport_descriptor()),
             [(SUMMARY, LISTING_BODY)])
 
-    def _refused(self, doc):
-        """`doc` under the runtime-tier settlement definition: the device
-        refuses a field, and no page reads "1 ETH"."""
+    def _refused(self, doc, descriptor=None, eth_pages=()):
+        """`doc` under the runtime-tier settlement definition (or
+        `descriptor`): the device refuses a field, and the pages reading
+        "1 ETH" are `eth_pages` (none by default)."""
         program = erc7730_compiler.compile_eip712(
-            settlement.seaport_descriptor(), doc,
+            descriptor or settlement.seaport_descriptor(), doc,
             capabilities=EXTENDED_CAPABILITIES)
         self._load_signer()
         envelope = self._envelope(program, chain=1)
@@ -116,8 +120,9 @@ class TestBlock06Settlement(Erc7730Harness, common.KeepKeyTest):
         result, _, _, _ = self._walk(self._start(doc), envelope, doc)
         assert_failure(self, result, types.Failure_SyntaxError,
                        "Unable to format ERC-7730 field")
-        self.assertFalse([text for _, text in self.screens
-                          if re.search(r"\b1 +ETH\b", text)], self.screens)
+        self.assertListEqual([text for _, text in self.screens
+                              if re.search(r"\b1 +ETH\b", text)],
+                             list(eth_pages), self.screens)
 
     def test_an_erc20_item_naming_the_native_placeholder_is_refused(self):
         self._refused(settlement._paid(
@@ -142,6 +147,44 @@ class TestBlock06Settlement(Erc7730Harness, common.KeepKeyTest):
             LISTING, (0, settlement.ZERO, "1000000000000000000",
                       settlement.SIGNER)))
         self.assertIn("1 ETH", "\n".join(text for _, text in pages))
+
+    def test_a_type_word_over_255_is_not_the_native_coin(self):
+        # itemType as uint256: 256 has a low byte of 0, which read as the
+        # native coin, so an item naming 0x0 read "1 ETH" and signed.
+        doc = settlement._paid(
+            LISTING, (256, settlement.ZERO, "1000000000000000000",
+                      settlement.SIGNER),
+            (0, settlement.ZERO, "1000000000000000", settlement.SIGNER))
+        for name in ("OfferItem", "ConsiderationItem"):
+            for member in doc["types"][name]:
+                if member["name"] == "itemType":
+                    member["type"] = "uint256"
+        self._refused(doc)
+
+    def test_a_second_item_type_is_refused(self):
+        # A definition marks identifierOrCriteria (0) as the item's TYPE and
+        # shows itemType (1, ERC-20), the real one, after the amounts: the
+        # item read as the native coin, its 0x0 amounts "1 ETH", and the
+        # order signed. The second TYPE is refused: the amounts were shown,
+        # the type page is not, and nothing is signed.
+        descriptor = settlement.seaport_descriptor()
+        for field in descriptor["display"]["formats"][
+                settlement.ORDER_FORMAT]["fields"]:
+            if field["path"] == "consideration.[]":
+                fields = field["fields"]
+                fields[1]["params"] = {"settlement": "type"}
+                fields.insert(3, fields.pop(0))
+        self.assertEqual([f["path"] for f in fields],
+                         ["identifierOrCriteria", "startAmount", "endAmount",
+                          "itemType", "recipient"])
+        self._refused(settlement._paid(
+            LISTING, (1, settlement.ZERO, "1000000000000000000",
+                      settlement.SIGNER),
+            (0, settlement.ZERO, "1000000000000000", settlement.SIGNER)),
+            descriptor,
+            ["Payment amount:\n1 ETH", "Payment end amount:\n1 ETH"])
+        self.assertFalse([text for _, text in self.screens
+                          if text.startswith("Payment type:")], self.screens)
 
 
 if __name__ == "__main__":

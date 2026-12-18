@@ -124,8 +124,9 @@ typedef enum {
 
 /* One shown field's value, by the SETTLE flag it carries. A word is a whole
  * 32-byte ABI word; `native` says the definition names `token` as the chain's
- * native coin. */
-void erc7730_settle_type(Erc7730Settle* settle, const uint8_t word[32]);
+ * native coin. erc7730_settle_type() is false for a second TYPE in one item,
+ * which the review refuses. */
+bool erc7730_settle_type(Erc7730Settle* settle, const uint8_t word[32]);
 void erc7730_settle_id(Erc7730Settle* settle, const uint8_t word[32]);
 void erc7730_settle_amount(Erc7730Settle* settle, const uint8_t amount[32],
                            const uint8_t token[20], bool native);
@@ -133,8 +134,9 @@ void erc7730_settle_to(Erc7730Settle* settle, bool signer);
 /* A value the device could not read where a role expected a word. */
 void erc7730_settle_unreadable(Erc7730Settle* settle);
 /* True when an AMOUNT naming `token` must not be shown: 0xEeee...EEeE (no
- * contract), or 0x0 on an item whose TYPE was not shown as the native coin.
- * Either would read as an amount of the native coin. */
+ * contract), or 0x0 on an item not native (its TYPE word shown and exactly 0,
+ * nothing in it unreadable). Either would read as an amount of the native
+ * coin. */
 bool erc7730_settle_placeholder_refused(const Erc7730Settle* settle,
                                         const uint8_t token[20]);
 /* True when the item being reviewed is a coin, or showed no TYPE (it is

@@ -1501,3 +1501,35 @@ TEST(Erc7730Settle, ReviewB6ANativePlaceholderOnlyNamesANativeItem) {
   EXPECT_TRUE(erc7730_settle_placeholder_refused(&untyped, zero.data()));
   EXPECT_FALSE(erc7730_settle_placeholder_refused(&untyped, weth.data()));
 }
+
+// Block 6 evm-decode.1, second follow-up: the item's kind was the low byte of
+// its last TYPE word. A TYPE word of 256 read as the native coin, and a
+// second TYPE role (the first on a zero word, the real one after the
+// amounts) let an ERC-20 item naming 0x0 read "1 ETH". An item is native only
+// when its one TYPE word is exactly 0 and nothing in it was unreadable; a
+// second TYPE in one item is refused.
+TEST(Erc7730Settle, ReviewB6A2OnlyAWholeZeroTypeWordIsNative) {
+  const auto zero = address(kZero);
+  const auto weth = address(kWeth);
+  for (const char* type : {"256", "512", kMax}) {
+    SCOPED_TRACE(type);
+    Erc7730Settle wide{};
+    EXPECT_TRUE(erc7730_settle_type(&wide, word(type).data()));
+    EXPECT_TRUE(erc7730_settle_placeholder_refused(&wide, zero.data()));
+  }
+
+  Erc7730Settle twice{};
+  EXPECT_TRUE(erc7730_settle_type(&twice, word("0").data()));
+  EXPECT_FALSE(erc7730_settle_placeholder_refused(&twice, zero.data()));
+  EXPECT_FALSE(erc7730_settle_type(&twice, word("1").data()));
+  EXPECT_FALSE(erc7730_settle_type(&twice, word("0").data()));
+  // The next item has its own TYPE.
+  erc7730_settle_end_item(&twice, 1);
+  EXPECT_TRUE(erc7730_settle_type(&twice, word("1").data()));
+
+  // An amount shown before a TYPE of 0 left the item unreadable.
+  Erc7730Settle late{};
+  erc7730_settle_amount(&late, word("1").data(), weth.data(), false);
+  EXPECT_TRUE(erc7730_settle_type(&late, word("0").data()));
+  EXPECT_TRUE(erc7730_settle_placeholder_refused(&late, zero.data()));
+}
