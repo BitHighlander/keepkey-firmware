@@ -14,6 +14,9 @@ extern "C" {
 #include "keepkey/firmware/bip85.h"
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/eip712_stream.h"
+#if !BITCOIN_ONLY
+#include "keepkey/firmware/contact_book.h"
+#endif
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/secp256k1.h"
 #include "trezor/crypto/sha2.h"
@@ -1961,6 +1964,7 @@ void zcashAddIronwood(ZcashSignPCZT& msg, uint32_t n_ironwood,
 constexpr uint32_t kZcashBranchNu62 = 0x5437F330;
 constexpr uint32_t kZcashBranchNu63 = 0x37A5165B;
 constexpr uint32_t kZcashBranchNu7 = 0x77190AD9;
+constexpr uint32_t kZcashBranchNu8 = 0x42E13092;
 
 // Re-targets a v6 request at another consensus branch: the branch is in the
 // header digest, so that is recomputed too.
@@ -1980,7 +1984,7 @@ void zcashLe32(std::vector<uint8_t>& out, uint32_t v) {
 // is the transparent component (the S.2 per-input digest for a transparent
 // signature); NULL means no transparent part. An absent Ironwood digest is the
 // empty one. Checked against librustzcash's NU6.3 vectors before it is
-// trusted for NU7.
+// trusted for NU7 and NU8.
 void zcashSpecV6Sighash(const ZcashSignPCZT& msg, const uint8_t* transparent,
                         uint8_t out[32]) {
   std::vector<uint8_t> header;
@@ -2406,6 +2410,93 @@ void zcashTexClaimDigest(ZcashTexStep2& t) {
 }
 }  // namespace
 
+#if !BITCOIN_ONLY
+NearDeposit nearTestDeposit(const char* pair);
+
+// A transparent-only ZEC payment to the signed 1Click deposit (0.05 ZEC):
+// the matched amount shows the NEAR 1CLICK page in place of the "Zcash
+// Output" page, another amount or a second payment to the deposit is refused
+// before any signature, and a later output of the same request is reviewed
+// as before.
+TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
+  const NearDeposit deposit = nearTestDeposit("zec-eth");
+  uint8_t raw[22];
+  ASSERT_EQ(22, base58_decode_check(deposit.address, HASHER_SHA2D, raw, 22));
+  std::vector<uint8_t> script = {0x76, 0xa9, 0x14};
+  script.insert(script.end(), raw + 2, raw + 22);
+  script.insert(script.end(), {0x88, 0xac});
+  const std::string page =
+      std::string("Send transparent ZEC?\n") + deposit.address;
+
+  enum Case { kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice };
+  std::vector<std::string> baseline;
+  for (Case c : {kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice}) {
+    SCOPED_TRACE(c);
+    auto t = zcashTexStep2(false);
+    const uint64_t amount = 5000000 + (c == kMore) - (c == kLess);
+    std::vector<ZcashTransparentOutput> outputs = {
+        zcashOutput(c == kOther ? t.output_script : script, amount)};
+    if (c == kOneTime) {
+      outputs.push_back(zcashOutput(t.input_script, 20000));
+      zcashSetPath(outputs[1].address_n, &outputs[1].address_n_count, 0, 2, 0);
+    }
+    if (c == kTwice) outputs.push_back(outputs[0]);
+    t.msg.n_transparent_outputs = outputs.size();
+    t.input.amount = kZcashTexStep2Fee;
+    std::vector<ZcashTransparentOutputDigestInfo> info;
+    for (const auto& o : outputs) {
+      t.input.amount += o.amount;
+      info.push_back({o.amount, o.script_pubkey.bytes, o.script_pubkey.size});
+    }
+    ZcashTransparentInputDigestInfo in = {
+        t.input.prevout_txid.bytes, 0,
+        t.input.sequence,           t.input.amount,
+        t.input_script.data(),      t.input_script.size()};
+    t.msg.has_transparent_digest = t.msg.has_sapling_digest = true;
+    t.msg.transparent_digest.size = 32;
+    ASSERT_TRUE(zcash_compute_orchard_transparent_sig_digest(
+        &in, 1, info.data(), info.size(), t.msg.transparent_digest.bytes));
+    zcashSet(t.msg.sapling_digest, std::vector<uint8_t>(32));
+    zcashPersonal("ZTxIdSaplingHash", {}, t.msg.sapling_digest.bytes);
+    if (c != kBaseline) contact_book_store_order(&deposit);
+
+    const auto run = zcashRunTex(t.msg, outputs, {t.input}, {});
+    const bool shown = zcashShown(run, "~ Verified deposit\nSend 0.05 ZEC");
+    if (c == kMore || c == kLess || c == kTwice) {
+      EXPECT_EQ(FailureType_Failure_ActionCancelled,
+                fsm_test_lastFailureCode());
+      EXPECT_FALSE(run.signed_pczt);
+      EXPECT_TRUE(run.transparent.empty());
+      EXPECT_EQ(c == kTwice, shown);
+      EXPECT_FALSE(contact_book_is_order());
+      continue;
+    }
+    ASSERT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+        << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(run.signed_pczt);
+    EXPECT_EQ(1u, run.transparent.size());
+    EXPECT_EQ(c == kMatched || c == kOneTime, shown);
+    EXPECT_EQ(c == kBaseline, zcashShown(run, page));
+    EXPECT_EQ(c == kOther, zcashShown(run, "Send transparent ZEC?\nt1VmmGiy"));
+    EXPECT_EQ(c == kOneTime, zcashShown(run, "To your one-time address:\n"));
+    if (c == kBaseline) baseline = run.screens;
+    if (c == kMatched) {
+      // Only the output page was replaced: fee and input pages remain.
+      std::vector<std::string> rest;
+      for (const auto& s : run.screens)
+        if (s.find("~ Verified deposit") != 0 && s != deposit.address &&
+            s.find(deposit.address) != 0)
+          rest.push_back(s);
+      std::vector<std::string> expected;
+      for (const auto& s : baseline)
+        if (s.find(page) != 0) expected.push_back(s);
+      EXPECT_EQ(expected, rest);
+    }
+    contact_book_clear();
+  }
+}
+#endif
+
 TEST_F(OfflineHandlers, ZcashFailedReplyReleasesArena) {
   auto t = zcashTexStep2(false);
   ASSERT_TRUE(signing_session_claim(SIGNING_SESSION_ZCASH));
@@ -2532,11 +2623,11 @@ TEST_F(ReviewHandlers, ZcashTransparentInputLimit) {
   EXPECT_STREQ("Too many transparent inputs", fsm_test_lastFailureMessage());
 }
 
-// Transparent-only sends on NU7: the same TEX step 2 with branch 0x77190AD9
-// signs, and its one ECDSA signature verifies under the NU7 per-input sighash
+// Transparent-only sends on NU7 and NU8: the same TEX step 2 signs, and
+// its ECDSA signature verifies under the requested branch per-input sighash
 // and not under the NU6.3 one, so the device committed to the branch it was
 // given. The spec composition reproduces librustzcash's NU6.3 sighash first.
-TEST_F(ReviewHandlers, ZcashNu7TransparentOnlySignsUnderTheNu7Sighash) {
+void zcashCheckTransparentBranch(uint32_t branch) {
   const auto pubkey = zcashTransparentPubkey(0, 2);
   ZcashTexStep2 t = zcashTexStep2(true);
   t.output.is_tex = true;
@@ -2557,12 +2648,15 @@ TEST_F(ReviewHandlers, ZcashNu7TransparentOnlySignsUnderTheNu7Sighash) {
   ASSERT_TRUE(zcash_compute_transparent_sighash_digest(&in, 1, &out, 1, 0,
                                                        0x01, input_digest));
 
-  uint8_t nu63[32], nu7[32];
+  uint8_t nu63[32], requested[32], other[32];
   zcashSpecV6Sighash(t.msg, input_digest, nu63);
   ASSERT_EQ(zcashHex(kZcashTexStep2V6Sighash),
             std::vector<uint8_t>(nu63, nu63 + 32));
-  zcashSetBranch(t.msg, kZcashBranchNu7);
-  zcashSpecV6Sighash(t.msg, input_digest, nu7);
+  zcashSetBranch(t.msg,
+                 branch == kZcashBranchNu7 ? kZcashBranchNu8 : kZcashBranchNu7);
+  zcashSpecV6Sighash(t.msg, input_digest, other);
+  zcashSetBranch(t.msg, branch);
+  zcashSpecV6Sighash(t.msg, input_digest, requested);
 
   const auto run = zcashRunTex(t.msg, {t.output}, {t.input}, {});
   ASSERT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
@@ -2573,8 +2667,17 @@ TEST_F(ReviewHandlers, ZcashNu7TransparentOnlySignsUnderTheNu7Sighash) {
   uint8_t sig[64];
   ASSERT_EQ(0, ecdsa_sig_from_der(run.transparent[0].data(),
                                   run.transparent[0].size(), sig));
-  EXPECT_EQ(0, ecdsa_verify_digest(&secp256k1, pubkey.data(), sig, nu7));
+  EXPECT_EQ(0, ecdsa_verify_digest(&secp256k1, pubkey.data(), sig, requested));
+  EXPECT_NE(0, ecdsa_verify_digest(&secp256k1, pubkey.data(), sig, other));
   EXPECT_NE(0, ecdsa_verify_digest(&secp256k1, pubkey.data(), sig, nu63));
+}
+
+TEST_F(ReviewHandlers, ZcashNu7TransparentOnlySignsUnderTheNu7Sighash) {
+  zcashCheckTransparentBranch(kZcashBranchNu7);
+}
+
+TEST_F(ReviewHandlers, ZcashNu8TransparentOnlySignsUnderTheNu8Sighash) {
+  zcashCheckTransparentBranch(kZcashBranchNu8);
 }
 
 // A transparent-only request is refused, with no signature, when it has no
@@ -2653,7 +2756,7 @@ TEST_F(ReviewHandlers, ZcashTransparentOnlyRefusals) {
 // Transactions consensus can never accept are refused before any screen:
 // reserved flag bits (Orchard bits 2..7, Ironwood bits 3..7), value entering
 // the Orchard pool from NU6.3, a crossing outside a v6 NU6.3-or-later
-// transaction, and more than 16 actions in all. Every rule holds on NU7 too.
+// transaction, and more than 16 actions in all. These rules apply through NU8.
 TEST_F(ReviewHandlers, ZcashRefusesBundlesConsensusRejects) {
   std::vector<ZcashPCZTAction> orchard, ironwood;
   for (const auto& v : kZcashMigrationTransferOrchard)
@@ -2696,30 +2799,31 @@ TEST_F(ReviewHandlers, ZcashRefusesBundlesConsensusRejects) {
       {"17 actions", [](ZcashSignPCZT& m) { m.n_ironwood_actions = 15; },
        "Too many Orchard actions"},
   };
-  for (uint32_t branch : {kZcashBranchNu63, kZcashBranchNu7})
-  for (const auto& tc : cases) {
-    SCOPED_TRACE(std::string(tc.name) +
-                 (branch == kZcashBranchNu7 ? " (NU7)" : " (NU6.3)"));
-    ZcashSignPCZT msg = zcashV6Request(2, orchard_digest, 0x03, 1015000, 15000);
-    zcashSetBranch(msg, branch);
-    zcashAddIronwood(msg, 1, ironwood_digest, 0x07, -1000000);
-    tc.mutate(msg);
-    ASSERT_TRUE(kkconfirm_preload(1, 0));
-    fsm_test_clearLastFailure();
-    kkconfirm_capture_start();
-    fsm_msgZcashSignPCZT(&msg);
-    EXPECT_TRUE(kkconfirm_capture_finish().empty());
-    EXPECT_STREQ(tc.failure, fsm_test_lastFailureMessage());
-    EXPECT_FALSE(zcash_signing_is_active());
-    (void)kkconfirm_drain();
-  }
+  for (uint32_t branch : {kZcashBranchNu63, kZcashBranchNu7, kZcashBranchNu8})
+    for (const auto& tc : cases) {
+      SCOPED_TRACE(branch);
+      SCOPED_TRACE(tc.name);
+      ZcashSignPCZT msg =
+          zcashV6Request(2, orchard_digest, 0x03, 1015000, 15000);
+      zcashSetBranch(msg, branch);
+      zcashAddIronwood(msg, 1, ironwood_digest, 0x07, -1000000);
+      tc.mutate(msg);
+      ASSERT_TRUE(kkconfirm_preload(1, 0));
+      fsm_test_clearLastFailure();
+      kkconfirm_capture_start();
+      fsm_msgZcashSignPCZT(&msg);
+      EXPECT_TRUE(kkconfirm_capture_finish().empty());
+      EXPECT_STREQ(tc.failure, fsm_test_lastFailureMessage());
+      EXPECT_FALSE(zcash_signing_is_active());
+      (void)kkconfirm_drain();
+    }
 }
 
-// NU7 (ZIP 259, branch 0x77190AD9) keeps the Ironwood pool, so the ZIP 318
+// NU7 and NU8 (ZIP 280) keep the Ironwood pool, so the ZIP 318
 // migration transfer is the same transaction with a new branch. The device
 // streams both bundles and signs; the signature verifies under the sighash
 // written from the spec, whose NU6.3 form reproduces librustzcash's vector.
-TEST_F(ReviewHandlers, ZcashNu7MigrationTransferSignsBothPools) {
+void zcashCheckMigrationTransfer(uint32_t branch) {
   std::vector<ZcashPCZTAction> orchard, ironwood, actions;
   for (const auto& v : kZcashMigrationTransferOrchard)
     orchard.push_back(zcashMigrationAction(orchard.size(), v));
@@ -2740,7 +2844,7 @@ TEST_F(ReviewHandlers, ZcashNu7MigrationTransferSignsBothPools) {
   ASSERT_EQ(zcashHex(kZcashMigrationTransferSighash),
             std::vector<uint8_t>(sighash, sighash + 32));
 
-  zcashSetBranch(msg, kZcashBranchNu7);
+  zcashSetBranch(msg, branch);
   zcashSpecV6Sighash(msg, nullptr, sighash);
   ASSERT_NE(zcashHex(kZcashMigrationTransferSighash),
             std::vector<uint8_t>(sighash, sighash + 32));
@@ -2759,8 +2863,16 @@ TEST_F(ReviewHandlers, ZcashNu7MigrationTransferSignsBothPools) {
                                        run.signatures[0].data()));
 }
 
+TEST_F(ReviewHandlers, ZcashNu7MigrationTransferSignsBothPools) {
+  zcashCheckMigrationTransfer(kZcashBranchNu7);
+}
+
+TEST_F(ReviewHandlers, ZcashNu8MigrationTransferSignsBothPools) {
+  zcashCheckMigrationTransfer(kZcashBranchNu8);
+}
+
 // The Ironwood session guard: an Ironwood-only request (shielded_pool
-// IRONWOOD) is admitted on NU6.3 and NU7 and refused, before any screen, on
+// IRONWOOD) is admitted on NU6.3 through NU8 and refused, before any screen, on
 // any branch without the Ironwood pool. This pins the branch guard only; the
 // signing paths are covered by the crossing and transparent tests above. The
 // fixture is self-consistent: an Ironwood-only request carries its bundle's
@@ -2776,10 +2888,9 @@ TEST_F(ReviewHandlers, ZcashIronwoodSessionNeedsAnIronwoodBranch) {
   const struct {
     uint32_t branch;
     bool admitted;
-  } cases[] = {{kZcashBranchNu63, true},
-               {kZcashBranchNu7, true},
-               {kZcashBranchNu62, false},
-               {0, false},
+  } cases[] = {{kZcashBranchNu63, true},  {kZcashBranchNu7, true},
+               {kZcashBranchNu8, true},   {0x9230E142, false},
+               {kZcashBranchNu62, false}, {0, false},
                {0x77190AD8, false}};
   for (const auto& tc : cases) {
     SCOPED_TRACE(tc.branch);
@@ -2812,7 +2923,7 @@ TEST_F(ReviewHandlers, ZcashIronwoodSessionNeedsAnIronwoodBranch) {
 
 // The consensus branch is in every sighash, so a branch this firmware does not
 // know makes a signature for some other chain: refused before any screen.
-// Every branch of the v5/v6 era, NU5 to NU7 (the ids Desktop's height table
+// Every branch of the v5/v6 era, NU5 to NU8 (the ids Desktop's height table
 // uses), is admitted (control). 0x37519621 is python-keepkey's old default.
 TEST_F(ReviewHandlers, ZcashUnknownConsensusBranchIsRefused) {
   uint8_t orchard[32];
@@ -2823,6 +2934,7 @@ TEST_F(ReviewHandlers, ZcashUnknownConsensusBranchIsRefused) {
   } cases[] = {{0xC2D6D0B4, true},       {0xC8E71055, true},
                {0x4DEC4DF0, true},       {kZcashBranchNu62, true},
                {kZcashBranchNu63, true}, {kZcashBranchNu7, true},
+               {kZcashBranchNu8, true},  {0x9230E142, false},
                {0x37519621, false},      {0, false},
                {0x77190AD8, false},      {0xC2D6D0B5, false}};
   for (const auto& tc : cases) {

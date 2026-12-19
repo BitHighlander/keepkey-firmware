@@ -45,6 +45,8 @@
 #include "keepkey/rand/rng.h"
 #include "trezor/crypto/rand.h"
 
+#include <locale.h>
+#include <reent.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -68,6 +70,62 @@ void memory_getDeviceLabel(char *str, size_t len) {
   } else {
     strlcpy(str, "KeepKey", len);
   }
+}
+
+/* The firmware formats only into fixed buffers (sniprintf/vsniprintf), so
+ * newlib's string printf never grows its buffer and never allocates. Defining
+ * the allocator entry points here keeps newlib's malloc (code, the 1 KB
+ * __malloc_av_ bin table in .data, sbrk, locks) out of the image. Any call is
+ * a bug: halt like a smashed stack. */
+struct _reent;
+__attribute__((used, noreturn)) void *_malloc_r(struct _reent *r, size_t n) {
+  (void)r;
+  (void)n;
+  __stack_chk_fail();
+}
+__attribute__((used, noreturn)) void *_realloc_r(struct _reent *r, void *p,
+                                                 size_t n) {
+  (void)r;
+  (void)p;
+  (void)n;
+  __stack_chk_fail();
+}
+__attribute__((used, noreturn)) void _free_r(struct _reent *r, void *p) {
+  (void)r;
+  (void)p;
+  __stack_chk_fail();
+}
+
+/* newlib's printf asks for the locale only for the ' grouping flag. The
+ * firmware runs in the C locale; answering with it here keeps newlib's
+ * locale tables (__global_locale, 364 B of .data) out of the image. */
+__attribute__((used)) struct lconv *_localeconv_r(struct _reent *r) {
+  static const struct lconv c_locale = {.decimal_point = (char *)".",
+                                        .thousands_sep = (char *)"",
+                                        .grouping = (char *)""};
+  (void)r;
+  return (struct lconv *)&c_locale; /* read-only, as in newlib */
+}
+
+/* newlib's string printf and strtok keep only errno and the strtok cursor
+ * in the reentrancy block. Zero-initialised is their correct start state, so
+ * keep the block in .bss instead of newlib's initialised impure_data (the
+ * stdio and rand48 fields it initialises are never used: no stdio, no rand48).
+ * Same RAM, 1 KB less flash. */
+static struct _reent kk_reent;
+struct _reent *_impure_ptr = &kk_reent;
+
+/* newlib's word-at-a-time strcmp is 444 B; a byte loop gives the same
+ * result sign. Neither is constant-time. The callers that compare secrets
+ * with strcmp never relied on that: PIN and wipe code re-entry compare PINs
+ * the user typed, and the BIP-39 cache (upstream trezor-crypto) compares the
+ * stored mnemonic with the cached one. The stored PIN check uses memcmp_s,
+ * which on the device is built on memcmp_cst. */
+__attribute__((used)) int strcmp(const char *a, const char *b) {
+  const unsigned char *x = (const unsigned char *)a,
+                      *y = (const unsigned char *)b;
+  while (*x && *x == *y) x++, y++;
+  return *x - *y;
 }
 
 bool inPrivilegedMode(void) {

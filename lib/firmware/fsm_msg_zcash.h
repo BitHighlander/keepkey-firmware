@@ -904,7 +904,11 @@ static void zcash_final_gate(void) {
     ZcashTransparentSigned* t_resp = (ZcashTransparentSigned*)msg_resp;
     memcpy(t_resp, &signing_session_arena.zcash.pending_transparent,
            sizeof(ZcashTransparentSigned));
-    msg_write(MessageType_MessageType_ZcashTransparentSigned, t_resp);
+    if (!msg_write(MessageType_MessageType_ZcashTransparentSigned, t_resp)) {
+      zcash_signing_abort();
+      layoutHome();
+      return;
+    }
   }
 
   ZcashSignedPCZT* resp_signed = (ZcashSignedPCZT*)msg_resp;
@@ -1750,13 +1754,15 @@ void fsm_msgZcashTransparentOutput(const ZcashTransparentOutput* msg) {
 
   char amount_str[32];
   zcash_format_amount(msg->amount, amount_str, sizeof(amount_str));
-  if ((!own && !contact_book_confirm_address(
-                   "bip122:00040fe8ec8471911baa1db1266ea15d", address)) ||
-      !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Zcash Output",
-               own        ? "To your one-time address:\n%s\nAmount: %s"
-               : show_tex ? "Send to TEX address?\n%s\nAmount: %s"
-                          : "Send transparent ZEC?\n%s\nAmount: %s",
-               address, amount_str)) {
+  if ((!own && !(contact_book_pay_u64(NULL, 0, msg->amount) &&
+                 contact_book_confirm_address(
+                     "bip122:00040fe8ec8471911baa1db1266ea15d", address))) ||
+      (!(!own && contact_book_covered()) &&
+       !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Zcash Output",
+                own        ? "To your one-time address:\n%s\nAmount: %s"
+                : show_tex ? "Send to TEX address?\n%s\nAmount: %s"
+                           : "Send transparent ZEC?\n%s\nAmount: %s",
+                address, amount_str))) {
     zcash_fail(FailureType_Failure_ActionCancelled, _("Signing cancelled"));
     return;
   }

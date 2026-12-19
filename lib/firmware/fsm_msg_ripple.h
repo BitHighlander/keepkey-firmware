@@ -154,14 +154,17 @@ void fsm_msgRippleSignTx(RippleSignTx* msg) {
     else
       strlcpy(contact_destination, msg->payment.destination,
               sizeof(contact_destination));
-    if (!contact_book_confirm_address("ripple:4109c6f2045fc7eff4cde8f9905d19c2",
-                                      contact_destination) ||
-        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Send",
-                 msg->payment.has_destination_tag
-                     ? "Send %s to %s, with destination tag %" PRIu32 "?"
-                     : "Send %s to %s?",
-                 amount_string, msg->payment.destination,
-                 msg->payment.destination_tag)) {
+    if (!(contact_book_pay_u64(NULL, 0, msg->payment.amount) &&
+          contact_book_confirm_address(
+              "ripple:4109c6f2045fc7eff4cde8f9905d19c2",
+              contact_destination)) ||
+        (!contact_book_covered() &&
+         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Send",
+                  msg->payment.has_destination_tag
+                      ? "Send %s to %s, with destination tag %" PRIu32 "?"
+                      : "Send %s to %s?",
+                  amount_string, msg->payment.destination,
+                  msg->payment.destination_tag))) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled, "Signing cancelled");
       layoutHome();
