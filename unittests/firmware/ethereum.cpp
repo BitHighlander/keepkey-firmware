@@ -11,6 +11,7 @@ extern "C" {
 #include "keepkey/firmware/ethereum_contracts/zxtransERC20.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/tron.h"
 #include "trezor/crypto/address.h"
 #include "trezor/crypto/bip32.h"
@@ -164,7 +165,7 @@ TEST(Ethereum, UnknownErc20CannotBePresentedAsAReviewedTransfer) {
                                                sizeof(approval_review)));
   EXPECT_NE(std::string::npos, std::string(approval_review).find("Allow 0x"));
   EXPECT_NE(std::string::npos,
-            std::string(approval_review).find("withdraw up to 1 base units"));
+            std::string(approval_review).find("amount or token ID: 1?"));
 
   /* The largest finite approval, 2^255 - 1, is a 77-digit amount; its
    * review must still fit the signing body. */
@@ -176,13 +177,17 @@ TEST(Ethereum, UnknownErc20CannotBePresentedAsAReviewedTransfer) {
   EXPECT_NE(std::string::npos,
             std::string(largest_review).find("578960446186580977"));
 
-  /* Unlimited reads UNLIMITED, after its own warning screen. */
+  /* Unlimited reads UNLIMITED, after its own warning screen, and still states
+   * the number, which an ERC-721 reads as a token ID. */
   msg.data_initial_chunk.bytes[36] = 0xff;
   char unlimited_review[ETHEREUM_CONFIRM_BODY_SIZE] = {};
   ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, unlimited_review,
                                                sizeof(unlimited_review)));
   EXPECT_NE(std::string::npos,
-            std::string(unlimited_review).find("withdraw up to UNLIMITED?"))
+            std::string(unlimited_review)
+                .find("UNLIMITED amount or token ID: "
+                      "11579208923731619542357098500868790785326998466564056403"
+                      "9457584007913129639935?"))
       << unlimited_review;
 }
 
@@ -200,19 +205,33 @@ TEST(Ethereum, UnknownTokenApproveIsUnlimitedFromTwoToThe255) {
   memset(msg.data_initial_chunk.bytes + 16, 0x24, 20);
   char rendered[ETHEREUM_CONFIRM_BODY_SIZE] = {};
 
+  /* From 2^255 the number is still shown whole beside UNLIMITED: for an
+   * ERC-721 it is the one token ID approved, so two IDs never review alike. */
+  const std::string head =
+      "Unknown token contract 0x4242424242424242424242424242424242424242\n"
+      "Allow 0x2424242424242424242424242424242424242424 UNLIMITED amount or "
+      "token ID: 578960446186580977117854925043439539266349923328202820197287"
+      "920039565648199";
   memset(msg.data_initial_chunk.bytes + 36, 0, 32);
   msg.data_initial_chunk.bytes[36] = 0x80;  // 2^255
   ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
-  EXPECT_NE(std::string::npos,
-            std::string(rendered).find("withdraw up to UNLIMITED?"));
+  EXPECT_EQ(head + "68?", rendered);
+  msg.data_initial_chunk.bytes[67] = 1;  // 2^255 + 1
+  ASSERT_TRUE(
+      ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
+  EXPECT_EQ(head + "69?", rendered);
+  msg.data_initial_chunk.bytes[67] = 2;  // 2^255 + 2
+  ASSERT_TRUE(
+      ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
+  EXPECT_EQ(head + "70?", rendered);
 
   memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
   msg.data_initial_chunk.bytes[36] = 0x7f;  // 2^255 - 1
   ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
   EXPECT_NE(std::string::npos,
             std::string(rendered).find(
-                "withdraw up to 578960446186580977117854925043439539266349923328"
-                "20282019728792003956564819967 base units?"));
+                "amount or token ID: 578960446186580977117854925043439539266349"
+                "92332820282019728792003956564819967?"));
 
   // A transfer is never "unlimited", whatever its amount.
   memcpy(msg.data_initial_chunk.bytes, "\xa9\x05\x9c\xbb", 4);
@@ -237,9 +256,9 @@ TEST(Ethereum, UnknownTokenReviewIsExactAndFailsClosedAtCapacity) {
   msg.data_initial_chunk.bytes[36] = 0x7f;  // 2^255 - 1, the largest exact
   const std::string expected =
       "Unknown token contract 0x4242424242424242424242424242424242424242\n"
-      "Allow 0x2424242424242424242424242424242424242424 to withdraw up to "
+      "Allow 0x2424242424242424242424242424242424242424 amount or token ID: "
       "57896044618658097711785492504343953926634992332820282019728792003956564819967"
-      " base units?";
+      "?";
   char rendered[ETHEREUM_CONFIRM_BODY_SIZE] = {};
   ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
   EXPECT_EQ(expected, rendered);
@@ -338,22 +357,6 @@ TEST(Ethereum, Eip712AddressRequiresCanonicalTwentyByteHex) {
                                 encoded));
 }
 
-// Every EIP-712 field screen used to be a review(), which calls
-// confirm_helper() and then returns true unconditionally, so a host that
-// answered each screen with a protocol Cancel still got a hash back. The
-// screens are confirm() now and refusal reaches ethereum.c as USER_CANCELLED.
-//
-// That code has to stay outside failMsgReturn[]. ethereum.c sizes the table
-// LAST_ERROR - 2 and indexes it err - 3, so a cancellation code at or below
-// LAST_ERROR would shift every message already in the table and would make
-// failMessage() report a refusal as a parse error instead of an
-// ActionCancelled. It also must not collide with the two non-error codes.
-TEST(Ethereum, Eip712UserCancelledIsOutsideTheFailMessageTable) {
-  EXPECT_GT(USER_CANCELLED, LAST_ERROR);
-  EXPECT_NE(USER_CANCELLED, SUCCESS);
-  EXPECT_NE(USER_CANCELLED, NULL_MSG_HASH);
-}
-
 TEST(Ethereum, PrecomputedTypedHashesRequireAdvancedMode) {
   EXPECT_FALSE(ethereum_typed_hash_policy_allows(false));
   EXPECT_TRUE(ethereum_typed_hash_policy_allows(true));
@@ -371,99 +374,13 @@ TEST(Ethereum, StructuredEip712IsDisabledForPointRelease) {
 static const char kTUSD[] =
     "\x00\x00\x00\x00\x00\x08\x5d\x47\x80\xB7\x31\x19\xb6\x44\xAE\x5e\xcd\x22"
     "\xb3\x76";
-static const char kTGBP[] =
-    "\x00\x00\x00\x00\x44\x13\x78\x00\x8E\xA6\x7F\x42\x84\xA5\x79\x32\xB1\xc0"
-    "\x00\xa5";
-static const uint8_t kNativePseudoAddress[20] = {
-    0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee,
-    0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee};
 
-TEST(Ethereum, TransferDisplayDoesNotAliasHighChainTokenMetadata) {
-  EthereumSignTx msg = EthereumSignTx{};
-  msg.has_chain_id = true;
-  msg.chain_id = 257;
-  msg.has_to = true;
-  msg.to.size = 20;
-  std::memcpy(msg.to.bytes, kTUSD, msg.to.size);
-  msg.has_data_initial_chunk = true;
-  msg.data_initial_chunk.size = 68;
-  std::memcpy(msg.data_initial_chunk.bytes, "\xa9\x05\x9c\xbb", 4);
-  msg.data_initial_chunk.bytes[67] = 1;
-  msg.address_type = OutputAddressType_TRANSFER;
+static const char kUSDC[] =
+    "\xa0\xb8\x69\x91\xc6\x21\x8b\x36\xc1\xd1\x9d\x4a\x2e\x9e\xb0\xce\x36\x06"
+    "\xeb\x48";
 
-  ASSERT_TRUE(ethereum_isStandardERC20Transfer(&msg));
-  char rendered[ETHEREUM_CONFIRM_BODY_SIZE] = {};
-  // An unknown token cannot satisfy the account-only amount review. The
-  // signing path must instead disclose raw units and the token contract.
-  EXPECT_FALSE(ethereumFormatTransferAmount(&msg, rendered, sizeof(rendered)));
-  ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
-  EXPECT_EQ(0u, std::string(rendered).find("Unknown token contract 0x"));
-  EXPECT_NE(std::string::npos, std::string(rendered).find("Send 1 base units to 0x"));
-  EXPECT_EQ(std::string::npos, std::string(rendered).find(" TUSD"));
-  EXPECT_EQ(std::string::npos, std::string(rendered).find(" ETH"));
-}
-
-TEST(Ethereum, NativePseudoAddressCallsRenderUnknownOffMainnet) {
-  static const uint8_t selectors[][4] = {
-      {0xa9, 0x05, 0x9c, 0xbb}, /* transfer(address,uint256) */
-      {0x09, 0x5e, 0xa7, 0xb3}, /* approve(address,uint256) */
-  };
-
-  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); ++i) {
-    EthereumSignTx msg = EthereumSignTx{};
-    msg.has_chain_id = true;
-    msg.chain_id = 257;
-    msg.has_to = true;
-    msg.to.size = sizeof(kNativePseudoAddress);
-    std::memcpy(msg.to.bytes, kNativePseudoAddress, msg.to.size);
-    msg.has_data_initial_chunk = true;
-    msg.data_initial_chunk.size = 68;
-    std::memcpy(msg.data_initial_chunk.bytes, selectors[i], 4);
-    msg.data_initial_chunk.bytes[67] = 1;
-
-    if (i == 0) {
-      ASSERT_TRUE(ethereum_isStandardERC20Transfer(&msg));
-    } else {
-      ASSERT_FALSE(ethereum_isStandardERC20Transfer(&msg));
-    }
-
-    const TokenType* token = tokenByChainAddress(msg.chain_id, msg.to.bytes);
-    ASSERT_EQ(UnknownToken, token);
-
-    bignum256 amount;
-    bn_from_bytes(msg.data_initial_chunk.bytes + 36, 32, &amount);
-    char rendered[32];
-    ASSERT_TRUE(ethereumFormatAmount(&amount, token, msg.chain_id, rendered,
-                                     sizeof(rendered)));
-    EXPECT_STREQ("Unknown token value", rendered);
-  }
-}
-
-TEST(Ethereum, NativePseudoAddressTransferFormatterIsUnknownOffMainnet) {
-  EthereumSignTx msg = EthereumSignTx{};
-  msg.has_chain_id = true;
-  msg.chain_id = 257;
-  msg.has_to = true;
-  msg.to.size = sizeof(kNativePseudoAddress);
-  std::memcpy(msg.to.bytes, kNativePseudoAddress, msg.to.size);
-  msg.has_data_initial_chunk = true;
-  msg.data_initial_chunk.size = 68;
-  std::memcpy(msg.data_initial_chunk.bytes, "\xa9\x05\x9c\xbb", 4);
-  msg.data_initial_chunk.bytes[67] = 1;
-  msg.address_type = OutputAddressType_TRANSFER;
-
-  ASSERT_TRUE(ethereum_isStandardERC20Transfer(&msg));
-  char rendered[ETHEREUM_CONFIRM_BODY_SIZE] = {};
-  // An unknown token cannot satisfy the account-only amount review. The
-  // signing path must instead disclose raw units and the token contract.
-  EXPECT_FALSE(ethereumFormatTransferAmount(&msg, rendered, sizeof(rendered)));
-  ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
-  EXPECT_EQ(0u, std::string(rendered).find("Unknown token contract 0x"));
-  EXPECT_NE(std::string::npos, std::string(rendered).find("Send 1 base units to 0x"));
-  EXPECT_EQ(std::string::npos, std::string(rendered).find(" TUSD"));
-  EXPECT_EQ(std::string::npos, std::string(rendered).find(" ETH"));
-}
-
+// transformERC20(address,address,uint256,uint256,(uint32,bytes)[]) — the two
+// address words carry the token in their low 20 bytes.
 // A deposit-shaped call is only THORChain's if it goes to THORChain's router
 // ON THIS CHAIN. Without the pin, any contract carrying the selector inherited
 // the deposit clear-sign UX and skipped the AdvancedMode blind-sign gate.
@@ -896,10 +813,8 @@ TEST(Ethereum, ThorchainDepositRejectsNonZeroMemoPadding) {
   EXPECT_EQ(2, kkconfirm_drain());
 }
 
-// A canonical transformERC20 call with one transformation whose data is one
-// byte. The transformation byte is deliberately outside the four static words
-// that the retired decoder displayed.
-static void MakeTransformErc20(EthereumSignTx* msg, uint8_t transform_byte) {
+static void MakeTransformErc20(EthereumSignTx* msg, const char* in_token,
+                               const char* out_token) {
   *msg = EthereumSignTx{};
   msg->has_to = true;
   msg->to.size = 20;
@@ -907,38 +822,83 @@ static void MakeTransformErc20(EthereumSignTx* msg, uint8_t transform_byte) {
   msg->has_chain_id = true;
   msg->chain_id = 1;
   msg->has_data_initial_chunk = true;
-  msg->data_initial_chunk.size = 4 + 11 * 32;
+  msg->data_initial_chunk.size = ZX_TRANSFORM_ERC20_MIN_LEN;
   std::memcpy(msg->data_initial_chunk.bytes, "\x41\x55\x65\xb0", 4);
-  std::memcpy(msg->data_initial_chunk.bytes + 4 + 12, kTUSD, 20);
-  std::memcpy(msg->data_initial_chunk.bytes + 4 + 32 + 12, kTGBP, 20);
-  msg->data_initial_chunk.bytes[4 + 3 * 32 - 1] = 1;     // input amount
-  msg->data_initial_chunk.bytes[4 + 4 * 32 - 1] = 1;     // minimum output
-  msg->data_initial_chunk.bytes[4 + 5 * 32 - 1] = 0xa0;  // array offset
-  msg->data_initial_chunk.bytes[4 + 6 * 32 - 1] = 1;     // array length
-  msg->data_initial_chunk.bytes[4 + 7 * 32 - 1] = 0x20;  // element offset
-  msg->data_initial_chunk.bytes[4 + 8 * 32 - 1] = 1;     // deployment nonce
-  msg->data_initial_chunk.bytes[4 + 9 * 32 - 1] = 0x40;  // data offset
-  msg->data_initial_chunk.bytes[4 + 10 * 32 - 1] = 1;    // data length
-  msg->data_initial_chunk.bytes[4 + 10 * 32] = transform_byte;
+  msg->data_initial_chunk.bytes[ZX_TRANSFORM_ERC20_HEAD_LEN - 1] = 0xa0;
+  if (in_token)
+    std::memcpy(msg->data_initial_chunk.bytes + 4 + 12, in_token, 20);
+  if (out_token)
+    std::memcpy(msg->data_initial_chunk.bytes + 4 + 32 + 12, out_token, 20);
 }
 
-TEST(Ethereum, TransformErc20AlwaysRequiresAdvancedMode) {
-  EthereumSignTx first, second;
-  MakeTransformErc20(&first, 0x41);
-  MakeTransformErc20(&second, 0x42);
+TEST(Ethereum, TransformErc20RequiresCompleteCalldataForClearSigning) {
+  EthereumSignTx msg;
+  MakeTransformErc20(&msg, kTUSD, kUSDC);
 
-  ASSERT_EQ(first.data_initial_chunk.size, second.data_initial_chunk.size);
-  ASSERT_EQ(0, std::memcmp(first.data_initial_chunk.bytes,
-                           second.data_initial_chunk.bytes,
-                           first.data_initial_chunk.size - 32));
-  ASSERT_NE(0, std::memcmp(first.data_initial_chunk.bytes,
-                           second.data_initial_chunk.bytes,
-                           first.data_initial_chunk.size));
-
+  EXPECT_TRUE(
+      ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr));
   EXPECT_FALSE(
-      ethereum_contractHandled(first.data_initial_chunk.size, &first, nullptr));
-  EXPECT_FALSE(ethereum_contractHandled(second.data_initial_chunk.size, &second,
-                                        nullptr));
+      ethereum_contractHandled(msg.data_initial_chunk.size + 1, &msg, nullptr));
+}
+
+// The decoder shows the input and minimum output bounds and the complete
+// transformations[] body. The token lookup must resolve on the signing chain;
+// otherwise a structured screen cannot name the traded assets.
+//
+// Gating on the lookup rather than on a chain allowlist keeps this correct
+// however the tables change. It matters in practice: the generated table
+// carries ~1924 entries for chain 1, three each for BSC and Polygon, and NONE
+// for Base, Arbitrum or Avalanche, so on those chains every pair fails here.
+TEST(Ethereum, TransformErc20RequiresBothTokensResolvable) {
+  EthereumSignTx msg;
+
+  // Both known -> the device can name what it is showing.
+  MakeTransformErc20(&msg, kTUSD, kUSDC);
+  EXPECT_TRUE(
+      ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr));
+
+  // Either side unknown -> refuse to claim it, so ethereum.c falls through to
+  // the NOT VERIFIED review with the calldata hash.
+  MakeTransformErc20(&msg, nullptr, kUSDC);
+  EXPECT_FALSE(
+      ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr))
+      << "unknown INPUT token must not clear-sign";
+
+  MakeTransformErc20(&msg, kTUSD, nullptr);
+  EXPECT_FALSE(
+      ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr))
+      << "unknown OUTPUT token must not clear-sign";
+
+  MakeTransformErc20(&msg, nullptr, nullptr);
+  EXPECT_FALSE(
+      ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr));
+
+  // A chain with no token table entries at all cannot name either asset, so it
+  // must refuse even though 0x deploys the same proxy there. This is what the
+  // chain allowlist was previously being asked to approximate.
+  for (uint32_t cid : {8453u, 42161u, 43114u}) {
+    MakeTransformErc20(&msg, kTUSD, kUSDC);
+    msg.chain_id = cid;
+    EXPECT_FALSE(
+        ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr))
+        << "chain " << cid << " has no token entries; nothing is nameable";
+  }
+}
+
+// The token words are addresses: their upper 12 bytes are signed and shown
+// nowhere, so only clean words are claimed.
+TEST(Ethereum, TransformErc20ClaimsOnlyCleanTokenWords) {
+  EthereumSignTx msg;
+  MakeTransformErc20(&msg, kTUSD, kUSDC);
+  ASSERT_TRUE(
+      ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr));
+  for (size_t offset : {4u, 15u, 36u, 47u}) {
+    MakeTransformErc20(&msg, kTUSD, kUSDC);
+    msg.data_initial_chunk.bytes[offset] = 1;
+    EXPECT_FALSE(
+        ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr))
+        << offset;
+  }
 }
 
 TEST(Ethereum, MakerDaoSelectorsAreNotSpecializedForPointRelease) {
@@ -965,6 +925,96 @@ TEST(Ethereum, MakerDaoSelectorsAreNotSpecializedForPointRelease) {
     EXPECT_FALSE(
         ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr));
   }
+}
+
+static const uint8_t kNativePseudoAddress[20] = {
+    0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee,
+    0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee};
+
+TEST(Ethereum, TransferDisplayDoesNotAliasHighChainTokenMetadata) {
+  EthereumSignTx msg = EthereumSignTx{};
+  msg.has_chain_id = true;
+  msg.chain_id = 257;
+  msg.has_to = true;
+  msg.to.size = 20;
+  std::memcpy(msg.to.bytes, kTUSD, msg.to.size);
+  msg.has_data_initial_chunk = true;
+  msg.data_initial_chunk.size = 68;
+  std::memcpy(msg.data_initial_chunk.bytes, "\xa9\x05\x9c\xbb", 4);
+  msg.data_initial_chunk.bytes[67] = 1;
+  msg.address_type = OutputAddressType_TRANSFER;
+
+  ASSERT_TRUE(ethereum_isStandardERC20Transfer(&msg));
+  char rendered[ETHEREUM_CONFIRM_BODY_SIZE] = {};
+  // An unknown token cannot satisfy the account-only amount review. The
+  // signing path must instead disclose raw units and the token contract.
+  EXPECT_FALSE(ethereumFormatTransferAmount(&msg, rendered, sizeof(rendered)));
+  ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
+  EXPECT_EQ(0u, std::string(rendered).find("Unknown token contract 0x"));
+  EXPECT_NE(std::string::npos, std::string(rendered).find("Send 1 base units to 0x"));
+  EXPECT_EQ(std::string::npos, std::string(rendered).find(" TUSD"));
+  EXPECT_EQ(std::string::npos, std::string(rendered).find(" ETH"));
+}
+
+TEST(Ethereum, NativePseudoAddressCallsRenderUnknownOffMainnet) {
+  static const uint8_t selectors[][4] = {
+      {0xa9, 0x05, 0x9c, 0xbb}, /* transfer(address,uint256) */
+      {0x09, 0x5e, 0xa7, 0xb3}, /* approve(address,uint256) */
+  };
+
+  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); ++i) {
+    EthereumSignTx msg = EthereumSignTx{};
+    msg.has_chain_id = true;
+    msg.chain_id = 257;
+    msg.has_to = true;
+    msg.to.size = sizeof(kNativePseudoAddress);
+    std::memcpy(msg.to.bytes, kNativePseudoAddress, msg.to.size);
+    msg.has_data_initial_chunk = true;
+    msg.data_initial_chunk.size = 68;
+    std::memcpy(msg.data_initial_chunk.bytes, selectors[i], 4);
+    msg.data_initial_chunk.bytes[67] = 1;
+
+    if (i == 0) {
+      ASSERT_TRUE(ethereum_isStandardERC20Transfer(&msg));
+    } else {
+      ASSERT_FALSE(ethereum_isStandardERC20Transfer(&msg));
+    }
+
+    const TokenType* token = tokenByChainAddress(msg.chain_id, msg.to.bytes);
+    ASSERT_EQ(UnknownToken, token);
+
+    bignum256 amount;
+    bn_from_bytes(msg.data_initial_chunk.bytes + 36, 32, &amount);
+    char rendered[32];
+    ASSERT_TRUE(ethereumFormatAmount(&amount, token, msg.chain_id, rendered,
+                                     sizeof(rendered)));
+    EXPECT_STREQ("Unknown token value", rendered);
+  }
+}
+
+TEST(Ethereum, NativePseudoAddressTransferFormatterIsUnknownOffMainnet) {
+  EthereumSignTx msg = EthereumSignTx{};
+  msg.has_chain_id = true;
+  msg.chain_id = 257;
+  msg.has_to = true;
+  msg.to.size = sizeof(kNativePseudoAddress);
+  std::memcpy(msg.to.bytes, kNativePseudoAddress, msg.to.size);
+  msg.has_data_initial_chunk = true;
+  msg.data_initial_chunk.size = 68;
+  std::memcpy(msg.data_initial_chunk.bytes, "\xa9\x05\x9c\xbb", 4);
+  msg.data_initial_chunk.bytes[67] = 1;
+  msg.address_type = OutputAddressType_TRANSFER;
+
+  ASSERT_TRUE(ethereum_isStandardERC20Transfer(&msg));
+  char rendered[ETHEREUM_CONFIRM_BODY_SIZE] = {};
+  // An unknown token cannot satisfy the account-only amount review. The
+  // signing path must instead disclose raw units and the token contract.
+  EXPECT_FALSE(ethereumFormatTransferAmount(&msg, rendered, sizeof(rendered)));
+  ASSERT_TRUE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
+  EXPECT_EQ(0u, std::string(rendered).find("Unknown token contract 0x"));
+  EXPECT_NE(std::string::npos, std::string(rendered).find("Send 1 base units to 0x"));
+  EXPECT_EQ(std::string::npos, std::string(rendered).find(" TUSD"));
+  EXPECT_EQ(std::string::npos, std::string(rendered).find(" ETH"));
 }
 
 TEST(Ethereum, Eip712ChainIdRequiresCanonicalUint32) {
@@ -1011,33 +1061,6 @@ TEST(Ethereum, ZxExchangeProxyChainAllowlist) {
   EXPECT_FALSE(zx_isExchangeProxyChain(0xFFFFFFFFu));
 }
 
-TEST(Ethereum, NativePseudoAddressIsStrictlyChainScoped) {
-  EXPECT_EQ(tokenByChainAddress(1, kNativePseudoAddress), EthTestToken);
-  EXPECT_EQ(tokenByChainAddress(56, kNativePseudoAddress), UnknownToken);
-  EXPECT_EQ(tokenByChainAddress(137, kNativePseudoAddress), UnknownToken);
-  EXPECT_EQ(tokenByChainAddress(257, kNativePseudoAddress), UnknownToken);
-
-  /* The sentinel is ETH metadata and must remain a chain-1-only value. */
-  EXPECT_STREQ(EthTestToken->ticker, "  ETH");
-  EXPECT_TRUE(zx_tokenLabelsThisChain(1, EthTestToken));
-  EXPECT_FALSE(zx_tokenLabelsThisChain(56, EthTestToken));
-  EXPECT_FALSE(zx_tokenLabelsThisChain(137, EthTestToken));
-  EXPECT_FALSE(zx_tokenLabelsThisChain(8453, EthTestToken));
-  EXPECT_FALSE(zx_tokenLabelsThisChain(42161, EthTestToken));
-  EXPECT_FALSE(zx_tokenLabelsThisChain(43114, EthTestToken));
-
-  /* Unresolved and NULL stay refused, on every chain -- this helper replaced
-     the UnknownToken check, so it has to still do that job. */
-  EXPECT_FALSE(zx_tokenLabelsThisChain(1, UnknownToken));
-  EXPECT_FALSE(zx_tokenLabelsThisChain(56, UnknownToken));
-  EXPECT_FALSE(zx_tokenLabelsThisChain(1, NULL));
-
-  /* An ordinary chain-1 table entry is unaffected. */
-  const TokenType* usdc = NULL;
-  if (tokenByTicker(1, "USDC", &usdc) && usdc != UnknownToken) {
-    EXPECT_TRUE(zx_tokenLabelsThisChain(1, usdc));
-  }
-}
 /* ethereumFormatAmount() takes the Wanchain tx type from a module static that
  * ethereum_signing_init() owns -- and on the transfer path the amount screen is
  * drawn before signing_init() runs. A Wanchain transaction therefore left its
@@ -1304,6 +1327,178 @@ TEST(Ethereum, ThorchainDepositWithExpiryShowsTheExpiry) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
+TEST(Ethereum, TransformErc20DisclosesCompleteRoute) {
+  std::vector<uint8_t> route(220, 0x00);
+  route[31] = 1;  // transformations[] length word
+  route.back() = 0xa5;
+
+  size_t pages = 0;
+  size_t offset = 0;
+  while (offset < route.size()) {
+    char page[BODY_CHAR_MAX];
+    const size_t take = confirm_bytes_format_page(
+        route.data() + offset, route.size() - offset, page, sizeof(page));
+    ASSERT_GT(take, 0u);
+    offset += take;
+    pages++;
+  }
+  ASSERT_GT(pages, 1u)
+      << "fixture must prove the route is paginated rather than truncated";
+
+  ASSERT_TRUE(kkconfirm_preload(static_cast<int>(pages), 0));
+  kkconfirm_capture_start();
+  EXPECT_TRUE(zx_confirmZxTransformRoute(route.data(), route.size()));
+  std::string shown, expected;
+  for (const auto& body : kkconfirm_capture_finish()) shown += body;
+  for (uint8_t byte : route)
+    expected += byte == 0 ? "\\x00" : byte == 1 ? "\\x01" : "\\xA5";
+  EXPECT_EQ(shown, expected);
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
+// v7.16.0's TransformErc20AlwaysRequiresAdvancedMode built two complete
+// transformERC20 calls that differ only in their transformation data and
+// proved neither was clear-signed. alpha clear-signs transformERC20 instead,
+// so the property to keep is the one that made v7.16.0 refuse it: two routes
+// that differ only in those bytes must not get the same review. Drive the
+// whole decoder, not just the route pager.
+static void MakeTransformErc20Route(EthereumSignTx* msg,
+                                    uint8_t transform_byte) {
+  MakeTransformErc20(msg, kTUSD, kUSDC);
+  uint8_t* data = msg->data_initial_chunk.bytes;
+  msg->data_initial_chunk.size = ZX_TRANSFORM_ERC20_HEAD_LEN + 6 * 32;
+  data[4 + 3 * 32 - 1] = 1;     // input amount
+  memcpy(data + 4 + 4 * 32 - 3, "\x12\xd6\x87", 3);  // minimum output
+  data[4 + 6 * 32 - 1] = 1;     // transformations[] length
+  data[4 + 7 * 32 - 1] = 0x20;  // element offset
+  data[4 + 8 * 32 - 1] = 1;     // deployment nonce
+  data[4 + 9 * 32 - 1] = 0x40;  // data offset
+  data[4 + 10 * 32 - 1] = 1;    // data length
+  data[4 + 10 * 32] = transform_byte;
+}
+
+static std::vector<std::string> TransformErc20Review(const EthereumSignTx& msg) {
+  const uint8_t* route =
+      msg.data_initial_chunk.bytes + ZX_TRANSFORM_ERC20_HEAD_LEN;
+  const size_t route_len =
+      msg.data_initial_chunk.size - ZX_TRANSFORM_ERC20_HEAD_LEN;
+  int pages = 0;
+  for (size_t offset = 0; offset < route_len; ++pages) {
+    char page[BODY_CHAR_MAX];
+    const size_t take = confirm_bytes_format_page(
+        route + offset, route_len - offset, page, sizeof(page));
+    if (take == 0) return {};
+    offset += take;
+  }
+  if (!kkconfirm_preload(1 + pages, 0)) return {};
+  kkconfirm_capture_start();
+  const bool approved =
+      zx_confirmZxTransERC20(msg.data_initial_chunk.size, &msg);
+  std::vector<std::string> screens = kkconfirm_capture_finish();
+  EXPECT_TRUE(approved);
+  EXPECT_EQ(0, kkconfirm_drain());
+  return screens;
+}
+
+TEST(Ethereum, TransformErc20ShowsLongAmount) {
+  EthereumSignTx msg;
+  MakeTransformErc20Route(&msg, 0x41);
+  const uint8_t amount[] = {0x52, 0xb7, 0xd2, 0xdc, 0xc8, 0xc, 0xd2, 0xe4, 0x0, 0x0, 0x1};
+  std::memcpy(msg.data_initial_chunk.bytes + 100 - sizeof(amount), amount,
+              sizeof(amount));
+  auto screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(screens.front(), "Input 100000000.000000000000000001 TUSD\n"
+                             "Minimum output 1.234567 USDC");
+  std::memset(msg.data_initial_chunk.bytes + 68, 0xff, 32);
+  screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(0u, screens.front().find("Input full spendable balance TUSD\n"));
+  std::memcpy(msg.data_initial_chunk.bytes + 16, kNativePseudoAddress, 20);
+  screens = TransformErc20Review(msg);
+  ASSERT_FALSE(screens.empty());
+  EXPECT_EQ(0u, screens.front().find("Input 0 ETH\n"));
+}
+
+TEST(Ethereum, TransformErc20RoutesDifferingOnlyInTransformDataReviewApart) {
+  EthereumSignTx first, second;
+  MakeTransformErc20Route(&first, 0x41);
+  MakeTransformErc20Route(&second, 0x42);
+  ASSERT_EQ(first.data_initial_chunk.size, second.data_initial_chunk.size);
+  ASSERT_EQ(0, std::memcmp(first.data_initial_chunk.bytes,
+                           second.data_initial_chunk.bytes,
+                           first.data_initial_chunk.size - 32));
+  ASSERT_TRUE(
+      ethereum_contractHandled(first.data_initial_chunk.size, &first, nullptr));
+
+  const std::vector<std::string> a = TransformErc20Review(first);
+  const std::vector<std::string> b = TransformErc20Review(second);
+  ASSERT_GT(a.size(), 2u) << "amounts screen plus a paged route";
+  ASSERT_EQ(a.size(), b.size());
+  EXPECT_EQ(a.front(), b.front()) << "same tokens and bounds";
+  EXPECT_NE(a, b) << "the transformation bytes must reach the screen";
+}
+
+// A NO on the bounds page or on any route page ends the review there, and
+// the route shown is the one executed: a moved transformations[] offset, or
+// native value, is not claimed.
+TEST(Ethereum, TransformErc20HonoursADeclineOnEveryPage) {
+  EthereumSignTx msg;
+  MakeTransformErc20Route(&msg, 0x41);
+  ASSERT_TRUE(
+      ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr));
+  const size_t pages = TransformErc20Review(msg).size();
+  ASSERT_GT(pages, 2u) << "bounds page plus a paged route";
+  for (size_t yes = 0; yes < pages; yes++) {
+    ASSERT_TRUE(kkconfirm_preload(static_cast<int>(yes), 1));
+    kkconfirm_capture_start();
+    EXPECT_FALSE(
+        ethereum_contractConfirmed(msg.data_initial_chunk.size, &msg, nullptr))
+        << yes;
+    EXPECT_EQ(yes + 1, kkconfirm_capture_finish().size()) << yes;
+    EXPECT_EQ(0, kkconfirm_drain()) << yes;
+  }
+
+  EthereumSignTx moved = msg;
+  moved.data_initial_chunk.bytes[ZX_TRANSFORM_ERC20_HEAD_LEN - 1] = 0xc0;
+  EXPECT_FALSE(
+      ethereum_contractHandled(moved.data_initial_chunk.size, &moved, nullptr));
+  EthereumSignTx paid = msg;
+  paid.has_value = true;
+  paid.value.size = 1;
+  paid.value.bytes[0] = 1;
+  EXPECT_FALSE(
+      ethereum_contractHandled(paid.data_initial_chunk.size, &paid, nullptr));
+}
+
+TEST(Ethereum, NativePseudoAddressIsStrictlyChainScoped) {
+  EXPECT_EQ(tokenByChainAddress(1, kNativePseudoAddress), EthTestToken);
+  EXPECT_EQ(tokenByChainAddress(56, kNativePseudoAddress), UnknownToken);
+  EXPECT_EQ(tokenByChainAddress(137, kNativePseudoAddress), UnknownToken);
+  EXPECT_EQ(tokenByChainAddress(257, kNativePseudoAddress), UnknownToken);
+
+  /* The sentinel is ETH metadata and must remain a chain-1-only value. */
+  EXPECT_STREQ(EthTestToken->ticker, "  ETH");
+  EXPECT_TRUE(zx_tokenLabelsThisChain(1, EthTestToken));
+  EXPECT_FALSE(zx_tokenLabelsThisChain(56, EthTestToken));
+  EXPECT_FALSE(zx_tokenLabelsThisChain(137, EthTestToken));
+  EXPECT_FALSE(zx_tokenLabelsThisChain(8453, EthTestToken));
+  EXPECT_FALSE(zx_tokenLabelsThisChain(42161, EthTestToken));
+  EXPECT_FALSE(zx_tokenLabelsThisChain(43114, EthTestToken));
+
+  /* Unresolved and NULL stay refused, on every chain -- this helper replaced
+     the UnknownToken check, so it has to still do that job. */
+  EXPECT_FALSE(zx_tokenLabelsThisChain(1, UnknownToken));
+  EXPECT_FALSE(zx_tokenLabelsThisChain(56, UnknownToken));
+  EXPECT_FALSE(zx_tokenLabelsThisChain(1, NULL));
+
+  /* An ordinary chain-1 table entry is unaffected. */
+  const TokenType* usdc = NULL;
+  if (tokenByTicker(1, "USDC", &usdc) && usdc != UnknownToken) {
+    EXPECT_TRUE(zx_tokenLabelsThisChain(1, usdc));
+  }
+}
+
 // A deposit with no memo draws a fixed text on the memo screen. It holds a
 // space, which no memo byte is drawn as, so a memo cannot spell that screen.
 TEST(Ethereum, ThorDepositWithNoMemoCannotBeSpelledByAMemo) {
@@ -1353,6 +1548,24 @@ TEST(Ethereum, LongNativeValueReachesTheFeeScreen) {
   EXPECT_EQ(0, kkconfirm_drain()) << "the fee screen was never shown";
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   EXPECT_FALSE(ethereum_signing_isInProgress());
+  msg.chain_id = 1;
+  msg.has_data_length = msg.has_data_initial_chunk = true;
+  msg.data_length = msg.data_initial_chunk.size = 4;
+  msg.value.size = 32;
+  std::memset(msg.value.bytes, 0xff, 32);
+  storage_setPolicy("AdvancedMode", false);
+  ASSERT_FALSE(storage_isPolicyEnabled("AdvancedMode"));
+  ASSERT_TRUE(kkconfirm_preload(2, 1));  // both Send pages, decline warning
+  fsm_test_clearLastFailure();
+  kkconfirm_capture_start();
+  ethereum_signing_init(&msg, &node, true);
+  kkconfirm_capture_finish();
+  const auto titles = kkconfirm_captured_titles();
+  EXPECT_EQ(0, kkconfirm_drain()) << "unverified warning was never shown";
+  ASSERT_EQ(3u, titles.size()) << ::testing::PrintToString(titles);
+  EXPECT_EQ("NOT VERIFIED", titles.back());
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_FALSE(ethereum_signing_isInProgress());
 }
 
 TEST(Ethereum, TypedHashSigningRequiresAdvancedMode) {
@@ -1384,9 +1597,18 @@ TEST(Ethereum, DirectSigningEntryRejectsChainIdAboveMaximum) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
+TEST(Ethereum, DomainOnlyPrimaryTypeRequiresExactMatch) {
+  EXPECT_TRUE(ethereum_eip712_is_domain_primary_type("EIP712Domain"));
+  EXPECT_FALSE(ethereum_eip712_is_domain_primary_type("EIP"));
+  EXPECT_FALSE(ethereum_eip712_is_domain_primary_type("EIP712Domain[]"));
+  EXPECT_FALSE(ethereum_eip712_is_domain_primary_type(""));
+  EXPECT_FALSE(ethereum_eip712_is_domain_primary_type(nullptr));
+}
+
 static const uint8_t DAI_MAINNET_ADDRESS[20] = {
     0x6b, 0x17, 0x54, 0x74, 0xe8, 0x90, 0x94, 0xc4, 0x4d, 0xa9,
     0x8b, 0x95, 0x4e, 0xed, 0xea, 0xc4, 0x95, 0x27, 0x1d, 0x0f};
+
 static const uint8_t USDC_MAINNET_ADDRESS[20] = {
     0xa0, 0xb8, 0x69, 0x91, 0xc6, 0x21, 0x8b, 0x36, 0xc1, 0xd1,
     0x9d, 0x4a, 0x2e, 0x9e, 0xb0, 0xce, 0x36, 0x06, 0xeb, 0x48};
@@ -1461,30 +1683,37 @@ static EthereumSignTx approve_liquidity_tx() {
   return msg;
 }
 
+// The declared calldata length is the ONLY thing bounding the ABI reads:
+// abi_word() indexes data_initial_chunk.bytes + 4 + word*32 without consulting
+// .size, and that nanopb buffer is not cleared between messages (see
+// ethereum_contracts.c). Drop the equality and a 4-byte addLiquidityETH call
+// gets its token, amounts, recipient and deadline from the PREVIOUS
+// transaction's leftovers — clear-signed on the Uniswap screens.
+//
+// So build from the shapes that PASS and vary only the size. The earlier
+// fixture was memset to zero and never set has_chain_id, and `!has_chain_id`
+// is the first term of both shape predicates' short-circuiting || chain, so
+// every assertion here was satisfied by the chain-id gate and the size guards
+// could have been deleted outright. The ASSERT_TRUE controls are what pin
+// that: they fail if anything but the size stops these messages.
 TEST(Ethereum, LiquiditySelectorChecksDeclaredCalldataLength) {
-  EthereumSignTx msg;
-  memset(&msg, 0, sizeof(msg));
-  msg.has_to = true;
-  msg.to.size = 20;
-  memcpy(msg.to.bytes, UNISWAP_ROUTER_ADDRESS, 20);
-  msg.has_data_initial_chunk = true;
-  msg.data_initial_chunk.size = 3;
-  memcpy(msg.data_initial_chunk.bytes, "\xf3\x05\xd7", 3);
-  EXPECT_FALSE(zx_isZxLiquidTx(&msg));
+  EthereumSignTx liquidity = liquidity_tx(true);
+  ASSERT_TRUE(zx_isZxLiquidTx(&liquidity));
 
-  msg.data_initial_chunk.size = 4;
-  memcpy(msg.data_initial_chunk.bytes, "\x09\x5e\xa7\xb3", 4);
-  EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
+  liquidity.data_initial_chunk.size = 3;  // shorter than the selector
+  EXPECT_FALSE(zx_isZxLiquidTx(&liquidity));
 
-  msg.data_initial_chunk.size = 4 + 2 * 32 + 1;
-  memcpy(msg.data_initial_chunk.bytes, "\x09\x5e\xa7\xb3", 4);
-  memcpy(msg.data_initial_chunk.bytes + 4 + 32 - 20, UNISWAP_ROUTER_ADDRESS,
-         20);
-  EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
+  liquidity.data_initial_chunk.size = 4 + 6 * 32 + 1;
+  EXPECT_FALSE(zx_isZxLiquidTx(&liquidity));
 
-  msg.data_initial_chunk.size = 4 + 6 * 32 + 1;
-  memcpy(msg.data_initial_chunk.bytes, "\xf3\x05\xd7\x19", 4);
-  EXPECT_FALSE(zx_isZxLiquidTx(&msg));
+  EthereumSignTx approve = approve_liquidity_tx();
+  ASSERT_TRUE(zx_isZxApproveLiquid(&approve));
+
+  approve.data_initial_chunk.size = 4;
+  EXPECT_FALSE(zx_isZxApproveLiquid(&approve));
+
+  approve.data_initial_chunk.size = 4 + 2 * 32 + 1;
+  EXPECT_FALSE(zx_isZxApproveLiquid(&approve));
 }
 
 TEST(Ethereum, LiquidityCancellationFailsClosed) {
@@ -1611,6 +1840,55 @@ TEST(Ethereum, LpApprovalRequiresMainnetDerivedPairAndCanonicalSpender) {
   EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
 }
 
+// Direct LP checks require the normalized zero that dispatch supplies.
+TEST(Ethereum, LpApprovalRefusesPaddedValue) {
+  EthereumSignTx msg = approve_liquidity_tx();
+  ASSERT_TRUE(zx_isZxApproveLiquid(&msg));
+
+  msg.value.size = 32;  // 32 zero bytes
+  EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
+}
+
+static void check_liquidity_minima(EthereumSignTx& msg, HDNode& node) {
+  set_word_u64(msg, 2, 2);
+  set_word_u64(msg, 3, 3);
+  kkconfirm_capture_start();
+  EXPECT_TRUE(zx_confirmZxLiquidTx(msg.data_initial_chunk.size, &msg, &node));
+  const auto bodies = kkconfirm_capture_finish();
+  const auto titles = kkconfirm_captured_titles();
+  EXPECT_EQ("Uniswap Token Min", titles.at(1));
+  EXPECT_EQ("0.000000000000000002 DAI", bodies.at(1));
+  if (msg.value.size) {
+    EXPECT_EQ("Uniswap ETH", titles.at(3));
+    EXPECT_EQ("0.000000000000000004 ETH", bodies.at(3));
+  }
+  EXPECT_EQ("Uniswap ETH Min", titles.at(titles.size() - 2));
+  EXPECT_EQ("0.000000000000000003 ETH", bodies.at(bodies.size() - 2));
+}
+
+TEST(Ethereum, AddLiquidityToThirdPartyCanCompleteAllConfirmations) {
+  const uint8_t seed[32] = {1};
+  HDNode node;
+  ASSERT_EQ(1, hdnode_from_seed(seed, sizeof(seed), SECP256K1_NAME, &node));
+  EthereumSignTx msg = liquidity_tx(true, true);
+
+  msg.value.bytes[0] = 4;
+  ASSERT_TRUE(kkconfirm_preload(6, 0));
+  check_liquidity_minima(msg, node);
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
+TEST(Ethereum, RemoveLiquidityToThirdPartyCanCompleteAllConfirmations) {
+  const uint8_t seed[32] = {1};
+  HDNode node;
+  ASSERT_EQ(1, hdnode_from_seed(seed, sizeof(seed), SECP256K1_NAME, &node));
+  EthereumSignTx msg = liquidity_tx(true, false);
+
+  ASSERT_TRUE(kkconfirm_preload(5, 0));
+  check_liquidity_minima(msg, node);
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
 TEST(Ethereum, ApproveLiquidityRouterRejectsUnreviewedTail) {
   EthereumSignTx msg = approve_liquidity_tx();
   ASSERT_EQ(68u, msg.data_initial_chunk.size);
@@ -1622,6 +1900,23 @@ TEST(Ethereum, ApproveLiquidityRouterRejectsUnreviewedTail) {
   msg.data_initial_chunk.size = 69;
   EXPECT_FALSE(zx_isZxApproveLiquid(&msg));
   EXPECT_FALSE(ethereum_contractHandled(69, &msg, nullptr));
+}
+
+// failMessage() sizes failMsgReturn[] to GENERAL_ERROR..JSON_TYPE_WNOVAL and
+// indexes it err - GENERAL_ERROR. USER_CANCELLED (== LAST_ERROR) is the one
+// code above the table; it is answered before any lookup, so it must never
+// index it, and no slot the other codes reach may be NULL.
+extern "C" const char* failMsgReturn[];
+
+TEST(Ethereum, Eip712UserCancelledIsOutsideTheFailMessageTable) {
+  EXPECT_EQ(JSON_TYPE_WNOVAL + 1, USER_CANCELLED);
+  EXPECT_EQ(USER_CANCELLED, LAST_ERROR);
+  EXPECT_NE(USER_CANCELLED, SUCCESS);
+  EXPECT_NE(USER_CANCELLED, NULL_MSG_HASH);
+  for (int err = GENERAL_ERROR; err <= JSON_TYPE_WNOVAL; err++) {
+    ASSERT_NE(nullptr, failMsgReturn[err - GENERAL_ERROR]) << "code " << err;
+    EXPECT_GT(strlen(failMsgReturn[err - GENERAL_ERROR]), 0u) << "code " << err;
+  }
 }
 
 // A max LP approval was refused: 2^256-1 at 18 decimals overflows the body.
@@ -1637,6 +1932,21 @@ TEST(Ethereum, UnlimitedLpApprovalIsReviewedAsUnlimited) {
   EXPECT_EQ(0, kkconfirm_drain());
   ASSERT_EQ(2u, screens.size());
   EXPECT_EQ("UNLIMITED LP", screens[0]);
+}
+
+TEST(Ethereum, LongFiniteLpApprovalShowsAmountAndPool) {
+  EthereumSignTx msg = approve_liquidity_tx();
+  memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
+  msg.data_initial_chunk.bytes[67] = 0xfe;
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  kkconfirm_capture_start();
+  EXPECT_TRUE(zx_confirmApproveLiquidity(68, &msg));
+  const auto screens = kkconfirm_capture_finish();
+  EXPECT_EQ(0, kkconfirm_drain());
+  ASSERT_EQ(2u, screens.size());
+  EXPECT_EQ("115792089237316195423570985008687907853269984665640564039457"
+            ".584007913129639934 LP", screens[0]);
+  EXPECT_EQ(" DAI\n0xa478c2975ab1ea89e8196811f51a7b7ade33eb11", screens[1]);
 }
 
 // ---- THORChain deposit(address,address,uint256,string) fixtures ----------
@@ -1896,9 +2206,10 @@ TEST(Ethereum, LiquidityFirstScreenNamesTheOperation) {
 // were checked, so a set upper byte traded on Sushiswap under a "Uniswap"
 // title. Non-canonical words are not claimed.
 TEST(Ethereum, ZxSwapClaimsOnlyCanonicalWords) {
-  static const uint8_t WETH[20] = {0xc0, 0x2a, 0xaa, 0x39, 0xb2, 0x23, 0xfe,
-                                   0x8d, 0x0a, 0x0e, 0x5c, 0x4f, 0x27, 0xea,
-                                   0xd9, 0x08, 0x3c, 0x75, 0x6c, 0xc2};
+  // Both tokens must be in the (priority-only) token table.
+  static const uint8_t USDC[20] = {0xa0, 0xb8, 0x69, 0x91, 0xc6, 0x21, 0x8b,
+                                   0x36, 0xc1, 0xd1, 0x9d, 0x4a, 0x2e, 0x9e,
+                                   0xb0, 0xce, 0x36, 0x06, 0xeb, 0x48};
   EthereumSignTx msg = EthereumSignTx{};
   msg.has_chain_id = true;
   msg.chain_id = 1;
@@ -1914,7 +2225,7 @@ TEST(Ethereum, ZxSwapClaimsOnlyCanonicalWords) {
   d[4 + 2 * 32 + 31] = 5;     // minimum buy
   d[4 + 4 * 32 + 31] = 2;     // tokens.length
   memcpy(d + 4 + 5 * 32 + 12, DAI_MAINNET_ADDRESS, 20);
-  memcpy(d + 4 + 6 * 32 + 12, WETH, 20);
+  memcpy(d + 4 + 6 * 32 + 12, USDC, 20);
   ASSERT_TRUE(zx_isZxSwap(&msg));
 
   for (size_t offset : {size_t{4 + 3 * 32},        // isSushi, top byte
@@ -1931,6 +2242,45 @@ TEST(Ethereum, ZxSwapClaimsOnlyCanonicalWords) {
   EXPECT_TRUE(zx_isZxSwap(&sushi));
   sushi.data_initial_chunk.bytes[4 + 3 * 32 + 31] = 2;  // not a bool
   EXPECT_FALSE(zx_isZxSwap(&sushi));
+}
+
+// A Wanchain request (tx_type 1 or 6) is hashed as a Wanchain transaction,
+// not an Ethereum one, so no Ethereum contract decoder may narrate it,
+// whatever its chain id.
+TEST(Ethereum, ContractDecodersRefuseWanchainRequests) {
+  EthereumSignTx transform;
+  MakeTransformErc20(&transform, kTUSD, kUSDC);
+  static const uint8_t USDC[20] = {0xa0, 0xb8, 0x69, 0x91, 0xc6, 0x21, 0x8b,
+                                   0x36, 0xc1, 0xd1, 0x9d, 0x4a, 0x2e, 0x9e,
+                                   0xb0, 0xce, 0x36, 0x06, 0xeb, 0x48};
+  EthereumSignTx swap = EthereumSignTx{};
+  swap.has_chain_id = true;
+  swap.chain_id = 1;
+  swap.has_to = true;
+  swap.to.size = 20;
+  memcpy(swap.to.bytes, ZXSWAP_ADDRESS, 20);
+  swap.has_data_initial_chunk = true;
+  swap.data_initial_chunk.size = 4 + 7 * 32;
+  uint8_t* d = swap.data_initial_chunk.bytes;
+  memcpy(d, "\xd9\x62\x7a\xa4", 4);  // sellToUniswap
+  d[4 + 31] = 0x80;
+  d[4 + 32 + 31] = 100;
+  d[4 + 2 * 32 + 31] = 5;
+  d[4 + 4 * 32 + 31] = 2;
+  memcpy(d + 4 + 5 * 32 + 12, DAI_MAINNET_ADDRESS, 20);
+  memcpy(d + 4 + 6 * 32 + 12, USDC, 20);
+
+  for (EthereumSignTx msg : {transform, swap}) {
+    ASSERT_TRUE(
+        ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr));
+    for (uint32_t type : {1u, 6u}) {
+      msg.has_tx_type = true;
+      msg.tx_type = type;
+      EXPECT_FALSE(
+          ethereum_contractHandled(msg.data_initial_chunk.size, &msg, nullptr))
+          << type;
+    }
+  }
 }
 
 // A router deposit's vault and asset words are addresses: their upper 12

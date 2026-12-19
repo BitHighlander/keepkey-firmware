@@ -4,6 +4,15 @@
 
 #include "trezor/crypto/memzero.h"
 
+static uint32_t read_be32(const uint8_t* p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+         ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint16_t read_be16(const uint8_t* p) {
+  return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
 void erc7730_program_index_begin(Erc7730ProgramIndex* index,
                                  uint32_t program_length) {
   if (!index) return;
@@ -93,6 +102,10 @@ bool erc7730_program_index_known_section(const Erc7730ProgramIndex* index,
   return true;
 }
 
+void erc7730_program_index_clear(Erc7730ProgramIndex* index) {
+  if (index) memzero(index, sizeof(*index));
+}
+
 void erc7730_program_abi_begin(Erc7730ProgramAbi* abi,
                                uint32_t section_length) {
   if (!abi) return;
@@ -154,6 +167,10 @@ bool erc7730_program_abi_complete(const Erc7730ProgramAbi* abi,
   program->node_count = abi->node_count;
   program->root = 0;
   return true;
+}
+
+void erc7730_program_abi_clear(Erc7730ProgramAbi* abi) {
+  if (abi) memzero(abi, sizeof(*abi));
 }
 
 void erc7730_program_loader_begin(Erc7730ProgramLoader* loader,
@@ -417,6 +434,10 @@ bool erc7730_program_path_complete(const Erc7730ProgramPath* path,
   return true;
 }
 
+void erc7730_program_path_clear(Erc7730ProgramPath* path) {
+  if (path) memzero(path, sizeof(*path));
+}
+
 void erc7730_program_string_begin(Erc7730ProgramString* string,
                                   uint32_t section_length,
                                   uint16_t target_index) {
@@ -501,6 +522,10 @@ bool erc7730_program_string_complete(const Erc7730ProgramString* string,
   return true;
 }
 
+void erc7730_program_string_clear(Erc7730ProgramString* string) {
+  if (string) memzero(string, sizeof(*string));
+}
+
 void erc7730_program_display_begin(Erc7730ProgramDisplay* display,
                                    uint32_t section_length,
                                    uint16_t target_index) {
@@ -576,6 +601,10 @@ bool erc7730_program_display_complete(const Erc7730ProgramDisplay* display,
   *instruction = display->selected;
   *instruction_count = display->instruction_count;
   return true;
+}
+
+void erc7730_program_display_clear(Erc7730ProgramDisplay* display) {
+  if (display) memzero(display, sizeof(*display));
 }
 
 void erc7730_program_formatter_begin(Erc7730ProgramFormatter* formatter,
@@ -663,6 +692,79 @@ bool erc7730_program_formatter_complete(
   return true;
 }
 
+void erc7730_program_formatter_clear(Erc7730ProgramFormatter* formatter) {
+  if (formatter) memzero(formatter, sizeof(*formatter));
+}
+
+void erc7730_program_condition_begin(Erc7730ProgramCondition* condition,
+                                     uint32_t section_length,
+                                     uint16_t target_index) {
+  if (!condition) return;
+  memzero(condition, sizeof(*condition));
+  condition->section_length = section_length;
+  condition->target_index = target_index;
+  if (section_length < 2 || ((section_length - 2u) % 8u) != 0)
+    condition->failed = true;
+}
+
+bool erc7730_program_condition_feed(Erc7730ProgramCondition* condition,
+                                    uint32_t section_offset,
+                                    const uint8_t* data, size_t data_len) {
+  if (!condition || !data || data_len == 0 || condition->failed ||
+      condition->complete || section_offset != condition->received ||
+      data_len > condition->section_length - condition->received) {
+    if (condition) condition->failed = true;
+    return false;
+  }
+  for (size_t i = 0; i < data_len; i++, condition->received++) {
+    const uint8_t byte = data[i];
+    if (condition->received < 2) {
+      condition->entry[condition->received] = byte;
+      if (condition->received == 1) {
+        condition->condition_count = read_be16(condition->entry);
+        if (condition->condition_count > 32 ||
+            condition->target_index >= condition->condition_count ||
+            condition->section_length !=
+                2u + (uint32_t)condition->condition_count * 8u) {
+          condition->failed = true;
+          return false;
+        }
+      }
+      continue;
+    }
+    condition->entry[condition->entry_received++] = byte;
+    if (condition->entry_received != sizeof(condition->entry)) continue;
+    if (condition->condition_index == condition->target_index) {
+      condition->selected.opcode = condition->entry[0];
+      condition->selected.path = read_be16(condition->entry + 1);
+      condition->selected.literal_set = read_be16(condition->entry + 3);
+      condition->selected.flags = condition->entry[5];
+    }
+    condition->condition_index++;
+    condition->entry_received = 0;
+  }
+  if (condition->received == condition->section_length) {
+    condition->complete =
+        !condition->failed &&
+        condition->condition_index == condition->condition_count &&
+        condition->entry_received == 0;
+    if (!condition->complete) condition->failed = true;
+  }
+  return !condition->failed;
+}
+
+bool erc7730_program_condition_complete(
+    const Erc7730ProgramCondition* condition, Erc7730Condition* result) {
+  if (!condition || !result || !condition->complete || condition->failed)
+    return false;
+  *result = condition->selected;
+  return true;
+}
+
+void erc7730_program_condition_clear(Erc7730ProgramCondition* condition) {
+  if (condition) memzero(condition, sizeof(*condition));
+}
+
 void erc7730_program_literal_begin(Erc7730ProgramLiteral* literal,
                                    uint32_t section_length,
                                    uint16_t target_index) {
@@ -736,4 +838,8 @@ bool erc7730_program_literal_complete(const Erc7730ProgramLiteral* literal,
     return false;
   *result = literal->selected;
   return true;
+}
+
+void erc7730_program_literal_clear(Erc7730ProgramLiteral* literal) {
+  if (literal) memzero(literal, sizeof(*literal));
 }

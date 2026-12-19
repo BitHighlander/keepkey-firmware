@@ -9,8 +9,19 @@ extern "C" {
 #include "keepkey/board/timer.h"
 #include "keepkey/firmware/ctap2/cbor.h"
 #include "keepkey/firmware/ctap2.h"
+#include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/recovery_cipher.h"
+#include "keepkey/firmware/signing.h"
+#if !BITCOIN_ONLY
+#include "keepkey/firmware/eip712_stream.h"
+#include "keepkey/firmware/erc7730_workflow.h"
+#include "keepkey/firmware/ethereum.h"
+#include "keepkey/firmware/osmosis.h"
+#endif
+#if ZCASH_PRIVACY
+#include "keepkey/firmware/signing_session.h"
+#endif
 #include "keepkey/firmware/reset.h"
 #if !BITCOIN_ONLY
 #include "keepkey/firmware/solana_review.h"
@@ -18,6 +29,7 @@ extern "C" {
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/u2f.h"
 #include "keepkey/firmware/u2f/u2f.h"
+#include "pb_encode.h"
 #include "trezor/crypto/hmac.h"
 #include "trezor/crypto/aes/aes.h"
 #include "trezor/crypto/ecdsa.h"
@@ -818,6 +830,181 @@ TEST_F(U2FWait, ArmedResetAnswersU2FBusy) {
   EXPECT_EQ(U2FHID_PING, u2f_reply_cmds[0]);
   EXPECT_EQ(std::vector<uint8_t>({'p', 'i', 'n', 'g'}), u2f_replies[0]);
 }
+
+// A signer waiting for the host's next message keeps its screen. A U2F or
+// CTAP session would end on the home screen and leave the signer live, so
+// the host's next ack would continue it behind home. Answer busy instead.
+TEST_F(U2FWait, LiveSignerAnswersU2FBusy) {
+  HDNode node = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  std::vector<std::pair<std::string, std::function<void()>>> signers = {
+      {"Bitcoin",
+       [&] {
+         SignTx start = {};
+         start.inputs_count = start.outputs_count = 1;
+         signing_init(&start, coinByName("Bitcoin"), &node);
+       }},
+#if !BITCOIN_ONLY
+      {"typed data",
+       [] {
+         EthereumSignTypedData start{};
+         std::strcpy(start.primary_type, "Mail");
+         ASSERT_TRUE(eip712_stream_begin(&start, false));
+       }},
+      {"streamed EVM",
+       [&] {
+         ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+         EthereumSignTx start = {};
+         start.has_chain_id = true;
+         start.chain_id = 1;
+         start.has_gas_price = start.has_gas_limit = true;
+         start.gas_price.size = start.gas_limit.size = 1;
+         start.gas_price.bytes[0] = start.gas_limit.bytes[0] = 1;
+         start.has_to = true;
+         start.to.size = 20;
+         start.to.bytes[0] = 1;
+         start.has_data_initial_chunk = start.has_data_length = true;
+         start.data_initial_chunk.size = 1;
+         start.data_initial_chunk.bytes[0] = 1;
+         start.data_length = 4096;
+         ASSERT_TRUE(kkconfirm_preload(1, 0));  // the unverified warning
+         ethereum_signing_init(&start, &node, false);
+         EXPECT_EQ(0, kkconfirm_drain());
+         storage_setPolicy("AdvancedMode", false);
+       }},
+      {"Osmosis",
+       [&] {
+         OsmosisSignTx start = {};
+         start.has_msg_count = true;
+         start.msg_count = 1;
+         start.has_chain_id = true;
+         std::strcpy(start.chain_id, "osmosis-1");
+         ASSERT_TRUE(osmosis_signTxInit(&node, &start));
+       }},
+#endif
+#if ZCASH_PRIVACY
+      {"Zcash",
+       [] {
+         ASSERT_NE(nullptr, signing_session_claim(SIGNING_SESSION_ZCASH));
+         signing_session_arena.zcash.active = true;
+       }},
+#endif
+  };
+#if !BITCOIN_ONLY
+  for (auto phase : {ERC7730_WORKFLOW_REPLAY, ERC7730_WORKFLOW_SELECT,
+                     ERC7730_WORKFLOW_FETCH, ERC7730_WORKFLOW_CALLDATA}) {
+    signers.emplace_back("ERC-7730 phase " + std::to_string(phase),
+                         [=] { erc7730_workflow_state()->phase = phase; });
+  }
+#endif
+  const U2FHID_FRAME ping = ping_frame();
+  U2FHID_FRAME info = ping;
+  info.init.cmd = U2FHID_CBOR;
+  info.init.bcntl = 1;
+  info.init.data[0] = CTAP2_CMD_GET_INFO;
+  for (const auto& signer : signers) {
+    SCOPED_TRACE(signer.first);
+    u2f_replies.clear();
+    u2f_reply_cmds.clear();
+    signer.second();
+    ASSERT_TRUE(fsm_workflowInProgress());
+    layoutProgress("Signing", 0);
+    leave_home();
+    const auto before = screen();
+    usb_test_receive_u2f(&ping);
+    usb_test_receive_u2f(&info);
+    EXPECT_EQ(2u, count(U2FHID_ERROR, ERR_CHANNEL_BUSY));
+    EXPECT_EQ(2u, u2f_replies.size()) << "a U2F session ran";
+    EXPECT_EQ(before, screen()) << "the signer's screen was drawn over";
+    EXPECT_EQ(AWAY_FROM_HOME, home_get_state());
+    EXPECT_TRUE(fsm_workflowInProgress());
+
+    // Once the signer ends, U2F is served again.
+    fsm_abort_signing_workflows();
+#if !BITCOIN_ONLY
+    erc7730_workflow_state()->phase = ERC7730_WORKFLOW_IDLE;
+#endif
+    ASSERT_FALSE(fsm_workflowInProgress());
+    usb_test_receive_u2f(&ping);
+    ASSERT_EQ(3u, u2f_reply_cmds.size());
+    EXPECT_EQ(U2FHID_PING, u2f_reply_cmds.back());
+  }
+}
+
+#if !BITCOIN_ONLY
+// The busy reply leaves the signer whole: a typed-data stream asked for U2F
+// and CTAP between acks keeps its screen and signs exactly what it would have.
+TEST_F(U2FWait, TypedDataSignsTheSameAfterU2FIsAnsweredBusy) {
+  fsm_init();  // the real dispatch and failure handler
+  auto send = [](MessageType id, const pb_field_t* fields, const void* msg) {
+    uint8_t encoded[55];
+    pb_ostream_t stream = pb_ostream_from_buffer(encoded, sizeof(encoded));
+    ASSERT_TRUE(pb_encode(&stream, fields, msg));
+    send_main(id, encoded, stream.bytes_written);
+  };
+  const U2FHID_FRAME ping = ping_frame();
+  U2FHID_FRAME info = ping;
+  info.init.cmd = U2FHID_CBOR;
+  info.init.bcntl = 1;
+  info.init.data[0] = CTAP2_CMD_GET_INFO;
+  auto sign = [&](bool interrupt) {
+    std::vector<uint8_t> signature;
+    kk_test_set_message_hook([&](MessageType id, const void* msg) {
+      if (id != MessageType_MessageType_EthereumTypedDataSignature) return;
+      const auto& sig =
+          static_cast<const EthereumTypedDataSignature*>(msg)->signature;
+      signature.assign(sig.bytes, sig.bytes + sig.size);
+    });
+    EXPECT_TRUE(kkconfirm_preload(10, 0));
+    EthereumSignTypedData start{};
+    std::strcpy(start.primary_type, "Mail");
+    send(MessageType_MessageType_EthereumSignTypedData,
+         EthereumSignTypedData_fields, &start);
+    EthereumTypedDataStructAck domain{}, message{};
+    message.members_count = 1;
+    std::strcpy(message.members[0].name, "nonce");
+    message.members[0].type.data_type =
+        EthereumTypedDataStructAck_EthereumDataType_UINT;
+    message.members[0].type.has_size = true;
+    message.members[0].type.size = 8;
+    for (int step = 0; step < 20 && eip712_stream_waiting() != EIP712_IDLE;
+         step++) {
+      if (interrupt && step == 1) {
+        u2f_replies.clear();
+        u2f_reply_cmds.clear();
+        const auto before = screen();
+        const auto state = home_get_state();
+        usb_test_receive_u2f(&ping);
+        usb_test_receive_u2f(&info);
+        EXPECT_EQ(2u, count(U2FHID_ERROR, ERR_CHANNEL_BUSY));
+        EXPECT_EQ(2u, u2f_replies.size()) << "a U2F session ran";
+        EXPECT_EQ(before, screen());
+        EXPECT_EQ(state, home_get_state());
+        EXPECT_NE(EIP712_IDLE, eip712_stream_waiting());
+      }
+      if (eip712_stream_waiting() == EIP712_WANT_STRUCT) {
+        const bool is_domain =
+            std::strcmp(eip712_stream_next()->struct_name, "EIP712Domain") == 0;
+        send(MessageType_MessageType_EthereumTypedDataStructAck,
+             EthereumTypedDataStructAck_fields, is_domain ? &domain : &message);
+      } else {
+        EthereumTypedDataValueAck value{};
+        value.value.size = 8;
+        value.value.bytes[7] = 1;
+        send(MessageType_MessageType_EthereumTypedDataValueAck,
+             EthereumTypedDataValueAck_fields, &value);
+      }
+    }
+    kkconfirm_drain();
+    kk_test_set_message_hook({});
+    return signature;
+  };
+  const std::vector<uint8_t> control = sign(false);
+  ASSERT_EQ(65u, control.size());
+  EXPECT_EQ(control, sign(true));
+}
+#endif
 
 // Defence in depth: a session that ends with a recovery armed restores the
 // cipher instead of going home.
