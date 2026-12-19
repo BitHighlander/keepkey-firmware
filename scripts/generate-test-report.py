@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Build fail-closed, self-binding 7.14.2 presign evidence."""
+"""Build fail-closed, self-binding presign evidence."""
 
+import ast
 import datetime
+from functools import lru_cache
 import glob
 import hashlib
 import json
@@ -360,6 +362,10 @@ def case_status(testcase):
         return "fail"
     if testcase.find("error") is not None:
         return "error"
+    if (testcase.get("status", "run") != "run" or testcase.get("result", "completed") != "completed"
+            or testcase.get("disabled", "false") not in ("false", "0") or "DISABLED_" in (testcase.get("classname", "") + "." + testcase.get("name", ""))):
+        if testcase.find("skipped") is None:
+            ET.SubElement(testcase, "skipped")
     if testcase.find("skipped") is not None:
         return "skip"
     return "pass"
@@ -400,6 +406,7 @@ def merge_junit(paths, output=None):
         })
     ET.ElementTree(root).write(
         output or MERGED_JUNIT, xml_declaration=True, encoding="unicode")
+    read_junit_cases(output or MERGED_JUNIT, merged=True)
     return cases, inputs
 
 
@@ -484,6 +491,20 @@ RELEASE_CAPABILITIES = {
 }
 
 
+# Fork RC and release share the product contract. The Bitcoin-only build
+# keeps the 7.15 controls.
+RELEASE_CAPABILITIES["7.17.0"] = {
+    "bitcoin-only": RELEASE_CAPABILITIES["7.15.0"]["bitcoin-only"],
+    "full": RELEASE_CAPABILITIES["7.15.0"]["full"] | {
+        "evm-certified-intent", "permit2-review", "solana-certified-review",
+        "erc7730-typed-iteration", "erc7730-typed-settlement",
+        "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
+        "unverified-tx-confirm", "evm-signed-token-identity",
+        "solana-two-step-signing",
+    },
+}
+
+
 def release_capability_gaps(fw_version, product, missing):
     """Required capabilities whose controls were skipped. None when this
     version has no release list, which release.yml also refuses."""
@@ -503,6 +524,101 @@ SUPPORTS_FLAG_CAPABILITY = {
 }
 
 
+# Independent of the submitted JUnit. A passing capability census or a
+# plausible skip reason cannot replace a required user-flow test.
+# The floors also catch a test declaration format change or incomplete
+# checkout. New declarations in these suites must pass automatically.
+_DEVICE_SUITES = {
+    "ctap2.cpp": {"CTAP2": 8},
+    "ctap2_cbor.cpp": {"CTAP2CBOR": 6},
+    "fsm.cpp": {"AutoLockProgress": 37, "PinFailureLimit": 8},
+    "storage.cpp": {"Storage": 56},
+    "u2f.cpp": {"U2F": 5, "U2FWait": 29},
+}
+_FULL_AUTO_LOCK = (
+    "AbortedStreamProgressDoesNotDeferTheNextWorkflow",
+    "CosmosContinuationDefersAndMalformedAckTerminates",
+    "CosmosStartDefersButPollingDoesNot",
+    "EthereumChunksRenewButFeaturePollingDoesNot",
+    "MayachainContinuationDefersAndMalformedAckTerminates",
+    "MayachainStartDefersButPollingDoesNot",
+    "OsmosisContinuationDefersAndMalformedAckTerminates",
+    "OsmosisStartDefersButPollingDoesNot",
+    "ThorchainContinuationDefersAndMalformedAckTerminates",
+    "ThorchainStartDefersButPollingDoesNot",
+    "TypedDataProgressDefersButPollingEventuallyLocks",
+    "UnregisteredTendermintCannotRenewTheDeadline",
+)
+
+_SHARED_DEVICE_MODULES = (
+    "test_msg_setpinfailurelimit", "test_msg_features_pin_failures",
+    "test_msg_wipecode_setup", "test_msg_changepin", "test_msg_wipedevice",
+    "test_storage_version_gate", "test_msg_recoverydevice_cipher",
+    "test_msg_recoverydevice_cipher_dryrun",
+)
+
+
+@lru_cache(maxsize=None)
+def python_cases(module, directory=None):
+    """Collect unittest methods without importing or executing the suite."""
+    if directory is None:
+        directory = REPORT_GENERATOR.parents[1] / "tests"
+    path = directory / (module + ".py")
+    cases = frozenset(
+        f"{module}.{cls.name}.{method.name}"
+        for cls in ast.parse(path.read_text()).body if isinstance(cls, ast.ClassDef)
+        for method in cls.body
+        if isinstance(method, ast.FunctionDef) and method.name.startswith("test_"))
+    if not cases:
+        fail("no test methods in " + module)
+    return cases
+
+
+@lru_cache(maxsize=None)
+def device_controls(product, fw_version):
+    if fw_version != "7.17.0":
+        return frozenset()
+    required = set()
+    for source, suites in _DEVICE_SUITES.items():
+        path = ROOT / "unittests" / "firmware" / source
+        tests = re.findall(r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", path.read_text(), re.M)
+        for suite, minimum in suites.items():
+            names = {cls + "." + method for cls, method in tests if cls == suite}
+            if len(names) < minimum:
+                fail("incomplete native control list for " + suite)
+            required.update(names)
+    for module in _SHARED_DEVICE_MODULES:
+        required.update(python_cases(module))
+    if product == "full":
+        required.remove("Storage.BitcoinOnlyBandMigrates")
+        required.update(python_cases("test_msg_ton_signtx"))
+    elif product == "bitcoin-only":
+        required.remove("Storage.BitcoinOnlyBandRefused")
+        required.remove("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish")
+        required.remove("U2FWait.TypedDataSignsTheSameAfterU2FIsAnsweredBusy")
+        for method in _FULL_AUTO_LOCK:
+            required.remove("AutoLockProgress." + method)
+        required.update(python_cases("test_msg_bitcoin_only_variant"))
+    else:
+        fail("unknown product " + product)
+    return frozenset(required)
+
+
+def required_case_gaps(cases, required):
+    """A pass and a duplicate, even with different prefixes, are ambiguous."""
+    seen = {key: [] for key in required}
+    for case in cases:
+        # JUnit may prefix a module with its checkout path. Match a complete
+        # native suite or Python module and class, never a method alone.
+        parts = case["classname"].split(".")
+        for cls in {parts[-1], ".".join(parts[-2:])}:
+            key = cls + "." + case["name"]
+            if key in seen:
+                seen[key].append(case["status"])
+    return ["%s: %s" % (key, statuses or "missing")
+            for key, statuses in sorted(seen.items()) if statuses != ["pass"]]
+
+
 def release_control_gaps(fw_version, product, cases):
     """Everything that keeps this product's required capabilities from
     counting as tested; None when the version has no release list.
@@ -516,6 +632,7 @@ def release_control_gaps(fw_version, product, cases):
         fw_version, product, release_missing_capabilities(cases))
     if gaps is None:
         return None
+    gaps.extend(required_case_gaps(cases, device_controls(product, fw_version)))
     required = RELEASE_CAPABILITIES[fw_version][product]
     for capability in sorted(required):
         census = CENSUS_TEST + capability.replace("-", "_")
@@ -536,15 +653,12 @@ def release_control_gaps(fw_version, product, cases):
 
 
 def bitcoin_only_control_gaps(cases):
-    """Bitcoin-only failures and BITCOIN_ONLY_REQUIRED_CASES not passing."""
+    """Bitcoin-only failures and missing base or version-specific controls."""
     gaps = ["failed: " + canonical_case_name(case) for case in cases
             if case["status"] in ("fail", "error")]
-    passed = {canonical_case_name(case) for case in cases
-              if case["status"] == "pass"}
-    gaps += ["not passing: " + required
-             for required in sorted(BITCOIN_ONLY_REQUIRED_CASES)
-             if not any(name == required or name.endswith("." + required)
-                        for name in passed)]
+    required = BITCOIN_ONLY_REQUIRED_CASES | device_controls(
+        "bitcoin-only", os.environ.get("FW_VERSION"))
+    gaps.extend(required_case_gaps(cases, required))
     return gaps
 
 
@@ -553,10 +667,9 @@ def validate_cases(cases):
                 if case["status"] in ("fail", "error")]
     if failures:
         fail("authoritative JUnit has %d failure/error case(s)" % len(failures))
-    passed = {canonical_case_name(case) for case in cases
-              if case["status"] == "pass"}
     missing_capabilities = release_missing_capabilities(cases)
-    required_cases = set(BASE_REQUIRED_CASES)
+    required_cases = BASE_REQUIRED_CASES | device_controls(
+        "full", os.environ.get("FW_VERSION"))
     if "hive-release-review" not in missing_capabilities:
         required_cases.update(HIVE_REQUIRED_CASES)
     if "evm-max-amount-review" not in missing_capabilities:
@@ -568,27 +681,13 @@ def validate_cases(cases):
             required_cases.update(OSMOSIS_REQUIRED_CASES)
         else:
             required_cases.update(OSMOSIS_LEGACY_REQUIRED_CASES)
-    missing = sorted(required for required in required_cases
-                     if not any(name == required or
-                                name.endswith("." + required)
-                                for name in passed))
+    missing = required_case_gaps(cases, required_cases)
     if missing:
-        fail("required release controls missing or not passing: %s" %
+        fail("required release controls must pass exactly once: %s" %
              ", ".join(missing))
-    # The Hive identities are owned by one native suite. A second copy with
-    # another status (a pass beside a skip, say) must not be able to satisfy
-    # the gate through the set above, so each must appear exactly once.
-    if "hive-release-review" not in missing_capabilities:
-        for required in sorted(HIVE_REQUIRED_CASES):
-            found = [case["status"] for case in cases
-                     if canonical_case_name(case) == required or
-                     canonical_case_name(case).endswith("." + required)]
-            if found != ["pass"]:
-                fail("Hive control %s must appear exactly once and pass, "
-                     "found %s" % (required, found or "nothing"))
 
 
-def read_junit_cases(path):
+def read_junit_cases(path, merged=False):
     try:
         parsed = ET.parse(path)
     except ET.ParseError as exc:
@@ -597,13 +696,69 @@ def read_junit_cases(path):
     for testcase in parsed.getroot().iter("testcase"):
         name = "%s.%s" % (testcase.get("classname", ""),
                           testcase.get("name", ""))
-        # A second copy could mask a failing one; evidence must be unambiguous.
-        if name in cases:
-            fail("duplicate JUnit testcase %s in %s" % (name, path))
         skipped = testcase.find("skipped")
-        cases[name] = (case_status(testcase),
-                       skipped.get("message", "") if skipped is not None else "")
+        case = (case_status(testcase),
+                skipped.get("message", "") if skipped is not None else "")
+        # A second copy could mask a failing one; evidence must be unambiguous.
+        # Only a merged census may repeat a name (the Zcash sources are built
+        # into more than one native binary), and then with the same result.
+        if name in cases and (not merged or cases[name][0] != case[0]):
+            fail("duplicate JUnit testcase %s in %s" % (name, path))
+        cases[name] = case
     return cases
+
+
+def require_cosmos(path):
+    cases = read_junit_cases(path)
+    for name in ("btc_maya_only_memo_is_titled_mayachain", "btc_shared_chain_memo_keeps_thorchain_title",
+                 "cosmos_send_swap_memo_is_parsed", "cosmos_send_maya_only_memo_is_titled_mayachain",
+                 "cosmos_send_plain_memo_stays_raw", "cosmos_send_unparseable_swap_memo_stays_raw",
+                 "cosmos_send_refused_swap_memo_signs_nothing"):
+        if [v[0] for k, v in cases.items() if ("." + k).endswith(".test_cosmos_memos.TestCosmosMemos.test_" + name)] != ["pass"]:
+            fail("Missing or unsuccessful Cosmos memo case " + name)
+    return path
+
+
+def isolated_review_cases():
+    cases = set(python_cases("test_msg_ethereum_erc7730_safe_nested"))
+    bridges = "test_msg_ethereum_erc7730_bridges"
+    cases.update(python_cases(bridges))
+    # Pytest also collects the Safe class imported by the bridges module.
+    safe = "test_msg_ethereum_erc7730_safe"
+    cases.update(bridges + name[len(safe):] for name in python_cases(safe)
+                 if name.startswith(safe + ".TestBaseSafeIncident."))
+    solana = "test_msg_solana_schema_v4"
+    cases.update(python_cases(solana))
+    # Solana installs its fixture tests at import time. Bind them to the
+    # pinned screen expectations, independently of pytest discovery.
+    path = REPORT_GENERATOR.parents[1] / "tests" / "solana_v4_expected.json"
+    cases.update(solana + ".TestSolanaSchemaV4.test_" + key.replace("-", "_")
+                 for key in json.loads(path.read_text()))
+    return cases
+
+
+def contracts(variant):
+    yield from CONTRACT_JUNIT.items()
+    if variant == "full":
+        solana = ROOT / "scripts" / "emulator" / "solana"
+        compact = python_cases("test_compact", solana)
+        if len(compact) < 40:
+            fail("incomplete Solana compact swap control list")
+        jupiter = python_cases("test_jupiter_rfq", solana)
+        if len(jupiter) < 115:
+            fail("incomplete Jupiter RFQ control list")
+        settle = python_cases("test_block06_settlement", ROOT / "scripts" / "emulator")
+        if len(settle) < 8:
+            fail("incomplete block 6 settlement control list")
+        for suite, cases in (
+                ("safe-incident", python_cases("test_msg_ethereum_erc7730_safe")),
+                ("native-contacts", python_cases("test_msg_native_certified_contacts") |
+                 python_cases("test_msg_ethereum_certified_contacts")),
+                ("isolated-reviews", isolated_review_cases()),
+                ("solana-compact", compact),
+                ("jupiter-rfq", jupiter),
+                ("block06-settlement", settle)):
+            yield f"junit-{suite}.xml", {variant: dict.fromkeys(sorted(cases), "pass")}
 
 
 def validate_contract_junit(root, missing_capabilities=frozenset()):
@@ -615,7 +770,7 @@ def validate_contract_junit(root, missing_capabilities=frozenset()):
     """
     inputs = []
     for variant, directory in sorted(CONTRACT_JUNIT_DIRS.items()):
-        for filename, by_variant in sorted(CONTRACT_JUNIT.items()):
+        for filename, by_variant in sorted(contracts(variant)):
             path = Path(root) / directory / filename
             if not path.is_file() or path.stat().st_size == 0:
                 fail("required %s contract JUnit missing: %s" % (variant, path))
@@ -628,12 +783,15 @@ def validate_contract_junit(root, missing_capabilities=frozenset()):
                 fail("%s %s has failing case(s): %s" %
                      (variant, filename, ", ".join(broken)))
             wrong = []
+            if filename not in CONTRACT_JUNIT and len(cases) != len(by_variant[variant]):
+                wrong.append("unexpected number of isolated cases")
             for required, expected in sorted(by_variant[variant].items()):
                 found = [result for name, result in cases.items()
                          if name == required or name.endswith("." + required)]
                 expected_reason = CONTRACT_SKIP_REASONS[required] if expected == "skip" else ""
                 capability = CONTRACT_CAPABILITY.get(required)
                 if found != [(expected, expected_reason)] and not (
+                        filename in CONTRACT_JUNIT and
                         expected == "pass" and
                         capability in missing_capabilities and
                         len(found) == 1 and found[0] in (
@@ -772,10 +930,12 @@ def validate_arm_manifests(arm_dir, firmware_sha, python_sha):
     return manifests
 
 
-def require_native_junit(root, product_dir=Path("test-reports")):
-    """Require each native suite before discovering any additional XML inputs."""
+def require_native_junit(root, product_dir=Path("test-reports"), variant="full"):
+    """Merge only the native suites required for this product."""
     native_dir = Path(root) / product_dir / "firmware-unit"
     required = ("firmware.xml", "board.xml", "crypto.xml")
+    if variant == "full":
+        required += ("zcash-display.xml", "pallas-ct.xml", "zcash-crypto.xml")
     missing = [name for name in required
                if not (native_dir / name).is_file()
                or (native_dir / name).stat().st_size == 0]
@@ -784,12 +944,42 @@ def require_native_junit(root, product_dir=Path("test-reports")):
                          ", ".join(missing))
     for name in required:
         try:
-            parsed = ET.parse(native_dir / name)
-        except ET.ParseError as exc:
+            statuses = [status for status, _ in read_junit_cases(native_dir / name).values()]
+        except RuntimeError as exc:
             raise SystemExit("ERROR: malformed native JUnit %s: %s" % (name, exc))
-        if next(parsed.iter("testcase"), None) is None:
-            raise SystemExit("ERROR: native JUnit contains no test cases: " + name)
-    return sorted(native_dir.glob("*.xml"))
+        if "pass" not in statuses or "fail" in statuses or "error" in statuses:
+            raise SystemExit("ERROR: invalid native JUnit results: " + name)
+    return sorted(native_dir / name for name in required)
+
+
+def junit_summary(cases):
+    counts = {status: sum(case["status"] == status for case in cases)
+              for status in ("pass", "skip", "fail", "error")}
+    counts["total"] = len(cases)
+    return {"counts": counts,
+            "skips": [case for case in cases if case["status"] == "skip"]}
+
+
+def render_reports(pdf, arguments):
+    """Bind only the files produced by this invocation of the pinned renderer."""
+    targets = {"pdf": pdf, "html": pdf.with_name("test-evidence.html")}
+    for path in targets.values():
+        for previous in (path, path.with_name(path.name + ".sha256")):
+            if previous.is_file() or previous.is_symlink():
+                previous.unlink()
+    subprocess.run([sys.executable, str(REPORT_GENERATOR), "--output=%s" % pdf]
+                   + arguments, cwd=str(ROOT), check=True)
+    artifacts = {}
+    for kind, path in targets.items():
+        if kind == "html" and not path.exists() and not path.is_symlink():
+            continue
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            fail("missing or invalid rendered report: " + path.name)
+        digest = sha256_file(path)
+        artifacts[kind] = {"path": path.name, "sha256": digest}
+        path.with_name(path.name + ".sha256").write_text(
+            "%s  %s\n" % (digest, path.name), encoding="ascii")
+    return artifacts
 
 
 def main():
@@ -805,6 +995,7 @@ def main():
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     junit_paths = [ROOT / "test-reports" / "python-keepkey" / "junit.xml"]
+    junit_paths.append(require_cosmos(junit_paths[0].with_name("junit-cosmos-memos.xml")))
     junit_paths += require_native_junit(ROOT)
     junit_paths.append(ROOT / "test-reports" / "dylib-junit.xml")
     junit_paths.append(ROOT / "test-reports" / "emulator" / "lifecycle.xml")
@@ -824,7 +1015,7 @@ def main():
     if not btc_junit.is_file():
         fail("bitcoin-only JUnit missing: %s" % btc_junit)
     btc_cases, btc_inputs = merge_junit(
-        [btc_junit] + require_native_junit(ROOT, btc_dir), BTC_MERGED_JUNIT)
+        [btc_junit] + require_native_junit(ROOT, btc_dir, "bitcoin-only"), BTC_MERGED_JUNIT)
     btc_missing_capabilities = release_missing_capabilities(btc_cases)
     contract_inputs = validate_contract_junit(ROOT, missing_capabilities)
     contract_inputs += validate_native_contract_junit(ROOT, missing_capabilities)
@@ -849,6 +1040,12 @@ def main():
     if not fw_version:
         fail("FW_VERSION is required")
 
+    btc_device_gaps = required_case_gaps(
+        btc_cases, device_controls("bitcoin-only", fw_version))
+    if btc_device_gaps:
+        fail("bitcoin-only device controls must pass exactly once: %s" %
+             ", ".join(btc_device_gaps))
+
     screenshot_junit = (
         ROOT / "test-reports" / "python-keepkey" /
         "junit-screenshots.xml")
@@ -868,9 +1065,9 @@ def main():
         "--fw-version=%s" % fw_version,
     ], cwd=str(ROOT), check=True)
 
-    subprocess.run([
-        sys.executable, str(REPORT_GENERATOR),
-        "--output=%s" % REPORT_PDF,
+    rendered = render_reports(REPORT_PDF, [
+        "--isolated-junit=%s" % screenshot_junit.with_name("junit-isolated-reviews.xml"),
+        "--safe-junit=%s" % screenshot_junit.with_name("junit-safe-incident.xml"),
         "--junit=%s" % MERGED_JUNIT,
         "--screenshots=%s" % screenshot_root,
         "--fw-version=%s" % fw_version,
@@ -879,15 +1076,8 @@ def main():
         "--run-url=%s" % run_url,
         "--generator-sha256=%s" % generator_hash,
         "--arm-manifest-sha256=%s" % arm_manifest_hash,
-    ], cwd=str(ROOT), check=True)
-    if not REPORT_PDF.is_file() or REPORT_PDF.stat().st_size == 0:
-        fail("report PDF was not created")
+    ])
 
-    counts = {
-        status: sum(1 for case in cases if case["status"] == status)
-        for status in ("pass", "skip", "fail", "error")
-    }
-    counts["total"] = len(cases)
     generated_at = datetime.datetime.now(
         datetime.timezone.utc).isoformat().replace("+00:00", "Z")
     evidence = {
@@ -905,11 +1095,10 @@ def main():
             "renderer_sha256": renderer_hash,
         },
         "junit": {
-            "counts": counts,
+            **junit_summary(cases),
             "inputs": junit_inputs,
             "contract_inputs": contract_inputs,
             "merged_sha256": sha256_file(MERGED_JUNIT),
-            "skips": [case for case in cases if case["status"] == "skip"],
         },
         # Every capability whose controls skipped, required or not. Recorded
         # only: release.yml reads release_capability_gaps below instead.
@@ -929,6 +1118,7 @@ def main():
             "bitcoin-only": bitcoin_only_control_gaps(btc_cases),
         },
         "bitcoin_only_junit": {
+            **junit_summary(btc_cases),
             "inputs": btc_inputs,
             "merged_sha256": sha256_file(BTC_MERGED_JUNIT),
         },
@@ -952,21 +1142,15 @@ def main():
                 for variant, item in sorted(arm_manifests.items())
             },
         },
-        "pdf": {
-            "path": REPORT_PDF.name,
-            "sha256": sha256_file(REPORT_PDF),
-        },
+        **rendered,
     }
     manifest_path = REPORT_DIR / "test-report-manifest.json"
     with open(manifest_path, "w", encoding="utf-8") as handle:
         json.dump(evidence, handle, sort_keys=True, indent=2)
         handle.write("\n")
-    with open(REPORT_DIR / "test-report.pdf.sha256", "w",
-              encoding="ascii") as handle:
-        handle.write("%s  test-report.pdf\n" % evidence["pdf"]["sha256"])
 
     print("presign evidence: %d tests, %d OLED frames, PDF %s" %
-          (counts["total"], len(pngs), evidence["pdf"]["sha256"]))
+          (len(cases), len(pngs), evidence["pdf"]["sha256"]))
 
 
 if __name__ == "__main__":

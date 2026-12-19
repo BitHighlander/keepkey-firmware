@@ -84,6 +84,117 @@ class BuildEntrypoints(unittest.TestCase):
             self.assertIn("Groestlcoin", warning)
             self.assertIn("Before upgrading", warning)
 
+    def test_token_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d, "a"), Path(d, "b")
+            row = 'X(1, "' + r'\xaa' * 20 + '", " A", 6)'
+            a.write_text(row)
+            for other in (' ' + row.replace('6)', '18)'), row + ' junk'):
+                b.write_text(other)
+                self.assertNotEqual(0, subprocess.call(["python3", ROOT / "scripts/dedupe-token-def.py", a, b]))
+
+    def test_ci_grep_errors(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        gates = [s.split("\n\n")[0] for s in ci.split("Enforce RNG source invariants\n        run: |")[1:]]
+        self.assertEqual(2, len(gates))
+        for gate in gates + [ci.split("# Count issues by severity")[1].split("\n\n")[0]]:
+            for pattern in (("=0", "random") if gate in gates else ("-c",)):
+                stub = f'grep() {{ case "$*" in *{pattern}*) return 2;; esac; command grep "$@"; }}'
+                with self.subTest(pattern=pattern):
+                    self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+
+    def test_windows_import_gate(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        gate = ci.split("> win-objdump.txt")[1].split("\n\n")[0]
+        shell = ["bash", "-e"] + (["-o", "pipefail"] if "defaults:\n  run:\n    shell: bash" in ci else [])
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "win-objdump.txt").write_text("DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll extra\n")
+            for stub in ("", "awk(){ echo kernel32.dll; return 7; }",
+                         'grep(){ if [ "$1" = -v ]; then return 2; fi; command grep "$@"; }'):
+                with self.subTest(stub=stub):
+                    self.assertNotEqual(0, subprocess.call(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d))
+
+    def test_release_stages_only_verified_evidence(self):
+        import hashlib
+        import textwrap
+
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        prepare = script.split("- name: Prepare the audited binaries")[1]
+        stage = textwrap.dedent(prepare.split("python3 - <<'PY'\n")[1].split("\n          PY")[0])
+        assets = script.split("- name: Prepare release assets")[1].split("run: |")[1]
+        copy = textwrap.dedent(assets.split("ls -lh release-assets/")[0])
+        self.assertIn("EXPECTED_REPORT: ${{ needs.validate.outputs.report_sha256 }}", prepare)
+        self.assertIn("report_sha256: ${{ steps.presign.outputs.report_sha256 }}", script)
+        for product in ("full", "bitcoin-only"):
+            with self.subTest(product=product), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                report, arm = root / "audited-report", root / "audited-arm"
+                report.mkdir()
+                arm.mkdir()
+
+                def record(path):
+                    path.write_bytes(path.name.encode())
+                    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+                files = []
+                for ext in ("bin", "elf"):
+                    src = arm / ("build-firmware.keepkey." + ext)
+                    files.append({"name": src.name, "sha256": record(src)})
+                info = {"arm": {"variants": {product: {"files": files}}}}
+                html = report / "test-evidence.html"
+                pdf = report / "test-report.pdf"
+                for key, path in (("pdf", pdf), ("html", html)):
+                    info[key] = {"path": path.name, "sha256": record(path)}
+                manifest = report / "test-report-manifest.json"
+                manifest.write_text(json.dumps(info))
+                env = dict(os.environ, PRODUCT=product,
+                           EXPECTED_REPORT=hashlib.sha256(manifest.read_bytes()).hexdigest())
+
+                def run():
+                    shutil.rmtree(root / "release", ignore_errors=True)
+                    return subprocess.run(["python3", "-c", stage], cwd=root, env=env,
+                                          capture_output=True)
+
+                for path in (manifest, src, pdf, html):
+                    data = path.read_bytes()
+                    path.write_bytes(data + b" ")
+                    self.assertNotEqual(run().returncode, 0, path)
+                    path.write_bytes(data)
+                html.unlink()
+                self.assertNotEqual(run().returncode, 0)
+                record(html)
+                result = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                artifacts = root / "artifacts"
+                (root / "release").rename(artifacts)
+                for name in ("HASHES.txt", "PROVENANCE.txt", "unrelated.html"):
+                    (artifacts / name).touch()
+                subprocess.check_call(["bash", "-ec", copy], cwd=root)
+                published = root / "release-assets"
+                self.assertEqual((published / html.name).read_bytes(), html.read_bytes())
+                self.assertFalse((published / "unrelated.html").exists())
+                self.assertEqual((published / "presign-test-report.pdf").read_bytes(), pdf.read_bytes())
+                self.assertEqual((published / "presign-evidence-manifest.json").read_bytes(),
+                                 manifest.read_bytes())
+
+    def test_bootloader_inspection(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        gate = script.split("stop rather than publish it.")[1].split("\n\n")[0]
+        for stub in ("ls(){ return 7; }", "ls(){ echo bootloader; }; grep(){ return 7; }"):
+            self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+
+    def test_manifest_arguments(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "firmware.keepkey.v1.0.0.bin").write_bytes(b"KPKY\1".ljust(257, b"\0"))
+            with tempfile.TemporaryDirectory() as cwd:
+                self.assertNotEqual(0, subprocess.call(
+                    ["sh", ROOT / "scripts/release/hash-manifest.sh", Path(d).name, "1.0.0", "full"],
+                    cwd=cwd, env=dict(os.environ, CDPATH=str(Path(d).parent))))
+            for args in (["--self-test", "--require-signed"], [d, "1.0.0", "full", "", "--require-signed"]):
+                with self.subTest(args=args):
+                    self.assertNotEqual(0, subprocess.call(["sh", ROOT / "scripts/release/hash-manifest.sh", *args],
+                                                          stdout=subprocess.DEVNULL))
+
     def test_monero_handler_rejected(self):
         handlers = {*identity.REQUIRED_BITCOIN_SYMBOLS, b"fsm_msgMoneroTxInit"}
         with patch.object(identity, "functions", return_value=handlers), \
@@ -100,6 +211,11 @@ class BuildEntrypoints(unittest.TestCase):
                  patch("sys.argv", ["check", "--artifact", "a", "--elf", "e", "--variant", variant]), \
                  self.assertRaisesRegex(SystemExit, "artifact"):
                 identity.main()
+
+    def test_lint_without_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertNotEqual(0, subprocess.call(
+                ["make", "-f", ROOT / "Makefile", "lint", "CLANG_FORMAT=true"], cwd=tmp))
 
     def test_pallas_forward_branch(self):
         from tools.check_pallas_ct_disassembly import verify_full
@@ -126,6 +242,23 @@ class BuildEntrypoints(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "non-loop"):
                 verify_full(code + f"400 <ct_point_select>:\n400:\t00\t{branch}\t404\n402:\t00\tbl\t<__stack_chk_fail>")
 
+    def test_integration_evidence(self):
+        scripts = ROOT / "scripts/emulator"
+        self.assertIn("test_cosmos_memos.py", (scripts / "python-keepkey-tests.sh").read_text())
+        self.assertIn("cosmos-memos", (scripts / "validate-integration.sh").read_text())
+
+        import re, runpy
+        report = runpy.run_path(str(ROOT / "scripts/generate-test-report.py"))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "junit-cosmos-memos.xml")
+            names = re.findall(r"def (test_\w+)", (scripts / "test_cosmos_memos.py").read_text())
+            path.write_text("<testsuite>" + "".join(f'<testcase classname="test_cosmos_memos.TestCosmosMemos" name="{n}"><skipped/></testcase>' for n in names) + "</testsuite>")
+            with self.assertRaises(RuntimeError):
+                report["require_cosmos"](path)
+
+            case = report["ET"].fromstring('<testcase status="notrun" result="suppressed"/>')
+            self.assertEqual("skip", report["case_status"](case))
+
     def test_pallas_xunit(self):
         cmake = (ROOT / "CMakeLists.txt").read_text()
         self.assertIn("add_dependencies(xunit pallas-ct-unit)", cmake)
@@ -137,6 +270,8 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertIn("add_dependencies(xunit zcash-crypto-unit)", cmake)
         self.assertIn("COMMAND ${CMAKE_BINARY_DIR}/bin/zcash-crypto-unit", cmake)
         self.assertIn("unittests/zcash-crypto.xml", cmake)
+        self.assertRegex((ROOT / ".github/workflows/ci.yml").read_text(),
+                         r"full .*suites\+=\([^)]*\bzcash-crypto\b")
 
     def test_cbor_fuzzer_compiles(self):
         subprocess.run(["c++", "-std=c++11", "-fsyntax-only", "-Iinclude",
@@ -148,6 +283,19 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertNotIn("target_link_libraries(kkemulator_dylib", tools)
         self.assertNotIn("target_link_options(kkemulator_dylib", tools + lib)
         self.assertIn("target_link_libraries(kkemulator_dylib ${FIRMWARE_LIBS})", lib)
+
+    def test_payload_extraction_failure(self):
+        script = (ROOT / "scripts/build/verify-repro.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["bash", "-c", 'tail(){ return 17; }; sha256(){ :; }; ' +
+                script[script.index("payload_hash()"):script.index("BUILT_FULL=")] +
+                'hash=$(payload_hash file)'], env=dict(os.environ, WORK=tmp))
+            self.assertEqual(result.returncode, 17)
+            Path(tmp, "image").write_bytes(b"KPKY\1".ljust(257, b"\0"))
+            check = script[script.index("check_image()"):script.index("WORK=")] + "check_image image"
+            for tool in ("head", "od"):
+                stub = f'{tool}() {{ command {tool} "$@"; return 7; }}\n'
+                self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + check], cwd=tmp))
 
     def test_repro_checks_out_tag_even_when_branch_shadows_it(self):
         script = (ROOT / "scripts/build/verify-repro.sh").read_text()
@@ -163,8 +311,8 @@ class BuildEntrypoints(unittest.TestCase):
                     git("update-ref", "refs/tags/release", "HEAD")
             result = subprocess.check_output(
                 ["bash", "-c", script.split("git submodule update")[0] +
-                 'git log -1 --format=%s && git rev-parse --abbrev-ref HEAD', "verify", "release"],
-                env=dict(os.environ, KEEPKEY_REPO=tmp, TMPDIR=tmp), text=True)
+                 ': > "$WORK/build.log"; git log -1 --format=%s && git rev-parse --abbrev-ref HEAD', "verify", "release"],
+                env=dict(os.environ, KEEPKEY_REPO=tmp, TMPDIR='.'), cwd=tmp, text=True)
             self.assertEqual(["tag", "HEAD"], result.splitlines()[-2:])
 
     def test_string_prototypes_match_supported_libcs(self):
