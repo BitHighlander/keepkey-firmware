@@ -135,7 +135,10 @@ bool zcash_compute_v6_shielded_sighash(const uint8_t header_digest[32],
  * other pair must be refused before confirmation. */
 bool zcash_tx_version_supported(uint32_t version, uint32_t version_group_id);
 
-/* NU8: ZIP 280, mainnet height 3,685,000. v5 and v6 stay valid. */
+/* Consensus branch ids of NU6.3, NU7 and NU8. NU8: ZIP 280, mainnet height
+ * 3,685,000. v5 and v6 stay valid. */
+#define ZCASH_BRANCH_NU6_3 0x37A5165Bu
+#define ZCASH_BRANCH_NU7 0x77190AD9u
 #define ZCASH_BRANCH_NU8 0x42E13092u
 
 /* NU6.3, NU7 and NU8 carry Ironwood bundles and refuse value entering the

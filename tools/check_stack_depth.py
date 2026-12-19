@@ -486,10 +486,11 @@ def stored_pointers(data, base, is_code):
             yield value & ~1
 
 
-def read_elf(path, byte_tables={}):
+def read_elf(path, byte_tables=None):
     """Function symbols, RAM symbols, and every word that could be a code
     address (odd, so a Thumb function pointer) stored in a loaded section,
     outside the named byte tables."""
+    byte_tables = byte_tables or {}
     from elftools.elf.elffile import ELFFile  # pip install pyelftools
 
     with open(path, "rb") as stream:
