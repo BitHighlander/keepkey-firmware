@@ -643,6 +643,8 @@ static bool fsm_dispatchGate(MessageType msg_id) {
     case MessageType_MessageType_GetCoinTable:
     case MessageType_MessageType_Ping:
 #if !BITCOIN_ONLY
+      /* A status poll ends a 1Click order: the order must be the very next
+       * signing request. Other preloads survive it (below). */
       if (contact_book_is_order()) contact_book_clear();
 #endif
       return true;
@@ -1010,7 +1012,9 @@ static void abort_signing_engines(void) {
  * any message that reaches this abort discards it. Messages that return
  * earlier in keepkey_before_message_dispatch() keep it: the status requests
  * answered there (GetFeatures, GetCoinTable, unprotected Ping), an active
- * workflow's own acks, and the preload's own chunks and consumers. */
+ * workflow's own acks, and the preload's own chunks and consumers. A loaded
+ * NEAR 1Click order, unlike the preload, does not survive those status
+ * requests: they clear it. */
 void fsm_abort_signing_workflows(void) {
   abort_signing_engines();
 #if !BITCOIN_ONLY
