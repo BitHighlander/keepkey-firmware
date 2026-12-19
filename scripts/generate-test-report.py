@@ -594,6 +594,7 @@ def device_controls(product, fw_version):
         required.update(python_cases("test_msg_ton_signtx"))
     elif product == "bitcoin-only":
         required.remove("Storage.BitcoinOnlyBandRefused")
+        required.remove("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish")
         required.remove("U2FWait.TypedDataSignsTheSameAfterU2FIsAnsweredBusy")
         for method in _FULL_AUTO_LOCK:
             required.remove("AutoLockProgress." + method)
