@@ -16,7 +16,7 @@
 # Stage 3: TEST (parallel, gated by Stage 2)
 #   ├─ unit-tests              GoogleTest (make xunit)  [same matrix — proves each
 #   │                          variant's coin/token gating actually compiles+passes]
-#   ├─ python-workers          isolated screenshots, contracts and broad tests
+#   ├─ python-workers          screenshots, contracts, isolated reviews and broad tests
 #   └─ python-integration-tests  verify and combine evidence for each product
 #
 # Stage 4: PUBLISH (manual trigger, all tests must pass)
@@ -952,6 +952,8 @@ jobs:
         variant: [full, bitcoin-only]
         part: ${{ fromJSON(vars.KK_CI_REHEARSAL == '1' && '["contracts","broad-0"]' || '["screenshots","contracts","broad-0"]') }}
         include:
+          # Isolated reviews get their own emulator, also in rehearsals.
+          - {variant: full, part: reviews}
           # Bitcoin-only skips most of the broad suite. Keep it on one worker.
           - {variant: full, part: broad-1}
           - {variant: full, part: broad-2}
@@ -1069,6 +1071,9 @@ jobs:
           dest=test-reports/python-keepkey
           mkdir -p "$dest"
           cp -R parts/contracts/python-keepkey/. "$dest/"
+          if [ "$KK_FIRMWARE_VARIANT" = full ]; then
+            cp parts/reviews/python-keepkey/junit-isolated-reviews.xml "$dest/"
+          fi
           if [ "$KK_CI_REHEARSAL" != 1 ]; then
             cp parts/screenshots/python-keepkey/junit-screenshots.xml "$dest/"
             mv parts/screenshots/screenshots test-reports/screenshots
