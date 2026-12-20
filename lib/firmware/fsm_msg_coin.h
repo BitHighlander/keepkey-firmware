@@ -251,6 +251,7 @@ void fsm_msgGetAddress(GetAddress* msg) {
   const CoinInfo* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
   if (!coin) return;
   const bool digidollar = msg->has_digidollar && msg->digidollar;
+  // cppcheck-suppress knownConditionTrueFalse -- always true on bitcoin-only
   if (digidollar && !digidollar_request_ok(coin, msg)) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Invalid DigiDollar address request"));
