@@ -505,7 +505,7 @@ RELEASE_CAPABILITIES["7.17.0"] = {
         "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
         "unverified-tx-confirm", "evm-signed-token-identity",
         "solana-two-step-signing", "near-swap-order", "near-swap-matched",
-        "digidollar-address",
+        "digidollar-address", "digidollar-transfer",
     },
 }
 

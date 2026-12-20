@@ -106,10 +106,12 @@ void fsm_msgSignTx(SignTx* msg) {
     return;
   }
   /* A version whose low 16 bits are 0x0770 marks a DigiDollar transaction.
-   * This firmware does not review DigiDollar data yet, so it signs none, for
-   * any coin name: the taproot sighash names no chain, so a signature made
-   * under another coin's name is valid on DigiByte too. */
-  if ((msg->version & 0xFFFF) == 0x0770) {
+   * This firmware reviews only a DigiByte transfer, version 0x02000770
+   * exactly, and signs no other, for any coin name: the taproot sighash
+   * names no chain, so a signature made under another coin's name is valid
+   * on DigiByte too. */
+  if ((msg->version & 0xFFFF) == 0x0770 &&
+      !dd_is_transfer(coin, msg->version)) {
     fsm_sendFailure(FailureType_Failure_Other,
                     _("DigiDollar transactions are not supported"));
     layoutHome();

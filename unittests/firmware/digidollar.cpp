@@ -1,6 +1,7 @@
 extern "C" {
 #include "keepkey/board/memory.h"
 #include "keepkey/board/usb.h"
+#include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/digidollar.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/signing.h"
@@ -298,11 +299,13 @@ TEST_F(DigiDollar, GetAddressRefusesEveryOtherRequest) {
 }
 
 // A DigiDollar-marked version (low 16 bits 0x0770) is refused before the
-// signer starts, under any coin name: Failure, home, and no TxRequest.
+// signer starts, under any coin name: Failure, home, and no TxRequest. The
+// one exception is a DigiByte transfer, 0x02000770 exactly.
 TEST_F(DigiDollar, SignTxRefusesDigiDollarVersions) {
   for (const char* coin : {"DigiByte", "Bitcoin", "Litecoin"}) {
     for (uint32_t version :
          {0x02000770u, 0x01000770u, 0x03000770u, 0x02010770u, 0x00000770u}) {
+      if (std::string(coin) == "DigiByte" && version == 0x02000770u) continue;
       SCOPED_TRACE(std::string(coin) + " " + std::to_string(version));
       EXPECT_EQ(kFailure, signTx(coin, version));
       EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
@@ -312,12 +315,15 @@ TEST_F(DigiDollar, SignTxRefusesDigiDollarVersions) {
       expectNotSigning();
     }
   }
-  // Control: other versions start the signer.
-  for (uint32_t version : {1u, 2u, 0x02000771u, 0x07700000u}) {
+  // Control: other versions start the signer, and only the DigiByte
+  // transfer starts it in DigiDollar mode.
+  for (uint32_t version : {1u, 2u, 0x02000771u, 0x07700000u, 0x02000770u}) {
     SCOPED_TRACE(version);
     EXPECT_EQ(kTxRequest, signTx("DigiByte", version));
     EXPECT_TRUE(signing_is_active());
+    EXPECT_EQ(version == 0x02000770u, dd_sign_active());
     signing_abort();
+    EXPECT_FALSE(dd_sign_active());
   }
 }
 
@@ -341,4 +347,514 @@ TEST_F(DigiDollar, SignTxRefusesZeroValueTaprootInputs) {
     EXPECT_TRUE(signing_is_active());
     signing_abort();
   }
+}
+
+namespace {
+
+std::vector<uint8_t> unhex(const std::string& hex) {
+  std::vector<uint8_t> out;
+  for (size_t i = 0; i + 1 < hex.size(); i += 2)
+    out.push_back(std::stoul(hex.substr(i, 2), nullptr, 16));
+  return out;
+}
+
+struct PrevOut {
+  uint64_t amount;
+  std::string script;
+};
+
+// The outputs of T1, df1f1187eb512d32ab7de905b4e9fd33d00c752e87dc1b2e0b6ccdd1
+// 8b288432, a transfer DigiByte Core v9.26.5 built on regtest (senddigidollar
+// of $10.00 to the "all" seed's m/86'/20'/0'/0/0): $10.00 carrier, $40.00
+// change carrier, DGB change, then the record 2 1000 4000.
+const std::vector<PrevOut> kT1 = {
+    {0, "5120a1c4d07462039ffd49890aa88336146e2a076aeb59e258325564b95ea8a48d3b"},
+    {0, "5120479719a95c9e6e62f216c97390b161c9275b6a9cd403d2d2f423362b922dae5f"},
+    {107839010000ull, "001479b034d7c1e691836db3608102855b0982b682a9"},
+    {0, "6a024444010202e80302a00f"},
+};
+
+// T1 with its DGB change and a valued taproot output (KeepKey's T3 DGB
+// change) before its carriers: the carriers are outputs 2 and 3 and still
+// the record's amounts 0 and 1 (parser_model.py's fw_prev and its port of
+// Core's ExtractDDAmountFromTxRef both read 1000 and 4000).
+const std::vector<PrevOut> kDgbFirst = {
+    kT1[2],
+    {490000000u,
+     "5120f3cce28a6a3aa84369a51dcae430b3c36737b325fdc7500554b16572cd8921b8"},
+    kT1[0],
+    kT1[1],
+    kT1[3],
+};
+
+// Encodings of the vector key with other version bytes, and keys that are
+// not one: an x that is not on secp256k1 and payloads one byte short or
+// long (Base58Check computed by a stdlib-only script).
+const char kTestnetAddress[] =
+    "TD2XxxyWBeKmVciQbVPVV5GYdaEAnVFCYBP4ZyAeGMFk5hpCtywM";
+const char kRegtestAddress[] =
+    "RD2oXQT7fJq2hxS8bwALExPUQ8SnRb4fxnGwycjvevJbqmWn6rxF";
+const char kOffCurveAddress[] =
+    "DD2U8s5LVSRvkrvtwhDknHnSEYdrYYGfdc1CKG2w6Lwk1YojeAeR";
+const char kShortAddress[] =
+    "3mQtuz7RMVRE5xGPC2s1rgbmEVTvpUUZmYVbHNXoEu6c7zhZnZt";
+const char kLongAddress[] =
+    "vt5Umi292XF2GbNtGQXJEu5YNndfgD29WZVrwbMXkb2cqtsL1goMv";
+
+// The record body (after OP_RETURN) for these amounts, CScriptNum pushes.
+std::vector<uint8_t> recordBody(const std::vector<uint64_t>& cents) {
+  std::vector<uint8_t> out = {0x02, 'D', 'D', 0x01, 0x02};
+  for (uint64_t c : cents) {
+    std::vector<uint8_t> n;
+    for (; c; c >>= 8) n.push_back(c & 0xff);
+    if (n.back() & 0x80) n.push_back(0);
+    out.push_back(n.size());
+    out.insert(out.end(), n.begin(), n.end());
+  }
+  return out;
+}
+
+class DigiDollarTransfer : public DigiDollar {
+ protected:
+  const CoinInfo* dgb = coinByName("DigiByte");
+  HDNode root = {};
+  TxOutputBinType bin = {};
+
+  void SetUp() override {
+    DigiDollar::SetUp();
+    uint8_t seed[64];
+    mnemonic_to_seed(kMnemonic, "", seed, nullptr);
+    ASSERT_EQ(1, hdnode_from_seed(seed, sizeof(seed), SECP256K1_NAME, &root));
+    dd_sign_init(dgb, 0x02000770);
+    ASSERT_TRUE(dd_sign_active());
+  }
+
+  /* Streams a previous transaction of a carrier input to the hooks. */
+  bool prove(uint32_t version, const std::vector<PrevOut>& outs, uint32_t spent,
+             uint64_t input_amount = 0) {
+    fsm_test_clearLastFailure();
+    TxInputType in = {};
+    in.has_amount = true;
+    in.amount = input_amount;
+    if (!dd_prev_meta(&in, version)) return false;
+    for (uint32_t i = 0; i < outs.size(); i++) {
+      TxOutputBinType out = {};
+      out.amount = outs[i].amount;
+      const auto script = unhex(outs[i].script);
+      out.script_pubkey.size = script.size();
+      std::copy(script.begin(), script.end(), out.script_pubkey.bytes);
+      if (!dd_prev_output(i, spent, &out)) return false;
+    }
+    return dd_prev_done();
+  }
+
+  static TxOutputType payee(const char* address, uint64_t amount = 0) {
+    TxOutputType out = {};
+    out.has_address = true;
+    std::strcpy(out.address, address);
+    out.amount = amount;
+    out.script_type = OutputScriptType_PAYTOADDRESS;
+    return out;
+  }
+  static TxOutputType change(
+      uint32_t index, uint64_t amount,
+      OutputScriptType script = OutputScriptType_PAYTOTAPROOT) {
+    TxOutputType out = {};
+    const uint32_t path[] = {H | 86, H | 20, H, 1, index};
+    out.address_n_count = 5;
+    std::copy(path, path + 5, out.address_n);
+    out.amount = amount;
+    out.script_type = script;
+    return out;
+  }
+  static TxOutputType record(const std::vector<uint8_t>& body) {
+    TxOutputType out = {};
+    out.script_type = OutputScriptType_PAYTOOPRETURN;
+    out.has_op_return_data = true;
+    out.op_return_data.size = body.size();
+    std::copy(body.begin(), body.end(), out.op_return_data.bytes);
+    return out;
+  }
+
+  bool output(TxOutputType out, bool is_change = false, bool last = false) {
+    fsm_test_clearLastFailure();
+    return dd_sign_output(dgb, &root, &out, &bin, is_change, last);
+  }
+
+  /* Whether outputs paying `cents` to the vector key balance the inputs
+   * proven so far: the review refuses before any screen if not, else the
+   * payee screen comes and is declined here. */
+  bool balances(uint64_t cents) {
+    EXPECT_TRUE(output(payee(kAddress)));
+    EXPECT_TRUE(output(record(recordBody({cents})), false, true));
+    EXPECT_TRUE(kkconfirm_preload(0, 1));
+    fsm_test_clearLastFailure();
+    EXPECT_FALSE(dd_sign_review(dgb, &bin));
+    kkconfirm_drain();
+    return std::string(fsm_test_lastFailureMessage()) ==
+           "Signing cancelled by user.";
+  }
+
+  void expectRefused(const char* message) {
+    EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+    EXPECT_STREQ(message, fsm_test_lastFailureMessage());
+  }
+};
+
+}  // namespace
+
+// Expected results from parser_model.py (dd-notes), its fw_record model of
+// this parser; the comment gives what its port of DigiByte Core's
+// ExtractDDAmountFromTxRef reads from the same record. The parser refuses
+// some records Core reads, never reads one differently.
+TEST(DigiDollarRecord, TableMatchesTheCoreModel) {
+  struct Case {
+    const char* name;
+    const char* script;
+    uint32_t count;
+    std::vector<uint64_t> values;
+  };
+  const std::vector<Case> cases = {
+      {"Core T1 record", "6a024444010202e80302a00f", 2, {1000u, 4000u}},
+      {"one amount, 100", "6a02444401020164", 1, {100u}},          // [100]
+      {"128 needs a sign byte", "6a0244440102028000", 1, {128u}},  // [128]
+      {"255", "6a024444010202ff00", 1, {255u}},                    // [255]
+      {"10,000,000", "6a02444401020480969800", 1, {10000000u}},
+      {"eight bytes",
+       "6a024444010208ffffffffffffff7f",
+       1,
+       {9223372036854775807ull}},
+      {"three amounts",
+       "6a024444010201640280000480969800",
+       3,
+       {100u, 128u, 10000000u}},
+      {"no amounts", "6a0244440102", 0, {}},  // Core: none
+      {"nine-byte push", "6a024444010209010101010101010101", 0, {}},  // none
+      {"PUSHDATA1 DD", "6a4c02444401020164", 0, {}},       // Core: 100
+      {"PUSHDATA1 amount", "6a02444401024c0164", 0, {}},   // Core: 100
+      {"OP_0 inserted", "6a0244440102000164", 0, {}},      // Core: 100
+      {"OP_1 after amount", "6a0244440102016451", 0, {}},  // Core: 100
+      {"non-minimal 100", "6a0244440102026400", 0, {}},    // Core: none
+      {"non-minimal zero", "6a02444401020100", 0, {}},     // Core: none
+      {"negative", "6a02444401020181", 0, {}},             // Core: none
+      {"negative zero", "6a02444401020180", 0, {}},        // Core: none
+      {"negative 128", "6a0244440102028080", 0, {}},       // Core: none
+      {"truncated push", "6a02444401020264", 0, {}},       // Core: none
+      {"type 1", "6a02444401010164", 0, {}},               // Core: none
+      {"type 3", "6a02444401030164", 0, {}},               // Core: none
+      {"type as OP_2", "6a024444520164", 0, {}},           // Core: none
+      {"not DD", "6a02444501020164", 0, {}},               // Core: none
+      {"no OP_RETURN", "0002444401020164", 0, {}},         // Core: none
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    const auto s = unhex(c.script);
+    ASSERT_EQ(c.count, c.values.size());
+    for (uint32_t want = 0; want < 4; want++) {
+      uint64_t value = 0;
+      EXPECT_EQ(c.count, dd_record(s.data(), s.size(), want, &value));
+      // A refused record's amounts mean nothing; callers check the count.
+      if (want < c.count) EXPECT_EQ(c.values[want], value);
+    }
+  }
+}
+
+// T1's carriers prove their cents: $10.00 at output 0 (k = 0) and $40.00 at
+// output 1 (k = 1), and together $50.00.
+TEST_F(DigiDollarTransfer, ProvesTheRegtestTransferCarriers) {
+  ASSERT_TRUE(prove(0x02000770, kT1, 0));
+  EXPECT_TRUE(balances(1000));
+  dd_sign_init(dgb, 0x02000770);
+  ASSERT_TRUE(prove(0x02000770, kT1, 1));
+  EXPECT_FALSE(balances(1000));
+  dd_sign_init(dgb, 0x02000770);
+  ASSERT_TRUE(prove(0x02000770, kT1, 1));
+  EXPECT_TRUE(balances(4000));
+  dd_sign_init(dgb, 0x02000770);
+  ASSERT_TRUE(prove(0x02000770, kT1, 0));
+  ASSERT_TRUE(prove(0x02000770, kT1, 1));
+  EXPECT_TRUE(balances(5000));
+}
+
+// The ordinal counts only zero-value 51 20 outputs before the spent carrier
+// (src/digidollar/validation.cpp:396-412), not every output.
+TEST_F(DigiDollarTransfer, CountsOnlyCarriersBeforeTheSpentOne) {
+  ASSERT_TRUE(prove(0x02000770, kDgbFirst, 2));
+  EXPECT_TRUE(balances(1000));
+  dd_sign_init(dgb, 0x02000770);
+  ASSERT_TRUE(prove(0x02000770, kDgbFirst, 3));
+  EXPECT_TRUE(balances(4000));
+}
+
+// Consensus ignores the flags byte, and so does the proof.
+TEST_F(DigiDollarTransfer, FlagsByteIsIgnoredInThePreviousTransaction) {
+  ASSERT_TRUE(prove(0x02010770, kT1, 0));
+  ASSERT_TRUE(prove(0x02ff0770, kT1, 1));
+  EXPECT_TRUE(balances(5000));
+}
+
+// The parse runs for carrier inputs only: a DigiByte input's previous
+// transaction is any transaction, and outside a transfer nothing is parsed.
+TEST_F(DigiDollarTransfer, OnlyCarrierInputsAreParsed) {
+  const std::vector<PrevOut> plain = {{500000000u, kT1[2].script}};
+  EXPECT_TRUE(prove(2, plain, 0, 500000000u));
+  EXPECT_FALSE(balances(100));
+  dd_sign_init(dgb, 2);
+  EXPECT_FALSE(dd_sign_active());
+  EXPECT_TRUE(prove(2, plain, 0));
+}
+
+TEST_F(DigiDollarTransfer, RefusesUnprovenCarriers) {
+  auto mutate = [](std::vector<PrevOut> outs, size_t i, const char* script) {
+    outs[i].script = script;
+    return outs;
+  };
+  std::vector<PrevOut> early = {kT1[3], kT1[0], kT1[1], kT1[2]};
+  std::vector<PrevOut> second = kT1;
+  second.push_back({0, "6a0164"});
+  struct Case {
+    const char* name;
+    uint32_t version;
+    std::vector<PrevOut> outs;
+    uint32_t spent;
+  };
+  const std::vector<Case> cases = {
+      {"mint source", 0x01000770, kT1, 0},
+      {"redeem source", 0x03000770, kT1, 0},
+      {"no marker", 0x02000771, kT1, 0},
+      {"plain version", 2, kT1, 0},
+      {"record before the carrier", 0x02000770, early, 1},
+      {"second OP_RETURN", 0x02000770, second, 0},
+      {"spent output is DGB", 0x02000770, kT1, 2},
+      {"spent output is the record", 0x02000770, kT1, 3},
+      {"spent output is valued taproot", 0x02000770, kDgbFirst, 1},
+      {"no amount for the second carrier", 0x02000770,
+       mutate(kDgbFirst, 4, "6a024444010202e803"), 3},
+      {"no record", 0x02000770, {kT1[0], kT1[1], kT1[2]}, 0},
+      {"no amount for the carrier", 0x02000770,
+       mutate(kT1, 3, "6a024444010202e803"), 1},
+      {"PUSHDATA DD", 0x02000770, mutate(kT1, 3, "6a4c024444010202e80302a00f"),
+       0},
+      {"OP_0 inserted", 0x02000770,
+       mutate(kT1, 3, "6a02444401020002e80302a00f"), 0},
+      {"non-minimal amount", 0x02000770,
+       mutate(kT1, 3, "6a024444010203e8030002a00f"), 0},
+      {"nine-byte push", 0x02000770,
+       mutate(kT1, 3, "6a024444010209e8030000000000000002a00f"), 0},
+      {"negative amount", 0x02000770,
+       mutate(kT1, 3, "6a024444010202e88302a00f"), 0},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    dd_sign_init(dgb, 0x02000770);
+    EXPECT_FALSE(prove(c.version, c.outs, c.spent));
+    expectRefused("DigiDollar input not proven");
+  }
+}
+
+TEST_F(DigiDollarTransfer, RefusesOtherPayees) {
+  struct Case {
+    const char* name;
+    TxOutputType out;
+    const char* message;
+  };
+  TxOutputType taproot_script = payee(kAddress);
+  taproot_script.script_type = OutputScriptType_PAYTOTAPROOT;
+  const std::vector<Case> cases = {
+      {"testnet prefix", payee(kTestnetAddress), "Invalid DigiDollar address"},
+      {"regtest prefix", payee(kRegtestAddress), "Invalid DigiDollar address"},
+      {"off the curve", payee(kOffCurveAddress), "Invalid DigiDollar address"},
+      {"31-byte key", payee(kShortAddress), "Invalid DigiDollar address"},
+      {"33-byte key", payee(kLongAddress), "Invalid DigiDollar address"},
+      {"dgb1p address", payee(kTaprootAddress), "Invalid DigiDollar address"},
+      {"DigiByte to a DD address", payee(kAddress, 1),
+       "Invalid DigiDollar transfer"},
+      {"DigiByte payee", payee(kTaprootAddress, 100000),
+       "Invalid DigiDollar transfer"},
+      {"taproot script type", taproot_script, "Invalid DigiDollar transfer"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    dd_sign_init(dgb, 0x02000770);
+    EXPECT_FALSE(output(c.out));
+    expectRefused(c.message);
+  }
+  // Control: the vector address is a payee, once.
+  dd_sign_init(dgb, 0x02000770);
+  EXPECT_TRUE(output(payee(kAddress)));
+  EXPECT_EQ(34u, bin.script_pubkey.size);
+  EXPECT_EQ(0, std::memcmp(bin.script_pubkey.bytes, "\x51\x20", 2));
+  EXPECT_EQ(0, std::memcmp(bin.script_pubkey.bytes + 2, kOutputKey, 32));
+  EXPECT_FALSE(output(payee(kAddress)));
+  expectRefused("Invalid DigiDollar transfer");
+}
+
+TEST_F(DigiDollarTransfer, RefusesOtherOutputs) {
+  using Outs = std::vector<std::pair<TxOutputType, bool>>;  // output, change
+  struct Case {
+    const char* name;
+    Outs outs;
+  };
+  const auto rec = [](std::vector<uint64_t> cents) {
+    return record(recordBody(cents));
+  };
+  const std::vector<Case> cases = {
+      {"record not last", {{rec({300}), false}, {payee(kAddress), false}}},
+      {"last is not a record",
+       {{payee(kAddress), false}, {change(1, 1000), true}}},
+      {"no payee", {{change(0, 0), true}, {rec({300}), false}}},
+      {"fewer amounts",
+       {{payee(kAddress), false}, {change(0, 0), true}, {rec({300}), false}}},
+      {"more amounts", {{payee(kAddress), false}, {rec({300, 700}), false}}},
+      {"99 cents", {{payee(kAddress), false}, {rec({99}), false}}},
+      {"10,000,001 cents",
+       {{payee(kAddress), false}, {rec({10000001}), false}}},
+      {"type 1 record",
+       {{payee(kAddress), false},
+        {record({0x02, 'D', 'D', 0x01, 0x01, 0x02, 0x2c, 0x01}), false}}},
+      {"change that is not ours", {{change(0, 0), false}, {rec({300}), false}}},
+      {"second DD change",
+       {{change(0, 0), true}, {change(2, 0), true}, {rec({300}), false}}},
+      {"DD change not taproot",
+       {{change(0, 0, OutputScriptType_PAYTOWITNESS), true},
+        {rec({300}), false}}},
+      {"second DGB change",
+       {{change(1, 5), true}, {change(2, 5), true}, {rec({300}), false}}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    dd_sign_init(dgb, 0x02000770);
+    bool ok = true;
+    for (size_t i = 0; i < c.outs.size() && ok; i++)
+      ok = output(c.outs[i].first, c.outs[i].second, i + 1 == c.outs.size());
+    EXPECT_FALSE(ok);
+    expectRefused("Invalid DigiDollar transfer");
+  }
+  // Control: payee, DD change, DGB change, then the record.
+  dd_sign_init(dgb, 0x02000770);
+  EXPECT_TRUE(output(payee(kAddress)));
+  EXPECT_TRUE(output(change(0, 0), true));
+  EXPECT_TRUE(output(change(1, 490000000), true));
+  EXPECT_TRUE(output(rec({300, 700}), false, true));
+  EXPECT_EQ(
+      unhex("6a0244440102022c0102bc02"),
+      std::vector<uint8_t>(bin.script_pubkey.bytes,
+                           bin.script_pubkey.bytes + bin.script_pubkey.size));
+}
+
+// Every screen shows dollars and cents, the record's bounds included.
+TEST_F(DigiDollarTransfer, ShowsDollarsAndCents) {
+  struct Case {
+    uint64_t sent, kept;
+    const char* source;  // a previous transfer's record paying both
+    std::string sent_str, kept_str;
+  };
+  const std::vector<Case> cases = {
+      {305, 100, "6a02444401020231010164", "$3.05", "$1.00"},
+      {10000000, 695, "6a0244440102048096980002b702", "$100000.00", "$6.95"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.sent_str);
+    dd_sign_init(dgb, 0x02000770);
+    const std::vector<PrevOut> prev = {kT1[0], kT1[1], {0, c.source}};
+    ASSERT_TRUE(prove(0x02000770, prev, 0));
+    ASSERT_TRUE(prove(0x02000770, prev, 1));
+    ASSERT_TRUE(output(payee(kAddress)));
+    ASSERT_TRUE(output(change(0, 0), true));
+    ASSERT_TRUE(output(record(recordBody({c.sent, c.kept})), false, true));
+    ASSERT_TRUE(kkconfirm_preload(3, 0));
+    kkconfirm_capture_start();
+    EXPECT_TRUE(dd_sign_review(dgb, &bin));
+    EXPECT_TRUE(dd_sign_confirm("0.1 DGB"));
+    const auto titles = kkconfirm_captured_titles();
+    const auto bodies = kkconfirm_capture_finish();
+    EXPECT_EQ(0, kkconfirm_drain());
+    EXPECT_EQ((std::vector<std::string>{"DigiDollar", "DigiDollar change",
+                                        "DigiDollar"}),
+              titles);
+    EXPECT_EQ((std::vector<std::string>{
+                  "Send " + c.sent_str + " to\n" + kAddress,
+                  c.kept_str + " stays in this wallet",
+                  "Send " + c.sent_str + "? DigiByte network fee 0.1 DGB"}),
+              bodies);
+  }
+}
+
+// Core's 0.1 DGB fee floor widens the fee warning in a transfer only.
+TEST_F(DigiDollarTransfer, FeeAllowanceOnlyInATransfer) {
+  EXPECT_EQ(10000000u, dd_sign_fee_allowance());
+  dd_sign_init(dgb, 2);
+  EXPECT_EQ(0u, dd_sign_fee_allowance());
+  dd_sign_init(coinByName("Bitcoin"), 0x02000770);
+  EXPECT_EQ(0u, dd_sign_fee_allowance());
+}
+
+// In a transfer only taproot inputs with amounts are signed, and a
+// zero-value one is a carrier, not a refusal.
+TEST_F(DigiDollar, TransferInputs) {
+  ASSERT_EQ(kTxRequest, signTx("DigiByte", 0x02000770));
+  EXPECT_EQ(kTxRequest, taprootInput(20, 0));
+  signing_abort();
+
+  ASSERT_EQ(kTxRequest, signTx("DigiByte", 0x02000770));
+  TxAck ack = {};
+  ack.has_tx = true;
+  ack.tx.inputs_count = 1;
+  TxInputType& in = ack.tx.inputs[0];
+  in.prev_hash.size = 32;
+  in.has_script_type = true;
+  in.script_type = InputScriptType_SPENDWITNESS;
+  in.has_amount = true;
+  in.amount = 1000;
+  const uint32_t path[] = {H | 84, H | 20, H, 0, 0};
+  in.address_n_count = 5;
+  std::copy(path, path + 5, in.address_n);
+  EXPECT_EQ(kFailure, send(MessageType_MessageType_TxAck, TxAck_fields, ack));
+  EXPECT_STREQ("Invalid DigiDollar transfer", fsm_test_lastFailureMessage());
+  expectNotSigning();
+
+  ASSERT_EQ(kTxRequest, signTx("DigiByte", 0x02000770));
+  in.script_type = InputScriptType_SPENDTAPROOT;
+  in.address_n[0] = H | 86;
+  in.has_amount = false;
+  EXPECT_EQ(kFailure, send(MessageType_MessageType_TxAck, TxAck_fields, ack));
+  EXPECT_STREQ("Invalid DigiDollar transfer", fsm_test_lastFailureMessage());
+  expectNotSigning();
+}
+
+// One input streams no previous transaction, so it proves no cents: the
+// transfer is refused at the balance, before any screen.
+TEST_F(DigiDollar, SingleInputTransferDoesNotBalance) {
+  SignTx msg = {};
+  msg.has_coin_name = true;
+  std::strcpy(msg.coin_name, "DigiByte");
+  msg.inputs_count = 1;
+  msg.outputs_count = 2;
+  msg.has_version = true;
+  msg.version = 0x02000770;
+  ASSERT_EQ(kTxRequest,
+            send(MessageType_MessageType_SignTx, SignTx_fields, msg));
+  ASSERT_EQ(kTxRequest, taprootInput(20, 0));
+  TxAck ack = {};
+  ack.has_tx = true;
+  ack.tx.outputs_count = 1;
+  TxOutputType& out = ack.tx.outputs[0];
+  out.has_address = true;
+  std::strcpy(out.address, kAddress);
+  out.script_type = OutputScriptType_PAYTOADDRESS;
+  ASSERT_EQ(kTxRequest, send(MessageType_MessageType_TxAck, TxAck_fields, ack));
+  out = {};
+  out.script_type = OutputScriptType_PAYTOOPRETURN;
+  const auto body = recordBody({300});
+  out.has_op_return_data = true;
+  out.op_return_data.size = body.size();
+  std::copy(body.begin(), body.end(), out.op_return_data.bytes);
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  kkconfirm_capture_start();
+  EXPECT_EQ(kFailure, send(MessageType_MessageType_TxAck, TxAck_fields, ack));
+  EXPECT_TRUE(kkconfirm_capture_finish().empty());
+  EXPECT_STREQ("DigiDollar amounts do not balance",
+               fsm_test_lastFailureMessage());
+  expectNotSigning();
+  EXPECT_TRUE(signing_test_state_is_cleared());
 }
