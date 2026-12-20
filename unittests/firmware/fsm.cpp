@@ -6855,6 +6855,7 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
       Features_Capability_CAPABILITY_NEAR_SWAP_ORDER,
       Features_Capability_CAPABILITY_NEAR_SWAP_MATCHED,
+      Features_Capability_CAPABILITY_DIGIDOLLAR_ADDRESS,
 #endif
 #if MONERO_SIGNING
       Features_Capability_CAPABILITY_MONERO_SIGNING,
