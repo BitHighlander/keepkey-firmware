@@ -974,6 +974,17 @@ static bool signing_validate_input(const TxInputType* txinput) {
     signing_abort();
     return false;
   }
+  /* A zero-value taproot output is how DigiByte carries DigiDollar. Spending
+   * one in a plain transaction burns its DigiDollar, and this firmware cannot
+   * tell a carrier from any other zero-value output, so it spends none. Any
+   * coin name: the taproot sighash names no chain. */
+  if (txinput->script_type == InputScriptType_SPENDTAPROOT &&
+      txinput->has_amount && txinput->amount == 0) {
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _("Zero-value input may hold DigiDollar"));
+    signing_abort();
+    return false;
+  }
   if (is_segwit_input_script_type(txinput)) {
     if (!coin->has_segwit) {
       fsm_sendFailure(FailureType_Failure_Other,

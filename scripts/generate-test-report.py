@@ -429,7 +429,8 @@ def firmware_version_tuple():
 # names capability-gated python-keepkey tests skip with.
 KNOWN_CAPABILITIES = frozenset((
     "certified-contacts-all-chains",
-    "certified-contacts", "eip712-chunked-values", "entropy-audit-budget", "erc20-unlimited-approve-review",
+    "certified-contacts", "digidollar-address", "digidollar-transfer",
+    "eip712-chunked-values", "entropy-audit-budget", "erc20-unlimited-approve-review",
     "erc20-unlimited-permit-review", "erc7730-runtime-review",
     "erc7730-typed-iteration", "erc7730-typed-settlement",
     "evm-certified-intent", "evm-max-amount-review", "evm-tx-metadata",
@@ -504,6 +505,7 @@ RELEASE_CAPABILITIES["7.17.0"] = {
         "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
         "unverified-tx-confirm", "evm-signed-token-identity",
         "solana-two-step-signing", "near-swap-order", "near-swap-matched",
+        "digidollar-address",
     },
 }
 
@@ -594,6 +596,8 @@ def device_controls(product, fw_version):
         required.remove("Storage.BitcoinOnlyBandMigrates")
         required.update(python_cases("test_msg_ton_signtx"))
         required.update(python_cases("test_msg_near_swap"))
+        required.update(python_cases("test_msg_getaddress_digidollar"))
+        required.update(python_cases("test_msg_signtx_digidollar"))
     elif product == "bitcoin-only":
         required.remove("Storage.BitcoinOnlyBandRefused")
         required.remove("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish")
