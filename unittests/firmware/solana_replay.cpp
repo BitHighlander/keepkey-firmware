@@ -1,12 +1,21 @@
-// Dumps the certified review of real transactions, produced by the same
-// firmware functions the device runs (solana_buildIntentReview /
-// solana_buildBundleReview). Set KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT to run.
+// Opt-in review diagnostic. Set KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT and run
+// ./firmware-unit --gtest_also_run_disabled_tests
+//                 --gtest_filter=SolanaReplay.DISABLED_DumpCertifiedReviews
+// This exercises the review builders without checking the schema signature.
+// The issuer "Solana TEST ONLY" and fingerprint "00000000" are synthetic.
 //
 // Input, one case per line, tab separated:
 //   C name msg_hex signer_index payload_hex cert_hex root_pub_hex
 //   T name mint_hex symbol decimals sig_hex           (token definitions)
-// Output: "name<TAB>kind<TAB>title<TAB>body" per screen (\n escaped as \\n;
-// paged bytes as kind=bytes with hex).
+// Output has four tab-separated columns per row, the first being the case
+// name. The other three columns, in emission order, are
+//   ix       index   type=<n> external=<0|1> data_len=<n>  (per instruction)
+//   applies  0|1     <empty>                              (schema matched)
+//   text     title   body                                 (text screen)
+//   bytes    title   lowercase hex                         (paged bytes)
+//   review   0|1     <empty>                              (review completed)
+// Titles and text bodies escape backslash, newline and tab as \\, \n and \t.
+// A zero result is recorded for inspection, including for negative cases.
 extern "C" {
 #include "keepkey/firmware/clearsign_root.h"
 #include "keepkey/firmware/solana.h"
@@ -14,7 +23,6 @@ extern "C" {
 
 #include "gtest/gtest.h"
 
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -106,14 +114,11 @@ TEST(SolanaReplay, TokenSymbolMustFitWithoutTruncation) {
   EXPECT_EQ(0, memcmp(token.symbol, limit.c_str(), sizeof(token.symbol)));
 }
 
-TEST(SolanaReplay, DumpCertifiedReviews) {
+TEST(SolanaReplay, DISABLED_DumpCertifiedReviews) {
   const char* in = getenv("KK_SOL_REPLAY_IN");
   const char* out = getenv("KK_SOL_REPLAY_OUT");
-  if (!in && !out) {
-    printf("Skipping replay without KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT\n");
-    return;
-  }
-  ASSERT_TRUE(in && out);
+  ASSERT_TRUE(in && *in && out && *out)
+      << "Set KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT for the replay diagnostic";
   std::ifstream f(in);
   ASSERT_TRUE(f) << in;
   std::string line;
@@ -170,7 +175,8 @@ TEST(SolanaReplay, DumpCertifiedReviews) {
     ASSERT_LE(tokens[name].size(),
               sizeof(msg.token_info) / sizeof(msg.token_info[0]));
     msg.clearsign_certificate.size = cert.size();
-    memcpy(msg.clearsign_certificate.bytes, cert.data(), cert.size());
+    if (!cert.empty())
+      memcpy(msg.clearsign_certificate.bytes, cert.data(), cert.size());
     for (const auto& t : tokens[name]) {
       SolanaTokenInfo* ti = &msg.token_info[msg.token_info_count++];
       const auto mint = unhex(t[2]);
@@ -185,13 +191,11 @@ TEST(SolanaReplay, DumpCertifiedReviews) {
       ASSERT_TRUE(replay_number(t[4], &ti->decimals));
       ti->has_signature = true;
       ti->signature.size = sig.size();
-      memcpy(ti->signature.bytes, sig.data(), sig.size());
+      if (!sig.empty()) memcpy(ti->signature.bytes, sig.data(), sig.size());
       ti->has_signer_key_id = true;
       ti->signer_key_id = 0x80;
     }
 
-    // The attestation the device verifies first.
-    // (signature check is exercised by the emulator replay; here only decode.)
     for (uint8_t i = 0; i < tx.num_instructions; i++) {
       const SolanaParsedInstruction* pi = &tx.instructions[i];
       o << name << "\tix\t" << (int)i << "\ttype=" << (int)pi->type
