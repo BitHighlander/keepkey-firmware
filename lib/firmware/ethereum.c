@@ -103,6 +103,9 @@ static struct SHA3_CTX data_keccak_ctx;
 /* A certified Uniswap call past the first chunk is reviewed at its last byte.
  * The fee screen is the final confirm, so it waits here until then. */
 static bool fee_confirm_deferred = false;
+/* AdvancedMode, a Safe exec whose `operation` word was not in the first
+ * chunk: read as the rest streams in, warned of before signing. */
+static bool safe_op_pending = false, safe_op_nonzero = false;
 static char deferred_fee_title[24];
 static char deferred_fee_body[ETHEREUM_CONFIRM_BODY_SIZE];
 static EthereumTxRequest msg_tx_request;
@@ -1070,16 +1073,23 @@ static void confirm_deferred_fee_and_sign(void) {
 /* execTransaction and the module and Roles execs: `operation` is argument 3.
  * Nonzero runs the callee's code as the Safe (the Bybit drain). Asked whether
  * AdvancedMode is on or off. */
-static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
-  static const uint8_t zero[32] = {0};
-  const uint8_t* data = msg->data_initial_chunk.bytes;
-  if (msg->to.size != 20 ||
-      msg->data_initial_chunk.size < ETHEREUM_UNVERIFIED_PREFIX ||
-      !erc7730_safe_exec_selector(data) || !memcmp(data + 100, zero, 32))
-    return true;
+static bool confirm_delegatecall(void) {
   return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
                  "Runs other code as your Safe. It can take everything the "
                  "Safe holds.");
+}
+
+static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
+  static const uint8_t zero[32] = {0};
+  const uint8_t* data = msg->data_initial_chunk.bytes;
+  if (msg->to.size != 20 || msg->data_initial_chunk.size < 4 ||
+      !erc7730_safe_exec_selector(data))
+    return true;
+  if (msg->data_initial_chunk.size < ETHEREUM_UNVERIFIED_PREFIX) {
+    safe_op_pending = data_total >= ETHEREUM_UNVERIFIED_PREFIX;
+    return true;
+  }
+  return !memcmp(data + 100, zero, 32) || confirm_delegatecall();
 }
 
 /* What the device can truthfully say about calldata it cannot decode. */
@@ -1117,6 +1127,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   ethereum_signing = true;
   data_hash_pending = false;
   fee_confirm_deferred = false;
+  safe_op_pending = safe_op_nonzero = false;
   memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
   sha3_256_Init(&keccak_ctx);
 
@@ -1573,17 +1584,14 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   // reviewed above in full: contract, counterparty and base units.
   if (token == NULL && data_total > 0 && data_needs_confirm) {
     /* A host may not keep the selector or a Safe's operation off the review
-     * by sending a tiny first chunk, in either mode. AdvancedMode needs only
-     * the selector, and a Safe exec's words through `operation`; ERC-7730
-     * streams start with the selector alone. A refusal, not a decline. */
-    const uint32_t chunk = msg->data_initial_chunk.size;
-    const uint32_t prefix =
-        storage_isPolicyEnabled("AdvancedMode") &&
-                !(chunk >= 4 &&
-                  erc7730_safe_exec_selector(msg->data_initial_chunk.bytes))
-            ? 4u
-            : ETHEREUM_UNVERIFIED_PREFIX;
-    if (chunk < (data_total < prefix ? data_total : prefix)) {
+     * by sending a tiny first chunk. AdvancedMode needs only the selector
+     * (ERC-7730 streams start with it alone); a Safe exec's `operation` is
+     * then read as it streams. A refusal, not a decline. */
+    const uint32_t prefix = storage_isPolicyEnabled("AdvancedMode")
+                                ? 4u
+                                : ETHEREUM_UNVERIFIED_PREFIX;
+    if (msg->data_initial_chunk.size <
+        (data_total < prefix ? data_total : prefix)) {
       fsm_sendFailure(FailureType_Failure_SyntaxError,
                       _("Data arrived in a shape the device will not sign"));
       ethereum_signing_abort();
@@ -1799,6 +1807,10 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
   }
   hash_data(tx->data_chunk.bytes, tx->data_chunk.size);
 
+  for (uint32_t i = 0, at = data_total - data_left;
+       safe_op_pending && i < tx->data_chunk.size; i++, at++)
+    if (at >= 100 && at < ETHEREUM_UNVERIFIED_PREFIX && tx->data_chunk.bytes[i])
+      safe_op_nonzero = true;
   data_left -= tx->data_chunk.size;
 
   /* A certified Uniswap call held since init: decoded at its last byte and
@@ -1826,7 +1838,9 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
     return;
   }
 
-  if (data_left == 0 && data_hash_pending && !confirm_ethereum_data_hash()) {
+  if (data_left == 0 &&
+      ((safe_op_pending && safe_op_nonzero && !confirm_delegatecall()) ||
+       (data_hash_pending && !confirm_ethereum_data_hash()))) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     "Signing cancelled by user");
     ethereum_signing_abort();
