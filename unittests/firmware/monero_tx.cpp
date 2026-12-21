@@ -844,6 +844,31 @@ TEST_F(MoneroTx, SendToOwnAddressWithLockIsRefused) {
   }
 }
 
+TEST_F(MoneroTx, ProbeUsesLittleEndianIndicesAndSignaturePositions) {
+  constexpr uint32_t major = 0x01020304u, minor = 0x05060708u;
+  const auto& wallet = other_wallet();
+  char address[MONERO_ADDRESS_CAPACITY];
+  ASSERT_TRUE(monero_get_address(wallet.key_seed, 0, major, minor, address));
+  uint8_t keys[64];
+  uint64_t tag = 0;
+  size_t size = sizeof(keys);
+  ASSERT_TRUE(monero_tx_probe_decode_address(address, &tag, keys, &size));
+  ASSERT_EQ(sizeof(keys), size);
+  EXPECT_EQ(0, memcmp(keys, other_address(major, minor).keys, size));
+
+  /* Standard inputs keep this check independent of subaddress encoding. */
+  Plan p = simple_plan();
+  p.inputs.clear();
+  add_input(p, owned_input(0, 0, 1000000000000ull, 5, 1));
+  add_input(p, owned_input(0, 0, 1000000000000ull, 6, 2));
+  const auto f = signed_flow(p);
+  ASSERT_EQ(2u, f.sign_acks.size());
+  const auto& sealed = f.sign_acks[1].clsag_enc;
+  uint8_t plain[MONERO_PROBE_CLSAG_BYTES];
+  EXPECT_TRUE(monero_tx_probe_open(f.final_ack.opening_key.bytes, 1,
+                                   sealed.bytes, sealed.size, plain));
+}
+
 TEST_F(MoneroTx, RejectInvalidInputAcknowledgmentsBeforeSorting) {
   Flow f(simple_plan());
   MoneroTxSetInputAck ack{};
