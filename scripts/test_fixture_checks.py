@@ -2,9 +2,30 @@ import unittest
 from xml.etree.ElementTree import Element
 
 from scripts.emulator import test_contacts_clearsign as contacts
+from scripts.emulator import test_safe_clearsign as safe
 
 
 class FixtureChecks(unittest.TestCase):
+    def test_safe_evidence(self):
+        cls = "tests.test_msg_ethereum_erc7730_safe.TestBaseSafeIncident"
+        cases = [Element("testcase", classname=cls, name=str(i)) for i in range(15)]
+        safe.check_cases(cases)
+        other = "tests.test_msg_ethereum_erc7730_safe_batch.TestBatch"
+        unrelated = [Element("testcase", classname=other, name=str(i)) for i in range(15)]
+        for reason, invalid in (
+                ("too few", cases[:-1]), ("duplicates", [cases[0]] * 15),
+                ("extra duplicate", cases + cases[:1]), ("unrelated", unrelated),
+                ("mixed", cases[:-1] + unrelated[:1]),
+                ("missing class", cases + [Element("testcase", name="extra")]),
+                ("missing name", cases + [Element("testcase", classname=cls)])):
+            with self.subTest(reason=reason), self.assertRaises(RuntimeError):
+                safe.check_cases(invalid)
+        for tag in ("skipped", "failure", "error"):
+            extra = Element("testcase", classname=cls, name="extra")
+            extra.append(Element(tag))
+            with self.subTest(tag=tag), self.assertRaises(RuntimeError):
+                safe.check_cases(cases + [extra])
+
     def test_contact_evidence(self):
         cases = [Element("testcase", classname="a.Test", name=str(i)) for i in range(27)]
         with self.assertRaises(RuntimeError):
