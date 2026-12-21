@@ -5699,6 +5699,26 @@ NearDeposit nearTestDeposit(const char* pair) {
   return verifiedOrder(pair).deposit;
 }
 
+TEST_F(ContactBookSigning, NearSwapInvalidPaymentArguments) {
+  const auto order = verifiedOrder("usdcsol-eth");
+  contact_book_store_order(&order.deposit);
+  ASSERT_TRUE(contact_book_is_order());
+  uint8_t bytes[33] = {};
+  ASSERT_FALSE(contact_book_pay(bytes, sizeof(bytes), bytes, 32));
+  EXPECT_FALSE(contact_book_pay(bytes, 32, bytes, sizeof(bytes)));
+  EXPECT_FALSE(contact_book_pay(nullptr, 32, bytes, 32));
+  EXPECT_FALSE(contact_book_pay(bytes, 32, nullptr, 32));
+  EXPECT_TRUE(contact_book_pay(nullptr, 0, nullptr, 0));
+  EXPECT_FALSE(contact_book_confirm_ata(nullptr, bytes, bytes));
+  EXPECT_FALSE(contact_book_confirm_ata(bytes, nullptr, bytes));
+  EXPECT_FALSE(contact_book_confirm_ata(bytes, bytes, nullptr));
+  contact_book_store_order(nullptr);
+  expectEmptySlot();
+  NearDeposit empty = {};
+  contact_book_store_order(&empty);
+  expectEmptySlot();
+}
+
 TEST_F(ContactBookSigning, NearSwapBitcoinCashDestinations) {
   static const NearChain chain = {"bch",
                                   "bip122:000000000000000000651ef99cb9fcbe",

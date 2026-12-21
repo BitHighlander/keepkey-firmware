@@ -40,6 +40,9 @@ bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
   uint8_t any = 0, diff = len != proof.order.token_len;
   paid = 0;
   covered = false;
+  if (len > sizeof(proof.order.token) || size > sizeof(proof.order.amount) ||
+      (len && !token) || (size && !amount))
+    return false;
   if (!is_order) return true;
   /* An order whose asset the device knows has an amount: another asset or
    * amount to its deposit is refused. */
@@ -107,6 +110,9 @@ static bool deposit(int8_t p) {
 
 void contact_book_store_order(const NearDeposit* deposit) {
   contact_book_clear();
+  if (!deposit || !deposit->source || !deposit->source->network ||
+      !deposit->source->prefix)
+    return;
   proof.order = *deposit;
   is_order = proof_available = true;
 }
@@ -133,6 +139,7 @@ bool contact_book_confirm_ata(const uint8_t program[32], const uint8_t mint[32],
   uint8_t owner[32], ata[32];
   size_t len = sizeof(owner);
   const int8_t p = payment();
+  if (!program || !mint || !recipient) return false;
   return !is_order || proof.order.source->kind != NEAR_SOL ||
          !b58tobin(owner, &len, proof.order.address) || len != 32 ||
          !solana_deriveAssociatedTokenAddress(owner, program, mint, ata) ||
