@@ -129,6 +129,7 @@ bool button_up;
 std::vector<std::vector<uint8_t>> u2f_replies;
 std::vector<uint8_t> u2f_reply_cmds;
 size_t u2f_reply_len;
+size_t frame_attempts, fail_frame;
 
 const uint32_t kCid = 0x01020304;
 
@@ -286,6 +287,7 @@ struct U2FWait : ::testing::Test {
     poll_script.clear();
     u2f_replies.clear();
     u2f_reply_cmds.clear();
+    frame_attempts = fail_frame = 0;
     button_up = false;
     failures = 0;
     failure_text.clear();
@@ -333,7 +335,8 @@ extern "C" void emulator_u2f_dialog(const char* title, const char* body) {
   u2f_dialogs.emplace_back(title, body);
 }
 
-extern "C" void emulator_u2f_tx(const U2FHID_FRAME* f) {
+extern "C" bool emulator_u2f_tx(const U2FHID_FRAME* f) {
+  if (++frame_attempts == fail_frame) return false;
   if (f->type & TYPE_INIT) {
     u2f_replies.emplace_back();
     u2f_reply_cmds.push_back(f->init.cmd);
@@ -345,6 +348,26 @@ extern "C" void emulator_u2f_tx(const U2FHID_FRAME* f) {
     const size_t n =
         std::min(u2f_reply_len - reply.size(), sizeof(f->cont.data));
     reply.insert(reply.end(), f->cont.data, f->cont.data + n);
+  }
+  return true;
+}
+
+TEST_F(U2FWait, FailedFrameEndsTheReply) {
+  const std::vector<uint8_t> payload(3 * HID_RPT_SIZE, 0x73);
+  EXPECT_FALSE(queue_u2f_pkt(nullptr));
+  for (unsigned drop : {1u, 2u, 3u}) {
+    SCOPED_TRACE(drop);
+    frame_attempts = 0;
+    fail_frame = drop;
+    send_u2fhid_msg(U2FHID_PING, payload.data(), payload.size());
+    EXPECT_EQ(drop, frame_attempts);
+
+    // The failed frame ends this reply only. A fresh one starts at INIT.
+    frame_attempts = fail_frame = 0;
+    send_u2fhid_msg(U2FHID_PING, payload.data(), payload.size());
+    EXPECT_EQ(4u, frame_attempts);
+    ASSERT_FALSE(u2f_replies.empty());
+    EXPECT_EQ(payload, u2f_replies.back());
   }
 }
 

@@ -163,13 +163,16 @@ TEST(USBTransmit, BusResetEndsTheWait) {
 }
 
 TEST(USBTransmit, AbsentSecurityKeyReaderWaitsOncePerReply) {
-  uint8_t packet[64] = {0};
+  U2FHID_FRAME packet = {};
+  packet.init.cmd = U2FHID_KEEPALIVE;
   now = sent = 0;
   busy = INT32_MAX;
   u2f_reader_absent = false;
-  for (int i = 0; i < 129; i++) usb_write_u2f(packet);
+  EXPECT_FALSE(usb_write_u2f(&packet));
+  EXPECT_EQ(USB_U2F_TIMEOUT, now);
+  EXPECT_FALSE(usb_write_u2f(&packet));
   EXPECT_EQ(0x83, endpoint);
-  EXPECT_EQ(500u + 128u, now);
+  EXPECT_EQ(USB_U2F_TIMEOUT + 1u, now);
   EXPECT_EQ(0, sent);
 
   // A new request means the reader is back, before it collects the old frame.
@@ -177,6 +180,23 @@ TEST(USBTransmit, AbsentSecurityKeyReaderWaitsOncePerReply) {
   user_u2f_rx_callback = nullptr;
   u2f_rx_callback(nullptr, 0);
   busy = 10;
-  usb_write_u2f(packet);
+  EXPECT_TRUE(usb_write_u2f(&packet));
   EXPECT_EQ(1, sent);
+}
+
+TEST(USBTransmit, SecurityKeyContinuationsShareDeadline) {
+  U2FHID_FRAME packet = {};
+  packet.init.cmd = U2FHID_PING;
+  const uint32_t start = UINT32_MAX - 100;
+  now = start;
+  sent = 0;
+  u2f_reader_absent = false;
+  busy = USB_U2F_TIMEOUT - 2;
+  EXPECT_TRUE(usb_write_u2f(&packet));
+  packet.cont.seq = 0;
+  busy = 1;
+  EXPECT_FALSE(usb_write_u2f(&packet));
+  EXPECT_EQ(1, sent);
+  EXPECT_EQ(USB_U2F_TIMEOUT, now - start);
+  u2f_reader_absent = false;
 }

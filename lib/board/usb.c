@@ -524,17 +524,19 @@ bool msg_debug_write(MessageType msg_id, const void* msg) {
 
 #ifdef EMULATOR
 /* Weak so a unit test can observe U2F replies; kkemu has no FIDO interface. */
-__attribute__((weak)) void emulator_u2f_tx(const U2FHID_FRAME* u2f_pkt) {
+__attribute__((weak)) bool emulator_u2f_tx(const U2FHID_FRAME* u2f_pkt) {
   (void)u2f_pkt;
   assert(false && "Emulator does not support FIDO u2f");
+  return false;
 }
 #endif
 
-void queue_u2f_pkt(const U2FHID_FRAME* u2f_pkt) {
+bool queue_u2f_pkt(const U2FHID_FRAME* u2f_pkt) {
+  if (!u2f_pkt) return false;
 #ifndef EMULATOR
-  usb_write_u2f(u2f_pkt);
+  return usb_write_u2f(u2f_pkt);
 #else
-  emulator_u2f_tx(u2f_pkt);
+  return emulator_u2f_tx(u2f_pkt);
 #endif
 }
 

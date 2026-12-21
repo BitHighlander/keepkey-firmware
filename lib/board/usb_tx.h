@@ -20,10 +20,14 @@ static bool usb_write_packet(uint8_t ep, const void* packet, uint32_t start,
   return false;
 }
 
-/* A reply can have over 100 frames. Wait for an absent reader once, then try
- * each frame once until the reader is back. */
-static void usb_write_u2f(const void* packet) {
+/* U2FHID emits a complete reply synchronously. Continuations share the
+ * initial frame's deadline. Subsequent keepalives can probe a lost reader
+ * once without stalling the button loop. */
+static bool usb_write_u2f(const U2FHID_FRAME* packet) {
+  static uint32_t start;
+  if (FRAME_TYPE(*packet) == TYPE_INIT) start = getSysTime();
   u2f_reader_absent =
-      !usb_write_packet(ENDPOINT_ADDRESS_U2F_IN, packet, getSysTime(),
+      !usb_write_packet(ENDPOINT_ADDRESS_U2F_IN, packet, start,
                         u2f_reader_absent ? 0 : USB_U2F_TIMEOUT);
+  return !u2f_reader_absent;
 }
