@@ -44,9 +44,10 @@
  *
  * ABORT CONTRACT. The optional progress callback runs only at points where the
  * workspace holds no secret: the CT tables then hold multiples of public
- * generators and the window digits and scalars have been wiped. A stray USB
- * frame received inside the callback may therefore overwrite the workspace
- * freely. When the callback returns false the call wipes its own stack
+ * generators and the window digits and scalars have been wiped. The callback
+ * MUST return false if a USB frame or any other operation overwrote the
+ * workspace. Returning true resumes use of its contents.
+ * When the callback returns false the call wipes its own stack
  * secrets and the output, does NOT read or write the workspace again, and
  * returns false. Every other return wipes a supplied, properly aligned
  * workspace.
@@ -95,9 +96,10 @@
 
 /* out = Keccak256(pad32(domain) || le32(len) || secret || le32(len) ||
  *                 transcript || rng32), rng32 from random_buffer_checked().
- * domain is at most 32 bytes. Also the helper for any other transaction
- * secret (for example the per-transaction master key). Returns false, with
- * out zeroed, if the draw fails or an argument is invalid. */
+ * domain is 1 to 32 bytes. Both lengths must fit in uint32_t.
+ * Also used for other transaction secrets such as the per-transaction master
+ * key. On invalid arguments or a failed draw, returns false and zeros out
+ * when supplied. */
 bool xmr_hedge_key(uint8_t out[32], const char *domain, const uint8_t *secret,
                    size_t secret_len, const uint8_t *transcript,
                    size_t transcript_len);
@@ -107,7 +109,7 @@ bool xmr_hedge_key(uint8_t out[32], const char *domain, const uint8_t *secret,
 bool xmr_crypto_rng32(uint8_t out[32]);
 
 /* Decode a supplied public point and require an exact re-encoding match.
- * Does not check subgroup membership. On failure *point is zeroed. */
+ * Does not check subgroup membership. On failure a supplied point is zeroed. */
 bool xmr_point_load_canonical(ge25519 *point, const uint8_t encoded[32]);
 
 /* Progress and abort hook. Return false to abort. See ABORT CONTRACT. */
@@ -158,8 +160,9 @@ bool xmr_bpp_prove(xmr_bpp_proof *out, const uint64_t *amounts,
                    const uint8_t (*gamma)[32], size_t m, xmr_bpp_workspace *ws,
                    xmr_progress_fn progress, void *progress_ctx);
 
-/* Writes Core's layout (see XMR_BPP_SERIALIZED_MAX). Returns false if out_len
- * is too small or the proof is malformed. */
+/* Writes Core's layout (see XMR_BPP_SERIALIZED_MAX). Checks non-null arguments,
+ * capacity and matching output/round counts (1/6 or 2/7). Proof contents are
+ * not verified. On failure, *written is zero if supplied. */
 bool xmr_bpp_serialize(const xmr_bpp_proof *proof, uint8_t *out, size_t out_len,
                        size_t *written);
 

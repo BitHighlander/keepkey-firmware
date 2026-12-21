@@ -536,8 +536,8 @@ TEST_F(MoneroCrypto, BppReplaysCoreVerifiedVectorsByteForByte) {
   for (const XmrBppVector &v : kXmrBppVectors) {
     xmr_bpp_proof pr;
     xmr_test_rng_replay(v.rng_seed);
-    ASSERT_TRUE(xmr_bpp_prove(&pr, v.amounts, v.gamma, v.m, &bws, nullptr,
-                              nullptr));
+    ASSERT_TRUE(
+        xmr_bpp_prove(&pr, v.amounts, v.gamma, v.m, &bws, nullptr, nullptr));
     EXPECT_EQ(xmr_test_rng_draws(), 1u) << "one hedged draw per proof";
     EXPECT_EQ(memcmp(pr.V, v.V, 32 * v.m), 0);
     Bytes got = bpp_buffer(pr);
@@ -626,8 +626,7 @@ TEST_F(MoneroCrypto, BppWithCheckedRngVerifiesForEdgeAmounts) {
       EXPECT_EQ(memcmp(C, V8, 32), 0);
     }
     // Same witness, fresh draw: a different (still valid) proof.
-    ASSERT_TRUE(
-        xmr_bpp_prove(&again, c.a, gamma, c.m, &bws, nullptr, nullptr));
+    ASSERT_TRUE(xmr_bpp_prove(&again, c.a, gamma, c.m, &bws, nullptr, nullptr));
     EXPECT_NE(memcmp(pr.A, again.A, 32), 0);
   }
 }
@@ -731,12 +730,47 @@ TEST_F(MoneroCrypto, RngFailureAbortsWithNoOutput) {
 TEST_F(MoneroCrypto, HedgeKeyRejectsBadDomains) {
   uint8_t k[32];
   EXPECT_FALSE(xmr_hedge_key(k, "", nullptr, 0, nullptr, 0));
-  EXPECT_FALSE(xmr_hedge_key(k, "0123456789abcdef0123456789abcdefX", nullptr,
-                             0, nullptr, 0));
+  EXPECT_FALSE(xmr_hedge_key(k, "0123456789abcdef0123456789abcdefX", nullptr, 0,
+                             nullptr, 0));
   EXPECT_FALSE(xmr_hedge_key(k, nullptr, nullptr, 0, nullptr, 0));
   EXPECT_FALSE(xmr_hedge_key(k, "d", nullptr, 1, nullptr, 0));
+  xmr_test_rng_fail();
+  memset(k, 0xa5, sizeof(k));
+  EXPECT_FALSE(xmr_hedge_key(k, "d", nullptr, 0, nullptr, 1));
+  EXPECT_TRUE(all_zero(k, sizeof(k)));
+  EXPECT_EQ(xmr_test_rng_draws(), 0u);
+  xmr_test_rng_checked();
   EXPECT_TRUE(xmr_hedge_key(k, "0123456789abcdef0123456789abcdef", nullptr, 0,
                             nullptr, 0));
+}
+
+TEST_F(MoneroCrypto, HedgeKeyRejectsNullOutput) {
+  EXPECT_FALSE(xmr_hedge_key(nullptr, "d", nullptr, 0, nullptr, 0));
+  EXPECT_EQ(xmr_test_rng_draws(), 0u);
+}
+
+#if SIZE_MAX > UINT32_MAX
+TEST_F(MoneroCrypto, HedgeKeyRejectsUnrepresentableLengthsBeforeDrawing) {
+  // Fail any attempted draw so even a regression cannot read past the byte.
+  xmr_test_rng_fail();
+  const size_t too_long = size_t{UINT32_MAX} + 1;
+  uint8_t k[32], byte = 0;
+  for (bool secret : {true, false}) {
+    memset(k, 0xa5, sizeof(k));
+    EXPECT_FALSE(xmr_hedge_key(k, "d", &byte, secret ? too_long : 0, &byte,
+                               secret ? 0 : too_long));
+    EXPECT_TRUE(all_zero(k, sizeof(k)));
+    EXPECT_EQ(xmr_test_rng_draws(), 0u);
+  }
+}
+#endif
+
+TEST_F(MoneroCrypto, PointLoadRejectsNullArguments) {
+  ge25519 point;
+  memset(&point, 0xa5, sizeof(point));
+  EXPECT_FALSE(xmr_point_load_canonical(&point, nullptr));
+  EXPECT_TRUE(all_zero(&point, sizeof(point)));
+  EXPECT_FALSE(xmr_point_load_canonical(nullptr, kXmrClsagVectors[0].P[0]));
 }
 
 // ------------------------------------------------------- progress / abort
@@ -867,8 +901,8 @@ TEST_F(MoneroCrypto, BppRejectsBadArgumentsBeforeDrawing) {
 }
 
 TEST_F(MoneroCrypto, BppSerializeChecksItsBuffer) {
-  const uint64_t a[1] = {42};
-  uint8_t gamma[1][32], out[XMR_BPP_SERIALIZED_MAX];
+  const uint64_t a[2] = {42, 43};
+  uint8_t gamma[2][32], out[XMR_BPP_SERIALIZED_MAX];
   xmr_bpp_proof pr;
   size_t w = 99;
   test_scalar(gamma[0], "ser-gamma", 0);
@@ -879,6 +913,28 @@ TEST_F(MoneroCrypto, BppSerializeChecksItsBuffer) {
   EXPECT_EQ(w, 578u);
   pr.n_rounds = 7;
   EXPECT_FALSE(xmr_bpp_serialize(&pr, out, sizeof(out), &w));
+  EXPECT_EQ(w, 0u);
+  test_scalar(gamma[1], "ser-gamma", 1);
+  ASSERT_TRUE(xmr_bpp_prove(&pr, a, gamma, 2, &bws, nullptr, nullptr));
+  w = 99;
+  EXPECT_FALSE(xmr_bpp_serialize(&pr, out, 641, &w));
+  EXPECT_EQ(w, 0u);
+  EXPECT_TRUE(xmr_bpp_serialize(&pr, out, 642, &w));
+  EXPECT_EQ(w, 642u);
+}
+
+TEST_F(MoneroCrypto, BppSerializeClearsLengthOnNullArguments) {
+  xmr_bpp_proof pr = {};
+  pr.n_outputs = 1;
+  pr.n_rounds = 6;
+  uint8_t out[XMR_BPP_SERIALIZED_MAX];
+  size_t written = 99;
+  EXPECT_FALSE(xmr_bpp_serialize(nullptr, out, sizeof(out), &written));
+  EXPECT_EQ(0u, written);
+  written = 99;
+  EXPECT_FALSE(xmr_bpp_serialize(&pr, nullptr, sizeof(out), &written));
+  EXPECT_EQ(0u, written);
+  EXPECT_FALSE(xmr_bpp_serialize(&pr, out, sizeof(out), nullptr));
 }
 
 // Bytes that do not decode to a curve point.
@@ -897,8 +953,8 @@ TEST_F(MoneroCrypto, ClsagRejectsBadArgumentsAndForeignKeys) {
   uint8_t bad[32];
 
   xmr_test_rng_replay(r.p);
-  EXPECT_FALSE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 1, 0, r.p, r.z,
-                              &cws, nullptr, nullptr));
+  EXPECT_FALSE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 1, 0, r.p, r.z, &cws,
+                              nullptr, nullptr));
   EXPECT_FALSE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 17, 6, r.p, r.z,
                               &cws, nullptr, nullptr));
   EXPECT_FALSE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 16, 16, r.p, r.z,
@@ -940,8 +996,8 @@ TEST_F(MoneroCrypto, ClsagRejectsNoncanonicalPointsBeforeRandomness) {
   bad[1][31] = 0x7f;
   for (unsigned encoding = 0; encoding < 2; ++encoding) {
     for (unsigned which = 0; which < 4; ++which) {
-      SCOPED_TRACE(::testing::Message() << "encoding=" << encoding
-                                      << " point=" << which);
+      SCOPED_TRACE(::testing::Message()
+                   << "encoding=" << encoding << " point=" << which);
       Ring r(3, 6);
       if (which == 0) {
         memcpy(r.P[11], bad[encoding], 32);
