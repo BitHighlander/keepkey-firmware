@@ -105,8 +105,6 @@ class BuildEntrypoints(unittest.TestCase):
         script = (ROOT / ".github/workflows/release.yml").read_text()
         prepare = script.split("- name: Prepare the audited binaries")[1]
         stage = textwrap.dedent(prepare.split("python3 - <<'PY'\n")[1].split("\n          PY")[0])
-        assets = script.split("- name: Prepare release assets")[1].split("run: |")[1]
-        copy = textwrap.dedent(assets.split("ls -lh release-assets/")[0])
         self.assertIn("EXPECTED_REPORT: ${{ needs.validate.outputs.report_sha256 }}", prepare)
         self.assertIn("report_sha256: ${{ steps.presign.outputs.report_sha256 }}", script)
         for product in ("full", "bitcoin-only"):
@@ -149,17 +147,54 @@ class BuildEntrypoints(unittest.TestCase):
                 record(html)
                 result = run()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                artifacts = root / "artifacts"
-                (root / "release").rename(artifacts)
-                for name in ("HASHES.txt", "PROVENANCE.txt", "unrelated.html"):
-                    (artifacts / name).touch()
-                subprocess.check_call(["bash", "-ec", copy], cwd=root)
-                published = root / "release-assets"
-                self.assertEqual((published / html.name).read_bytes(), html.read_bytes())
-                self.assertFalse((published / "unrelated.html").exists())
-                self.assertEqual((published / "presign-test-report.pdf").read_bytes(), pdf.read_bytes())
-                self.assertEqual((published / "presign-evidence-manifest.json").read_bytes(),
+                staged = root / "release"
+                self.assertEqual((staged / html.name).read_bytes(), html.read_bytes())
+                self.assertEqual((staged / "presign-test-report.pdf").read_bytes(), pdf.read_bytes())
+                self.assertEqual((staged / "presign-evidence-manifest.json").read_bytes(),
                                  manifest.read_bytes())
+
+    def test_release_assets_require_both_products(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        assets = script.split("- name: Prepare release assets")[1].split("run: |")[1]
+        copy = assets.split("ls -lh release-assets/")[0].replace(
+            "${{ needs.validate.outputs.fw_version }}", "7.17.0")
+        required = ["presign-test-report.pdf", "test-evidence.html", "presign-evidence-manifest.json"]
+        for suffix in ("", "-bitcoin-only"):
+            required.extend([f"firmware.keepkey.v7.17.0{suffix}.bin", f"firmware.keepkey.v7.17.0{suffix}.elf",
+                             f"HASHES{suffix}.txt", f"PROVENANCE{suffix}.txt"])
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts, published = Path(tmp, "artifacts"), Path(tmp, "release-assets")
+            artifacts.mkdir()
+            for name in required + ["unrelated.html", "firmware.keepkey.v7.16.0.bin", "HASHES-old.txt"]:
+                (artifacts / name).write_text(name)
+
+            def run():
+                shutil.rmtree(published, ignore_errors=True)
+                return subprocess.run(["bash", "-ec", copy], cwd=tmp, capture_output=True, text=True)
+
+            for name in required:
+                with self.subTest(name=name):
+                    path = artifacts / name
+                    path.unlink()
+                    missing = run()
+                    path.touch()
+                    empty = run()
+                    path.write_text(name)
+                    self.assertNotEqual(0, missing.returncode)
+                    self.assertNotEqual(0, empty.returncode)
+                    self.assertIn(name, missing.stdout)
+                    self.assertIn(name, empty.stdout)
+            link = artifacts / "HASHES.txt"
+            link.unlink()
+            link.symlink_to("HASHES-old.txt")
+            self.assertNotEqual(0, run().returncode)
+            link.unlink()
+            link.write_text(link.name)
+            result = run()
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertCountEqual(required, [p.name for p in published.iterdir()])
+            for name in required:
+                self.assertEqual(name, (published / name).read_text())
 
     def test_bootloader_inspection(self):
         script = (ROOT / ".github/workflows/release.yml").read_text()
