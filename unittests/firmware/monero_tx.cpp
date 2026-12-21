@@ -202,7 +202,6 @@ struct Plan {
   MoneroTxInitRequest init = {};
   std::vector<Input> inputs;
   Recipient to[2];
-  bool has_pid = false;
   uint8_t pid[8] = {};
   uint8_t pid_view_secret[32] = {};
 };
@@ -259,7 +258,6 @@ void add_input(Plan& p, const Input& in) {
 }
 
 void set_payment_id(Plan& p, unsigned output, uint8_t fill) {
-  p.has_pid = true;
   memset(p.pid, fill, 8);
   p.pid[0] = 0x01;
   p.init.tsx_data.has_payment_id = true;

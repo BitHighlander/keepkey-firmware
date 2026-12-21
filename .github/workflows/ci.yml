@@ -533,7 +533,7 @@ jobs:
             curl -fsS http://127.0.0.1:5000/health &&
               docker exec smoke python3 -c 'import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); s.sendto(b"PINGPING", ("127.0.0.1", 11044)); sys.exit(s.recv(64) != b"PONGPONG")'
           }
-          for attempt in $(seq 20); do
+          for _ in $(seq 20); do
             probe && break
             sleep 2
           done
