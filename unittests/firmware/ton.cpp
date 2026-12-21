@@ -6,6 +6,8 @@ extern "C" {
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/ton.h"
+#include "pb_decode.h"
+#include "pb_encode.h"
 #include "trezor/crypto/bip32.h"
 #include "trezor/crypto/curves.h"
 #include "trezor/crypto/ed25519-donna/ed25519.h"
@@ -150,6 +152,32 @@ TEST(TonTransfer, RefusesAHostThatLiesAboutRecipientOrAmount) {
   EXPECT_GT(checked, 0);
 }
 
+TEST(TonTransfer, RejectsNulInWireMemoEvenWhenPrefixMatchesHash) {
+  auto m = request(desktop_vector("Hello TON!"));
+  m.has_memo = false;
+  // Encode the memo separately so the writer cannot trim it at the NUL.
+  const char memo[] = "Hello TON!\0hidden";
+  const size_t prefix = strlen(memo);
+  for (size_t len : {prefix, prefix + 1, sizeof(memo) - 1}) {
+    SCOPED_TRACE(len);
+    uint8_t wire[TonSignTx_size];
+    auto writer = pb_ostream_from_buffer(wire, sizeof(wire));
+    ASSERT_TRUE(pb_encode(&writer, TonSignTx_fields, &m));
+    ASSERT_TRUE(pb_encode_tag(&writer, PB_WT_STRING, TonSignTx_memo_tag));
+    ASSERT_TRUE(
+        pb_encode_string(&writer, reinterpret_cast<const uint8_t*>(memo), len));
+    auto reader = pb_istream_from_buffer(wire, writer.bytes_written);
+    TonSignTx decoded{};
+    const bool ok = pb_decode(&reader, TonSignTx_fields, &decoded);
+    if (len == prefix) {
+      ASSERT_TRUE(ok);
+      EXPECT_TRUE(ton_verify_transfer(&decoded));
+    } else {
+      EXPECT_FALSE(ok);
+    }
+  }
+}
+
 TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
   const auto& v = desktop_vector("Hello TON!");
   auto m = request(v);
@@ -163,7 +191,8 @@ TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   for (size_t i = 0; i < 12; i++) {
     uint32_t w = 0;
-    for (size_t j = 0; j < 4; j++) w = w << 6 | (strchr(abc, b64[4 * i + j]) - abc);
+    for (size_t j = 0; j < 4; j++)
+      w = w << 6 | (strchr(abc, b64[4 * i + j]) - abc);
     raw[3 * i] = w >> 16;
     raw[3 * i + 1] = w >> 8;
     raw[3 * i + 2] = w;
@@ -172,7 +201,8 @@ TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
   uint16_t crc = 0;
   for (size_t i = 0; i < 34; i++) {
     crc ^= (uint16_t)raw[i] << 8;
-    for (int k = 0; k < 8; k++) crc = crc & 0x8000 ? crc << 1 ^ 0x1021 : crc << 1;
+    for (int k = 0; k < 8; k++)
+      crc = crc & 0x8000 ? crc << 1 ^ 0x1021 : crc << 1;
   }
   raw[34] = crc >> 8;
   raw[35] = crc;
@@ -289,10 +319,10 @@ class TonSignTxHandler : public ::testing::Test {
     for (size_t i = 0; i < m.address_n_count; i++)
       if (!hdnode_private_ckd(&node, m.address_n[i])) return false;
     hdnode_fill_public_key(&node);
-    const bool ok = sig.signature.size == 64 &&
-                    ed25519_sign_open(m.raw_tx.bytes, m.raw_tx.size,
-                                      &node.public_key[1],
-                                      sig.signature.bytes) == 0;
+    const bool ok =
+        sig.signature.size == 64 &&
+        ed25519_sign_open(m.raw_tx.bytes, m.raw_tx.size, &node.public_key[1],
+                          sig.signature.bytes) == 0;
     memzero(&node, sizeof(node));
     return ok;
   }
@@ -313,7 +343,8 @@ TEST_F(TonSignTxHandler, VerifiedTransferIsReviewedInFullAndSigned) {
   EXPECT_NE(std::string::npos, all.find(v.address)) << all;
   EXPECT_NE(std::string::npos, all.find("0.05 TON")) << all;
   EXPECT_NE(std::string::npos,
-            all.find(R"(deposit\x20id\x204417\x20"x"\x20\x5C\x20\x7E)")) << all;
+            all.find(R"(deposit\x20id\x204417\x20"x"\x20\x5C\x20\x7E)"))
+      << all;
   EXPECT_NE(std::string::npos, all.find("Seqno: 12")) << all;
   EXPECT_NE(std::string::npos, all.find("Expires: 1764460800")) << all;
   EXPECT_NE(std::string::npos, all.find("Bounce: yes")) << all;
