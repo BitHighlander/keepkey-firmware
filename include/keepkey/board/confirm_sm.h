@@ -119,13 +119,14 @@ bool confirm_body_fits(const char* body, uint16_t body_width);
 size_t confirm_page_take(const char* body, uint16_t body_width, char* buf,
                          size_t buf_size);
 
-/// Constant-power confirmation that pages locally inside ONE ButtonRequest.
+/// Constant-power confirmation that pages locally inside one ButtonRequest.
 ///
 /// Content grouped for BODY_WIDTH does not always fit the real constant-power
 /// width, but the grouping is the host protocol boundary -- one request per
 /// group, one word set read per request -- so extra screens must not become
 /// extra requests. Intermediate subpages take a short press; the last takes the
-/// hold. Cancelling any subpage cancels the group.
+/// hold. Cancelling any subpage cancels the group. DebugLink decisions
+/// require a fresh request for each subsequent subpage.
 bool confirm_constant_power_paged(ButtonRequestType type,
                                   const char* request_title,
                                   const char* request_body);
@@ -133,10 +134,7 @@ bool confirm_constant_power_paged(ButtonRequestType type,
 /// How many bytes of `body` fit one constant-power screen, split only at row
 /// boundaries so a numbered word is never divided across screens.
 ///
-/// Exposed for tests. The carried subpages inside a group are drawn but not
-/// waited on, so DebugLinkGetState cannot observe them individually -- a
-/// DebugLink screenshot sees a group's LAST subpage. Per-subpage content is
-/// proven here and on physical hardware instead.
+/// Exposed for tests so the driver can count the required subpage decisions.
 size_t confirm_constant_power_subpage_take(const char* body);
 
 /// Same, for constant-power screens, which draw from x = 128 + LEFT_MARGIN.
@@ -235,16 +233,15 @@ bool confirm_with_icon(ButtonRequestType type, IconType iconNum,
                        const char* request_title, const char* request_body, ...)
     __attribute__((format(printf, 4, 5)));
 
-/// Like confirm, but always \returns true.
+/// \returns false on cancellation, formatting failure or a failed request.
 /// \param request_title   Title of confirm message.
 /// \param request_body    Body of confirm message.
 bool review(ButtonRequestType type, const char* request_title,
             const char* request_body, ...)
     __attribute__((format(printf, 3, 4)));
 
-/// Like confirm, but always \returns true. Does not message the host for
-/// ButtonAcks. \param request_title   Title of confirm message. \param
-/// request_body    Body of confirm message.
+/// Review without requesting a ButtonAck from the host.
+/// \returns false on cancellation or formatting failure.
 bool review_without_button_request(const char* request_title,
                                    const char* request_body, ...)
     __attribute__((format(printf, 2, 3)));
@@ -254,7 +251,7 @@ bool review_with_icon(ButtonRequestType type, IconType iconNum,
     __attribute__((format(printf, 4, 5)));
 
 /// A short press skips the hold. Check the result before advancing.
-/// \returns false on cancellation or formatting failure.
+/// \returns false on cancellation, formatting failure or a failed request.
 /// \param request_title   Title of confirm message.
 /// \param request_body    Body of confirm message.
 bool review_immediate(ButtonRequestType type, const char* request_title,
