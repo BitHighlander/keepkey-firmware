@@ -69,8 +69,9 @@ services:
       firmware-unit:
         condition: service_completed_successfully
   firmware-unit:
-    # CI's python-integration job runs this service for the native unit
-    # reports and to publish the emulator binary the storage tests restart.
+    # Local Compose uses this service for native reports and the tools
+    # volume. CI runs the native job separately and extracts worker tools
+    # directly from the emulator image.
     image: kktech/kkemu:latest
     build:
       context: '../../'

@@ -14,24 +14,33 @@
 # The header is only replaced when Core agrees with every record: it accepts
 # every transaction the signer produced and rejects every tampered copy.
 set -eu
+unset CDPATH
 UNIT=$1
 OUT=$2
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd -P)
 DEPS=${MONERO_DEPS:-/opt/homebrew/opt}
 S=$MONERO_CORE_SRC
 B=$MONERO_CORE_BUILD
 mkdir -p "$OUT"
-rm -f "$OUT/tx_records.bin"
+OUT=$(cd "$OUT" && pwd -P)
+if [ "$OUT" -ef "$HERE" ]; then
+  echo "OUTDIR must differ from the checked-in header directory" >&2
+  exit 1
+fi
+# Never open pre-existing output links while generating or checking records.
+STAGE=$(mktemp -d "$OUT/.monero-tx-vectors.XXXXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+trap 'exit 1' HUP INT TERM
 
 # The tests write a record per transaction instead of comparing it with the
 # committed digest; Core decides below. This includes the no-change sweep
 # and two-recipient cases; regenerate with this Core harness after changes,
 # never insert transaction digests by hand.
-KK_XMR_TX_RECORDS="$OUT/tx_records.bin" \
+KK_XMR_TX_RECORDS="$STAGE/tx_records.bin" \
   KEEPKEY_UDP_PORT=${KEEPKEY_UDP_PORT:-22050} \
   GTEST_FILTER='MoneroTx.*VerifiesWithMoneroCore' "$UNIT" \
-  >"$OUT/tx_unit.log" 2>&1 || {
-  tail -30 "$OUT/tx_unit.log"
+  >"$STAGE/tx_unit.log" 2>&1 || {
+  tail -30 "$STAGE/tx_unit.log"
   echo "the signer tests failed; header NOT updated" >&2
   exit 1
 }
@@ -41,7 +50,7 @@ c++ -std=c++14 -O2 -I"$S/src" -I"$S/contrib/epee/include" \
   -I"$S/external/easylogging++" -I"$S/external" -I"$B" \
   -I"$DEPS/boost/include" -I"$DEPS/libsodium/include" \
   -I"$DEPS/openssl@3/include" \
-  "$HERE/monero_tx_core_verify.cpp" -o "$OUT/monero_tx_core_verify" \
+  "$HERE/monero_tx_core_verify.cpp" -o "$STAGE/monero_tx_core_verify" \
   "$B/src/ringct/libringct.a" "$B/src/cryptonote_basic/libcryptonote_basic.a" \
   "$B/src/cryptonote_basic/libcryptonote_format_utils_basic.a" \
   "$B/src/ringct/libringct_basic.a" "$B/src/device/libdevice.a" \
@@ -55,12 +64,15 @@ c++ -std=c++14 -O2 -I"$S/src" -I"$S/contrib/epee/include" \
   -L"$DEPS/libsodium/lib" -lsodium -L"$DEPS/unbound/lib" -lunbound \
   -L"$DEPS/hidapi/lib" -lhidapi -framework AppKit -framework CoreFoundation \
   -framework IOKit -framework Security
-if ! "$OUT/monero_tx_core_verify" "$OUT/tx_records.bin" \
-  "$OUT/monero_tx_vectors.h" >"$OUT/tx_core_verify.log"; then
-  cat "$OUT/tx_core_verify.log"
+if ! "$STAGE/monero_tx_core_verify" --generate "$STAGE/tx_records.bin" \
+  "$STAGE/monero_tx_vectors.h" >"$STAGE/tx_core_verify.log"; then
+  cat "$STAGE/tx_core_verify.log"
   echo "Monero Core disagrees with a record; header NOT updated" >&2
   exit 1
 fi
-cat "$OUT/tx_core_verify.log"
+cat "$STAGE/tx_core_verify.log"
+for artifact in tx_records.bin tx_unit.log monero_tx_core_verify tx_core_verify.log monero_tx_vectors.h; do
+  mv -f "$STAGE/$artifact" "$OUT/"
+done
 cp "$OUT/monero_tx_vectors.h" "$HERE/monero_tx_vectors.h"
 echo "updated $HERE/monero_tx_vectors.h"

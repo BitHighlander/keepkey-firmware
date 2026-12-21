@@ -72,9 +72,9 @@
  * the declared amount. Every other output is shown as a recipient, even
  * when its amount is zero. Without declared change both are recipients.
  * Ring size 16, 1..64 inputs, at most one integrated destination with an
- * 8-byte payment ID. Additional tx keys are produced when distinct
- * recipients include both standard addresses and subaddresses, or more
- * than one subaddress. */
+ * 8-byte payment ID and no other distinct paid recipient. Additional
+ * tx keys are produced when distinct recipients include both standard
+ * addresses and subaddresses, or more than one subaddress. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -112,10 +112,10 @@ typedef enum {
   MONERO_TX_ERR_RCT_TYPE,     /* range proof version is not 4 (BP+) */
   MONERO_TX_ERR_INPUT_COUNT,  /* not 1..64 inputs */
   MONERO_TX_ERR_PAYMENT_ID,   /* payment ID is not 8 bytes, or unpaired */
-  MONERO_TX_ERR_INTEGRATED,   /* more than one integrated destination */
+  MONERO_TX_ERR_INTEGRATED,   /* >1 integrated address or another payee */
   MONERO_TX_ERR_POINT,        /* a key is not a canonical prime-order point */
   MONERO_TX_ERR_SCALAR,       /* a scalar is not canonical */
-  MONERO_TX_ERR_CHANGE,       /* declared change is not the wallet's own */
+  MONERO_TX_ERR_CHANGE,       /* no unique own-address and amount match */
   MONERO_TX_ERR_AMOUNT,       /* amounts overflow 64 bits */
   MONERO_TX_ERR_RING,         /* ring unsorted, duplicated or malformed */
   MONERO_TX_ERR_NOT_OWNED,    /* the real output is not this wallet's */
@@ -194,6 +194,9 @@ MoneroTxResult monero_tx_sign_input(const MoneroTxSignInputRequest* request,
                                     void* progress_ctx);
 /* Releases Kopen and payment-proof transaction keys only after all inputs. */
 MoneroTxResult monero_tx_final(MoneroTxFinalAck* ack);
+
+/* Reviewed network for signing progress. Defaults to mainnet when idle. */
+uint32_t monero_tx_network(void);
 
 /* Inputs and position, for the progress display. False without a session. */
 bool monero_tx_progress(uint32_t* inputs, uint32_t* signed_inputs);

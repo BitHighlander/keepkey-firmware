@@ -8,6 +8,7 @@ static uint32_t interrupt_time(void) {
 #define getSysTime interrupt_time
 #define monero_tx_result_text probe_monero_tx_result_text
 #define monero_tx_active probe_monero_tx_active
+#define monero_tx_network probe_monero_tx_network
 #define monero_tx_progress probe_monero_tx_progress
 #define monero_tx_next_output_proves probe_monero_tx_next_output_proves
 #define monero_tx_review probe_monero_tx_review
