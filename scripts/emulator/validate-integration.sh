@@ -25,37 +25,20 @@ cd "$(dirname "$0")/../../deps/python-keepkey/tests"
 # broad cases intentionally repeated with different policy settings.
 MERGED="$REPORT_ROOT/junit-merged.xml"
 python3 - <<'PY'
-import os, xml.etree.ElementTree as ET
+import os
+from pathlib import Path
 import runpy
 report = runpy.run_path("../../../scripts/generate-test-report.py")
 os.chdir(os.environ["REPORT_ROOT"])
-files = ["python-keepkey/junit.xml"]
-if os.environ["KK_FIRMWARE_VARIANT"] == "full":
-    report["require_cosmos"]("python-keepkey/junit-cosmos-memos.xml")
-    files.append("python-keepkey/junit-cosmos-memos.xml")
-    # Isolated roots can turn a broad skip into a pass. Validate separately.
-    for name, variants in report["contracts"]("full"):
-        if name in ("junit-native-contacts.xml", "junit-safe-incident.xml", "junit-isolated-reviews.xml", "junit-jupiter-rfq.xml"):
-            cases = report["read_junit_cases"]("python-keepkey/" + name)
-            expected = variants["full"]
-            if len(cases) != len(expected) or any(
-                [v[0] for k, v in cases.items() if k == key or k.endswith("." + key)] != [status]
-                for key, status in expected.items()
-            ):
-                raise SystemExit("Unexpected isolated-root cases in " + name)
-native = report["require_native_junit"](".", ".", os.environ["KK_FIRMWARE_VARIANT"])
-if not native or not files:
-    raise SystemExit("Missing native or Python XML")
-root = ET.Element("testsuites")
-for f in files + native:
-    suites = list(ET.parse(f).iter("testsuite"))
-    if not suites:
-        raise SystemExit("No testsuite in " + str(f))
-    root.extend(suites)
-for case in root.iter("testcase"):
-    report["case_status"](case)
-ET.ElementTree(root).write("junit-merged.xml", xml_declaration=True, encoding="unicode")
-report["read_junit_cases"]("junit-merged.xml", merged=True)
+variant = os.environ["KK_FIRMWARE_VARIANT"]
+directory = Path("python-keepkey")
+files = [directory / "junit.xml"]
+if variant == "full":
+    files.append(report["require_cosmos"](directory / "junit-cosmos-memos.xml"))
+native = report["require_native_junit"](".", ".", variant)
+cases, _ = report["merge_junit"](files + native, "junit-merged.xml", input_root=Path("."))
+report["validate_product_contract_junit"](
+    ".", directory, variant, report["release_missing_capabilities"](cases))
 print("Merged %d Python + %d native JUnit files" % (len(files), len(native)))
 PY
 
