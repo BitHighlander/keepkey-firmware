@@ -2497,12 +2497,14 @@ std::string expectedLongHash(const Bytes& v, bool text) {
   return hexOf(out, 32);
 }
 
-// The `data` parts, which must count 1..N in order with one N, joined. A
+// Join the named field's parts, which must count 1..N in order with one N. A
 // part longer than the display is paged by confirm(); its later pages follow
 // it, up to the next part or the `n` leaf. Nothing here has a space, which
 // the pager may drop at a page edge.
-std::string joinParts(const LongRun& r, const std::string& type,
-                      unsigned* parts) {
+template <typename Capture>
+std::string joinParts(const Capture& r, const std::string& type,
+                      unsigned* parts, const std::string& field = "data") {
+  const std::string prefix = field + " (";
   std::string joined;
   unsigned next = 1, total = 0;
   bool in_part = false;
@@ -2512,16 +2514,18 @@ std::string joinParts(const LongRun& r, const std::string& type,
     EXPECT_TRUE(r.titles[i] == "EIP-712 Message" ||
                 r.titles[i].find("EIP-712 Message ") == 0);
   for (const std::string& body : r.bodies) {
-    if (body.compare(0, 6, "data (") != 0) {
+    if (body.compare(0, prefix.size(), prefix) != 0) {
       in_part = in_part && body.compare(0, 2, "n\n") != 0;
       if (in_part) joined += body;
       continue;
     }
     unsigned i = 0, n = 0;
     int used = 0;
-    if (sscanf(body.c_str(), "data (%u/%u)\n%n", &i, &n, &used) != 2 ||
+    if (sscanf(body.c_str() + prefix.size(), "%u/%u)\n%n", &i, &n, &used) !=
+            2 ||
         used == 0 || i != next++ || (total && n != total))
       return "<misnumbered: " + body.substr(0, 40) + ">";
+    used += prefix.size();
     total = n;
     const std::string label = type + ": ";
     // A short last part pages at the label: the value follows on its own page.
@@ -5289,6 +5293,23 @@ TEST(Eip712Stream, CoveredSafeDataIsReportedUntilShownRaw) {
   }
 }
 
+static void expectCowFields(const std::vector<std::string>& titles,
+                            const std::vector<std::string>& bodies) {
+  ASSERT_EQ(titles.size(), bodies.size());
+  std::vector<std::string> fields;
+  for (size_t i = 0; i < bodies.size(); ++i) {
+    if (titles[i].rfind("EIP-712 Message", 0) != 0) continue;
+    // Only the first page of a leaf carries the path above its value.
+    const auto end = bodies[i].find('\n');
+    if (end != std::string::npos) fields.push_back(bodies[i].substr(0, end));
+  }
+  EXPECT_EQ((std::vector<std::string>{
+                "sellToken", "buyToken", "receiver", "sellAmount", "buyAmount",
+                "validTo", "appData", "feeAmount", "kind", "partiallyFillable",
+                "sellTokenBalance", "buyTokenBalance"}),
+            fields);
+}
+
 // Five fields of a CoW order take eight walks (two tokenAmounts read their
 // token too). The domain is shown as before; no walk shows a leaf, and every
 // walk hashes all twelve to the same digest the reference encoder gives.
@@ -5299,8 +5320,8 @@ TEST(Eip712Stream, CertifiedCowOrderFieldWalksShowNoLeaf) {
 
   // Plain streaming: every leaf, once.
   kkconfirm_capture_start();
-  ASSERT_GT(walk("Order", types, cowValue, 40), 12);
-  kkconfirm_capture_finish();
+  EXPECT_GE(walk("Order", types, cowValue, 40), 0);
+  expectCowFields(kkconfirm_captured_titles(), kkconfirm_capture_finish());
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
   EXPECT_EQ(hexOf(eip712_stream_next()->message_hash, 32), message);
   eip712_stream_abort();
@@ -5354,13 +5375,12 @@ TEST(Eip712Stream, CertifiedWalksWarnAndShowLongValuesOnce) {
   ASSERT_GE(phases[1].titles.size(), 2u);
   EXPECT_EQ(phases[1].titles[0], "UNLIMITED approval");
   // The 68-byte approve fits a field; the 200-byte blob is shown in parts.
-  std::string shown;
-  for (size_t i = 1; i < phases[1].bodies.size(); i++) {
-    EXPECT_EQ(phases[1].titles[i].rfind("EIP-712 Message", 0), 0u);
-    shown += phases[1].bodies[i];
-  }
-  EXPECT_EQ(shown.rfind("blob (1/", 0), 0u) << shown;
-  EXPECT_EQ(shown.find("data"), std::string::npos) << shown;
+  ASSERT_EQ(phases[1].titles.size(), phases[1].bodies.size());
+  EXPECT_EQ(0u, phases[1].bodies[1].rfind("blob (1/", 0));
+  unsigned parts = 0;
+  EXPECT_EQ(hexText(warnedValue({1, 1})),
+            joinParts(phases[1], "bytes", &parts, "blob"));
+  EXPECT_GT(parts, 1u);
   EXPECT_EQ(phases[2].titles, std::vector<std::string>());
   EXPECT_EQ(phases[3].titles, std::vector<std::string>());
   EXPECT_EQ(phases[2].message_hash, phases[1].message_hash);
@@ -5481,15 +5501,16 @@ TEST(Eip712Stream, CertifiedMessageWithoutFieldWalksIsStreamed) {
   const std::map<std::string, Struct> types = cowTypes();
   std::vector<Phase> phases = certifiedWalk("Order", types, cowValue, 0);
   ASSERT_EQ(phases.size(), 1u);
-  EXPECT_TRUE(kkconfirm_preload(40, 0));
+  ASSERT_TRUE(kkconfirm_preload(40, 0));
   kkconfirm_capture_start();
-  ASSERT_TRUE(eip712_stream_definition_accepted());
-  ASSERT_TRUE(pumpWalk(types, cowValue));
+  const bool completed =
+      eip712_stream_definition_accepted() && pumpWalk(types, cowValue);
   const std::vector<std::string> titles = kkconfirm_captured_titles();
-  kkconfirm_capture_finish();
+  const auto bodies = kkconfirm_capture_finish();
   EXPECT_GE(kkconfirm_drain(), 0);
+  ASSERT_TRUE(completed);
   EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
-  EXPECT_GE(titles.size(), 12u);
+  expectCowFields(titles, bodies);
   for (const std::string& title : titles)
     EXPECT_EQ(title.rfind("EIP-712 Message", 0), 0u) << title;
   eip712_stream_abort();
@@ -5673,10 +5694,10 @@ TEST(Eip712Stream, CertifiedRestWalkShowsAValueNoFieldShowsOnce) {
   const std::string message = plainHash("Mail", types, mailValue);
   g_covered = {{1, 0}};  // the definition shows `first` only
   const std::vector<Phase> phases = certifiedWalk("Mail", types, mailValue, 1);
+  g_covered.clear();
   ASSERT_EQ(phases.size(), 2u);
   EXPECT_EQ(phases[1].titles, std::vector<std::string>());
   const Rest rest = restWalk(types, mailValue);
-  g_covered.clear();
   EXPECT_TRUE(rest.walked);
   EXPECT_EQ(rest.titles, std::vector<std::string>{"EIP-712 Message"});
   EXPECT_EQ(rest.bodies, std::vector<std::string>{"second\nuint256: 7"});
@@ -5691,9 +5712,9 @@ TEST(Eip712Stream, CertifiedRestWalkIsSkippedWhenFieldsShowEveryValue) {
   const std::string message = plainHash("Mail", types, mailValue);
   g_covered = {{1, 0}, {1, 1}};
   const std::vector<Phase> phases = certifiedWalk("Mail", types, mailValue, 2);
+  g_covered.clear();
   ASSERT_EQ(phases.size(), 3u);
   const Rest rest = restWalk(types, mailValue);
-  g_covered.clear();
   EXPECT_FALSE(rest.walked);
   EXPECT_EQ(rest.bodies, std::vector<std::string>());
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
