@@ -5094,7 +5094,7 @@ enum class Payment {
 };
 
 // Test variants: an all-zero token contract or mint, a Solana payment
-// instruction repeated in one transaction, and an unchecked SPL transfer to
+// instruction repeated in one transaction, and an SPL transfer to
 // the deposit wallet itself instead of its token account.
 bool zeroToken = false;
 int repeat = 1;
@@ -5727,6 +5727,27 @@ TEST_F(ContactBookSigning, NearSwapUncheckedTransferIsNotCompared) {
       EXPECT_EQ(0u, depositPages(run.pages));
       contact_book_clear();
     }
+  }
+}
+
+// The owner key is not its associated token account. Naming the owner as
+// the token account must never display the quote, even with a checked mint.
+TEST_F(ContactBookSigning, NearSwapCheckedTransferToDepositWallet) {
+  struct Reset {
+    ~Reset() { depositWallet = false; }
+  } reset;
+  depositWallet = true;
+  const auto order = verifiedOrder("usdcsol-eth");
+  for (int delta : {0, 1}) {
+    SCOPED_TRACE(delta);
+    const auto baseline = runPayment(Payment::Checked, order, delta);
+    ASSERT_EQ(0, baseline.failure);
+    loadOrder(namedOrder("usdcsol-eth"));
+    ASSERT_TRUE(contact_book_is_order());
+    const auto run = runPayment(Payment::Checked, order, delta);
+    EXPECT_EQ(baseline.replies, run.replies);
+    EXPECT_EQ(baseline.pages, run.pages);
+    EXPECT_EQ(0u, depositPages(run.pages));
   }
 }
 

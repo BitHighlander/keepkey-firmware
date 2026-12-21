@@ -503,7 +503,9 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
         }
       }
 
-      if (!recipient_matches && !solana_confirm_contact(pi->to)) return false;
+      if (!recipient_matches && !contact_book_is_order() &&
+          !solana_confirm_contact(pi->to))
+        return false;
       if (!recipient_matches && can_derive && contact_book_is_order() &&
           !solana_isHostLutKey(solana_review_host_lut, pi->program_id)) {
         if (!(contact_book_pay_u64(pi->mint, SOL_PUBKEY_SIZE, pi->amount) &&
