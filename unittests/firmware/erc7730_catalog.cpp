@@ -20,6 +20,7 @@ void setup(void);
 
 #include "clearsign_test_cert.h"
 #include "gtest/gtest.h"
+#include "gtest/gtest-spi.h"
 
 #include <algorithm>
 #include <cstring>
@@ -488,8 +489,9 @@ TEST_F(Erc7730SigningHandlers, LegacyJsonIsDisabled) {
   ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_Failure,
                                      Failure_fields, &response));
   EXPECT_EQ(FailureType_Failure_Other, response.code);
-  EXPECT_STREQ("Structured EIP-712 disabled pending canonical display hardening",
-               response.message);
+  EXPECT_STREQ(
+      "Structured EIP-712 disabled pending canonical display hardening",
+      response.message);
 }
 
 // 7.17: an approve() or increaseAllowance() definition starts its replay like
@@ -2487,10 +2489,11 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
   const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
   const auto program = [&](uint8_t program_flags, uint8_t kind, uint8_t flags) {
     auto p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
-    const uint8_t raw = ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
-                        ERC7730_FORMATTER_FLAG_SETTLE_ID;
+    const uint8_t raw =
+        ERC7730_FORMATTER_FLAG_SETTLE_TYPE | ERC7730_FORMATTER_FLAG_SETTLE_ID;
     const uint8_t formatter = flags & raw ? 1 : 10;
-    p = replaceTable(p, 6, {formatter, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    p = replaceTable(
+        p, 6, {formatter, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
     p[6] = program_flags;
     p[7] = kind;
     return p;
@@ -2511,10 +2514,11 @@ TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
       // 4 is no role (an item is given when it has no recipient).
       {0, typed, to, ERC7730_CATALOG_BAD_PROGRAM},
       {on, typed, 4, ERC7730_CATALOG_BAD_PROGRAM},
-      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE,
+       ERC7730_CATALOG_UNTRUSTED},
       {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_ID, ERC7730_CATALOG_UNTRUSTED},
-      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
-                      ERC7730_FORMATTER_FLAG_SETTLE_ID,
+      {on, typed,
+       ERC7730_FORMATTER_FLAG_SETTLE_TYPE | ERC7730_FORMATTER_FLAG_SETTLE_ID,
        ERC7730_CATALOG_BAD_PROGRAM},
       {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT,
        ERC7730_CATALOG_BAD_PROGRAM},
@@ -2546,8 +2550,10 @@ TEST(Erc7730Catalog, CertifiedSeaportOrderNeedsTheSettlementReview) {
   static const char type[] =
       "OrderComponents(address offerer,address zone,OfferItem[] offer,"
       "ConsiderationItem[] consideration,uint8 orderType,uint256 startTime,"
-      "uint256 endTime,bytes32 zoneHash,uint256 salt,bytes32 conduitKey,uint256 counter)"
-      "ConsiderationItem(uint8 itemType,address token,uint256 identifierOrCriteria,"
+      "uint256 endTime,bytes32 zoneHash,uint256 salt,bytes32 "
+      "conduitKey,uint256 counter)"
+      "ConsiderationItem(uint8 itemType,address token,uint256 "
+      "identifierOrCriteria,"
       "uint256 startAmount,uint256 endAmount,address recipient)"
       "OfferItem(uint8 itemType,address token,uint256 identifierOrCriteria,"
       "uint256 startAmount,uint256 endAmount)";
@@ -3379,9 +3385,8 @@ TEST(Erc7730Certified, CertifiedDefinitionStillBindsChainAndCalldata) {
 // iterations, an embedded call with no data, and descriptor-level constraints
 // (RECIPIENT, TX_VALUE), each run through the FSM over REAL calldata: mainnet
 // transactions and Desktop request captures (erc7730_embedded_vectors.h,
-// scripts/erc7730/gen_embedded_vectors.py). Every definition is certified by
-// a test root, so the review needs no AdvancedMode.
-#include <functional>
+// scripts/erc7730/gen_embedded_vectors.py). By default a test root certifies
+// the definitions. Runtime signer cases explicitly enable AdvancedMode.
 
 #include "erc7730_embedded_vectors.h"
 
@@ -3459,17 +3464,24 @@ struct EmbeddedRun {
   FailureType code = (FailureType)0;
   std::string message;
   bool signature = false;
-  std::vector<uint8_t> sig;  // r, s and v
+  std::vector<uint8_t> sig;  // r, s and a big-endian uint32 v
   std::vector<std::string> titles;
   std::vector<std::string> bodies;
   std::vector<uint32_t> depths;  // recursion_depth of each inner lookup
 
-  // The body of the first screen titled `title`, or "".
-  std::string body(const std::string& title, size_t nth = 0) const {
-    for (size_t i = 0; i < titles.size(); i++)
-      if (titles[i] == title && nth-- == 0) return bodies[i];
-    return "";
+  void captureSignature(const EthereumTxRequest& r) {
+    if (!r.has_signature_r && !r.has_signature_s && !r.has_signature_v) return;
+    ASSERT_TRUE(r.has_signature_r && r.has_signature_s && r.has_signature_v);
+    ASSERT_EQ(32u, r.signature_r.size);
+    ASSERT_EQ(32u, r.signature_s.size);
+    ASSERT_FALSE(signature);
+    signature = true;
+    sig.assign(r.signature_r.bytes, r.signature_r.bytes + r.signature_r.size);
+    sig.insert(sig.end(), r.signature_s.bytes,
+               r.signature_s.bytes + r.signature_s.size);
+    append32(sig, r.signature_v);
   }
+
   bool shows(const std::string& text) const {
     for (const auto& b : bodies)
       if (b.find(text) != std::string::npos) return true;
@@ -3477,17 +3489,38 @@ struct EmbeddedRun {
   }
 };
 
-void chunkFrom(const EmbeddedEntry& entry, uint32_t offset, uint32_t length,
+bool chunkFrom(const EmbeddedEntry& entry, uint32_t offset, uint32_t length,
                EthereumClearSignDefinitionChunk* chunk) {
+  if (entry.id.size() != 32 || offset >= entry.envelope.size() || length == 0 ||
+      length > ERC7730_TRANSPORT_CHUNK_MAX) {
+    ADD_FAILURE() << "Invalid definition request at " << offset << " for "
+                  << length << " bytes";
+    return false;
+  }
   *chunk = {};
   chunk->definition_id.size = 32;
   memcpy(chunk->definition_id.bytes, entry.id.data(), 32);
   chunk->offset = offset;
   chunk->total_length = (uint32_t)entry.envelope.size();
   const size_t left = entry.envelope.size() - offset;
-  chunk->data.size = (pb_size_t)std::min<size_t>(
-      std::min<size_t>(length, ERC7730_TRANSPORT_CHUNK_MAX), left);
+  // The first lookup can request a full chunk before the total is known.
+  chunk->data.size = (pb_size_t)std::min<size_t>(length, left);
   memcpy(chunk->data.bytes, entry.envelope.data() + offset, chunk->data.size);
+  return true;
+}
+
+bool calldataChunk(const std::vector<uint8_t>& args, size_t at,
+                   size_t remaining, EthereumTxAck* ack) {
+  if (at >= args.size() || remaining == 0 || remaining > args.size() - at) {
+    ADD_FAILURE() << "Invalid calldata request at " << at << " for "
+                  << remaining << " bytes";
+    return false;
+  }
+  ack->has_data_chunk = true;
+  ack->data_chunk.size =
+      (pb_size_t)std::min(remaining, sizeof(ack->data_chunk.bytes));
+  memcpy(ack->data_chunk.bytes, args.data() + at, ack->data_chunk.size);
+  return true;
 }
 
 // Preloads `outer`, signs `tx` (its calldata replaced by `data` when given),
@@ -3500,6 +3533,10 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
                          const char* value = nullptr, int accepted = 96) {
   EmbeddedRun run;
   const auto calldata = data ? *data : unhex(tx.data);
+  if (calldata.size() < 4) {
+    ADD_FAILURE() << "Missing calldata selector";
+    return run;
+  }
   const std::vector<uint8_t> args(calldata.begin() + 4, calldata.end());
   bool pending = false;
   EthereumClearSignDefinitionRequest request{};
@@ -3510,15 +3547,7 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
       if (request.has_recursion_depth)
         run.depths.push_back(request.recursion_depth);
     } else if (id == MessageType_MessageType_EthereumTxRequest) {
-      const auto* r = (const EthereumTxRequest*)msg;
-      if (r->has_signature_r && r->has_signature_s) {
-        run.signature = true;
-        run.sig.assign(r->signature_r.bytes,
-                       r->signature_r.bytes + r->signature_r.size);
-        run.sig.insert(run.sig.end(), r->signature_s.bytes,
-                       r->signature_s.bytes + r->signature_s.size);
-        run.sig.push_back((uint8_t)r->signature_v);
-      }
+      run.captureSignature(*static_cast<const EthereumTxRequest*>(msg));
     }
   });
   fsm_test_clearLastFailure();
@@ -3535,7 +3564,7 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
   EXPECT_NE(first, nullptr) << outer;
   for (uint32_t offset = 0; first && offset < first->envelope.size();) {
     EthereumClearSignDefinitionChunk part;
-    chunkFrom(*first, offset, ERC7730_TRANSPORT_CHUNK_MAX, &part);
+    if (!chunkFrom(*first, offset, ERC7730_TRANSPORT_CHUNK_MAX, &part)) break;
     EthereumClearSignDefinition chunk{};
     chunk.definition_id.size = 32;
     memcpy(chunk.definition_id.bytes, part.definition_id.bytes, 32);
@@ -3593,7 +3622,7 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
                                  request.selector_or_type_hash.bytes);
       EthereumClearSignDefinitionChunk chunk{};
       if (entry) {
-        chunkFrom(*entry, request.offset, request.length, &chunk);
+        if (!chunkFrom(*entry, request.offset, request.length, &chunk)) break;
       } else {
         chunk.definition_id.size = 32;  // none: an empty chunk
       }
@@ -3603,14 +3632,13 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
       const EmbeddedEntry* entry = catalog.byId(id_wanted);
       if (!entry) break;
       EthereumClearSignDefinitionChunk chunk;
-      chunkFrom(*entry, offset, ERC7730_TRANSPORT_CHUNK_MAX, &chunk);
+      if (!chunkFrom(*entry, offset, ERC7730_TRANSPORT_CHUNK_MAX, &chunk))
+        break;
       fsm_msgEthereumClearSignDefinitionChunk(&chunk);
     } else if (erc7730_workflow_calldata_waiting(workflow, &remaining)) {
       const size_t at = workflow->outer_received;
       EthereumTxAck ack{};
-      ack.has_data_chunk = true;
-      ack.data_chunk.size = (pb_size_t)std::min<size_t>(remaining, 1024);
-      memcpy(ack.data_chunk.bytes, args.data() + at, ack.data_chunk.size);
+      if (!calldataChunk(args, at, remaining, &ack)) break;
       fsm_msgEthereumTxAck(&ack);
     } else {
       break;
@@ -3683,6 +3711,12 @@ std::vector<uint8_t> withByte(const std::vector<uint8_t>& data, size_t at,
 
 struct EmbeddedTest : public ::testing::Test {
   EmbeddedCatalog catalog;
+  static void SetUpTestCase() {
+    // Receive a frame from the test client before the first definition reply,
+    // even when this suite runs alone and no button has been pressed yet.
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
+  }
   void SetUp() override {
     makeCertifiedFixture(&catalog.fixture);
     ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
@@ -3691,6 +3725,52 @@ struct EmbeddedTest : public ::testing::Test {
 };
 
 }  // namespace
+
+TEST(EmbeddedTransport, BoundsDefinitionAndCalldataReplays) {
+  EmbeddedEntry entry;
+  entry.id.resize(32);
+  entry.envelope = {0xa1, 0xb2};
+  EthereumClearSignDefinitionChunk part{};
+  ASSERT_TRUE(chunkFrom(entry, 1, ERC7730_TRANSPORT_CHUNK_MAX, &part));
+  EXPECT_EQ(1u, part.data.size);
+  EXPECT_EQ(0xb2, part.data.bytes[0]);
+  EXPECT_NONFATAL_FAILURE(chunkFrom(entry, 2, 1, &part),
+                          "Invalid definition request");
+  EXPECT_NONFATAL_FAILURE(chunkFrom(entry, UINT32_MAX, 1, &part),
+                          "Invalid definition request");
+  EXPECT_NONFATAL_FAILURE(chunkFrom(entry, 0, 0, &part),
+                          "Invalid definition request");
+  EXPECT_NONFATAL_FAILURE(
+      chunkFrom(entry, 0, ERC7730_TRANSPORT_CHUNK_MAX + 1, &part),
+      "Invalid definition request");
+
+  EthereumTxAck ack{};
+  const std::vector<uint8_t> args(sizeof(ack.data_chunk.bytes) + 1, 0xcc);
+  ASSERT_TRUE(calldataChunk(args, 1, args.size() - 1, &ack));
+  EXPECT_EQ(sizeof(ack.data_chunk.bytes), ack.data_chunk.size);
+  EXPECT_EQ(0xcc, ack.data_chunk.bytes[0]);
+  EXPECT_NONFATAL_FAILURE(calldataChunk(args, 1, args.size(), &ack),
+                          "Invalid calldata request");
+  EXPECT_NONFATAL_FAILURE(calldataChunk(args, SIZE_MAX, 1, &ack),
+                          "Invalid calldata request");
+  EXPECT_NONFATAL_FAILURE(calldataChunk(args, 0, 0, &ack),
+                          "Invalid calldata request");
+}
+
+TEST(EmbeddedTransport, KeepsTheEntireRecoveryValue) {
+  EmbeddedRun run;
+  EthereumTxRequest r{};
+  run.captureSignature(r);
+  EXPECT_FALSE(run.signature);
+  r.has_signature_r = r.has_signature_s = r.has_signature_v = true;
+  r.signature_r.size = r.signature_s.size = 32;
+  r.signature_v = 0x12345678;
+  run.captureSignature(r);
+  ASSERT_TRUE(run.signature);
+  std::vector<uint8_t> expected(64, 0);
+  expected.insert(expected.end(), {0x12, 0x34, 0x56, 0x78});
+  EXPECT_EQ(expected, run.sig);
+}
 
 // G14: the real Safe creation (tx 0x8f5df072...), with the registry's
 // SafeProxyFactory and Safe setup() formats. setup() embeds the module call
@@ -3724,8 +3804,12 @@ TEST_F(EmbeddedTest, SafeCreationShowsItsOwnersAndThreshold) {
   EXPECT_TRUE(hasScreen(run, "Inner field 2 of 2",
                         "Signer:\n0x3Ef438C34cE51A697a24247fe033C4562C94F0Fd"));
   EXPECT_TRUE(hasScreen(run, "Inner field", "Threshold:\n1"));
-  EXPECT_TRUE(hasScreen(run, "Inner field", "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
-  EXPECT_TRUE(hasScreen(run, "Inner field", "Payment receiver:\n0x0000000000000000000000000000000000000000"));
+  EXPECT_TRUE(hasScreen(
+      run, "Inner field",
+      "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
+  EXPECT_TRUE(hasScreen(
+      run, "Inner field",
+      "Payment receiver:\n0x0000000000000000000000000000000000000000"));
   EXPECT_TRUE(hasScreen(
       run, "Inner field",
       "Module:\nTo 0x0000000000000000000000000000000000000000\nNo data"));
@@ -3765,16 +3849,20 @@ TEST_F(EmbeddedTest, SafeCreationWithSafeToL2SetupSigns) {
       "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"))
       << dump(run);
   EXPECT_FALSE(run.shows("full authority")) << dump(run);
-  EXPECT_TRUE(hasScreen(run, "Inner field", "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
-  EXPECT_TRUE(hasScreen(run, "Inner field", "Payment receiver:\n0x5afe7A11E7000000000000000000000000000000"));
+  EXPECT_TRUE(hasScreen(
+      run, "Inner field",
+      "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
+  EXPECT_TRUE(hasScreen(
+      run, "Inner field",
+      "Payment receiver:\n0x5afe7A11E7000000000000000000000000000000"));
   EXPECT_FALSE(run.shows("Use L2 singleton"));
   EXPECT_EQ(run.depths, std::vector<uint32_t>{1});
 }
 
-// Controls on the same request, one byte each: anything but setupToL2(a
-// pinned SafeL2) on the pinned SafeToL2Setup keeps the DELEGATECALL screen
-// and the refusal. Byte offsets in the real calldata: `to`'s word 200..231,
-// `data` 584..619 (selector, then the SafeL2 word).
+// Each control changes one byte or replaces the full 20-byte address.
+// Only setupToL2(a pinned SafeL2) on the pinned SafeToL2Setup bypasses
+// the DELEGATECALL screen and refusal. Byte offsets in the real calldata:
+// `to`'s word 200..231, `data` 584..619 (selector, then the SafeL2 word).
 TEST_F(EmbeddedTest, AnyOtherSetupModuleIsStillADelegatecall) {
   TestRoot root(catalog.fixture.root_pubkey);
   ScopedWallet wallet;
@@ -3932,7 +4020,8 @@ TEST_F(EmbeddedTest, ASafeExecShowsTheSignedValueWhateverTheDefinitionSays) {
   const auto pages = screens(run);
   EXPECT_TRUE(std::any_of(pages.begin(), pages.end(), [](const auto& page) {
     return page.first == "Signer field" &&
-           page.second.find("Value 1.765246451935994706 ETH\n") != std::string::npos;
+           page.second.find("Value 1.765246451935994706 ETH\n") !=
+               std::string::npos;
   })) << dump(run);
 }
 
@@ -4030,11 +4119,12 @@ TEST_F(EmbeddedTest, EveryMulticallStepIsClearSigned) {
                         "0x73d0385F4d8E00C5e6504C6030F47BF6212736A8"));
   EXPECT_TRUE(
       hasScreen(run, "Inner field", "Minimum:\n3.750489828061637096 ETH"));
-  EXPECT_EQ(screens(run).at(7).second, "Recipient:\n0x0000000000000000000000000000000000000002");
+  EXPECT_EQ(screens(run).at(7).second,
+            "Recipient:\n0x0000000000000000000000000000000000000002");
   EXPECT_TRUE(
-      screens(run).at(14).second == std::string(
-                "Recipient:\n0xB3ddeC0cCC5C3ba733FCdf5a15f98c95Ec5a5FdB\n"
-                "NOT this wallet"));
+      screens(run).at(14).second ==
+      std::string("Recipient:\n0xB3ddeC0cCC5C3ba733FCdf5a15f98c95Ec5a5FdB\n"
+                  "NOT this wallet"));
   EXPECT_EQ(run.depths, (std::vector<uint32_t>{1, 1}));
 }
 
@@ -4188,7 +4278,7 @@ TEST_F(EmbeddedTest, CowOrderSellsExactlyTheTransactionValue) {
       hasScreen(full, "Send",
                 "Send 10 ETH to 0xbA3cB449bD2B4ADddBc894D8697F5170800EAdeC"))
       << dump(full);
-  EXPECT_EQ(run.sig.size(), 65u);
+  ASSERT_TRUE(full.signature);
   EXPECT_EQ(run.sig, full.sig);
 }
 
@@ -4229,9 +4319,11 @@ TEST_F(EmbeddedTest, ReviewB6CertifiedNftApprovalOfAHighTokenId) {
   ASSERT_EQ(run.code, (FailureType)0) << dump(run);
   EXPECT_TRUE(run.signature);
   const std::vector<std::string> titles = titlesOf(run);
+  ASSERT_FALSE(titles.empty()) << dump(run);
   EXPECT_EQ(titles[0], "Token approval") << dump(run);
   EXPECT_EQ(std::count(titles.begin(), titles.end(), "Verified by KeepKey"), 1);
-  EXPECT_FALSE(run.shows("UNLIMITED")) << dump(run);
+  EXPECT_EQ(0, std::count(titles.begin(), titles.end(), "UNLIMITED approval"))
+      << dump(run);
   EXPECT_TRUE(
       run.shows("57896044618658097711785492504343953926634992332820282"
                 "019728792003956564820969"))
@@ -4248,8 +4340,10 @@ TEST_F(EmbeddedTest, ReviewB6CertifiedNftApprovalOfAHighTokenId) {
   const EmbeddedRun warned = signEmbedded(runtime, "nft_approve", kTx);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
   ASSERT_EQ(warned.code, (FailureType)0) << dump(warned);
-  EXPECT_EQ(titlesOf(warned)[0], "UNLIMITED approval") << dump(warned);
-  EXPECT_EQ(run.sig.size(), 65u);
+  const auto warned_titles = titlesOf(warned);
+  ASSERT_FALSE(warned_titles.empty()) << dump(warned);
+  EXPECT_EQ(warned_titles.front(), "UNLIMITED approval") << dump(warned);
+  ASSERT_TRUE(warned.signature);
   EXPECT_EQ(run.sig, warned.sig);
 }
 
@@ -4270,6 +4364,11 @@ TEST_F(EmbeddedTest, ARuntimeSignerNeverDropsTheAmountScreen) {
   EXPECT_TRUE(hasScreen(run, "Signer field", "Sell:\n10 ETH"));
   EXPECT_TRUE(hasScreen(
       run, "Send", "Send 10 ETH to 0xbA3cB449bD2B4ADddBc894D8697F5170800EAdeC"))
+      << dump(run);
+  // Keccak-256 of the complete cow_ethflow calldata, including its selector.
+  EXPECT_TRUE(hasScreen(
+      run, "Ethereum Data Hash",
+      "1FD3070A956729AFEA12D0A3C4E1860DC1942C70ABBF1398780479C348652968"))
       << dump(run);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
 }
@@ -4510,7 +4609,7 @@ TypedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
   kkconfirm_capture_start();
   for (uint32_t offset = 0; program && offset < outer.envelope.size();) {
     EthereumClearSignDefinitionChunk part;
-    chunkFrom(outer, offset, ERC7730_TRANSPORT_CHUNK_MAX, &part);
+    if (!chunkFrom(outer, offset, ERC7730_TRANSPORT_CHUNK_MAX, &part)) break;
     EthereumClearSignDefinition chunk{};
     chunk.definition_id.size = 32;
     memcpy(chunk.definition_id.bytes, part.definition_id.bytes, 32);
@@ -4553,7 +4652,7 @@ TypedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
               : catalog.byId(request.definition_id.bytes);
       EthereumClearSignDefinitionChunk chunk{};
       if (entry) {
-        chunkFrom(*entry, request.offset, request.length, &chunk);
+        if (!chunkFrom(*entry, request.offset, request.length, &chunk)) break;
       } else {
         chunk.definition_id.size = 32;  // none: an empty chunk
       }
@@ -4566,7 +4665,8 @@ TypedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
               : catalog.byId(id_wanted);
       if (!entry) break;
       EthereumClearSignDefinitionChunk chunk;
-      chunkFrom(*entry, offset, ERC7730_TRANSPORT_CHUNK_MAX, &chunk);
+      if (!chunkFrom(*entry, offset, ERC7730_TRANSPORT_CHUNK_MAX, &chunk))
+        break;
       fsm_msgEthereumClearSignDefinitionChunk(&chunk);
     } else if (eip712_stream_waiting() == EIP712_WANT_STRUCT) {
       const auto ack = safeTxStruct(eip712_stream_next()->struct_name);
