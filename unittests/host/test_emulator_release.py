@@ -26,11 +26,17 @@ class RollingRelease(unittest.TestCase):
         self.directory = Path(tmp.name)
         self.before = {name: b"old " + name.encode() for name in NAMES}
         self.after = {name: b"new " + name.encode() for name in NAMES}
+        self.legacy = ("firmware_version=7.17.0\ncommit=" + "b" * 40 +
+                       "\nbranch=develop\nbuilt_at=2026-12-01T01:00:00Z\n").encode()
+        self.before["VERSION.txt"] = self.legacy + b"run_number=41\n"
+        self.after["VERSION.txt"] = b"branch=alpha\nrun_number=42\n"
         for name, data in self.after.items():
             (self.directory / name).write_bytes(data)
         self.releases = {}
         self.data = {}
         self.verified = set()
+        self.created = False
+        self.legacy_runs = []
         self.fault = None
         self.env = dict(GITHUB_REPOSITORY="test/fw", GITHUB_SHA="a" * 40, GITHUB_RUN_ID="111",
                         GITHUB_RUN_ATTEMPT="2", GITHUB_REF_NAME="alpha", GITHUB_RUN_NUMBER="42")
@@ -49,6 +55,7 @@ class RollingRelease(unittest.TestCase):
 
     def gh(self, *args):
         if args[:2] == ("release", "create"):
+            self.created = True
             self.assertIn("--draft", args)
             self.assertIn("--prerelease", args)
             self.assertNotEqual(TAG, args[2])
@@ -61,6 +68,10 @@ class RollingRelease(unittest.TestCase):
             return b""
         self.assertEqual("api", args[0])
         path = args[1]
+        if path.startswith("repos/test/fw/actions/workflows/ci.yml/runs?"):
+            for field in ("event=push", "status=success", "branch=develop", "head_sha=" + "b" * 40):
+                self.assertIn(field, path)
+            return json.dumps([{"workflow_runs": [{"run_number": n} for n in self.legacy_runs]}])
         if path == "repos/test/fw/releases?per_page=100":
             if self.fault == "lookup":
                 raise subprocess.CalledProcessError(1, args)
@@ -141,3 +152,53 @@ class RollingRelease(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.publish()
         self.assert_only(self.before)
+
+    def test_run_number_is_recorded_by_the_shared_workflow(self):
+        job = (ROOT / ".github/workflows/ci.yml").read_text().split("  publish-emulator-libs:\n")[1]
+        self.assertIn("concurrency: emulator-dylib-latest", job)
+        self.assertIn('echo "run_number=${GITHUB_RUN_NUMBER}"', job.split("> release-dylib/VERSION.txt")[0])
+        self.assertIn('commits/$GITHUB_REF_NAME', job)
+
+    def test_other_branch_tip_and_rerun_cannot_roll_back_a_newer_set(self):
+        for branch, prior in (("develop", "alpha"), ("alpha", "develop")):
+            for number in (40, 41):
+                with self.subTest(branch=branch, number=number):
+                    self.releases.clear()
+                    self.created = False
+                    self.env.update(GITHUB_REF_NAME=branch, GITHUB_RUN_NUMBER=str(number))
+                    self.before["VERSION.txt"] = f"branch={prior}\nrun_number=41\n".encode()
+                    self.add(1, TAG, False, self.before)
+                    (self.directory / "VERSION.txt").write_text(f"branch={branch}\nrun_number={number}\n")
+                    self.publish()
+                    self.assertFalse(self.created)
+                    self.assert_only(self.before)
+
+    def test_legacy_publication_uses_its_last_successful_push(self):
+        self.before["VERSION.txt"] = self.legacy
+        self.add(1, TAG, False, self.before)
+        with self.assertRaisesRegex(RuntimeError, "no successful CI push"):
+            self.publish()
+        self.legacy_runs = [39, 43]
+        self.publish()
+        self.assertFalse(self.created)
+        self.assert_only(self.before)
+        self.legacy_runs = [39, 41]
+        self.publish()
+        self.assert_only(self.after)
+
+    def test_malformed_or_inconsistent_sequences_fail_before_staging(self):
+        for value in (b"", b"no", b"0", b"41\nrun_number=40"):
+            with self.subTest(value=value):
+                self.releases.clear()
+                self.created = False
+                self.before["VERSION.txt"] = self.legacy + b"run_number=" + value + b"\n"
+                self.add(1, TAG, False, self.before)
+                with self.assertRaises(RuntimeError):
+                    self.publish()
+                self.assertFalse(self.created)
+                self.assert_only(self.before)
+        self.releases.clear()
+        (self.directory / "VERSION.txt").write_text("run_number=40\n")
+        with self.assertRaisesRegex(RuntimeError, "identify this run"):
+            self.publish()
+        self.assertFalse(self.created)

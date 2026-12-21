@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -33,6 +34,35 @@ def releases(api):
 
 def download(api, asset):
     return gh("api", f"{api}/assets/{asset['id']}", "-H", "Accept: application/octet-stream")
+
+
+def published_number(api, release):
+    versions = [a for a in release["assets"] if a["name"] == "VERSION.txt" and a["state"] == "uploaded"]
+    if len(versions) != 1:
+        raise RuntimeError("missing or ambiguous published VERSION.txt")
+    fields = {}
+    for line in download(api, versions[0]).decode().splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key in fields:
+            raise RuntimeError("malformed published VERSION.txt")
+        fields[key] = value
+    if "run_number" in fields:
+        if not re.fullmatch(r"[1-9][0-9]*", fields["run_number"]):
+            raise RuntimeError("invalid published run number")
+        return int(fields["run_number"])
+
+    # The previous publisher recorded branch and commit but no run number.
+    # Require its exact push history before replacing an unnumbered set.
+    branch, sha = fields.get("branch"), fields.get("commit", "")
+    if branch not in ("alpha", "develop") or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError("unknown legacy rolling release")
+    runs = api.rsplit("/", 1)[0] + "/actions/workflows/ci.yml/runs"
+    query = f"?event=push&status=success&branch={branch}&head_sha={sha}&per_page=100"
+    pages = json.loads(gh("api", runs + query, "--paginate", "--slurp"))
+    numbers = [run["run_number"] for page in pages for run in page["workflow_runs"]]
+    if not numbers:
+        raise RuntimeError("no successful CI push found for the published libraries")
+    return max(numbers)
 
 
 def retag(api, release, tag, draft):
@@ -73,11 +103,18 @@ def publish(directory, notes):
             previous = retag(api, parked[0], TAG, False)
     if previous and (previous["draft"] or previous.get("immutable")):
         raise RuntimeError("the rolling release is not a mutable published release")
+    number = int(os.environ["GITHUB_RUN_NUMBER"])
+    if previous and number <= published_number(api, previous):
+        print(f"::notice::Skipping rolling run {number}, already published or superseded")
+        return
     if stage in index:
         raise RuntimeError("staging release already exists")
     paths = [directory / name for name in FILES]
     if any(p.is_symlink() or not p.is_file() or not p.stat().st_size for p in paths):
         raise RuntimeError("missing or invalid rolling release assets")
+    version = (directory / "VERSION.txt").read_text().splitlines()
+    if [line for line in version if line.startswith("run_number=")] != [f"run_number={number}"]:
+        raise RuntimeError("rolling VERSION.txt does not identify this run")
     backup = None
     published = False
     try:

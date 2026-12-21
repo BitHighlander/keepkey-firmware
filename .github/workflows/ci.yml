@@ -55,9 +55,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Jobs default to read-only repository access. Only publish-emulator-libs
-# requests contents write access to update the rolling prerelease. Artifacts
-# use the run-scoped token, GHCR reads are anonymous and DockerHub uses
-# separate credentials.
+# requests contents write access to update the rolling prerelease. It reads
+# CI history for legacy versions. Artifacts use the run-scoped token, GHCR
+# login is optional and DockerHub uses separate credentials.
 #
 # This closes code-scanning rule actions/missing-workflow-permissions, which
 # had one alert open per job.
@@ -1748,6 +1748,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # Resolve the last unnumbered VERSION.txt against its CI push run.
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -1768,6 +1770,7 @@ jobs:
             echo "firmware_version=${FW_VERSION}"
             echo "commit=${GITHUB_SHA}"
             echo "branch=${GITHUB_REF_NAME}"
+            echo "run_number=${GITHUB_RUN_NUMBER}"
             date -u +built_at=%Y-%m-%dT%H:%M:%SZ
           } > release-dylib/VERSION.txt
           cat release-dylib/VERSION.txt
@@ -1777,7 +1780,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A rerun of an older run must not roll the libraries back.
+          # Reject stale branch tips here. The publisher also compares run
+          # numbers across both branches under the shared concurrency lock.
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
           if [ "$head" != "$GITHUB_SHA" ]; then
             echo "::notice::$GITHUB_REF_NAME is at $head; not publishing $GITHUB_SHA"
@@ -1787,14 +1791,14 @@ jobs:
 
           - \`libkkemu-macos-arm64.dylib\` — macOS Apple Silicon
           - \`libkkemu-win-x64.dll\` — Windows x86_64 (MinGW cross-build)
-          - \`VERSION.txt\` — firmware version + commit these correspond to
+          - \`VERSION.txt\` — firmware version, commit, branch and CI run number
 
           Current build: \`${GITHUB_REF_NAME}\` at \`${GITHUB_SHA}\`.
           The libs compile in the production ClearSign root. Certificates
           signed by the alpha test root verify only when the host sets
           \`KK_CLEARSIGN_TEST_ROOT\` before the emulator starts.
 
-          Both platforms are published together; CI fails rather than
-          shipping one without the other. Updated on every push to
-          \`develop\` and \`alpha\`. Not a signed firmware release."
+          CI publishes both platforms together from the newest eligible
+          \`develop\` or \`alpha\` push. This prerelease contains emulator
+          libraries only."
           python3 scripts/release/publish-emulator-libs.py "$NOTES"
