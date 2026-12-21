@@ -26,6 +26,7 @@
 #include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/crypto.h"
+#include "keepkey/firmware/digidollar.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/policy.h"
@@ -749,6 +750,7 @@ void signing_init(const SignTx* msg, const CoinInfo* _coin,
   taproot_transaction_confirmed = false;
   memset(&input, 0, sizeof(TxInputType));
   memset(&resp, 0, sizeof(TxRequest));
+  dd_sign_init(coin, version);
 
   signing = true;
   progress = 0;
@@ -974,6 +976,26 @@ static bool signing_validate_input(const TxInputType* txinput) {
     signing_abort();
     return false;
   }
+  /* A zero-value taproot output is how DigiByte carries DigiDollar. Spending
+   * one in a plain transaction burns its DigiDollar, so only a DigiDollar
+   * transfer, which proves each carrier's cents, spends one. Any coin name:
+   * the taproot sighash names no chain. A transfer spends only taproot inputs
+   * with amounts: its carriers and the DigiByte that pays the fee. */
+  if (dd_sign_active()) {
+    if (txinput->script_type != InputScriptType_SPENDTAPROOT ||
+        !txinput->has_amount) {
+      fsm_sendFailure(FailureType_Failure_Other,
+                      _("Invalid DigiDollar transfer"));
+      signing_abort();
+      return false;
+    }
+  } else if (txinput->script_type == InputScriptType_SPENDTAPROOT &&
+             txinput->has_amount && txinput->amount == 0) {
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _("Zero-value input may hold DigiDollar"));
+    signing_abort();
+    return false;
+  }
   if (is_segwit_input_script_type(txinput)) {
     if (!coin->has_segwit) {
       fsm_sendFailure(FailureType_Failure_Other,
@@ -1182,6 +1204,11 @@ static bool signing_check_prevtx_hash(void) {
     signing_abort();
     return false;
   }
+  // cppcheck-suppress knownConditionTrueFalse -- always true on bitcoin-only
+  if (!dd_prev_done()) {
+    signing_abort();
+    return false;
+  }
   phase1_request_next_input();
   return true;
 }
@@ -1214,6 +1241,13 @@ static bool signing_check_output(TxOutputType* txoutput) {
     }
   }
 
+  if (dd_sign_active() &&
+      !dd_sign_output(coin, &root, txoutput, &bin_output, is_change,
+                      idx1 + 1 == outputs_count)) {
+    signing_abort();
+    return false;
+  }
+
   if (is_change) {
     if (change_spend == 0) {  // not set
       change_spend = txoutput->amount;
@@ -1229,8 +1263,10 @@ static bool signing_check_output(TxOutputType* txoutput) {
     return false;
   }
   spending += txoutput->amount;
-  int co =
-      run_policy_compile_output(coin, &root, txoutput, &bin_output, !is_change);
+  int co = dd_sign_active()
+               ? (int)bin_output.script_pubkey.size
+               : run_policy_compile_output(coin, &root, txoutput, &bin_output,
+                                           !is_change);
   if (!is_change) {
     layoutProgress(_("Signing transaction"), progress);
   }
@@ -1274,7 +1310,14 @@ static bool signing_check_fee(void) {
   char total_amount_str[32];
   char fee_str[32];
   coin_amnt_to_str(coin, fee, fee_str, sizeof(fee_str));
-  if (fee > ((uint64_t)tx_weight * coin->network->maxfee_kb) / 4000) {
+  /* DigiDollar: the cents balance, and the payee and change are reviewed
+   * before any fee warning. */
+  if (dd_sign_active() && !dd_sign_review(coin, &bin_output)) {
+    signing_abort();
+    return false;
+  }
+  if (fee > ((uint64_t)tx_weight * coin->network->maxfee_kb) / 4000 +
+                dd_sign_fee_allowance()) {
     if (!confirm(ButtonRequestType_ButtonRequest_FeeOverThreshold,
                  "Confirm Fee",
                  "Really spend %s on fees? Except in times of high "
@@ -1290,7 +1333,8 @@ static bool signing_check_fee(void) {
   // last confirmation
   coin_amnt_to_str(coin, to_spend - change_spend, total_amount_str,
                    sizeof(total_amount_str));
-  if (!confirm_transaction(total_amount_str, fee_str)) {
+  if (!(dd_sign_active() ? dd_sign_confirm(fee_str)
+                         : confirm_transaction(total_amount_str, fee_str))) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     "Signing cancelled by user.");
     signing_abort();
@@ -1848,6 +1892,10 @@ void signing_txack(TransactionType* tx) {
         signing_abort();
         return;
       }
+      if (!dd_prev_meta(&input, tx->version)) {
+        signing_abort();
+        return;
+      }
       uint32_t prev_group = tx->version_group_id;
       if (prev_overwintered && !tx->has_version_group_id) {
         prev_group = prev_version == 3 ? 0x03c48270U : 0x892f2085U;
@@ -1954,6 +2002,10 @@ void signing_txack(TransactionType* tx) {
           authorized_bip143_in += tx->bin_outputs[0].amount;
         }
         to_spend += tx->bin_outputs[0].amount;
+      }
+      if (!dd_prev_output(idx2, input.prev_index, &tx->bin_outputs[0])) {
+        signing_abort();
+        return;
       }
       if (idx2 < tp.outputs_len - 1) {
         /* Check prevtx of next input */
@@ -2208,8 +2260,10 @@ void signing_txack(TransactionType* tx) {
       if (!signing_validate_output(&tx->outputs[0])) {
         return;
       }
-      co = run_policy_compile_output(coin, &root, tx->outputs, &bin_output,
-                                     false);
+      co = dd_sign_active()
+               ? dd_sign_compile(coin, &root, tx->outputs, &bin_output)
+               : run_policy_compile_output(coin, &root, tx->outputs,
+                                           &bin_output, false);
       if (co <= TXOUT_COMPILE_ERROR) {
         send_fsm_co_error_message(co);
         signing_abort();
@@ -2390,6 +2444,7 @@ void signing_abort(void) {
   memzero(&in_address_n_count, sizeof(in_address_n_count));
   memzero(&tx_weight, sizeof(tx_weight));
   memzero(&signing_update_ctr, sizeof(signing_update_ctr));
+  dd_sign_abort();
 }
 
 #if DEBUG_LINK
@@ -2451,6 +2506,7 @@ void signing_test_seed_state(void) {
   multisig_fp_set = multisig_fp_mismatch = true;
   signing_update_ctr = 1;
   fsm_test_seedDerivedNode();
+  dd_test_seed_state();
 }
 
 bool signing_test_state_is_cleared(void) {
@@ -2479,7 +2535,7 @@ bool signing_test_state_is_cleared(void) {
          !missing_bip341_input_amount && !taproot_transaction_confirmed &&
          !overwintered && !multisig_fp_set && !multisig_fp_mismatch &&
          released_signatures == 0 && signing_update_ctr == 0 &&
-         fsm_test_derivedNodeIsZero();
+         fsm_test_derivedNodeIsZero() && dd_test_state_is_cleared();
 #undef IS_ZERO
 }
 #endif

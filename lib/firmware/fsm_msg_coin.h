@@ -105,6 +105,18 @@ void fsm_msgSignTx(SignTx* msg) {
   if (!coin) {
     return;
   }
+  /* A version whose low 16 bits are 0x0770 marks a DigiDollar transaction.
+   * This firmware reviews only a DigiByte transfer, version 0x02000770
+   * exactly, and signs no other, for any coin name: the taproot sighash
+   * names no chain, so a signature made under another coin's name is valid
+   * on DigiByte too. */
+  if ((msg->version & 0xFFFF) == 0x0770 &&
+      !dd_is_transfer(coin, msg->version)) {
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _("DigiDollar transactions are not supported"));
+    layoutHome();
+    return;
+  }
   const HDNode* node = fsm_getDerivedNode(coin->curve_name, 0, 0, NULL);
   if (!node) {
     return;
@@ -220,6 +232,17 @@ static bool path_mismatched(const CoinInfo* coin, const GetAddress* msg) {
   return false;
 }
 
+/* A DigiDollar address re-encodes the BIP-86 output key of a DigiByte
+ * m/86'/20'/account'/{0,1}/index key (the key of its dgb1p address), so only
+ * that exact request may ask for one. Bitcoin-only firmware refuses all. */
+static bool digidollar_request_ok(const CoinInfo* coin, const GetAddress* msg) {
+  return !BITCOIN_ONLY && strcmp(coin->coin_name, "DigiByte") == 0 &&
+         msg->script_type == InputScriptType_SPENDTAPROOT &&
+         !msg->has_multisig && msg->address_n_count == 5 &&
+         msg->address_n[0] == (0x80000000 + 86) &&
+         !path_mismatched(coin, msg) && msg->address_n[3] <= 1;
+}
+
 void fsm_msgGetAddress(GetAddress* msg) {
   RESP_INIT(Address);
 
@@ -229,6 +252,14 @@ void fsm_msgGetAddress(GetAddress* msg) {
 
   const CoinInfo* coin = fsm_getCoin(msg->has_coin_name, msg->coin_name);
   if (!coin) return;
+  const bool digidollar = msg->has_digidollar && msg->digidollar;
+  // cppcheck-suppress knownConditionTrueFalse -- always true on bitcoin-only
+  if (digidollar && !digidollar_request_ok(coin, msg)) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Invalid DigiDollar address request"));
+    layoutHome();
+    return;
+  }
   HDNode* node = fsm_getDerivedNode(coin->curve_name, msg->address_n,
                                     msg->address_n_count, NULL);
   if (!node) return;
@@ -238,8 +269,10 @@ void fsm_msgGetAddress(GetAddress* msg) {
   if (msg->has_multisig) {  // use progress bar only for multisig
     animating_progress_handler(_("Computing address"), 0);
   }
-  if (!compute_address(coin, msg->script_type, node, msg->has_multisig,
-                       &msg->multisig, address)) {
+  if (digidollar
+          ? !dd_address_from_node(node, address)
+          : !compute_address(coin, msg->script_type, node, msg->has_multisig,
+                             &msg->multisig, address)) {
     memzero(node, sizeof(*node));
     fsm_sendFailure(FailureType_Failure_Other, _("Can't encode address"));
     layoutHome();
@@ -252,6 +285,11 @@ void fsm_msgGetAddress(GetAddress* msg) {
       snprintf(node_str, sizeof(node_str),
                "Multisig (%" PRIu32 " of %" PRIu32 ")", msg->multisig.m,
                (uint32_t)msg->multisig.pubkeys_count);
+    } else if (digidollar) {
+      char path[NODE_STRING_LENGTH - sizeof("DigiDollar ") + 1];
+      bip32_path_to_string(path, sizeof(path), msg->address_n,
+                           msg->address_n_count);
+      snprintf(node_str, sizeof(node_str), "DigiDollar %s", path);
     } else {
       if (!bip32_node_to_string(node_str, sizeof(node_str), coin,
                                 msg->address_n, msg->address_n_count,
