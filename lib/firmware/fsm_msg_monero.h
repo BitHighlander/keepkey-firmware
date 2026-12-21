@@ -368,8 +368,8 @@ static const char* monero_tx_title(uint32_t network, const char* mainnet,
 
 /* The one review of the whole transaction, before any signing step: the
  * recipients with their complete addresses, the payment ID, any change
- * (shown as change only because the device classified it), any lock, then the
- * fee and the total. Everything shown was derived or re-encoded on the device.
+ * (shown as change only because the device classified it), then the fee
+ * and total. Everything shown was derived or re-encoded on the device.
  */
 static bool monero_tx_confirm(const MoneroTxReview* review) {
   char amount[40] = {0}, total[40] = {0};
@@ -445,12 +445,20 @@ static bool monero_tx_confirm(const MoneroTxReview* review) {
       18ul + 2ul * (unsigned long)review->num_inputs);
 }
 
-/* Progress, in thousandths of the whole session: inputs 0-50, their order
- * 50-60, the first output 70, the range proof 70-850, each CLSAG a share of
- * 850-990. */
+/* Milestones in thousandths: init 0, each input 25, each ordered input 50,
+ * all inputs 60, first output 70, range proof 70-850, all outputs 850,
+ * each CLSAG a share of 850-990. */
 static void monero_tx_show_progress(const char* text, uint32_t permil) {
   note_workflow_progress();
   layoutProgress(text, (int)permil);
+}
+
+static void monero_signing_progress(uint32_t permil) {
+  monero_tx_show_progress(
+      monero_tx_title(monero_tx_network(), _("Signing Monero"),
+                      _("Signing Monero TESTNET"),
+                      _("Signing Monero STAGENET")),
+      permil);
 }
 
 typedef struct {
@@ -551,7 +559,7 @@ static void monero_tx_init(const MoneroTxInitRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 0);
+  monero_signing_progress(0);
   monero_ack(MessageType_MessageType_MoneroTxInitAck, resp);
 }
 
@@ -568,7 +576,7 @@ void fsm_msgMoneroTxSetInput(const MoneroTxSetInputRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 25);
+  monero_signing_progress(25);
   monero_ack(MessageType_MessageType_MoneroTxSetInputAck, resp);
 }
 
@@ -578,7 +586,7 @@ void fsm_msgMoneroTxInputVini(const MoneroTxInputViniRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 50);
+  monero_signing_progress(50);
   RESP_INIT(MoneroTxInputViniAck);
   monero_ack(MessageType_MessageType_MoneroTxInputViniAck, resp);
 }
@@ -590,14 +598,18 @@ void fsm_msgMoneroTxAllInputsSet(const MoneroTxAllInputsSetRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 60);
+  monero_signing_progress(60);
   RESP_INIT(MoneroTxAllInputsSetAck);
   monero_ack(MessageType_MessageType_MoneroTxAllInputsSetAck, resp);
 }
 
 void fsm_msgMoneroTxSetOutput(const MoneroTxSetOutputRequest* msg) {
   MoneroProving proving = {
-      .text = _("Monero: range proof"), .base = 70, .span = 780};
+      .text = monero_tx_title(monero_tx_network(), _("Monero: range proof"),
+                              _("TESTNET: range proof"),
+                              _("STAGENET: range proof")),
+      .base = 70,
+      .span = 780};
   void* scratch = NULL;
   if (monero_tx_next_output_proves()) {
     scratch = frame_arena_scratch(MONERO_TX_BPP_SCRATCH_BYTES);
@@ -612,7 +624,7 @@ void fsm_msgMoneroTxSetOutput(const MoneroTxSetOutputRequest* msg) {
     return;
   }
   if (scratch) frame_arena_scratch_wipe();
-  monero_tx_show_progress(_("Signing Monero"), scratch ? 850 : 70);
+  monero_signing_progress(scratch ? 850 : 70);
   monero_ack(MessageType_MessageType_MoneroTxSetOutputAck, resp);
 }
 
@@ -624,7 +636,7 @@ void fsm_msgMoneroTxAllOutSet(const MoneroTxAllOutSetRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 850);
+  monero_signing_progress(850);
   monero_ack(MessageType_MessageType_MoneroTxAllOutSetAck, resp);
 }
 
@@ -632,7 +644,9 @@ void fsm_msgMoneroTxSignInput(const MoneroTxSignInputRequest* msg) {
   uint32_t inputs = 1, position = 0;
   char text[40] = "Signing Monero";
   if (monero_tx_progress(&inputs, &position) && inputs)
-    snprintf(text, sizeof(text), _("Monero: signing input %lu/%lu"),
+    snprintf(text, sizeof(text), _("%s: signing input %lu/%lu"),
+             monero_tx_title(monero_tx_network(), _("Monero"), _("TESTNET"),
+                             _("STAGENET")),
              (unsigned long)(position + 1), (unsigned long)inputs);
   else
     inputs = 1;

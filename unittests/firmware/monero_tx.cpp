@@ -2524,6 +2524,58 @@ TEST_F(MoneroTxHandlers, TestnetAndPaymentIdAreOnTheScreens) {
   EXPECT_NE(std::string::npos, send.find(review.outputs[0].address)) << send;
 }
 
+TEST_F(MoneroTxHandlers, ProgressNamesTheReviewedNetwork) {
+  const Canvas* canvas = layout_get_canvas();
+  ASSERT_NE(nullptr, canvas);
+  const auto pixels = [&] {
+    return Bytes(canvas->buffer,
+                 canvas->buffer + canvas->width * canvas->height);
+  };
+  const auto check = [&](const Bytes& shown, const std::string& label,
+                         int permil) {
+    EXPECT_EQ(1u, calc_str_line(get_body_font(), label.c_str(), BODY_WIDTH))
+        << label;
+    layoutProgress(label.c_str(), permil);
+    EXPECT_TRUE(shown == pixels()) << label << " at " << permil;
+  };
+  for (auto network : {MoneroNetworkType_MONERO_NETWORK_TESTNET,
+                       MoneroNetworkType_MONERO_NETWORK_STAGENET,
+                       MoneroNetworkType_MONERO_NETWORK_MAINNET}) {
+    SCOPED_TRACE(network);
+    const std::string name = network == MoneroNetworkType_MONERO_NETWORK_TESTNET
+                                 ? "TESTNET"
+                             : network ? "STAGENET"
+                                       : "Monero";
+    const std::string signing =
+        network ? "Signing Monero " + name : "Signing Monero";
+    Flow f(simple_plan());
+    f.plan.init.has_network_type = true;
+    f.plan.init.network_type = network;
+    ASSERT_TRUE(init(f, review_screens(f.plan)));
+    check(pixels(), signing, 0);
+    ASSERT_TRUE(inputs_and_first_output(f));
+    check(pixels(), signing, 70);
+    Bytes proof;
+    kk_test_set_poll_hook([&] {
+      if (proof.empty()) proof = pixels();
+    });
+    const bool proved = output(f, 1);
+    kk_test_set_poll_hook(nullptr);
+    ASSERT_TRUE(proved);
+    check(pixels(), signing, 850);
+    check(proof, name + ": range proof", 70);
+    ASSERT_TRUE(all_out(f));
+    check(pixels(), signing, 850);
+    ASSERT_TRUE(sign(f, 0));
+    check(pixels(), name + ": signing input 1/1", 990);
+    EXPECT_EQ(1u, calc_str_line(get_body_font(),
+                                (name + ": signing input 64/64").c_str(),
+                                BODY_WIDTH));
+    fsm_abort_workflows();
+    kkconfirm_drain();
+  }
+}
+
 TEST_F(MoneroTxHandlers, DecliningAnyReviewScreenOpensNoSession) {
   const Plan plan = simple_plan();
   const int screens = review_screens(plan);

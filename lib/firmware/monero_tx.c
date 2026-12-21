@@ -75,6 +75,7 @@ typedef struct {
   uint8_t extra[EXTRA_BYTES];
   uint8_t extra_size;
   bool additional_keys;
+  uint8_t network;
   SHA3_CTX prefix;
   /* AllInputsSet consumes the input plan and initializes outputs.
    * AllOutSet consumes outputs before writing the signing state. */
@@ -315,6 +316,11 @@ static TxSession* session_in(uint8_t step, MoneroTxResult* why) {
     return NULL;
   }
   return s;
+}
+
+uint32_t monero_tx_network(void) {
+  const TxSession* s = session();
+  return s ? s->network : 0;
 }
 
 bool monero_tx_progress(uint32_t* inputs, uint32_t* signed_inputs) {
@@ -676,6 +682,7 @@ MoneroTxResult monero_tx_begin(const uint8_t node_key[32],
   memcpy(s->spend, spend, sizeof(bignum256modm));
   memcpy(s->view, view, sizeof(bignum256modm));
   s->account = t->has_account ? t->account : 0u;
+  s->network = request->has_network_type ? request->network_type : 0;
   s->n_inputs = (uint8_t)t->num_inputs;
   s->fee = t->fee;
   for (unsigned j = 0; j < MONERO_TX_OUTPUTS; ++j)

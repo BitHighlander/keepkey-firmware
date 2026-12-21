@@ -195,6 +195,9 @@ MoneroTxResult monero_tx_sign_input(const MoneroTxSignInputRequest* request,
 /* Releases Kopen and payment-proof transaction keys only after all inputs. */
 MoneroTxResult monero_tx_final(MoneroTxFinalAck* ack);
 
+/* Reviewed network for signing progress. Defaults to mainnet when idle. */
+uint32_t monero_tx_network(void);
+
 /* Inputs and position, for the progress display. False without a session. */
 bool monero_tx_progress(uint32_t* inputs, uint32_t* signed_inputs);
 
