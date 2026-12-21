@@ -26,6 +26,7 @@ bool monero_clsag_probe(xmr_clsag_sig *sig, xmr_clsag_workspace *ws,
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -315,7 +316,7 @@ bool clsag_verify(const uint8_t *buf, size_t n, std::vector<Sc> *chal) {
   for (size_t i = 0; i < n; i++)
     if (!canonical(v.s + 32 * i)) return false;
   if (!canonical(v.c1)) return false;
-  Pt I, D, Coff, Pi, Ci, X;
+  Pt I, D, Coff, Pi, Ci;
   if (!decode(I, v.I) || is_identity(I)) return false;
   if (!decode(Coff, v.Coff)) return false;
   if (!decode(D, v.D)) return false;
@@ -387,7 +388,8 @@ Bytes bpp_buffer(const xmr_bpp_proof &pr) {
 }
 
 Bytes bpp_buffer(const XmrBppVector &v) {
-  Bytes b(v.V[0], v.V[0] + 32 * v.m);
+  Bytes b;
+  for (size_t i = 0; i < v.m; ++i) b.insert(b.end(), v.V[i], v.V[i] + 32);
   b.insert(b.end(), v.proof, v.proof + v.proof_len);
   return b;
 }
@@ -396,13 +398,13 @@ Bytes clsag_buffer(const uint8_t msg[32], const uint8_t (*P)[32],
                    const uint8_t (*C)[32], const uint8_t Coff[32], size_t n,
                    const xmr_clsag_sig &s) {
   Bytes b(msg, msg + 32);
-  b.insert(b.end(), P[0], P[0] + 32 * n);
-  b.insert(b.end(), C[0], C[0] + 32 * n);
+  for (size_t i = 0; i < n; ++i) b.insert(b.end(), P[i], P[i] + 32);
+  for (size_t i = 0; i < n; ++i) b.insert(b.end(), C[i], C[i] + 32);
   b.insert(b.end(), Coff, Coff + 32);
   b.insert(b.end(), s.I, s.I + 32);
   b.insert(b.end(), s.D, s.D + 32);
   b.insert(b.end(), s.c1, s.c1 + 32);
-  b.insert(b.end(), s.s[0], s.s[0] + 32 * n);
+  for (size_t i = 0; i < n; ++i) b.insert(b.end(), s.s[i], s.s[i] + 32);
   return b;
 }
 
@@ -415,11 +417,15 @@ Bytes clsag_buffer(const XmrClsagVector &v) {
   return clsag_buffer(v.message, v.P, v.C, v.C_offset, 16, s);
 }
 
-void apply(const XmrTamper &t, Bytes &b) {
-  ASSERT_LT((size_t)t.a + 32, b.size() + 1);
+// Applies one recorded tamper; false if it does not fit the buffer. XOR
+// touches one byte, swap and replace 32 bytes at each endpoint.
+bool apply(const XmrTamper &t, Bytes &b) {
+  if (t.op > 2 || size_t(t.a) + (t.op == 0 ? 1 : 32) > b.size()) return false;
   if (t.op == 0) {
     b[t.a] ^= t.x;
   } else if (t.op == 1) {
+    if (size_t(t.b) + 32 > b.size() || (t.b < t.a + 32 && t.a < t.b + 32))
+      return false;
     uint8_t tmp[32];
     memcpy(tmp, &b[t.a], 32);
     memcpy(&b[t.a], &b[t.b], 32);
@@ -427,6 +433,7 @@ void apply(const XmrTamper &t, Bytes &b) {
   } else {
     memcpy(&b[t.a], t.data, 32);
   }
+  return true;
 }
 
 // Deterministic, non-cryptographic test inputs.
@@ -487,10 +494,10 @@ bool sign(xmr_clsag_sig *s, const Ring &r, size_t l,
 
 // CLSAG alpha recovered from a valid signature: s_l = a - c_l (mu_P p +
 // mu_C z), so a = s_l + c_l (mu_P p + mu_C z).
-Sc recover_alpha(const Ring &r, size_t l, const xmr_clsag_sig &s) {
+bool recover_alpha(const Ring &r, size_t l, const xmr_clsag_sig &s, Sc &alpha) {
   Bytes b = clsag_buffer(r.msg, r.P, r.C, r.Coff, 16, s);
   std::vector<Sc> chal;
-  EXPECT_TRUE(clsag_verify(b.data(), 16, &chal));
+  if (!clsag_verify(b.data(), 16, &chal)) return false;
   ClsagView v(b.data(), 16);
   Sc mu[2];
   for (int w = 0; w < 2; w++) {
@@ -503,8 +510,9 @@ Sc recover_alpha(const Ring &r, size_t l, const xmr_clsag_sig &s) {
     h.insert(h.end(), v.Coff, v.Coff + 32);
     mu[w] = Sc::hash(h.data(), h.size());
   }
-  return Sc::load(s.s[l]) +
-         chal[l] * (mu[0] * Sc::load(r.p) + mu[1] * Sc::load(r.z));
+  alpha = Sc::load(s.s[l]) +
+          chal[l] * (mu[0] * Sc::load(r.p) + mu[1] * Sc::load(r.z));
+  return true;
 }
 
 class MoneroCrypto : public ::testing::Test {
@@ -565,7 +573,49 @@ TEST_F(MoneroCrypto, ClsagReplaysCoreVerifiedVectorsByteForByte) {
   }
 }
 
-// The test verifier must reach Core's verdict on every recorded record before
+TEST_F(MoneroCrypto, CoreBuffersPreserveEveryRow) {
+  for (const auto &v : kXmrBppVectors) {
+    const Bytes b = bpp_buffer(v);
+    ASSERT_EQ(32u * v.m + v.proof_len, b.size());
+    for (size_t i = 0; i < v.m; ++i)
+      EXPECT_EQ(0, memcmp(&b[32 * i], v.V[i], 32));
+  }
+  const auto &v = kXmrClsagVectors[0];
+  const Bytes b = clsag_buffer(v);
+  const ClsagView view(b.data(), XMR_CLSAG_MAX_RING);
+  for (size_t i = 0; i < XMR_CLSAG_MAX_RING; ++i) {
+    EXPECT_EQ(0, memcmp(view.P + i * 32, v.P[i], 32));
+    EXPECT_EQ(0, memcmp(view.C + i * 32, v.C[i], 32));
+    EXPECT_EQ(0, memcmp(view.s + i * 32, v.s[i], 32));
+  }
+}
+
+TEST_F(MoneroCrypto, TamperBoundsMatchOperation) {
+  Bytes b(64);
+  XmrTamper t = {};
+  t.a = 63;
+  t.x = 1;
+  ASSERT_TRUE(apply(t, b));
+  EXPECT_EQ(1, b.back());
+  t.a = 64;
+  EXPECT_FALSE(apply(t, b));
+  t.op = 1;
+  t.a = 0;
+  t.b = 33;
+  EXPECT_FALSE(apply(t, b));
+  t.b = 31;
+  EXPECT_FALSE(apply(t, b));
+  t.b = 32;
+  ASSERT_TRUE(apply(t, b));
+  EXPECT_EQ(1, b[31]);
+  t.op = 2;
+  t.a = 33;
+  EXPECT_FALSE(apply(t, b));
+  t.a = 32;
+  EXPECT_TRUE(apply(t, b));
+}
+
+// The test verifier must reach Core's verdict on every record before
 // its verdict on fresh proofs means anything.
 TEST_F(MoneroCrypto, TestVerifierAgreesWithCoreOnEveryRecord) {
   for (const XmrBppVector &v : kXmrBppVectors) {
@@ -581,13 +631,13 @@ TEST_F(MoneroCrypto, TestVerifierAgreesWithCoreOnEveryRecord) {
     if (t.kind == 'B') {
       const XmrBppVector &v = kXmrBppVectors[t.vec];
       Bytes b = bpp_buffer(v);
-      apply(t, b);
+      ASSERT_TRUE(apply(t, b));
       EXPECT_FALSE(bpp_verify(b.data(), v.m, b.size()))
           << "BP+ vector " << (int)t.vec << ": " << t.what;
       bpp++;
     } else {
       Bytes b = clsag_buffer(kXmrClsagVectors[t.vec]);
-      apply(t, b);
+      ASSERT_TRUE(apply(t, b));
       EXPECT_FALSE(clsag_verify(b.data(), 16, nullptr))
           << "CLSAG vector " << (int)t.vec << ": " << t.what;
       clsag++;
@@ -630,6 +680,9 @@ TEST_F(MoneroCrypto, BppWithCheckedRngVerifiesForEdgeAmounts) {
     // Same witness, fresh draw: a different (still valid) proof.
     ASSERT_TRUE(xmr_bpp_prove(&again, c.a, gamma, c.m, &bws, nullptr, nullptr));
     EXPECT_NE(memcmp(pr.A, again.A, 32), 0);
+    EXPECT_EQ(memcmp(pr.V, again.V, sizeof(pr.V)), 0);
+    Bytes b2 = bpp_buffer(again);
+    EXPECT_TRUE(bpp_verify(b2.data(), c.m, b2.size())) << "m=" << c.m;
   }
 }
 
@@ -647,6 +700,30 @@ TEST_F(MoneroCrypto, ClsagWithCheckedRngVerifiesAtEveryRealIndex) {
     pack(want, I);
     EXPECT_EQ(memcmp(s.I, want, 32), 0);
   }
+}
+
+// The smallest ring the signer accepts is two members, at either index. The
+// same owned member alone is refused before any draw.
+TEST_F(MoneroCrypto, ClsagSignsTwoMemberRingsAndRefusesOne) {
+  for (size_t l = 0; l < 2; l++) {
+    Ring r((uint32_t)(200 + l), l);
+    xmr_clsag_sig s;
+    ASSERT_TRUE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 2, l, r.p, r.z,
+                               &cws, nullptr, nullptr))
+        << "l=" << l;
+    Bytes b = clsag_buffer(r.msg, r.P, r.C, r.Coff, 2, s);
+    EXPECT_TRUE(clsag_verify(b.data(), 2, nullptr)) << "l=" << l;
+  }
+  Ring one(200, 0);
+  xmr_clsag_sig s;
+  memset(&s, 0xa5, sizeof(s));
+  memset(&cws, 0xa5, sizeof(cws));
+  xmr_test_rng_replay(one.msg);
+  EXPECT_FALSE(xmr_clsag_sign(&s, one.msg, one.P, one.C, one.Coff, 1, 0, one.p,
+                              one.z, &cws, nullptr, nullptr));
+  EXPECT_EQ(0u, xmr_test_rng_draws());
+  EXPECT_TRUE(all_zero(&s, sizeof(s)));
+  EXPECT_TRUE(all_zero(&cws, sizeof(cws)));
 }
 
 TEST_F(MoneroCrypto, ClsagRejectsZeroChallengesAndWipes) {
@@ -667,6 +744,15 @@ TEST_F(MoneroCrypto, ClsagRejectsZeroChallengesAndWipes) {
 
 // ---------------------------------------------------------------- hedging
 
+TEST_F(MoneroCrypto, InvalidSignatureDoesNotConsumeChallenges) {
+  Ring r(5, 9);
+  xmr_clsag_sig invalid = {};
+  memset(invalid.s[0], 0xff, 32);  // Rejected before challenges are assigned.
+  Sc alpha(1);
+  EXPECT_FALSE(recover_alpha(r, 9, invalid, alpha));
+  EXPECT_TRUE((alpha - Sc(1)).zero());
+}
+
 // CVE-2020-6861 class: the same RNG output with a different message must not
 // reuse alpha. alpha is recovered from each signature and compared.
 TEST_F(MoneroCrypto, ClsagAlphaDependsOnMessageEvenWithRepeatedRng) {
@@ -675,20 +761,22 @@ TEST_F(MoneroCrypto, ClsagAlphaDependsOnMessageEvenWithRepeatedRng) {
   xmr_clsag_sig s1, s2, s3;
   xmr_test_rng_replay(seed);
   ASSERT_TRUE(sign(&s1, r, 9));
-  Sc a1 = recover_alpha(r, 9, s1);
+  Sc a1, a2, a3;
+  ASSERT_TRUE(recover_alpha(r, 9, s1, a1));
   xmr_test_rng_replay(seed);
   ASSERT_TRUE(sign(&s3, r, 9));
   EXPECT_EQ(memcmp(&s1, &s3, sizeof(s1)), 0) << "replay is deterministic";
   r.msg[0] ^= 1;
   xmr_test_rng_replay(seed);
   ASSERT_TRUE(sign(&s2, r, 9));
-  Sc a2 = recover_alpha(r, 9, s2);
+  ASSERT_TRUE(recover_alpha(r, 9, s2, a2));
   EXPECT_FALSE((a1 - a2).zero()) << "alpha reused across messages";
   // A different draw with the same message also changes alpha.
   static const uint8_t seed2[32] = {8};
   xmr_test_rng_replay(seed2);
   ASSERT_TRUE(sign(&s3, r, 9));
-  EXPECT_FALSE((recover_alpha(r, 9, s3) - a2).zero());
+  ASSERT_TRUE(recover_alpha(r, 9, s3, a3));
+  EXPECT_FALSE((a3 - a2).zero());
 }
 
 TEST_F(MoneroCrypto, BppNoncesDependOnWitnessAndDraw) {
@@ -905,17 +993,31 @@ TEST_F(MoneroCrypto, BppRejectsBadArgumentsBeforeDrawing) {
   xmr_bpp_workspace *misaligned =
       reinterpret_cast<xmr_bpp_workspace *>(raw + 4);
 
-  xmr_test_rng_replay(gamma[0]);
-  EXPECT_FALSE(xmr_bpp_prove(&pr, a, gamma, 0, &bws, nullptr, nullptr));
-  EXPECT_FALSE(xmr_bpp_prove(&pr, a, gamma, 3, &bws, nullptr, nullptr))
-      << "3-16 outputs are refused in 7.17";
-  EXPECT_FALSE(xmr_bpp_prove(&pr, a, bad, 2, &bws, nullptr, nullptr));
-  EXPECT_FALSE(xmr_bpp_prove(&pr, nullptr, gamma, 2, &bws, nullptr, nullptr));
-  EXPECT_FALSE(xmr_bpp_prove(&pr, a, gamma, 2, nullptr, nullptr, nullptr));
-  EXPECT_FALSE(xmr_bpp_prove(&pr, a, gamma, 2, misaligned, nullptr, nullptr));
-  EXPECT_FALSE(xmr_bpp_prove(nullptr, a, gamma, 2, &bws, nullptr, nullptr));
-  EXPECT_TRUE(all_zero(&pr, sizeof(pr)));
-  EXPECT_EQ(xmr_test_rng_draws(), 0u);
+  // Every refusal starts from sentinel bytes: the output is cleared, a usable
+  // workspace is wiped, an unusable one is left alone, and nothing is drawn.
+  auto refused = [&](const char *what, xmr_bpp_proof *out,
+                     const uint64_t *amounts, const uint8_t (*g)[32], size_t m,
+                     xmr_bpp_workspace *ws) {
+    SCOPED_TRACE(what);
+    memset(&pr, 0xa5, sizeof(pr));
+    memset(&bws, 0xa5, sizeof(bws));
+    memset(raw, 0xa5, sizeof(raw));
+    xmr_test_rng_replay(gamma[0]);
+    EXPECT_FALSE(xmr_bpp_prove(out, amounts, g, m, ws, nullptr, nullptr));
+    if (out != nullptr) EXPECT_TRUE(all_zero(out, sizeof(*out)));
+    if (ws == &bws) EXPECT_TRUE(all_zero(&bws, sizeof(bws)));
+    if (ws == misaligned)
+      EXPECT_TRUE(std::all_of(raw, raw + sizeof(raw),
+                              [](uint8_t x) { return x == 0xa5; }));
+    EXPECT_EQ(xmr_test_rng_draws(), 0u);
+  };
+  refused("no outputs", &pr, a, gamma, 0, &bws);
+  refused("3-16 outputs are refused in 7.17", &pr, a, gamma, 3, &bws);
+  refused("noncanonical gamma", &pr, a, bad, 2, &bws);
+  refused("null amounts", &pr, nullptr, gamma, 2, &bws);
+  refused("null workspace", &pr, a, gamma, 2, nullptr);
+  refused("misaligned workspace", &pr, a, gamma, 2, misaligned);
+  refused("null output", nullptr, a, gamma, 2, &bws);
 }
 
 TEST_F(MoneroCrypto, BppSerializeChecksItsBuffer) {
@@ -956,13 +1058,23 @@ TEST_F(MoneroCrypto, BppSerializeClearsLengthOnNullArguments) {
 }
 
 // Bytes that do not decode to a curve point.
-void undecodable(uint8_t out[32]) {
-  for (uint8_t y = 2;; y++) {
+template <typename Decoder>
+bool undecodable(uint8_t out[32], Decoder decoder) {
+  for (unsigned y = 2; y <= UINT8_MAX; ++y) {
     Pt p;
     memset(out, 0, 32);
-    out[0] = y;
-    if (!decode(p, out)) return;
+    out[0] = static_cast<uint8_t>(y);
+    if (!decoder(p, out)) return true;
   }
+  return false;
+}
+
+TEST_F(MoneroCrypto, UndecodableSearchStopsBeforeWraparound) {
+  unsigned attempts = 0;
+  uint8_t bad[32];
+  EXPECT_FALSE(undecodable(
+      bad, [&](Pt &, const uint8_t *) { return ++attempts <= UINT8_MAX - 1; }));
+  EXPECT_EQ(UINT8_MAX - 1u, attempts);
 }
 
 TEST_F(MoneroCrypto, ClsagRejectsBadArgumentsAndForeignKeys) {
@@ -970,40 +1082,56 @@ TEST_F(MoneroCrypto, ClsagRejectsBadArgumentsAndForeignKeys) {
   xmr_clsag_sig s;
   uint8_t bad[32];
 
-  xmr_test_rng_replay(r.p);
-  EXPECT_FALSE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 1, 0, r.p, r.z, &cws,
-                              nullptr, nullptr));
-  EXPECT_FALSE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 17, 6, r.p, r.z,
-                              &cws, nullptr, nullptr));
-  EXPECT_FALSE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 16, 16, r.p, r.z,
-                              &cws, nullptr, nullptr));
-  EXPECT_FALSE(xmr_clsag_sign(&s, r.msg, r.P, r.C, r.Coff, 16, 6, r.p, r.z,
-                              nullptr, nullptr, nullptr));
+  static uint8_t raw[sizeof(xmr_clsag_workspace) + 8]
+      __attribute__((aligned(8)));
+  xmr_clsag_workspace *misaligned =
+      reinterpret_cast<xmr_clsag_workspace *>(raw + 4);
+
+  // Every refusal starts from sentinel bytes: the signature is cleared, a
+  // usable workspace is wiped, an unusable one is left alone, and nothing is
+  // drawn.
+  auto refused = [&](const char *what, const Ring &k, size_t n, size_t l,
+                     xmr_clsag_workspace *ws) {
+    SCOPED_TRACE(what);
+    memset(&s, 0xa5, sizeof(s));
+    memset(&cws, 0xa5, sizeof(cws));
+    memset(raw, 0xa5, sizeof(raw));
+    xmr_test_rng_replay(r.p);
+    EXPECT_FALSE(xmr_clsag_sign(&s, k.msg, k.P, k.C, k.Coff, n, l, k.p, k.z, ws,
+                                nullptr, nullptr));
+    EXPECT_TRUE(all_zero(&s, sizeof(s)));
+    if (ws == &cws) EXPECT_TRUE(all_zero(&cws, sizeof(cws)));
+    if (ws == misaligned)
+      EXPECT_TRUE(std::all_of(raw, raw + sizeof(raw),
+                              [](uint8_t x) { return x == 0xa5; }));
+    EXPECT_EQ(xmr_test_rng_draws(), 0u);
+  };
+  refused("one member", r, 1, 0, &cws);
+  refused("seventeen members", r, 17, 6, &cws);
+  refused("real index out of range", r, 16, 16, &cws);
+  refused("null workspace", r, 16, 6, nullptr);
+  refused("misaligned workspace", r, 16, 6, misaligned);
   // P[l] is not p G (the host claims a member that is not ours).
-  EXPECT_FALSE(sign(&s, r, 5));
+  refused("foreign member", r, 16, 5, &cws);
   // z does not open C[l] - C_offset (wrong amount or mask).
   Ring wrong_amount(3, 6);
   commitment(wrong_amount.Coff, r.z, 1);
-  EXPECT_FALSE(sign(&s, wrong_amount, 6));
+  refused("wrong amount", wrong_amount, 16, 6, &cws);
   Ring wrong_z(3, 6);
   wrong_z.z[0] ^= 1;
-  EXPECT_FALSE(sign(&s, wrong_z, 6));
-  EXPECT_EQ(xmr_test_rng_draws(), 0u) << "no draw before the key checks pass";
-
+  refused("wrong mask", wrong_z, 16, 6, &cws);
   // Non-canonical secret.
   Ring nc(3, 6);
   memset(nc.p, 0xff, 32);
-  EXPECT_FALSE(sign(&s, nc, 6));
+  refused("noncanonical secret", nc, 16, 6, &cws);
   // Undecodable C_offset, and an undecodable decoy.
-  undecodable(bad);
+  ASSERT_TRUE(undecodable(bad, decode)) << "all candidate points decoded";
   Ring off(3, 6);
   memcpy(off.Coff, bad, 32);
-  EXPECT_FALSE(sign(&s, off, 6));
+  refused("undecodable C_offset", off, 16, 6, &cws);
   Ring decoy(3, 6);
   memcpy(decoy.P[11], bad, 32);
-  EXPECT_FALSE(sign(&s, decoy, 6));
-  EXPECT_TRUE(all_zero(&s, sizeof(s)));
-  EXPECT_TRUE(all_zero(&cws, sizeof(cws))) << "workspace wiped on failure";
+  refused("undecodable decoy", decoy, 16, 6, &cws);
 }
 
 TEST_F(MoneroCrypto, ClsagRejectsNoncanonicalPointsBeforeRandomness) {
