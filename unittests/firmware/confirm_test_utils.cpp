@@ -170,6 +170,7 @@ static bool kkconfirm_pollTiny() {
   return id != MSG_TINY_TYPE_ERROR;
 }
 
+#define KKCONFIRM_DRAIN_GRACE_US 200000
 static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
   static bool initialized = false;
   if (!initialized) {
@@ -177,9 +178,14 @@ static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
     fsm_init();            // registers the usb rx callback + message maps
     usbInit("");           // binds the emulator UDP ports
     // Direct handler tests have no incoming request to set the reply peer.
-    // The empty-queue poll below consumes the emulator's loopback handshake.
+    // Wait for loopback delivery before the empty-queue poll consumes the
+    // handshake. Otherwise the first ButtonRequest can precede its peer.
     static const char ping[] = "PINGPING";
     if (!kkconfirm_send(ping, sizeof(ping) - 1)) return false;
+    pollfd ready = {kkconfirm_receive_socket(), POLLIN, 0};
+    if (poll(&ready, 1, KKCONFIRM_DRAIN_GRACE_US / 1000) <= 0 ||
+        !(ready.revents & POLLIN))
+      return false;
     initialized = true;
   }
 
@@ -219,7 +225,6 @@ bool kkconfirm_preload_no_sentinel(int nYes, int nNo) {
 // the same socket, then let the real tiny-message reader consume each earlier
 // frame. Only this driver reads the emulator socket while draining. Removing
 // the marker here keeps it out of the decoder and leaves host replies intact.
-#define KKCONFIRM_DRAIN_GRACE_US 200000
 int kkconfirm_drain(void) {
   // Some tests drain before the first preload has initialized USB.
   if (kkconfirm_fd < 0) return -KKCONFIRM_MSGS_PER_SCREEN;
