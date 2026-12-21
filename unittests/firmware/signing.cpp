@@ -1,4 +1,5 @@
 extern "C" {
+#include "keepkey/board/messages.h"
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/signing.h"
@@ -103,6 +104,57 @@ TEST(Signing, RejectsInvalidMultisigQuorumOnExternalAndChangeOutputs) {
 }
 
 extern "C" void fail_final_signature_write(void);
+extern "C" void send_req_finished(void);
+extern "C" void kk_test_fail_next_write(void);
+bool kkconfirm_preload(int nYes, int nNo);
+int kkconfirm_drain(void);
+
+TEST(Signing, ReplyStatusDistinguishesEncodingFromTransportFailure) {
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  fsm_init();
+  TxRequest request = {};
+  const auto id = MessageType_MessageType_TxRequest;
+  EXPECT_EQ(MSG_WRITE_NOT_SENT, msg_write_result(id, nullptr));
+  EXPECT_EQ(MSG_WRITE_NOT_SENT,
+            msg_write_result(MessageType_MessageType_Initialize, &request));
+  request.has_serialized = request.serialized.has_signature = true;
+  auto& signature = request.serialized.signature;
+  // Exceed even nanopb's padded allocation, including its length field.
+  signature.size = sizeof(signature);
+  EXPECT_EQ(MSG_WRITE_NOT_SENT, msg_write_result(id, &request));
+  signature.size = sizeof(signature.bytes);
+  kk_test_fail_next_write();
+  EXPECT_EQ(MSG_WRITE_UNCERTAIN, msg_write_result(id, &request));
+  EXPECT_EQ(MSG_WRITE_COMPLETE, msg_write_result(id, &request));
+}
+
+TEST(Signing, RejectedFinalReplyDoesNotRecordHistory) {
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  fsm_init();
+  signing_abort();
+  msg_reject_unexpected_tiny();  // Suppress further writes by this handler.
+  ASSERT_TRUE(msg_handler_rejected());
+  txin_dgst_initialize();
+  txin_dgst_final();
+  uint8_t key[32] = {1};
+  txin_dgst_save(key, false);
+  signing_test_reply(false, true, false, false);
+  send_req_finished();
+  EXPECT_TRUE(msg_take_tiny_rejection());
+  char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
+  txin_dgst_getstrs(prev, cur, sizeof(prev));
+  EXPECT_STRNE(prev, cur);
+
+  // An actual transport attempt can still complete the pair of signatures.
+  fail_final_signature_write();
+  txin_dgst_getstrs(prev, cur, sizeof(prev));
+  EXPECT_STREQ(prev, cur);
+  signing_abort();
+  txin_dgst_initialize();
+}
+
 TEST(Signing, FailedFinalWriteStillRecordsHistory) {
   fsm_init();
   signing_abort();
@@ -133,7 +185,8 @@ TEST(Signing, HistoryCommitsOnLastSignature) {
       released += *p == 'S';
       char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
       txin_dgst_getstrs(prev, cur, sizeof(prev));
-      EXPECT_EQ(released == 2, strcmp(prev, cur) == 0) << replies << " at " << p;
+      EXPECT_EQ(released == 2, strcmp(prev, cur) == 0)
+          << replies << " at " << p;
     }
   }
   signing_abort();
@@ -152,13 +205,10 @@ extern "C" {
 #include "keepkey/board/confirm_sm.h"
 #include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/app_layout.h"
-#include "keepkey/firmware/coins.h"
 void extract_input_bip32_path(const TxInputType* input);
 bool check_change_bip32_path(const TxOutputType* output);
 bool signing_input_multisig_quorum_is_valid(const TxInputType* input);
 }
-bool kkconfirm_preload(int nYes, int nNo);
-int kkconfirm_drain(void);
 
 // A 62-character bech32 address does not fit beside its QR, so it is shown
 // after its derivation screen, followed by the QR: three approvals.
@@ -289,14 +339,6 @@ TEST(Signing, MultisigQuorumMustBeBoundedBeforeFeeAccounting) {
 
   EXPECT_FALSE(transaction_multisig_quorum_is_valid(nullptr));
 }
-
-extern "C" {
-#include "keepkey/firmware/coins.h"
-void extract_input_bip32_path(const TxInputType* input);
-bool check_change_bip32_path(const TxOutputType* output);
-}
-bool kkconfirm_preload(int nYes, int nNo);
-int kkconfirm_drain(void);
 
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);

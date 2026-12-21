@@ -21,12 +21,9 @@
 #include <libopencm3/usb/usbd.h>
 #include <libopencm3/usb/hid.h>
 #include <libopencm3/stm32/gpio.h>
-#include <libopencm3/usb/hid.h>
-#include <libopencm3/usb/usbd.h>
 #include <libopencm3/usb/dwc/otg_fs.h>
 #include <libopencm3/stm32/desig.h>
 #include <libopencm3/stm32/rcc.h>
-#include "keepkey/board/keepkey_board.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/timer.h"
 #else
@@ -423,10 +420,14 @@ __attribute__((weak)) void emulator_message_written(MessageType id,
 #endif
 
 bool msg_write(MessageType msg_id, const void* msg) {
-  if (msg_handler_rejected()) return false;
+  return msg_write_result(msg_id, msg) == MSG_WRITE_COMPLETE;
+}
+
+MsgWriteResult msg_write_result(MessageType msg_id, const void* msg) {
+  if (!msg || msg_handler_rejected()) return MSG_WRITE_NOT_SENT;
   const pb_field_t* fields = message_fields(NORMAL_MSG, msg_id, OUT_MSG);
 
-  if (!fields) return false;
+  if (!fields) return MSG_WRITE_NOT_SENT;
 
   /* Encode into the shared frame arena instead of a 12 KB automatic — that
    * stack frame overflowed the zcash-privacy variant's SRAM gap. Safe on the
@@ -441,33 +442,38 @@ bool msg_write(MessageType msg_id, const void* msg) {
   pb_ostream_t os =
       pb_ostream_from_buffer(framebuf->buffer, sizeof(framebuf->buffer));
 
-  if (!pb_encode(&os, fields, msg)) return false;
+  if (!pb_encode(&os, fields, msg)) return MSG_WRITE_NOT_SENT;
 #ifdef EMULATOR
   emulator_message_written(msg_id, msg);
 #endif
 
   framebuf->frame.header.len = __builtin_bswap32(os.bytes_written);
 
+#ifndef EMULATOR
+  const uint32_t start = getSysTime();
+#endif
   // Chunk out data
   for (uint32_t pos = 1; pos < sizeof(framebuf->frame) + os.bytes_written;
-       pos += 64 - 1) {
-    uint8_t tmp_buffer[64] = {0};
+       pos += USB_SEGMENT_SIZE - 1) {
+    uint8_t tmp_buffer[USB_SEGMENT_SIZE] = {0};
 
     tmp_buffer[0] = '?';
 
-    memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos, 64 - 1);
+    memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos,
+           sizeof(tmp_buffer) - 1);
 
 #ifndef EMULATOR
-    if (!usb_write_packet(ENDPOINT_ADDRESS_IN, tmp_buffer, USB_REPLY_TIMEOUT))
-      return false;
+    if (!usb_write_packet(ENDPOINT_ADDRESS_IN, tmp_buffer, start,
+                          USB_REPLY_TIMEOUT))
+      return pos == 1 ? MSG_WRITE_NOT_SENT : MSG_WRITE_UNCERTAIN;
 #else
     if (emulatorSocketWrite(0, tmp_buffer, sizeof(tmp_buffer)) !=
         sizeof(tmp_buffer))
-      return false;
+      return MSG_WRITE_UNCERTAIN;
 #endif
   }
 
-  return true;
+  return MSG_WRITE_COMPLETE;
 }
 
 #if DEBUG_LINK
@@ -494,17 +500,21 @@ bool msg_debug_write(MessageType msg_id, const void* msg) {
 
   framebuf->frame.header.len = __builtin_bswap32(os.bytes_written);
 
+#ifndef EMULATOR
+  const uint32_t start = getSysTime();
+#endif
   // Chunk out data
   for (uint32_t pos = 1; pos < sizeof(framebuf->frame) + os.bytes_written;
-       pos += 64 - 1) {
-    uint8_t tmp_buffer[64] = {0};
+       pos += USB_SEGMENT_SIZE - 1) {
+    uint8_t tmp_buffer[USB_SEGMENT_SIZE] = {0};
 
     tmp_buffer[0] = '?';
 
-    memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos, 64 - 1);
+    memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos,
+           sizeof(tmp_buffer) - 1);
 
 #ifndef EMULATOR
-    if (!usb_write_packet(ENDPOINT_ADDRESS_DEBUG_IN, tmp_buffer,
+    if (!usb_write_packet(ENDPOINT_ADDRESS_DEBUG_IN, tmp_buffer, start,
                           USB_REPLY_TIMEOUT))
       return false;
 #else
@@ -518,17 +528,19 @@ bool msg_debug_write(MessageType msg_id, const void* msg) {
 
 #ifdef EMULATOR
 /* Weak so a unit test can observe U2F replies; kkemu has no FIDO interface. */
-__attribute__((weak)) void emulator_u2f_tx(const U2FHID_FRAME* u2f_pkt) {
+__attribute__((weak)) bool emulator_u2f_tx(const U2FHID_FRAME* u2f_pkt) {
   (void)u2f_pkt;
   assert(false && "Emulator does not support FIDO u2f");
+  return false;
 }
 #endif
 
-void queue_u2f_pkt(const U2FHID_FRAME* u2f_pkt) {
+bool queue_u2f_pkt(const U2FHID_FRAME* u2f_pkt) {
+  if (!u2f_pkt) return false;
 #ifndef EMULATOR
-  usb_write_u2f(u2f_pkt);
+  return usb_write_u2f(u2f_pkt);
 #else
-  emulator_u2f_tx(u2f_pkt);
+  return emulator_u2f_tx(u2f_pkt);
 #endif
 }
 

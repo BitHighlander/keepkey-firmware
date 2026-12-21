@@ -578,11 +578,19 @@ def device_controls(product, fw_version):
     if fw_version != "7.17.0":
         return frozenset()
     required = set()
-    for source, suites in _DEVICE_SUITES.items():
+    native = _DEVICE_SUITES.copy()
+    if product == "full":
+        # A suffix after the suite name limits collection to a method prefix.
+        native["fsm.cpp"] = {**native["fsm.cpp"], "NearSwap": 6,
+                             "ContactBookSigning.NearSwap": 32}
+        native["review_handlers.cpp"] = {"ReviewHandlers.ZcashNear": 2}
+    for source, suites in native.items():
         path = ROOT / "unittests" / "firmware" / source
         tests = re.findall(r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", path.read_text(), re.M)
         for suite, minimum in suites.items():
-            names = {cls + "." + method for cls, method in tests if cls == suite}
+            classname, _, prefix = suite.partition(".")
+            names = {cls + "." + method for cls, method in tests
+                     if cls == classname and method.startswith(prefix)}
             if len(names) < minimum:
                 fail("incomplete native control list for " + suite)
             required.update(names)
@@ -592,6 +600,11 @@ def device_controls(product, fw_version):
         required.remove("Storage.BitcoinOnlyBandMigrates")
         required.update(python_cases("test_msg_ton_signtx"))
         required.update(python_cases("test_msg_near_swap"))
+        refusal = ("test_msg_solana_two_step.TestSolanaTwoStep."
+                   "test_near_sol_order_refuses_certified_review")
+        if refusal not in python_cases("test_msg_solana_two_step"):
+            fail("missing pinned control " + refusal)
+        required.add(refusal)
         required.update(python_cases("test_msg_getaddress_digidollar"))
         required.update(python_cases("test_msg_signtx_digidollar"))
     elif product == "bitcoin-only":

@@ -3,7 +3,7 @@ import copy
 import json
 import unittest
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import device_test as host
 
@@ -70,6 +70,43 @@ class HostChecks(unittest.TestCase):
         with self.assertRaises(host.Refused):
             json.loads('{"quote":1,"quote":2}', object_pairs_hook=host.unique)
 
+    def test_short_signature_is_rejected_before_verification(self):
+        short = host.tools.b58encode(self.proof[1][1:])
+        with self.assertRaisesRegex(host.Refused, "Bad signature length"):
+            host.verify_quote(dict(self.reply, signature="ed25519:" + short), self.order)
+
+    def test_signing_requires_matched_payment_capability(self):
+        client = Mock(features=host.proto.Features(capabilities=[38]))
+        with patch.object(host, "address") as address, patch("builtins.input", return_value=""), \
+                self.assertRaisesRegex(host.Refused, "capability 39"):
+            host.run_trial(client, "eth", "zec")
+        address.assert_not_called()
+        for source in ("btc", "usdtton"):
+            with patch.object(host, "address") as address, patch("builtins.input", return_value=""):
+                host.run_trial(client, source, "eth")
+            self.assertEqual(address.call_count, 2)
+
+    def test_activity_during_review_prevents_payment(self):
+        client = Mock(features=host.proto.Features(capabilities=[38, 39]))
+        client.call.return_value = Mock(signature_r=bytes(32), signature_s=bytes(32))
+        details = dict(depositedAmount=None, originChainTxHashes=[], nearTxHashes=[],
+                       destinationChainTxHashes=[], intentHashes=[])
+        status = dict(status="PENDING_DEPOSIT", quoteResponse=self.reply, swapDetails=details)
+        client.near_swap_order.side_effect = lambda *args: details.update(depositedAmount="1")
+        addresses = [self.order["refundTo"], self.order["recipient"]]
+        with patch.object(host, "address", side_effect=addresses), \
+                patch("builtins.input", return_value="QUOTE"), \
+                patch.object(host, "exchange", side_effect=[self.reply, status, status]), \
+                patch.object(host, "datetime") as clock, patch.object(host, "payment") as payment:
+            clock.strptime.side_effect = datetime.strptime
+            clock.now.return_value = host.timestamp(self.reply["timestamp"])
+            with self.assertRaisesRegex(host.Refused, "Order already has activity"):
+                host.run_trial(client, "eth", "zec")
+        client.near_swap_order.assert_called_once()
+        payment.assert_not_called()
+        client.call.assert_not_called()
+        client.init_device.assert_called_once()
+
     def test_consumed_expired_or_changed_orders_fail(self):
         status = dict(status="PENDING_DEPOSIT", quoteResponse=self.reply,
                       swapDetails=dict(depositedAmount=None, originChainTxHashes=[],
@@ -86,8 +123,9 @@ class HostChecks(unittest.TestCase):
                 pending()
             with patch.dict(status["swapDetails"], depositedAmount="1"), self.assertRaises(host.Refused):
                 pending()
-            with patch.dict(status, quoteResponse=envelope(self.fixtures["usdttrx-eth"])[1]), self.assertRaises(host.Refused):
-                pending()
+            changed = (self.proof[0], bytes(64))
+            with self.assertRaisesRegex(host.Refused, "Order proof changed"):
+                host.check_pending(self.order, self.reply, changed, started)
             with self.assertRaises(host.Refused):
                 host.check_pending(self.order, self.reply, self.proof, started - 601)
             clock.now.return_value += host.timedelta(seconds=601)
@@ -102,8 +140,14 @@ class HostChecks(unittest.TestCase):
                                        revision=revision, capabilities=[38],
                                        firmware_hash=host.hashlib.sha256(image).digest())
         host.check_image(features, image)
+        features.firmware_hash = bytes(32)
         with self.assertRaises(host.Refused):
-            host.check_image(features, image[:-1] + b"b")
+            host.check_image(features, image)
+        features.firmware_hash = host.hashlib.sha256(image).digest()
+        features.revision = b"b" * 40
+        with self.assertRaises(host.Refused):
+            host.check_image(features, image)
+        features.revision = revision
         del features.capabilities[:]
         with self.assertRaises(host.Refused):
             host.check_image(features, image)

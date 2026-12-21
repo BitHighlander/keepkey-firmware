@@ -76,6 +76,10 @@ void fsm_abort_workflows(void);
 /* Revoke only the empty-device RNG audit grant, without aborting workflows. */
 void fsm_revoke_entropy_audit(void);
 void fsm_abort_signing_workflows(void);
+#if !BITCOIN_ONLY
+/* Signer aborts can draw. Run outside USB reset callbacks, before reentry. */
+void fsm_abort_interrupted_order(void);
+#endif
 /* True while a setup ceremony is armed or any signer waits for the host. */
 bool fsm_workflowInProgress(void);
 

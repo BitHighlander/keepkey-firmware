@@ -50,19 +50,26 @@ Consequently, for any correctly reproduced build:
 ## Manual verification
 
 ```bash
+set -eo pipefail
 git clone https://github.com/keepkey/keepkey-firmware
 cd keepkey-firmware
 git checkout v7.15.0
 git submodule update --init --recursive
 ./scripts/build/docker/device/release.sh
 
-# payload hash of your build:
-tail -c +257 bin/firmware.keepkey.bin | sha256sum
-
-# payload hash of the official release:
 curl -fsSL -o official.bin \
   https://github.com/keepkey/keepkey-firmware/releases/download/v7.15.0/firmware.keepkey.bin
-tail -c +257 official.bin | sha256sum
+
+for image in bin/firmware.keepkey.bin official.bin; do
+  size=$(wc -c < "$image")
+  if (( size <= 256 )); then
+    echo "Missing firmware payload in $image" >&2
+    exit 1
+  fi
+done
+
+tail -c +257 bin/firmware.keepkey.bin | shasum -a 256
+tail -c +257 official.bin | shasum -a 256
 ```
 
 The two payload hashes must be equal. Each release's `HASHES.txt` asset lists
