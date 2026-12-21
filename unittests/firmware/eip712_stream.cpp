@@ -5550,6 +5550,48 @@ Rest restWalk(const std::map<std::string, Struct>& types,
 
 }  // namespace
 
+// An inner array's count has no screen of its own, in any walk. When the
+// definition's fields showed every other value, nothing is left for the last
+// walk, and it does not start.
+namespace {
+Bytes gridValue(const std::vector<uint32_t>& path) {
+  if (path[0] == 0) return word(1);
+  if (path.size() == 2) return Bytes{0, 1};  // values[]
+  if (path.size() == 3) return Bytes{0, 2};  // values[0][]
+  return word(static_cast<uint8_t>(5 + path[3]));
+}
+}  // namespace
+
+TEST(Eip712Stream, InnerArrayCountsLeaveNothingForTheLastWalk) {
+  std::map<std::string, Struct> types;
+  const Field u256 =
+      mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+  addMember(types["EIP712Domain"], "chainId", u256);
+  Field grid = u256;
+  grid.array_levels_count = 2;
+  grid.array_levels[0] = 0;
+  grid.array_levels[1] = 0;
+  addMember(types["Grid"], "values", grid);
+
+  g_covered = {{1, 0}, {1, 0, 0, 0}, {1, 0, 0, 1}};
+  const auto phases = certifiedWalk("Grid", types, gridValue, 1);
+  g_covered.clear();
+  ASSERT_EQ(2u, phases.size());
+  const Rest rest = restWalk(types, gridValue);
+  EXPECT_FALSE(rest.walked);
+  EXPECT_TRUE(rest.bodies.empty());
+  eip712_stream_abort();
+
+  // Control: with a value left unshown, the last walk shows it alone.
+  g_covered = {{1, 0}, {1, 0, 0, 0}};
+  certifiedWalk("Grid", types, gridValue, 1);
+  g_covered.clear();
+  const Rest one = restWalk(types, gridValue);
+  EXPECT_TRUE(one.walked);
+  EXPECT_EQ(one.bodies, std::vector<std::string>{"values[0][1]\nuint256: 6"});
+  eip712_stream_abort();
+}
+
 TEST(Eip712Stream, RawWalkDisclosesNestedStructTypes) {
   std::string previous;
   for (const char* name : {"Sender", "Recipient"}) {

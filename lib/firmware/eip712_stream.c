@@ -3111,11 +3111,14 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
       return false;
     }
     /* The outer array screen includes every declared dimension. Empty inner
-     * arrays still need their own screen because they have no leaf values. */
+     * arrays still need their own screen because they have no leaf values.
+     * Any other inner count has no screen, so no walk has it left to show. */
     if (e712.permit2 == 1 && !permit2_flush()) return false;
-    if ((len == 0 || arr->u.a.level_index == 0) &&
-        !review_approved(eip712_confirm_array(arr, len)))
-      return false;
+    if (len == 0 || arr->u.a.level_index == 0) {
+      if (!review_approved(eip712_confirm_array(arr, len))) return false;
+    } else {
+      eip712_stream_leaf_covered();
+    }
 
     arr->u.a.array_len = len;
     arr->member_index = 0;
