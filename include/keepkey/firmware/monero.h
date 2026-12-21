@@ -61,7 +61,11 @@ bool monero_get_watch_key(const uint8_t node_key[32], uint32_t network,
  * transcript releases the encryption key. */
 /* Read-only, including when expired; safe from activity interrupts. */
 bool monero_key_image_active(void);
-/* Expire idle sessions only at dispatch entry in normal handler context. */
+/* Invalidate a published session on transport loss. A suspended handler
+ * must unwind before any retained arena pointer can be wiped. */
+bool monero_session_invalidate(void);
+/* Reap expired or interrupted sessions at dispatch entry and in the
+ * screensaver main loop, where it is safe to wipe and redraw. */
 void monero_session_expire(void);
 bool monero_key_image_begin(const uint8_t node_key[32],
                             const MoneroKeyImageExportInitRequest* request);

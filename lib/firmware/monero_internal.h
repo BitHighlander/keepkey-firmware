@@ -23,6 +23,9 @@
 /* Shared by the Monero sources; they are built with USE_MONERO=1. */
 #include "monero/monero.h"
 
+/* Read-only, including while a prover retains the shared session. */
+bool monero_session_interrupted(void);
+
 /* Hs(input): Keccak-256 reduced mod l. Scrubs its own hash state. */
 void monero_hash_scalar(bignum256modm out, const uint8_t* input, size_t size);
 

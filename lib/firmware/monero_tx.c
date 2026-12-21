@@ -297,7 +297,8 @@ static TxSession* session(void) {
 
 bool monero_tx_active(void) {
   const TxSession* s = session();
-  return s && (uint32_t)(getSysTime() - s->started) <= MONERO_TX_SESSION_MS;
+  return s && !monero_session_interrupted() &&
+         (uint32_t)(getSysTime() - s->started) <= MONERO_TX_SESSION_MS;
 }
 
 /* The session if it is live and in `step`; otherwise NULL and the reason. */

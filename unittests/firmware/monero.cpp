@@ -450,6 +450,23 @@ TEST_F(MoneroSession, EveryRevocationWipesTheSession) {
   EXPECT_TRUE(signing_session_is_zero());
 }
 
+TEST_F(MoneroSession, UsbResetEndsSyncBeforeTheNextStep) {
+  const auto& c = monero_core_cases[0];
+  const auto request = init_request({transfer(c, true)});
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &request));
+  leave_home();
+  msg_transport_reset();
+  EXPECT_FALSE(monero_key_image_active());
+  EXPECT_EQ(AWAY_FROM_HOME, home_get_state());
+  toggle_screensaver();
+  EXPECT_EQ(AT_HOME, home_get_state());
+  EXPECT_TRUE(signing_session_is_zero());
+  EXPECT_FALSE(keepkey_before_message_dispatch(
+      MessageType_MessageType_MoneroKeyImageSyncStepRequest));
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &request));
+  EXPECT_TRUE(monero_key_image_active());
+}
+
 TEST_F(MoneroSession, DispatchGateKeepsOnlyStatusRequestsAndOwnSteps) {
   const auto cases = wallet_cases("abandon-account0");
   std::vector<MoneroTransferDetails> tds = {transfer(*cases[0], true)};

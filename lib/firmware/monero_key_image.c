@@ -59,14 +59,29 @@ static KeyImageSession* session(void) {
       SIGNING_SESSION_MONERO_KEY_IMAGE);
 }
 
+static bool interrupted;
+
+bool monero_session_interrupted(void) { return interrupted; }
+
+bool monero_session_invalidate(void) {
+  const SigningSessionOwner owner = signing_session_owner();
+  if (owner != SIGNING_SESSION_MONERO_KEY_IMAGE &&
+      owner != SIGNING_SESSION_MONERO_TX)
+    return false;
+  interrupted = true;
+  return true;
+}
+
 void monero_session_abort(void) {
   signing_session_release(SIGNING_SESSION_MONERO_KEY_IMAGE);
   signing_session_release(SIGNING_SESSION_MONERO_TX);
+  interrupted = false;
 }
 
 bool monero_key_image_active(void) {
   const KeyImageSession* s = session();
-  return s && (uint32_t)(getSysTime() - s->started) <= KEY_IMAGE_SESSION_MS;
+  return s && !interrupted &&
+         (uint32_t)(getSysTime() - s->started) <= KEY_IMAGE_SESSION_MS;
 }
 
 /* Handler/dispatch safe point. Activity predicates never revoke a handler's

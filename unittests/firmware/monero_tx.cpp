@@ -2129,6 +2129,21 @@ TEST_F(MoneroTx, SessionExpiresTenMinutesAfterBegin) {
   }
 }
 
+TEST_F(MoneroTx, UsbResetEndsSigningBeforeTheNextStep) {
+  Flow f(simple_plan());
+  ASSERT_EQ(MONERO_TX_OK, f.begin());
+  leave_home();
+  msg_transport_reset();
+  EXPECT_FALSE(monero_tx_active());
+  EXPECT_EQ(AWAY_FROM_HOME, home_get_state());
+  EXPECT_FALSE(keepkey_before_message_dispatch(
+      MessageType_MessageType_MoneroTxSetInputRequest));
+  EXPECT_EQ(AT_HOME, home_get_state());
+  EXPECT_TRUE(signing_session_is_zero());
+  ASSERT_EQ(MONERO_TX_OK, f.begin());
+  EXPECT_TRUE(monero_tx_active());
+}
+
 TEST_F(MoneroTx, DispatchGateKeepsOnlyOwnStepsAndStatusRequests) {
   const MessageType steps[] = {
       MessageType_MessageType_MoneroTxSetInputRequest,
@@ -2212,6 +2227,7 @@ int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_captured_titles(void);
+void kk_test_set_poll_hook(std::function<void()> hook);
 void kk_test_set_message_hook(
     std::function<void(MessageType, const void*)> hook);
 
@@ -2242,6 +2258,7 @@ class MoneroTxHandlers : public ::testing::Test {
     replay_rng("default");
   }
   void TearDown() override {
+    kk_test_set_poll_hook(nullptr);
     kk_test_set_message_hook(nullptr);
     fsm_abort_workflows();
     kkconfirm_drain();
@@ -2670,6 +2687,71 @@ TEST_F(MoneroTxHandlers, RefusalsAreClearFailuresBeforeAnyScreen) {
   fsm_msgMoneroTxInit(&g.plan.init);
   EXPECT_EQ(FailureType_Failure_NotInitialized, fsm_test_lastFailureCode());
   EXPECT_FALSE(monero_tx_active());
+}
+
+TEST_F(MoneroTxHandlers, UsbResetCancelsBothInitPrompts) {
+  Flow f(simple_plan());
+  MoneroKeyImageExportInitRequest sync{};
+  sync.has_num = sync.has_hash = true;
+  sync.num = 1;
+  sync.hash.size = 32;
+  sync.address_n_count = f.plan.init.address_n_count;
+  memcpy(sync.address_n, f.plan.init.address_n, sizeof(sync.address_n));
+  MoneroKeyImageExportInitAck ack{};
+  for (bool signing : {false, true}) {
+    SCOPED_TRACE(signing);
+    ASSERT_TRUE(kkconfirm_preload(10, 0));
+    written.clear();
+    int polls = 0;
+    kk_test_set_poll_hook([&] {
+      if (++polls == 1) msg_transport_reset();
+    });
+    if (signing) {
+      EXPECT_FALSE(reply(MessageType_MessageType_MoneroTxInitAck, &f.init_ack,
+                         [&] { fsm_msgMoneroTxInit(&f.plan.init); }));
+    } else {
+      EXPECT_FALSE(reply(MessageType_MessageType_MoneroKeyImageExportInitAck,
+                         &ack,
+                         [&] { fsm_msgMoneroKeyImageExportInit(&sync); }));
+    }
+    kk_test_set_poll_hook(nullptr);
+    EXPECT_EQ(1, polls);
+    EXPECT_EQ(std::vector<MessageType>{MessageType_MessageType_ButtonRequest},
+              written);
+    expect_wiped();
+    kkconfirm_drain();
+  }
+}
+
+TEST_F(MoneroTxHandlers, UsbResetUnwindsBothProversWithoutReply) {
+  for (bool clsag : {false, true}) {
+    SCOPED_TRACE(clsag);
+    Flow f(simple_plan());
+    ASSERT_EQ(MONERO_TX_OK, f.begin());
+    ASSERT_TRUE(inputs_and_first_output(f));
+    if (clsag) {
+      ASSERT_TRUE(output(f, 1));
+      ASSERT_TRUE(all_out(f));
+    }
+    written.clear();
+    int polls = 0;
+    kk_test_set_poll_hook([&] {
+      if (++polls != 1) return;
+      const auto before = signing_session_arena;
+      msg_transport_reset();
+      EXPECT_TRUE(msg_handler_rejected());
+      EXPECT_FALSE(monero_tx_active());
+      EXPECT_EQ(AWAY_FROM_HOME, home_get_state());
+      EXPECT_EQ(0, memcmp(&before, &signing_session_arena, sizeof(before)));
+    });
+    EXPECT_FALSE(clsag ? sign(f, 0) : output(f, 1));
+    kk_test_set_poll_hook(nullptr);
+    EXPECT_EQ(1, polls);
+    EXPECT_TRUE(written.empty());
+    EXPECT_EQ(AT_HOME, home_get_state());
+    expect_wiped();
+    kkconfirm_drain();
+  }
 }
 
 TEST_F(MoneroTxHandlers, CancelDuringTheRangeProofEndsTheSession) {

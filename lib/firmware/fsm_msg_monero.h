@@ -209,8 +209,7 @@ static void monero_ack(MessageType id, const void* resp) {
   layoutHome();
 }
 
-void fsm_msgMoneroKeyImageExportInit(
-    const MoneroKeyImageExportInitRequest* msg) {
+static void monero_key_image_init(const MoneroKeyImageExportInitRequest* msg) {
   monero_session_abort();
   CHECK_INITIALIZED
   if (!monero_check_request(msg->address_n, msg->address_n_count,
@@ -266,6 +265,13 @@ void fsm_msgMoneroKeyImageExportInit(
   layoutProgress(_("Syncing key images"), 0);
   RESP_INIT(MoneroKeyImageExportInitAck);
   monero_ack(MessageType_MessageType_MoneroKeyImageExportInitAck, resp);
+}
+
+void fsm_msgMoneroKeyImageExportInit(
+    const MoneroKeyImageExportInitRequest* msg) {
+  monero_initializing = true;
+  monero_key_image_init(msg);
+  monero_initializing = false;
 }
 
 void fsm_msgMoneroKeyImageSyncStep(const MoneroKeyImageSyncStepRequest* msg) {
@@ -492,7 +498,7 @@ static void monero_tx_fail_proving(MoneroTxResult result,
   monero_tx_fail(result);
 }
 
-void fsm_msgMoneroTxInit(const MoneroTxInitRequest* msg) {
+static void monero_tx_init(const MoneroTxInitRequest* msg) {
   monero_session_abort();
   CHECK_INITIALIZED
   /* Refuse unrelayable transactions before even a PIN prompt. */
@@ -544,6 +550,12 @@ void fsm_msgMoneroTxInit(const MoneroTxInitRequest* msg) {
   }
   monero_tx_show_progress(_("Signing Monero"), 0);
   monero_ack(MessageType_MessageType_MoneroTxInitAck, resp);
+}
+
+void fsm_msgMoneroTxInit(const MoneroTxInitRequest* msg) {
+  monero_initializing = true;
+  monero_tx_init(msg);
+  monero_initializing = false;
 }
 
 void fsm_msgMoneroTxSetInput(const MoneroTxSetInputRequest* msg) {
