@@ -88,8 +88,6 @@ std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_captured_titles(void);
 bool kkconfirm_openDebugPeer(void);
 bool kkconfirm_readDebugFrame(uint8_t frame[64]);
-void kkconfirm_capture_start(void);
-std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_capture_titles(void);
 extern "C" void keepkey_user_activity(void);  // lib/firmware/home_sm.c
 
@@ -4691,11 +4689,23 @@ InputScriptType orderScript(const std::vector<uint32_t>& path) {
 }
 NearSwapOrder orderMessage(const OrderFixture& o) {
   NearSwapOrder m = {};
+  const auto signature = contactHex(o.signature);
+  const auto size = strlen(o.terms);
+  if (signature.size() != sizeof(m.manager_signature.bytes) ||
+      strlen(o.signature) != 2 * signature.size() ||
+      size > sizeof(m.quote_projection.bytes) ||
+      o.payout.size() >
+          sizeof(m.payout_address_n) / sizeof(*m.payout_address_n) ||
+      o.refund.size() >
+          sizeof(m.refund_address_n) / sizeof(*m.refund_address_n)) {
+    ADD_FAILURE() << "Invalid 1Click fixture size: " << o.name;
+    return m;
+  }
   m.version = 1;
-  m.manager_signature.size = 64;
-  memcpy(m.manager_signature.bytes, contactHex(o.signature).data(), 64);
-  m.quote_projection.size = strlen(o.terms);
-  memcpy(m.quote_projection.bytes, o.terms, m.quote_projection.size);
+  m.manager_signature.size = signature.size();
+  memcpy(m.manager_signature.bytes, signature.data(), signature.size());
+  m.quote_projection.size = size;
+  memcpy(m.quote_projection.bytes, o.terms, size);
   m.payout_address_n_count = o.payout.size();
   m.refund_address_n_count = o.refund.size();
   std::copy(o.payout.begin(), o.payout.end(), m.payout_address_n);
@@ -5796,6 +5806,14 @@ TEST_F(ContactBookSigning, NearSwapOwners) {
     SCOPED_TRACE(o.name);
     auto m = orderMessage(o);
     auto pages = loadOrder(m);
+#if !ZCASH_PRIVACY
+    if (!strcmp(o.name, "eth-ua")) {
+      EXPECT_TRUE(pages.empty());
+      EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+      expectEmptySlot();
+      continue;
+    }
+#endif
     ASSERT_TRUE(contact_book_is_order()) << fsm_test_lastFailureMessage();
     ASSERT_FALSE(pages.empty());
     contact_book_clear();
