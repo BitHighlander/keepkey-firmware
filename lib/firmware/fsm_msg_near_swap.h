@@ -22,7 +22,8 @@ static bool near_standard_path(const NearChain* chain, const uint32_t* path,
       return tron_pathLabel(name, NEAR_NAME_SIZE, path, count);
     case NEAR_TON:
       if (path[1] != hard + 607 || count != 3) return false;
-      break;
+      /* ton_pathLabel reserves account names for the six-component path. */
+      return bip32_path_to_string(name, NEAR_NAME_SIZE, path, count);
     case NEAR_XRP:
     case NEAR_EVM:
       if (path[1] != hard + (chain->kind == NEAR_EVM ? 60 : 144) ||

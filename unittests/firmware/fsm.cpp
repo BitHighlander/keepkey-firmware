@@ -4906,6 +4906,8 @@ TEST_F(ContactBookSigning, NearSwapPaths) {
       {"eth-sol", {h + 44, h + 501, h}, nullptr},
       {"eth-sol", {h + 44, h + 501, h, h + 1}, nullptr},
       {"eth-sol", {h + 44, h + 501, h, h + 1234567890}, nullptr},
+      {"eth-ton", {h + 44, h + 607, h}, "m/44'/607'/0'"},
+      {"eth-ton", {h + 44, h + 607, h + 9}, "m/44'/607'/9'"},
       {"eth-ton", {h + 44, h + 607, h, h, h, h}, nullptr},
   };
   for (const auto& c : cases) {
@@ -5437,7 +5439,7 @@ TEST_F(ContactBookSigning, NearSwapDepositReset) {
     }
     EXPECT_EQ(std::string("~ Verified deposit\nSend ") +
                   verifiedOrder(c.pair).deposit.send +
-                  (c.kind == Payment::Eth ? "\n" : ""),
+                  (c.kind == Payment::Eth ? "\n" : " on Base"),
               body);
   }
 }
@@ -5615,6 +5617,19 @@ TEST_F(ContactBookSigning, NearSwapReviewShowsTheDepositFirst) {
               deposit);
     contact_book_clear();
   }
+}
+
+TEST_F(ContactBookSigning, NearSwapDepositNetworkWithoutRefundPath) {
+  auto m = namedOrder("arb-btc");
+  m.refund_address_n_count = 0;
+  const auto pages = loadOrder(m);
+  ASSERT_TRUE(contact_book_is_order());
+  std::string body;
+  for (const auto& page : pages) body += page;
+  EXPECT_EQ(
+      0u,
+      body.find(std::string("~ Verified deposit\nSend 0.01 ETH on Arbitrum\n") +
+                verifiedOrder("arb-btc").deposit.address));
 }
 
 TEST_F(ContactBookSigning, NearSwapMatchedPaymentReplacesTheOutputPage) {

@@ -480,7 +480,7 @@ static bool review_address(const char* title, char body[BODY_CHAR_MAX],
 
 bool near_swap_review(const NearOrder* v, const char* payout,
                       const char* refund) {
-  if (!near_swap_confirm(&v->deposit)) return false;
+  if (!v || !near_swap_confirm(&v->deposit)) return false;
   const char* title = payout ? "NEAR SWAP PAYOUT" : "PAYOUT NOT THIS KEEPKEY";
   char body[BODY_CHAR_MAX];
   /* Addresses and symbols repeat across EVM networks. Name every network but
@@ -508,7 +508,13 @@ bool near_swap_review(const NearOrder* v, const char* payout,
 }
 
 bool near_swap_confirm(const NearDeposit* deposit) {
+  if (!deposit || !deposit->source) return false;
+  const NearChain* chain = deposit->source;
+  const bool named = chain->kind == NEAR_EVM && chain != chains;
   char body[BODY_CHAR_MAX];
-  snprintf(body, sizeof(body), "~ Verified deposit\nSend %s", deposit->send);
-  return review_address("NEAR 1CLICK", body, deposit->address);
+  int n =
+      snprintf(body, sizeof(body), "~ Verified deposit\nSend %s%s%s",
+               deposit->send, named ? " on " : "", named ? chain->coin : "");
+  return n > 0 && (size_t)n < sizeof(body) &&
+         review_address("NEAR 1CLICK", body, deposit->address);
 }
