@@ -124,10 +124,12 @@ TEST(Erc7730Abi, RejectsDirtyAtomicAndDynamicPadding) {
 }
 
 TEST(Erc7730Abi, RejectsBadProgramsAndResourceExhaustion) {
-  Erc7730AbiNode cycle[] = {
-      {ERC7730_ABI_ARRAY, 0, 0, 1, 1},
+  const Erc7730AbiNode cycle[] = {
+      {ERC7730_ABI_TUPLE, 0, 1, 1, 0},
+      {ERC7730_ABI_ARRAY, 0, 1, 1, 1},  // array element points to itself
   };
-  Erc7730AbiProgram bad{cycle, 1, 0};
+  Erc7730AbiProgram bad{cycle, 2, 0};
+  EXPECT_EQ(ERC7730_ABI_BAD_PROGRAM, erc7730_abi_validate_program(&bad));
   std::array<uint8_t, 32> data{};
   EXPECT_EQ(erc7730_abi_validate(&bad, data.data(), data.size()),
             ERC7730_ABI_BAD_PROGRAM);

@@ -381,9 +381,9 @@ bool solana_schemaAppliesCertified(const SolanaInstrSchema* schema,
                                    const uint8_t signer[SOL_PUBKEY_SIZE],
                                    uint8_t* out_index);
 
-/* ── KKSOLSCM: several schemas in one signed payload (certified tier only).
+/* ── KKSOLSCM: one or more schemas in a signed payload (certified tier only).
  *   magic "KKSOLSCM"  8
- *   count             1   2..SOL_BUNDLE_MAX_ENTRIES
+ *   count             1   1..SOL_BUNDLE_MAX_ENTRIES
  *   per entry:        len(2, LE) then one complete KKSOLSC1 schema
  * One signature covers the whole payload. Every instruction that is not a
  * compute-budget / Memo / signer-account companion must be matched by exactly

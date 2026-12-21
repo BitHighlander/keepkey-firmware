@@ -4434,6 +4434,25 @@ TEST(Fsm, NonStandardUnlimitedApprovalShowsTheWarningFirst) {
     EXPECT_EQ("UNLIMITED approval", shown.titles[0]) << trailing;
   }
 }
+// These calls skip the ordinary send prompt. The warning itself must
+// consume the decline, and no signature may precede the failure.
+static void declineUnlimitedApproval(EthereumSignTx* msg, HDNode* node) {
+  bool signature = false;
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id != MessageType_MessageType_EthereumTxRequest) return;
+    const auto& r = *static_cast<const EthereumTxRequest*>(reply);
+    if (r.has_signature_r || r.has_signature_s || r.has_signature_v)
+      signature = true;
+  });
+  kkconfirm_capture_start();
+  ethereum_signing_init(msg, node, false);
+  kk_test_set_message_hook({});
+  kkconfirm_capture_finish();
+  EXPECT_EQ((std::vector<std::string>{"UNLIMITED approval 1/2"}),
+            kkconfirm_captured_titles());
+  EXPECT_FALSE(signature);
+}
+
 TEST(Fsm, PaddedZeroUnlimitedApprovalIsReviewedNotSigned) {
   kk_test_board_init();
   fsm_init();
@@ -4460,7 +4479,7 @@ TEST(Fsm, PaddedZeroUnlimitedApprovalIsReviewedNotSigned) {
   HDNode node = {};
   const uint8_t seed[32] = {1};
   ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
-  ethereum_signing_init(&msg, &node, false);
+  declineUnlimitedApproval(&msg, &node);
 
   EXPECT_FALSE(ethereum_signing_isInProgress());
   EXPECT_EQ(0u, msg.value.size)
@@ -4497,7 +4516,7 @@ TEST(Fsm, NativeValueUnlimitedApprovalIsReviewedNotSigned) {
   HDNode node = {};
   const uint8_t seed[32] = {1};
   ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
-  ethereum_signing_init(&msg, &node, false);
+  declineUnlimitedApproval(&msg, &node);
 
   EXPECT_FALSE(ethereum_signing_isInProgress());
   EXPECT_EQ(1u, msg.value.size);
@@ -4533,7 +4552,7 @@ TEST(Fsm, TrailingCalldataUnlimitedApprovalIsReviewedNotSigned) {
   HDNode node = {};
   const uint8_t seed[32] = {1};
   ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
-  ethereum_signing_init(&msg, &node, false);
+  declineUnlimitedApproval(&msg, &node);
 
   EXPECT_FALSE(ethereum_signing_isInProgress());
   EXPECT_EQ(1u, msg.value.size);

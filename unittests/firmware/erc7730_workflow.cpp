@@ -882,10 +882,21 @@ TEST(Erc7730Workflow, FirstPassRecordsTheAllowanceFacts) {
 // matched the reviewed digest, up to ERC7730_SUFFIX_SHOWN_MAX; a longer one
 // is refused before any signing pass. Chunks of 5 split words and the suffix.
 TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
-  for (size_t n :
-       {size_t{1}, size_t{24}, size_t{33}, size_t{127},
-        size_t{ERC7730_SUFFIX_SHOWN_MAX}, size_t{129}, size_t{300}}) {
+  const struct {
+    size_t length;
+    bool change;
+  } cases[] = {{1, false},
+               {24, false},
+               {33, false},
+               {127, false},
+               {ERC7730_SUFFIX_SHOWN_MAX, false},
+               {129, false},
+               {300, false},
+               {33, true}};
+  for (const auto& c : cases) {
+    const size_t n = c.length;
     SCOPED_TRACE(n);
+    SCOPED_TRACE(c.change);
     Erc7730Workflow workflow{};
     prepareTypedUintWorkflow(&workflow);
     workflow.typed_data = false;
@@ -901,6 +912,7 @@ TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
     data[31] = 42;
     for (size_t i = 0; i < n; i++) data[32 + i] = (uint8_t)(7 * i + 1);
     for (int pass = 0; pass < 2; pass++) {
+      if (pass == 1 && c.change) data.back() ^= 1;  // only the suffix
       if (workflow.phase == ERC7730_WORKFLOW_COMPLETE)
         ASSERT_TRUE(erc7730_workflow_resume_field(&workflow));
       ASSERT_TRUE(erc7730_workflow_restore_and_start_calldata(&workflow, &tx));
@@ -910,6 +922,12 @@ TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
             erc7730_workflow_calldata_feed(&workflow, data.data() + at, len),
             ERC7730_ABI_OK);
       }
+      if (pass == 1 && c.change) {
+        EXPECT_EQ(ERC7730_ABI_NON_CANONICAL,
+                  erc7730_workflow_calldata_finish(&workflow));
+        EXPECT_EQ(ERC7730_WORKFLOW_FAILED, workflow.phase);
+        break;
+      }
       if (n > ERC7730_SUFFIX_SHOWN_MAX) {
         EXPECT_EQ(erc7730_workflow_calldata_finish(&workflow),
                   ERC7730_ABI_BOUNDS);
@@ -918,7 +936,7 @@ TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
       }
       ASSERT_EQ(erc7730_workflow_calldata_finish(&workflow), ERC7730_ABI_OK);
     }
-    if (n > ERC7730_SUFFIX_SHOWN_MAX) continue;
+    if (c.change || n > ERC7730_SUFFIX_SHOWN_MAX) continue;
     EXPECT_EQ(workflow.suffix_length, n);
     uint8_t shown[ERC7730_SUFFIX_SHOWN_MAX];
     const size_t length = erc7730_workflow_suffix(&workflow, shown);
