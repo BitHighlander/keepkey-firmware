@@ -6,7 +6,6 @@
 #ifndef MONERO_CRYPTO_VECTORS_H
 #define MONERO_CRYPTO_VECTORS_H
 
-#include <stddef.h>
 #include <stdint.h>
 
 typedef struct XmrBppVector {
@@ -1443,7 +1442,7 @@ static const XmrTamper kXmrTampers[47] = {
      "r1 bit flip"},
     {'B', 0, 0, 165, 0, 0x10,
      {0},
-     "s1 byte flip"},
+     "s1 bit flip"},
     {'B', 0, 0, 192, 0, 0x01,
      {0},
      "d1 bit flip"},
@@ -1471,13 +1470,13 @@ static const XmrTamper kXmrTampers[47] = {
          0x11, 0x0a, 0xce, 0x61, 0x79, 0xd3, 0x43, 0x18, 0xa6, 0xef, 0x50, 0xb9,
          0xc2, 0xa3, 0x4b, 0xd7, 0x84, 0x71, 0xe5, 0xfb,
      },
-     "V[0] commits to amount + 1"},
+     "V[0] commits to amount + 1 mod 2^64"},
     {'B', 3, 0, 160, 0, 0x01,
      {0},
      "r1 bit flip"},
     {'B', 3, 0, 197, 0, 0x10,
      {0},
-     "s1 byte flip"},
+     "s1 bit flip"},
     {'B', 3, 0, 224, 0, 0x01,
      {0},
      "d1 bit flip"},
@@ -1505,7 +1504,7 @@ static const XmrTamper kXmrTampers[47] = {
          0x3b, 0x96, 0xcc, 0xa8, 0xc0, 0xfb, 0xa3, 0xdf, 0xaa, 0x88, 0xbb, 0x0d,
          0xc7, 0x06, 0xcd, 0x30, 0xff, 0xfc, 0x83, 0xfa,
      },
-     "V[0] commits to amount + 1"},
+     "V[0] commits to amount + 1 mod 2^64"},
     {'C', 0, 0, 1184, 0, 0x01,
      {0},
      "s[real] bit flip"},
