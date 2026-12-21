@@ -177,9 +177,8 @@ TEST(Monero, WatchKeyIsTheCoreViewSecret) {
 }
 
 TEST_F(MoneroSession, KeyImagesMatchMoneroCore) {
-  for (const char* wallet :
-       {"abandon-account0", "abandon-account1", "trezor-account0",
-        "trezor-account1"}) {
+  for (const char* wallet : {"abandon-account0", "abandon-account1",
+                             "trezor-account0", "trezor-account1"}) {
     const auto cases = wallet_cases(wallet);
     ASSERT_EQ(24u, cases.size());
     /* Half the outputs name their subaddress, the others are found among the
@@ -222,8 +221,7 @@ TEST_F(MoneroSession, KeyImagesMatchMoneroCore) {
           << cases[i]->label;
       EXPECT_EQ(0, std::memcmp(plain, cases[i]->key_image, 32))
           << cases[i]->label;
-      EXPECT_TRUE(
-          monero_probe_verify_signature(plain, cases[i]->output_public))
+      EXPECT_TRUE(monero_probe_verify_signature(plain, cases[i]->output_public))
           << cases[i]->label;
     }
   }
@@ -459,7 +457,8 @@ TEST_F(MoneroSession, DispatchGateKeepsOnlyStatusRequestsAndOwnSteps) {
   ASSERT_TRUE(monero_key_image_begin(cases[0]->key_seed, &init));
 
   for (MessageType keep :
-       {MessageType_MessageType_GetFeatures, MessageType_MessageType_GetCoinTable,
+       {MessageType_MessageType_GetFeatures,
+        MessageType_MessageType_GetCoinTable,
         MessageType_MessageType_MoneroKeyImageSyncStepRequest,
         MessageType_MessageType_MoneroKeyImageSyncFinalRequest}) {
     EXPECT_TRUE(keepkey_before_message_dispatch(keep)) << keep;
@@ -573,7 +572,8 @@ TEST_F(MoneroSession, DispatchExpiresAnIdleKeyImageSession) {
   advance_monero_test_clock(120001);
   keepkey_user_activity();
   EXPECT_EQ(SIGNING_SESSION_MONERO_KEY_IMAGE, signing_session_owner());
-  EXPECT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_GetFeatures));
+  EXPECT_TRUE(
+      keepkey_before_message_dispatch(MessageType_MessageType_GetFeatures));
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_TRUE(signing_session_is_zero());
   EXPECT_EQ(AT_HOME, home_get_state());
@@ -613,7 +613,8 @@ TEST(SigningSession, ZcashActivityPredicateDoesNotModifyTheArena) {
   EXPECT_TRUE(fsm_workflowInProgress());
   EXPECT_EQ(0, memcmp(&before, &signing_session_arena, sizeof(before)));
   leave_home();
-  ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  ASSERT_TRUE(
+      keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
   EXPECT_EQ(AT_HOME, home_get_state());
 }
 

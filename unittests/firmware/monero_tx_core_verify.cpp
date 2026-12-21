@@ -180,7 +180,7 @@ static bool verify(const std::string &blob, const rct::key &prefix_hash,
                 nonce.nonce, pid8),
             "encrypted payment ID");
     crypto::secret_key pid_sec;
-    memcpy((void*)&pid_sec, pid_view_secret.bytes, 32);
+    memcpy((void *)&pid_sec, pid_view_secret.bytes, 32);
     REQUIRE(hwdev.decrypt_payment_id(pid8, R, pid_sec), "decrypt payment ID");
     REQUIRE(pid8 == payment_id, "payment ID");
   }
@@ -195,8 +195,7 @@ static bool verify(const std::string &blob, const rct::key &prefix_hash,
     memcpy((void *)&view, outputs[j].view_secret.bytes, 32);
     memcpy(&spend, outputs[j].spend_public.bytes, 32);
     REQUIRE(tx.vout[j].amount == 0, "output amount");
-    REQUIRE(crypto::generate_key_derivation(R, view, derivation),
-            "derivation");
+    REQUIRE(crypto::generate_key_derivation(R, view, derivation), "derivation");
     REQUIRE(crypto::derive_public_key(derivation, j, spend, expected),
             "derive output key");
     REQUIRE(cryptonote::get_output_public_key(tx.vout[j], actual),
@@ -255,9 +254,8 @@ int main(int argc, char **argv) {
       // And no other network takes it for its own.
       for (unsigned other = 0; ok && other < 3; other++) {
         cryptonote::address_parse_info wrong;
-        if (other != network &&
-            cryptonote::get_account_address_from_str(wrong, nets[other],
-                                                     address))
+        if (other != network && cryptonote::get_account_address_from_str(
+                                    wrong, nets[other], address))
           ok = false;
       }
       records++;
@@ -269,8 +267,7 @@ int main(int argc, char **argv) {
         printf("  ^ expected %s\n", expect ? "accept" : "reject");
       }
       if (ok && expect)
-        address_rows += "    {\"" + name + "\",\n     \"" + address +
-                        "\"},\n";
+        address_rows += "    {\"" + name + "\",\n     \"" + address + "\"},\n";
       continue;
     }
     if (record != 'T') {
@@ -307,8 +304,8 @@ int main(int argc, char **argv) {
     bool ok = false;
     why.clear();
     try {
-      ok = verify(blob, prefix_hash, message, fee, inputs, outputs,
-                  payment_id, pid_view_secret, expect);
+      ok = verify(blob, prefix_hash, message, fee, inputs, outputs, payment_id,
+                  pid_view_secret, expect);
     } catch (const std::exception &e) {
       why = std::string("exception: ") + e.what();
     }
@@ -336,11 +333,12 @@ int main(int argc, char **argv) {
     }
   }
   const std::string core = std::string("v") + MONERO_VERSION;
-  printf("core=%s records=%d accepted=%d addresses=%d rejected=%d "
-         "disagreements=%d\n",
-         core.c_str(), records, accepted, accepted_addresses, rejected,
-         disagree);
-  if (disagree || !complete_vectors(accepted, accepted_addresses, rejected)) return 1;
+  printf(
+      "core=%s records=%d accepted=%d addresses=%d rejected=%d "
+      "disagreements=%d\n",
+      core.c_str(), records, accepted, accepted_addresses, rejected, disagree);
+  if (disagree || !complete_vectors(accepted, accepted_addresses, rejected))
+    return 1;
 
   FILE *out = fopen(argv[2], "w");
   if (!out) return 2;

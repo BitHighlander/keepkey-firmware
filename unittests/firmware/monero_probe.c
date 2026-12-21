@@ -26,7 +26,8 @@ bool monero_probe_verify_signature(const uint8_t plain[96],
   ge25519 P, I, hp, L, R, t;
   bignum256modm c, r, check;
   uint8_t transcript[96], c_bytes[32];
-  if (!ge25519_unpack_vartime(&P, out_key) || !ge25519_unpack_vartime(&I, plain))
+  if (!ge25519_unpack_vartime(&P, out_key) ||
+      !ge25519_unpack_vartime(&I, plain))
     return false;
   expand_raw256_modm(c, plain + 32);
   expand_raw256_modm(r, plain + 64);
