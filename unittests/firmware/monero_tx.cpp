@@ -31,6 +31,7 @@ bool keepkey_before_message_dispatch(MessageType msg_id);
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -336,6 +337,17 @@ struct Flow {
     return monero_tx_begin(node_key(), &plan.init, review.digest, &init_ack);
   }
 
+  bool accept_input(const MoneroTxSetInputAck& ack) {
+    /* Three header bytes and the trailing key image, even before offsets. */
+    if (!ack.has_vini || ack.vini.size < 3 + 32 ||
+        ack.vini.size > sizeof(ack.vini.bytes) ||
+        ack.vini.size > sizeof(MoneroTxInputViniRequest{}.vini.bytes) ||
+        ack.vini.size > sizeof(MoneroTxSignInputRequest{}.vini.bytes))
+      return false;
+    in_acks.push_back(ack);
+    return true;
+  }
+
   MoneroTxResult set_inputs() {
     for (const Input& in : plan.inputs) {
       MoneroTxSetInputRequest req = {};
@@ -344,7 +356,7 @@ struct Flow {
       MoneroTxSetInputAck ack = {};
       const MoneroTxResult r = monero_tx_set_input(&req, &ack);
       if (r != MONERO_TX_OK) return r;
-      in_acks.push_back(ack);
+      if (!accept_input(ack)) return MONERO_TX_ERR_INTERNAL;
     }
     /* Core's order: key images descending. */
     order.clear();
@@ -481,11 +493,12 @@ struct Flow {
     put_varint(tx, 1); /* one aggregate BP+ proof */
     append(tx, out_acks[1].bp_plus.bytes, out_acks[1].bp_plus.size);
     for (size_t k = 0; k < sign_acks.size(); ++k) {
-      uint8_t plain[18 * 32];
-      EXPECT_EQ(sizeof(plain) + 16, sign_acks[k].clsag_enc.size);
-      EXPECT_TRUE(monero_tx_probe_open(final_ack.opening_key.bytes, (uint32_t)k,
-                                       sign_acks[k].clsag_enc.bytes,
-                                       sign_acks[k].clsag_enc.size, plain));
+      uint8_t plain[MONERO_PROBE_CLSAG_BYTES];
+      const auto& sealed = sign_acks[k].clsag_enc;
+      if (!sign_acks[k].has_clsag_enc || sealed.size != sizeof(plain) + 16 ||
+          !monero_tx_probe_open(final_ack.opening_key.bytes, (uint32_t)k,
+                                sealed.bytes, sealed.size, plain))
+        return {};
       append(tx, plain, sizeof(plain));
     }
     for (const auto& ack : sign_acks) append(tx, ack.pseudo_out.bytes, 32);
@@ -534,6 +547,7 @@ void write_record(const Flow& f, const std::string& name, const Bytes& tx,
 
 /* The transaction must be, byte for byte, one Monero Core verified. */
 void expect_core_verified(const Flow& f, const Bytes& tx) {
+  ASSERT_FALSE(tx.empty());
   write_record(f, f.plan.name, tx, true);
   if (getenv("KK_XMR_TX_RECORDS")) return; /* generating: Core decides */
   const Bytes digest = keccak(tx);
@@ -634,6 +648,7 @@ TEST_F(MoneroTx, OneInputTwoOutputsVerifiesWithMoneroCore) {
   const Flow f = signed_flow(simple_plan());
   ASSERT_FALSE(::testing::Test::HasFailure());
   const Bytes tx = f.assemble();
+  ASSERT_FALSE(tx.empty());
   EXPECT_EQ(hex(keccak(f.prefix()).data(), 32),
             hex(f.all_out.tx_prefix_hash.bytes, 32));
   EXPECT_EQ(MONERO_TX_RCT_TYPE, f.all_out.rct_type);
@@ -731,6 +746,7 @@ TEST_F(MoneroTx, TwoInputsTwoOutputsVerifiesWithMoneroCore) {
   const Flow f = signed_flow(two_input_plan());
   ASSERT_FALSE(::testing::Test::HasFailure());
   const Bytes tx = f.assemble();
+  ASSERT_FALSE(tx.empty());
   EXPECT_EQ(hex(keccak(f.prefix()).data(), 32),
             hex(f.all_out.tx_prefix_hash.bytes, 32));
   /* Key images strictly decreasing, as Core orders inputs. */
@@ -825,6 +841,47 @@ TEST_F(MoneroTx, SendToOwnAddressWithLockIsRefused) {
     EXPECT_EQ(0u, f.init_ack.dst_hmacs_count);
     EXPECT_TRUE(signing_session_is_zero());
     EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  }
+}
+
+TEST_F(MoneroTx, RejectInvalidInputAcknowledgmentsBeforeSorting) {
+  Flow f(simple_plan());
+  MoneroTxSetInputAck ack{};
+  ack.vini.size = sizeof(ack.vini.bytes);
+  EXPECT_FALSE(f.accept_input(ack));
+  ack.has_vini = true;
+  for (size_t size :
+       {size_t{0}, size_t{31}, size_t{34}, sizeof(ack.vini.bytes) + 1}) {
+    ack.vini.size = size;
+    EXPECT_FALSE(f.accept_input(ack)) << size;
+  }
+  EXPECT_TRUE(f.in_acks.empty());
+  ack.vini.size = sizeof(ack.vini.bytes);
+  EXPECT_TRUE(f.accept_input(ack));
+}
+
+TEST_F(MoneroTx, MalformedSignatureStopsAssembly) {
+  Flow f = signed_flow(simple_plan());
+  ASSERT_FALSE(::testing::Test::HasFailure());
+  ASSERT_EQ(1u, f.sign_acks.size());
+  ASSERT_FALSE(f.assemble().empty());
+  auto& sealed = f.sign_acks[0].clsag_enc;
+  --sealed.size;
+  EXPECT_TRUE(f.assemble().empty());
+  ++sealed.size;
+  sealed.bytes[sealed.size - 1] ^= 1;
+  EXPECT_TRUE(f.assemble().empty());
+}
+
+TEST(MoneroFixtures, WrongSignatureLengthLeavesTheDestinationUntouched) {
+  uint8_t key[32]{};
+  uint8_t sealed[MONERO_PROBE_CLSAG_BYTES + 16 + 1]{};
+  uint8_t plain[MONERO_PROBE_CLSAG_BYTES + 1];
+  for (size_t size : {sizeof(sealed) - 2, sizeof(sealed)}) {
+    memset(plain, 0xa5, sizeof(plain));
+    EXPECT_FALSE(monero_tx_probe_open(key, 0, sealed, size, plain));
+    EXPECT_TRUE(std::all_of(std::begin(plain), std::end(plain),
+                            [](uint8_t byte) { return byte == 0xa5; }));
   }
 }
 
@@ -2380,7 +2437,7 @@ class MoneroTxHandlers : public ::testing::Test {
       if (!reply(MessageType_MessageType_MoneroTxSetInputAck, &ack,
                  [&] { fsm_msgMoneroTxSetInput(&req); }))
         return false;
-      f.in_acks.push_back(ack);
+      if (!f.accept_input(ack)) return false;
     }
     for (uint32_t i = 0; i < f.in_acks.size(); ++i) f.order.push_back(i);
     std::sort(f.order.begin(), f.order.end(), [&](uint32_t a, uint32_t b) {
@@ -2506,6 +2563,7 @@ TEST_F(MoneroTxHandlers, ReviewThenSignTheCoreVerifiedTransaction) {
 
   /* Byte for byte the transaction Monero Core verified for this plan. */
   const Bytes tx = f.assemble();
+  ASSERT_FALSE(tx.empty());
   const Bytes digest = keccak(tx);
   bool found = false;
   for (size_t i = 0; i < MONERO_TX_VECTOR_COUNT; ++i) {

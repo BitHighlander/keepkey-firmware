@@ -134,13 +134,15 @@ bool monero_tx_probe_open(const uint8_t key[32], uint32_t position,
                           const uint8_t* sealed, size_t size, uint8_t* plain) {
   chacha20poly1305_ctx ctx;
   uint8_t tag[16], nonce[12] = {0};
-  if (size < 16) return false;
+  if (!key || !sealed || !plain ||
+      size != MONERO_PROBE_CLSAG_BYTES + sizeof(tag))
+    return false;
   memcpy(nonce, &position, 4);
   rfc7539_init(&ctx, key, nonce);
-  chacha20poly1305_decrypt(&ctx, sealed, plain, size - 16);
-  rfc7539_finish(&ctx, 0, (int64_t)(size - 16), tag);
+  chacha20poly1305_decrypt(&ctx, sealed, plain, MONERO_PROBE_CLSAG_BYTES);
+  rfc7539_finish(&ctx, 0, MONERO_PROBE_CLSAG_BYTES, tag);
   memzero(&ctx, sizeof(ctx));
-  return memcmp(tag, sealed + size - 16, 16) == 0;
+  return memcmp(tag, sealed + MONERO_PROBE_CLSAG_BYTES, sizeof(tag)) == 0;
 }
 
 bool monero_tx_probe_decode_address(const char* address, uint64_t* tag,
