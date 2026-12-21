@@ -1063,19 +1063,26 @@ static void confirm_deferred_fee_and_sign(void) {
   finalize_eip1559_and_send_signature();
 }
 
-/* What the device can truthfully say about calldata it cannot decode. */
+/* Calldata the first chunk must carry when the device cannot decode it: the
+ * selector and four words, through a Safe exec's `operation`. */
+#define ETHEREUM_UNVERIFIED_PREFIX 132u
+
 /* execTransaction and the module and Roles execs: `operation` is argument 3.
- * Nonzero runs the callee's code as the Safe (the Bybit drain). */
+ * Nonzero runs the callee's code as the Safe (the Bybit drain). Asked whether
+ * AdvancedMode is on or off. */
 static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
   static const uint8_t zero[32] = {0};
   const uint8_t* data = msg->data_initial_chunk.bytes;
-  if (!erc7730_safe_exec_selector(data) || !memcmp(data + 100, zero, 32))
+  if (msg->to.size != 20 ||
+      msg->data_initial_chunk.size < ETHEREUM_UNVERIFIED_PREFIX ||
+      !erc7730_safe_exec_selector(data) || !memcmp(data + 100, zero, 32))
     return true;
   return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
                  "Runs other code as your Safe. It can take everything the "
                  "Safe holds.");
 }
 
+/* What the device can truthfully say about calldata it cannot decode. */
 static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
   char to[43] = "New contract";
   char selector[11] = "unknown";
@@ -1100,9 +1107,7 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
                  "%s%s\nData %lu bytes\nValue %s",
                  msg->to.size ? "Selector " : "Init code",
                  msg->to.size ? selector : "", (unsigned long)data_total,
-                 value) &&
-         (msg->to.size != 20 || msg->data_initial_chunk.size < 132 ||
-          ethereum_confirmDelegatecall(msg));
+                 value);
 }
 
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
@@ -1567,24 +1572,27 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   // An unknown token's transfer() or approve() (token == UnknownToken) was
   // reviewed above in full: contract, counterparty and base units.
   if (token == NULL && data_total > 0 && data_needs_confirm) {
+    /* A host may not keep the selector or a Safe's operation off the review
+     * by sending a tiny first chunk, in either mode. That is a refusal, not a
+     * decline. */
+    if (msg->data_initial_chunk.size < (data_total < ETHEREUM_UNVERIFIED_PREFIX
+                                            ? data_total
+                                            : ETHEREUM_UNVERIFIED_PREFIX)) {
+      fsm_sendFailure(FailureType_Failure_SyntaxError,
+                      _("Data arrived in a shape the device will not sign"));
+      ethereum_signing_abort();
+      return;
+    }
     /* Unrecognised contract data. With AdvancedMode off it takes a one-off
-     * warning; the answer must be honoured (GH #433). */
-    if (!storage_isPolicyEnabled("AdvancedMode")) {
-      /* A host may not keep the selector or a Safe's operation off the warning
-       * by sending a tiny first chunk. That is a refusal, not a decline. */
-      if (msg->data_initial_chunk.size <
-          (data_total < 132 ? data_total : 132)) {
-        fsm_sendFailure(FailureType_Failure_SyntaxError,
-                        _("Data arrived in a shape the device will not sign"));
-        ethereum_signing_abort();
-        return;
-      }
-      if (!ethereum_confirmUnverified(msg)) {
-        fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                        "Signing cancelled by user");
-        ethereum_signing_abort();
-        return;
-      }
+     * warning; a Safe DELEGATECALL is warned of in either mode. The answer
+     * must be honoured (GH #433). */
+    if (!(storage_isPolicyEnabled("AdvancedMode") ||
+          ethereum_confirmUnverified(msg)) ||
+        !ethereum_confirmDelegatecall(msg)) {
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      "Signing cancelled by user");
+      ethereum_signing_abort();
+      return;
     }
 
     /* The initial protobuf carries at most 1024 bytes, while data_total may be
