@@ -5708,6 +5708,62 @@ TEST_F(ContactBookSigning, NearSwapMatchedPaymentReplacesTheOutputPage) {
   }
 }
 
+TEST_F(ContactBookSigning, NearSwapStreamedTransferRequiresCompleteData) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  struct RestorePolicy {
+    ~RestorePolicy() { storage_setPolicy("AdvancedMode", false); }
+  } restore;
+  const auto order = verifiedOrder("usdceth-zec");
+  auto tx = contactTx(order.deposit.token);
+  tx.value.size = 0;
+  tx.has_data_length = tx.has_data_initial_chunk = true;
+  tx.data_length = 68;
+  auto data = tx.data_initial_chunk.bytes;
+  memcpy(data, "\xa9\x05\x9c\xbb", 4);
+  ASSERT_TRUE(near_swap_evm_address(order.deposit.address, data + 16));
+  const auto amount = orderUnits(order, 1);
+  std::copy(amount.begin(), amount.end(), data + 36);
+  for (unsigned split : {1u, 4u, 36u, 67u}) {
+    SCOPED_TRACE(split);
+    tx.data_initial_chunk.size = split;
+    for (bool loaded : {false, true}) {
+      SCOPED_TRACE(loaded);
+      if (loaded) {
+        loadOrder(namedOrder("usdceth-zec"));
+        ASSERT_TRUE(contact_book_is_order());
+      }
+      fsm_test_clearLastFailure();
+      ASSERT_TRUE(kkconfirm_preload(12, 1));
+      bool requested = false, signed_tx = false;
+      kk_test_set_message_hook([&](MessageType id, const void* msg) {
+        if (id != MessageType_MessageType_EthereumTxRequest) return;
+        const auto* reply = static_cast<const EthereumTxRequest*>(msg);
+        requested |= reply->has_data_length;
+        signed_tx |= reply->has_signature_v;
+      });
+      receiveMessage(MessageType_MessageType_EthereumSignTx,
+                     EthereumSignTx_fields, &tx);
+      if (requested) {
+        EthereumTxAck ack = {};
+        ack.has_data_chunk = true;
+        ack.data_chunk.size = tx.data_length - split;
+        memcpy(ack.data_chunk.bytes, data + split, ack.data_chunk.size);
+        receiveMessage(MessageType_MessageType_EthereumTxAck,
+                       EthereumTxAck_fields, &ack);
+      }
+      kk_test_set_message_hook({});
+      kkconfirm_drain();
+      EXPECT_EQ(!loaded, requested);
+      EXPECT_EQ(!loaded, signed_tx);
+      EXPECT_EQ(loaded ? FailureType_Failure_SyntaxError : 0,
+                fsm_test_lastFailureCode())
+          << fsm_test_lastFailureMessage();
+      EXPECT_FALSE(ethereum_signing_isInProgress());
+      expectEmptySlot();
+    }
+  }
+}
+
 TEST_F(ContactBookSigning, NearSwapAnotherAmountIsRefused) {
   for (const auto& c : matched) {
     for (int delta : {1, -1}) {
