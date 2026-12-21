@@ -379,7 +379,7 @@ jobs:
       # artifacts must clear it too, not just the 16 KiB linker ASSERT.
       - name: SRAM budget gate (${{ matrix.variant }})
         run: |
-          pip install --quiet pyelftools
+          pip install --quiet --require-hashes -r tools/requirements-sram.txt
           python3 tools/check_sram_budget.py \
             --elf release/firmware.keepkey.elf \
             --lto-map audited-arm/firmware.keepkey.map \

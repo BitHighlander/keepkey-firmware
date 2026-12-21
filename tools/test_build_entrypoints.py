@@ -88,6 +88,16 @@ class BuildEntrypoints(unittest.TestCase):
                 with self.subTest(stub=stub):
                     self.assertNotEqual(0, subprocess.call(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d))
 
+    def test_sram_gates_install_the_pinned_dependency(self):
+        for workflow in ("ci.yml", "release.yml"):
+            with self.subTest(workflow=workflow):
+                source = (ROOT / ".github/workflows" / workflow).read_text()
+                gate = source.split("- name: SRAM budget gate (", 1)[1].split("\n\n", 1)[0]
+                commands = gate.split("run: |", 1)[1].strip().splitlines()
+                self.assertEqual("pip install --quiet --require-hashes -r tools/requirements-sram.txt",
+                                 commands[0])
+                self.assertIn("python3 tools/check_sram_budget.py", commands[1])
+
     def test_release_stages_only_verified_evidence(self):
         import hashlib
         import textwrap
