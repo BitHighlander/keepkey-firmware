@@ -376,8 +376,8 @@ static void delay_tick(void) {
 
 #ifdef EMULATOR
 /* Serve a host packet as soon as it lands, not after the tick's sleep: one
- * packet per millisecond made every emulator message cost several. The clock
- * still ticks once per elapsed millisecond. */
+ * packet per millisecond made a multi-packet request cost a millisecond per
+ * packet. The clock still ticks once per elapsed millisecond. */
 static int (*host_packet_wait)(int ms);
 void timer_set_host_packet_wait(int (*wait)(int ms)) {
   host_packet_wait = wait;
@@ -386,11 +386,11 @@ void timer_set_host_packet_wait(int (*wait)(int ms)) {
 static bool delay_host_packet_waiting(void) {
   if (!poll_driven_timer || !host_packet_wait) return false;
   uint64_t now = monotonic_ms();
-  return now < tick_due_ms && host_packet_wait((int)(tick_due_ms - now));
+  /* A packet that lands on the tick boundary waits for the tick. */
+  return now < tick_due_ms && host_packet_wait((int)(tick_due_ms - now)) &&
+         monotonic_ms() < tick_due_ms;
 }
-#endif
 
-#ifdef EMULATOR
 void timer_poll_ticks(uint32_t ms) {
   while (ms--) timerisr_usr();
   if (poll_driven_timer) tick_due_ms = monotonic_ms() + 1;
@@ -441,7 +441,8 @@ void delay_ms_with_callback(uint32_t ms, callback_func_t callback_func,
     if (remaining_delay % frequency_ms == 0) {
       (*callback_func)();
 #ifdef EMULATOR
-      if (delay_host_packet_waiting()) continue;
+      /* Only the main loop's every-millisecond callback reads packets. */
+      if (frequency_ms == 1 && delay_host_packet_waiting()) continue;
 #endif
     }
     delay_tick();

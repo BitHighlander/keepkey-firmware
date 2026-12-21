@@ -175,6 +175,25 @@ TEST_F(EmulatorLifecycle, HostDrivenDelaysAdvanceWithoutSignals) {
   EXPECT_EQ(10u, getSysTime() - before);
 }
 
+// A queued host packet cuts the tick's sleep short for the main loop's
+// every-millisecond callback only; a slower callback (the PIN backoff's
+// progress bar) must not spin on a packet it never reads.
+TEST_F(EmulatorLifecycle, QueuedHostPacketWakesOnlyTheMainLoop) {
+  static int calls;
+  timer_set_host_packet_wait([](int) { return 1; });
+  calls = 0;
+  uint32_t before = getSysTime();
+  delay_ms_with_callback(10, [] { calls++; }, 2);
+  EXPECT_EQ(5, calls);
+  EXPECT_EQ(10u, getSysTime() - before);
+  calls = 0;
+  before = getSysTime();
+  delay_ms_with_callback(10, [] { calls++; }, 1);
+  EXPECT_GT(calls, 10);
+  EXPECT_EQ(10u, getSysTime() - before);
+  timer_set_host_packet_wait(nullptr);
+}
+
 TEST_F(EmulatorLifecycle, ThreePinFailuresStillReachPinPrompt) {
   storage_setPin("1234");
   for (int i = 0; i < 3; ++i) storage_increasePinFails();
