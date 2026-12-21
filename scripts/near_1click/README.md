@@ -24,8 +24,11 @@ first, then the payout and refund. The deposit mark verifies the recipient on
 its network. The send amount on that page is the quote amount.
 
 With capability 39, the device compares the payment when it can identify
-the asset and amount. An exact match replaces the signer's output page with
-the verified deposit. A different comparable amount or asset, a second
+the asset and amount. An exact match normally replaces the signer's output
+page with the verified deposit. Shielded Zcash keeps its amount, full
+recipient and memo review as well. For transparent Zcash, TEX and t1
+representations of the same key count as the same destination.
+A different comparable amount or asset, a second
 payment to the deposit in the same request, or an unaccepted spelling of the
 deposit triggers NEAR 1CLICK REFUSED.
 

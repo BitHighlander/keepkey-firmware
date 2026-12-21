@@ -2259,6 +2259,19 @@ bool zcashShown(const ZcashTexRun& run, const std::string& text) {
 }
 }  // namespace
 
+NearDeposit nearTestDeposit(const char* pair);
+
+static NearDeposit zcashOrder(uint64_t amount) {
+  NearDeposit deposit = nearTestDeposit("zec-eth");
+  snprintf(deposit.send, sizeof(deposit.send), "%llu.%08llu ZEC",
+           (unsigned long long)(amount / 100000000),
+           (unsigned long long)(amount % 100000000));
+  memset(deposit.amount, 0, sizeof(deposit.amount));
+  for (size_t i = 0; i < sizeof(amount); ++i)
+    deposit.amount[sizeof(deposit.amount) - 1 - i] = amount >> (8 * i);
+  return deposit;
+}
+
 // ZIP 320 TEX step 1, built by librustzcash: a v6 NU6.3 transaction spending
 // an Orchard note to the account's own one-time address m/44'/133'/0'/2/0.
 // With that path the device proves the script pays its own key and shows a
@@ -2292,10 +2305,11 @@ TEST_F(ReviewHandlers, ZcashTexStep1PaysTheOwnOneTimeAddress) {
     kExternal,
     kOtherAccount,
     kTex,
-    kTexNoPath
+    kTexNoPath,
+    kSignedTexNoHint
   };
   for (Case c : {kOwn, kNoPath, kOtherIndex, kExternal, kOtherAccount, kTex,
-                 kTexNoPath}) {
+                 kTexNoPath, kSignedTexNoHint}) {
     SCOPED_TRACE(c);
     ZcashSignPCZT msg = zcashV6Request(
         2, digest, 0x03, kZcashTexStep1ValueBalance, kZcashTexStep1Fee);
@@ -2305,11 +2319,17 @@ TEST_F(ReviewHandlers, ZcashTexStep1PaysTheOwnOneTimeAddress) {
     ASSERT_TRUE(zcash_compute_orchard_transparent_sig_digest(
         NULL, 0, &info, 1, msg.transparent_digest.bytes));
     ZcashTransparentOutput out = zcashOutput(script, kZcashTexStep1OutputValue);
-    if (c != kNoPath && c != kTexNoPath)
+    if (c != kNoPath && c != kTexNoPath && c != kSignedTexNoHint)
       zcashSetPath(out.address_n, &out.address_n_count,
                    c == kOtherAccount ? 1 : 0, c == kExternal ? 0 : 2,
                    c == kOtherIndex ? 1 : 0);
     if (c == kTex || c == kTexNoPath) out.has_is_tex = out.is_tex = true;
+    if (c == kSignedTexNoHint) {
+      auto order = zcashOrder(out.amount);
+      ASSERT_TRUE(zcash_tex_address(script.data() + 3, order.address,
+                                    sizeof(order.address)));
+      contact_book_store_order(&order);
+    }
 
     const auto run = zcashRunTex(msg, {out}, {}, actions);
     if (c == kOwn || c == kNoPath) {
@@ -2331,7 +2351,9 @@ TEST_F(ReviewHandlers, ZcashTexStep1PaysTheOwnOneTimeAddress) {
         : c == kExternal     ? "Output path must be a one-time address"
         : c == kOtherAccount ? "Account does not match approved session"
         : c == kTex          ? "A one-time address is not a TEX"
-                    : "A TEX output needs a transparent-only transaction",
+        : c == kSignedTexNoHint
+            ? "Refused: not the signed 1Click payment"
+            : "A TEX output needs a transparent-only transaction",
         fsm_test_lastFailureMessage());
     EXPECT_FALSE(zcashShown(run, t1));
     EXPECT_FALSE(zcashShown(run, "TEX"));
@@ -2406,9 +2428,6 @@ void zcashTexClaimDigest(ZcashTexStep2& t) {
 }
 }  // namespace
 
-#if !BITCOIN_ONLY
-NearDeposit nearTestDeposit(const char* pair);
-
 TEST_F(ReviewHandlers, ZcashNearShieldedValueAndRepeat) {
   enum Case { kMatch, kMismatch, kRepeat };
   for (Case c : {kMatch, kMismatch, kRepeat}) {
@@ -2423,17 +2442,10 @@ TEST_F(ReviewHandlers, ZcashNearShieldedValueAndRepeat) {
     zcashBundleDigest(actions, 10000, digest);
     auto msg = zcashSignRequest(actions.size(), digest, 10000, 10000);
 
-    NearDeposit deposit = nearTestDeposit("zec-eth");
+    auto deposit = zcashOrder(actions[0].value + (c == kMismatch));
     ASSERT_TRUE(zcash_orchard_receiver_to_unified_address(
         actions[0].recipient.bytes, "u", deposit.address,
         sizeof(deposit.address)));
-    ASSERT_EQ(20000u, actions[0].value);
-    const uint64_t amount = actions[0].value + (c == kMismatch);
-    snprintf(deposit.send, sizeof(deposit.send), "0.%08llu ZEC",
-             (unsigned long long)amount);
-    memset(deposit.amount, 0, sizeof(deposit.amount));
-    for (size_t i = 0; i < sizeof(amount); ++i)
-      deposit.amount[sizeof(deposit.amount) - 1 - i] = amount >> (8 * i);
     contact_book_store_order(&deposit);
     const auto run = zcashRunTex(msg, {}, {}, actions);
     EXPECT_EQ(c != kMismatch, zcashShown(run, "~ Verified deposit"));
@@ -2468,19 +2480,45 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
   const std::string page =
       std::string("Send transparent ZEC?\n") + deposit.address;
 
-  enum Case { kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice };
+  enum Case {
+    kBaseline,
+    kMatched,
+    kMore,
+    kLess,
+    kOneTime,
+    kOther,
+    kTwice,
+    kMarkedTex,
+    kMarkedMore,
+    kMixedTwice,
+    kUnmarkedTex,
+    kUnmarkedMore,
+    kOtherTex
+  };
   std::vector<std::string> baseline;
-  for (Case c : {kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice}) {
+  for (Case c :
+       {kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice, kMarkedTex,
+        kMarkedMore, kMixedTwice, kUnmarkedTex, kUnmarkedMore, kOtherTex}) {
     SCOPED_TRACE(c);
     auto t = zcashTexStep2(false);
-    const uint64_t amount = 5000000 + (c == kMore) - (c == kLess);
+    auto order = deposit;
+    if (c == kUnmarkedTex || c == kUnmarkedMore)
+      ASSERT_TRUE(
+          zcash_tex_address(raw + 2, order.address, sizeof(order.address)));
+    const bool more = c == kMore || c == kMarkedMore || c == kUnmarkedMore;
+    const bool other = c == kOther || c == kOtherTex;
+    const bool twice = c == kTwice || c == kMixedTwice;
+    const uint64_t amount = 5000000 + more - (c == kLess);
     std::vector<ZcashTransparentOutput> outputs = {
-        zcashOutput(c == kOther ? t.output_script : script, amount)};
+        zcashOutput(other ? t.output_script : script, amount)};
     if (c == kOneTime) {
       outputs.push_back(zcashOutput(t.input_script, 20000));
       zcashSetPath(outputs[1].address_n, &outputs[1].address_n_count, 0, 2, 0);
     }
-    if (c == kTwice) outputs.push_back(outputs[0]);
+    if (twice) outputs.push_back(outputs[0]);
+    if (c == kMarkedTex || c == kMarkedMore || c == kMixedTwice ||
+        c == kOtherTex)
+      outputs.back().has_is_tex = outputs.back().is_tex = true;
     t.msg.n_transparent_outputs = outputs.size();
     t.input.amount = kZcashTexStep2Fee;
     std::vector<ZcashTransparentOutputDigestInfo> info;
@@ -2498,16 +2536,18 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
         &in, 1, info.data(), info.size(), t.msg.transparent_digest.bytes));
     zcashSet(t.msg.sapling_digest, std::vector<uint8_t>(32));
     zcashPersonal("ZTxIdSaplingHash", {}, t.msg.sapling_digest.bytes);
-    if (c != kBaseline) contact_book_store_order(&deposit);
+    if (c != kBaseline) contact_book_store_order(&order);
 
     const auto run = zcashRunTex(t.msg, outputs, {t.input}, {});
     const bool shown = zcashShown(run, "~ Verified deposit\nSend 0.05 ZEC");
-    if (c == kMore || c == kLess || c == kTwice) {
+    if (more || c == kLess || twice) {
       EXPECT_EQ(FailureType_Failure_ActionCancelled,
                 fsm_test_lastFailureCode());
+      EXPECT_STREQ("Refused: not the signed 1Click payment",
+                   fsm_test_lastFailureMessage());
       EXPECT_FALSE(run.signed_pczt);
       EXPECT_TRUE(run.transparent.empty());
-      EXPECT_EQ(c == kTwice, shown);
+      EXPECT_EQ(twice, shown);
       EXPECT_FALSE(contact_book_is_order());
       continue;
     }
@@ -2515,8 +2555,10 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
         << fsm_test_lastFailureMessage();
     EXPECT_TRUE(run.signed_pczt);
     EXPECT_EQ(1u, run.transparent.size());
-    EXPECT_EQ(c == kMatched || c == kOneTime, shown);
+    EXPECT_EQ(c != kBaseline && !other, shown);
+    if (shown) EXPECT_TRUE(zcashShown(run, order.address));
     EXPECT_EQ(c == kBaseline, zcashShown(run, page));
+    EXPECT_EQ(c == kOtherTex, zcashShown(run, "Send to TEX address?\ntex1"));
     EXPECT_EQ(c == kOther, zcashShown(run, "Send transparent ZEC?\nt1VmmGiy"));
     EXPECT_EQ(c == kOneTime, zcashShown(run, "To your one-time address:\n"));
     if (c == kBaseline) baseline = run.screens;
@@ -2535,7 +2577,6 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
     contact_book_clear();
   }
 }
-#endif
 
 TEST_F(OfflineHandlers, ZcashFailedReplyReleasesArena) {
   auto t = zcashTexStep2(false);
