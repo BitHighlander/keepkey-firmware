@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import runpy
 import xml.etree.ElementTree as ET
 
 
@@ -40,6 +41,9 @@ def identity(nodeid):
 
 
 def merge(parts, count, output):
+    # Load the report policy only in the merger, outside pytest workers.
+    report = Path(__file__).resolve().parents[1] / "generate-test-report.py"
+    case_status = runpy.run_path(str(report))["case_status"]
     workers = [parts / ("broad-%d" % i) for i in range(count)]
     if not workers or set(parts.glob("broad-*")) != set(workers):
         raise ValueError("missing or unexpected broad shard")
@@ -73,7 +77,7 @@ def merge(parts, count, output):
                 list(suite.iter("testcase")) != cases or suite.find(".//testsuite") is not None or
                 [(c.get("classname"), c.get("name")) for c in cases] != expected[index::count]):
             raise ValueError("JUnit does not match assigned tests in %s" % path)
-        skips = sum(c.find("skipped") is not None for c in cases)
+        skips = sum(case_status(c) == "skip" for c in cases)
         counts = dict(tests=len(cases), skipped=skips, failures=0, errors=0)
         duration = float(suite.get("time", "0"))
         if (not math.isfinite(duration) or duration < 0 or

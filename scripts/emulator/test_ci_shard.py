@@ -67,6 +67,25 @@ class Shards(unittest.TestCase):
             ci_shard.merge(self.parts, 2, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_normalizes_nonexecuted_cases_before_counting_skips(self):
+        source = self.xml.read_text()
+        for attr, value in (("status", "notrun"), ("result", "suppressed"), ("disabled", "true")):
+            with self.subTest(attr=attr):
+                suite = ET.fromstring(source).find("testsuite")
+                case = suite.find("testcase")
+                case.remove(case.find("skipped"))
+                case.set(attr, value)
+                suite.set("skipped", "0")
+                ET.ElementTree(suite).write(self.xml)
+                self.reject()
+                suite.set("skipped", "1")
+                ET.ElementTree(suite).write(self.xml)
+                ci_shard.merge(self.parts, 2, self.output)
+                merged = ET.parse(self.output).find("testsuite")
+                self.assertEqual("1", merged.get("skipped"))
+                self.assertIsNotNone(merged[1].find("skipped"))
+                self.output.unlink()
+
     def test_missing_and_unexpected_worker(self):
         (self.parts / "broad-1").rename(self.parts / "broad-2")
         self.reject()
