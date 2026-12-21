@@ -15,7 +15,7 @@ RUN apk add --no-cache python3-dev gcc musl-dev
 # pytest-timeout: a protocol/UI mismatch between firmware and the pinned tests
 # deadlocks -- firmware waits for a ButtonAck the test never sends, the test waits
 # for a response that never comes -- and without a per-test bound that consumes the
-# entire 30-minute job budget and takes Phase 2 with it. See #466.
+# entire 35-minute worker budget and takes Phase 2 with it. See #466.
 RUN python3 -m pip install --no-cache-dir rlp eth-keys eth-utils pycryptodome pytest-timeout
 
 WORKDIR /kkemu

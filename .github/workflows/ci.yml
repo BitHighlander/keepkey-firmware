@@ -1,14 +1,16 @@
 # KeepKey Firmware CI Pipeline
 #
-# FAIL FAST — quick checks gate everything, no wasted compute.
+# Lint, submodule and secret checks gate product builds. Static analysis
+# and crypto tests run independently and feed ci-gate.
 #
-# Stage 1: GATE (seconds, no Docker)
+# Stage 1: GATE (independent checks)
 #   ├─ lint-format        clang-format diff check
 #   ├─ static-analysis    cppcheck static analysis
 #   ├─ secret-scan        gitleaks credential detection
-#   └─ check-submodules   verify all deps present
+#   ├─ check-submodules   verify all deps present
+#   └─ crypto-tests       standalone crypto suite
 #
-# Stage 2: BUILD (parallel, gated by Stage 1)
+# Stage 2: BUILD (parallel after the three build prerequisites)
 #   ├─ build-python-tests Python test environment for each product
 #   ├─ build-emulator     Docker image → artifact  [matrix: full / bitcoin-only]
 #   └─ build-arm-firmware cross-compile → .bin/.elf (downloadable)  [same matrix]
@@ -19,8 +21,9 @@
 #   ├─ python-workers          screenshots, contracts, isolated reviews and broad tests
 #   └─ python-integration-tests  verify and combine evidence for each product
 #
-# Stage 4: PUBLISH (manual trigger, all tests must pass)
-#   └─ publish-emulator   DockerHub push, full/default variant only (workflow_dispatch only)
+# Stage 4: PUBLISH (after ci-gate and release-evidence-gate)
+#   ├─ publish-emulator        full DockerHub image on manual request
+#   └─ publish-emulator-libs   rolling macOS and Windows pair on develop and alpha pushes
 
 name: CI
 defaults:
@@ -51,12 +54,10 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Every job here only reads the repository: checkout, build, and run tests.
-# Artifacts move between jobs over the run-scoped artifact token, the GHCR
-# mirror read is anonymous with an explicit fallback, and the DockerHub push
-# authenticates with its own credentials -- nothing needs a writable
-# GITHUB_TOKEN. Declaring the floor once at the workflow level applies it to
-# all jobs, so a new job cannot silently inherit write scope.
+# Jobs default to read-only repository access. Only publish-emulator-libs
+# requests contents write access to update the rolling prerelease. Artifacts
+# use the run-scoped token, GHCR reads are anonymous and DockerHub uses
+# separate credentials.
 #
 # This closes code-scanning rule actions/missing-workflow-permissions, which
 # had one alert open per job.
@@ -76,7 +77,7 @@ env:
 
 jobs:
   # ═══════════════════════════════════════════════════════════
-  # STAGE 1: GATE — kill bad PRs in seconds
+  # STAGE 1: GATE — independent checks
   # ═══════════════════════════════════════════════════════════
 
   lint-format:
@@ -370,7 +371,7 @@ jobs:
           fi
 
   # ═══════════════════════════════════════════════════════════
-  # STAGE 2: BUILD — compile only after gate passes
+  # Standalone crypto tests run alongside the initial checks.
   # ═══════════════════════════════════════════════════════════
 
   crypto-tests:
@@ -436,7 +437,7 @@ jobs:
           fi
 
   # ═══════════════════════════════════════════════════════════
-  # STAGE 2: BUILD — compile only after gate passes
+  # STAGE 2: BUILD — wait for lint, submodules and secret scan
   # ═══════════════════════════════════════════════════════════
 
   build-emulator:
@@ -1365,11 +1366,9 @@ jobs:
             --output test-reports/emulator/standalone-backoff.json
 
       # ── Windows emulator DLL (cross-compiled from this macOS runner) ──
-      # Uses cmake/toolchains/mingw-w64-x86_64.cmake, so no Windows runner
-      # is needed. BLOCKING on purpose: the DLL and the dylib are the same
-      # deliverable on two platforms, and this job is the only place either
-      # is built. When the cross-build was non-blocking, a regression here
-      # produced a macOS-only set and stayed green.
+      # This cross-build supplies the published DLL alongside the macOS
+      # dylib. Both are required. The separate windows-dylib-build job
+      # checks the Linux cross-build without publishing its output.
       - name: Install MinGW-w64
         run: brew install mingw-w64
 
@@ -1623,7 +1622,7 @@ jobs:
           done
 
   # ═══════════════════════════════════════════════════════════
-  # STAGE 4: PUBLISH — manual trigger only, all tests must pass
+  # STAGE 4: PUBLISH — manual DockerHub push and rolling library prerelease
 
   # ═══════════════════════════════════════════════════════════
   # GATE: one authoritative answer for the whole graph

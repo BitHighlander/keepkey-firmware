@@ -7,7 +7,7 @@ set -eo pipefail
 # A protocol/UI mismatch deadlocks: the firmware blocks waiting for a ButtonAck
 # the test never sends (this release added confirmation screens the pinned suite
 # does not acknowledge), and the test blocks reading a response that never comes.
-# Without a per-test bound that is a 30-minute JOB timeout with no JUnit XML, so
+# Without a per-test bound that is a 35-minute worker timeout with no JUnit XML, so
 # Phase 2 never completes and every file after the stall is unmeasured -- the
 # absence of a result is indistinguishable from a pass.
 #
@@ -39,8 +39,9 @@ export KK_FIRMWARE_VARIANT
 echo "Expected CI build variant: $KK_FIRMWARE_VARIANT"
 
 # ERC-7730 conformance evidence: the official registry is fetched by CI at a
-# pinned commit into the build context, and firmware-unit publishes the
-# firmware-backed program validator. On the full product
+# pinned commit into the build context. CI extracts the program validator
+# and kkemu from the emulator image for the workers. Local Compose uses
+# firmware-unit to populate the shared tools volume. On the full product
 # KK_REQUIRE_ERC7730_EVIDENCE=1 makes a missing registry or validator a test
 # FAILURE instead of a skip. Bitcoin-only firmware has no ERC-7730 engine.
 if [ "$KK_FIRMWARE_VARIANT" = full ]; then
@@ -89,8 +90,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 PY
 
 cd deps/python-keepkey/tests
-# Every suite below runs even if an earlier one fails, so each JUnit file is
-# still produced; the script's exit status reports any failure.
+# Screenshot selection, capture and audit fail fast. The remaining suites
+# record failures in RC so later suites in the same worker can still run.
 RC=0
 
 # The tests run from this directory, while keepkeylib lives one level up.

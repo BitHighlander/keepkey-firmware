@@ -9,8 +9,8 @@
 # Tag a commit only after its CI workflow has completed successfully.
 #
 # Usage:
-#   git tag -a v7.15.0-rc17 -m "KeepKey firmware 7.15.0 RC17 test candidate"
-#   git push origin v7.15.0-rc17
+#   git tag -a v7.17.0-rc1 -m "KeepKey firmware 7.17.0 RC1 test candidate"
+#   git push origin v7.17.0-rc1
 
 name: Release
 defaults:
@@ -541,14 +541,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Every release ships the emulator native libs alongside the
-          # device firmware. They are NOT rebuilt here: CI already built
-          # and tested them on the branch push this tag points at, and
-          # validate/ already required that run to be green. Reusing that
-          # artifact means the published binaries are the ones that were
-          # tested, not a lookalike from a second build.
-          # The same exact-commit run whose report and ARM products the
-          # validate job bound; never a different run of the same commit.
+          # Ship the pair from the same CI run that supplied the report
+          # and ARM products. CI ran screenshot tests against the macOS
+          # dylib and inspected the imports of the Windows DLL cross-built
+          # on macOS. It did not execute the DLL on Windows.
           RUN_ID="${{ needs.validate.outputs.ci_run_id }}"
           if [ -z "$RUN_ID" ]; then
             echo "::error::No successful CI run for ${GITHUB_SHA} — cannot source emulator libraries."

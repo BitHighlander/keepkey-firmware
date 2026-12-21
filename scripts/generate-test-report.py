@@ -1055,9 +1055,9 @@ def main():
     validate_cases(cases)
     # The capabilities the firmware did not report, from the JUnit skips.
     missing_capabilities = release_missing_capabilities(cases)
-    # The bitcoin-only product's own evidence: its python suite and the same
-    # native suites the full product requires. Merged to its own file so the
-    # full product's merged JUnit (and so the PDF) is not overwritten.
+    # Bitcoin-only has its own Python results and the firmware, board and
+    # crypto native suites. The three additional Zcash suites are full-only.
+    # Keep the full product's merged JUnit intact for the PDF.
     btc_dir = Path("test-reports") / "bitcoin-only"
     btc_junit = ROOT / btc_dir / "python-keepkey" / "junit.xml"
     if not btc_junit.is_file():
