@@ -61,10 +61,10 @@
 /* tokenAmount (alpha), calldata only: a token argument that is bytes is a
  * packed V3 path, and the token is its first token (ERC-7730 tokenPath
  * "path.[0:20]"), or its last ("path.[-20:]") under V3_PATH_LAST, which
- * needs such a token. Flag 4 stays unused (erc7730_settle.cpp). */
+ * needs such a token. Flag 4 stays unused (unittests/firmware/
+ * erc7730_settle.cpp, FormatterKindsCarryTheirRoles). */
 #define ERC7730_FORMATTER_FLAG_V3_PATH_LAST 128u
-/* Path sources: 1 value, 2 container, 3 literal. Path step opcodes: 1 index.
- */
+/* Path sources: 1 value, 2 container, 3 literal. */
 #define ERC7730_CAP_PATH_SOURCES \
   (ERC7730_CAP_BIT(1) | ERC7730_CAP_BIT(2) | ERC7730_CAP_BIT(3))
 /* Path step opcodes: 1 index, 2 every element (bound to the iteration's

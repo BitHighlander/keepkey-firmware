@@ -1628,9 +1628,10 @@ bool erc7730_workflow_field_embedded(Erc7730Workflow* workflow) {
     return false;
   }
   Erc7730Field* field = &workflow->field;
-  /* An inner approve() or increaseAllowance() gets the top-level policy
-   * (ethereum.c): a dirty spender word is refused, and an amount of 2^255 or
-   * more signs only after the UNLIMITED warning. */
+  /* An inner allowance call (approve(), increaseAllowance() or
+   * increaseApproval()) gets the top-level policy (ethereum.c): a dirty
+   * spender word is refused, and an amount of 2^255 or more signs only after
+   * the UNLIMITED warning. */
   if (capture.length >= 4 && ethereum_isAllowanceSelector(capture.data, 4)) {
     if (capture.length < 68) {
       memzero(&capture, sizeof(capture));

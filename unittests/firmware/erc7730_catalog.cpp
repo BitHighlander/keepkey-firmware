@@ -1541,8 +1541,9 @@ TEST(Erc7730Catalog, AnyAddressCoversSafeSettingsAndNothingElse) {
     EXPECT_FALSE(
         erc7730_catalog_matches_calldata(&identity, 10, safe, selector));
   }
-  /* transfer(address,uint256), createWithContext and remove(bytes32) are
-   * never any-address: they name their contract. */
+  /* Never any-address: transfer(address,uint256), which names its contract,
+   * and selectors outside the list, among them near misses (0x3365582d is
+   * one bit from setDomainVerifier, 0x95ea7b30 approve shifted a nibble). */
   const uint8_t refused[][4] = {{0xa9, 0x05, 0x9c, 0xbb},
                                 {0x0d, 0x0d, 0x98, 0x00},
                                 {0x33, 0x65, 0x58, 0x2d},

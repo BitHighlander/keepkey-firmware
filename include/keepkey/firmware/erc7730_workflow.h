@@ -52,9 +52,11 @@ typedef enum {
   ERC7730_DISPLAY_ITERATION,    /* the array an iteration walks */
 } Erc7730DisplayStage;
 
-/* An outer approve() or increaseAllowance(): the facts the top-level allowance
- * policy (ethereum.c) reads, taken from the arguments of the first calldata
- * pass, which fixes the digest every later pass and the signature must match.
+/* An outer allowance call (approve(), increaseAllowance() or
+ * increaseApproval(), ethereum_isAllowanceSelector()): the facts the top-level
+ * allowance policy (ethereum.c) reads, taken from the arguments of the first
+ * calldata pass, which fixes the digest every later pass and the signature must
+ * match.
  */
 #define ERC7730_ALLOWANCE_CALL 1u    /* the selector, with both words */
 #define ERC7730_ALLOWANCE_DIRTY 2u   /* the spender word has high bytes */
@@ -128,7 +130,8 @@ typedef struct {
 /* At most this many embedded calls, at every level together, are reviewed in
  * one transaction or message (a Safe batch's calls count one each). One more
  * is refused, as a call with no definition is: the review fails closed and the
- * host may resend without definitions for the ordinary NOT VERIFIED review. */
+ * host may resend without definitions for the ordinary review of unverified
+ * data (NOT VERIFIED with AdvancedMode off). */
 #define ERC7730_EMBED_MAX_CALLS 64u
 
 /* What a level keeps while a deeper embedded call is reviewed, to resume
@@ -231,11 +234,12 @@ typedef struct {
   /* The level-d call is a Safe exec whose operation word is not 0 (CALL):
    * its embedded call is a delegatecall, run as the Safe. */
   bool safe_delegatecall;
-  /* A level-d setup()'s module call, as its calldata pass reads it: `to`,
-   * the offset of `data` within setup()'s arguments, data's length and first
-   * 36 bytes (UINT32_MAX: a word above 32 bits). */
   bool safe_pays;     /* a signed refund or setup payment: refused */
   bool safe_reviewed; /* this level showed the call it runs as the Safe */
+  /* A level-d setup()'s module call, as its calldata pass reads it: `to`,
+   * the offset of `data` within setup()'s arguments, data's length and first
+   * 36 bytes (UINT32_MAX: a word above 32 bits). An exec level keeps its
+   * `to`, the offset of its `data` and its value word here. */
   uint8_t safe_module_to[20];
   uint8_t safe_module_call[36];
   uint32_t safe_module_at;
@@ -363,9 +367,10 @@ bool erc7730_workflow_calldata_waiting(const Erc7730Workflow* workflow,
                                        size_t* remaining);
 const Erc7730CatalogIdentity* erc7730_workflow_identity(
     const Erc7730Workflow* workflow);
-/* The signing pass of an approve() or increaseAllowance() whose allowance
- * policy already ran on the reviewed arguments: ethereum_signing_init(), which
- * receives only the selector, need not refuse it for lacking them. */
+/* The signing pass of an allowance call (ethereum_isAllowanceSelector()) whose
+ * allowance policy already ran on the reviewed arguments:
+ * ethereum_signing_init(), which receives only the selector, need not refuse it
+ * for lacking them. */
 bool erc7730_workflow_allowance_checked(const Erc7730Workflow* workflow);
 /* The suffix of the pass just finished, which matched the reviewed digest,
  * into `out`; 0 when there is none or it exceeds ERC7730_SUFFIX_SHOWN_MAX. */

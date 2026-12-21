@@ -584,8 +584,6 @@ static const char kUSDC[] =
     "\xa0\xb8\x69\x91\xc6\x21\x8b\x36\xc1\xd1\x9d\x4a\x2e\x9e\xb0\xce\x36\x06"
     "\xeb\x48";
 
-// transformERC20(address,address,uint256,uint256,(uint32,bytes)[]) — the two
-// address words carry the token in their low 20 bytes.
 // A deposit-shaped call is only THORChain's if it goes to THORChain's router
 // ON THIS CHAIN. Without the pin, any contract carrying the selector inherited
 // the deposit clear-sign UX and skipped the AdvancedMode blind-sign gate.
