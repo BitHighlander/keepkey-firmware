@@ -55,8 +55,10 @@ class ReleaseCapabilities(unittest.TestCase):
                     cls, method = key.rsplit(".", 1)
                     ET.SubElement(suite, "testcase", classname="tests." + cls, name=method)
                 ET.ElementTree(suite).write(p / name)
+            isolated = ET.parse(p / "junit-isolated-reviews.xml").find("testcase")
+            key = isolated.get("classname") + "." + isolated.get("name")
             root = ET.Element("testsuite")
-            case = ET.SubElement(root, "testcase", classname="tests." + cls, name=method)
+            case = ET.SubElement(root, "testcase", isolated.attrib)
             ET.SubElement(case, "skipped")
             ET.ElementTree(root).write(p / "junit.xml")
             cosmos = ET.Element("testsuite")
@@ -72,9 +74,11 @@ class ReleaseCapabilities(unittest.TestCase):
                                       capture_output=True, text=True)
             ok = run()
             self.assertEqual(ok.returncode, 0, ok.stderr)
-            self.assertEqual(report.read_junit_cases(Path(d, "junit-merged.xml"))["tests." + key][0], "skip")
+            self.assertEqual(report.read_junit_cases(Path(d, "junit-merged.xml"))[key][0], "skip")
             (p / "junit-safe-incident.xml").write_text("<testsuite/>")
-            self.assertIn("Unexpected isolated-root cases", run().stderr)
+            refused = run()
+            self.assertNotEqual(0, refused.returncode)
+            self.assertIn("Unexpected isolated-root cases", refused.stderr)
 
     def test_lists_are_known_and_bitcoin_only_is_a_subset(self):
         for lists in report.RELEASE_CAPABILITIES.values():

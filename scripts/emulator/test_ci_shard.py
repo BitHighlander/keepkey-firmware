@@ -22,6 +22,7 @@ class Shards(unittest.TestCase):
                 ["sh", Path(__file__).with_name("validate-integration.sh"), self.parts],
                 env=dict(os.environ, FW_VERSION="7.17.0", KK_FIRMWARE_VARIANT="full",
                          KK_CI_REHEARSAL=flag), capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
             self.assertIn("Missing integration evidence for " + missing, result.stderr)
 
     def setUp(self):
