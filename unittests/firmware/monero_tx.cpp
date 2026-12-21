@@ -2057,7 +2057,10 @@ TEST_F(MoneroTx, BeginPublishesOnlyInitializedState) {
   Flow f(simple_plan());
   ASSERT_EQ(MONERO_TX_OK, monero_tx_review(signer_wallet().key_seed,
                                            &f.plan.init, &f.review));
+  static unsigned calls;
+  calls = 0;
   monero_session_interrupt = [] {
+    ++calls;
     EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
     keepkey_user_activity();
     EXPECT_FALSE(fsm_workflowInProgress());
@@ -2065,6 +2068,7 @@ TEST_F(MoneroTx, BeginPublishesOnlyInitializedState) {
   const auto result = probe_monero_tx_begin(
       signer_wallet().key_seed, &f.plan.init, f.review.digest, &f.init_ack);
   monero_session_interrupt = nullptr;
+  EXPECT_EQ(1u, calls);
   ASSERT_EQ(MONERO_TX_OK, result);
   EXPECT_EQ(SIGNING_SESSION_MONERO_TX, signing_session_owner());
   EXPECT_EQ(MONERO_TX_OK, f.set_inputs());
@@ -2235,6 +2239,22 @@ TEST_F(MoneroTx, DispatchGateKeepsOnlyOwnStepsAndStatusRequests) {
     EXPECT_FALSE(keepkey_before_message_dispatch(other)) << other;
     EXPECT_FALSE(monero_tx_active()) << other;
     EXPECT_TRUE(signing_session_is_zero()) << other;
+  }
+}
+
+TEST_F(MoneroTx, DispatchRefusesPreloadsDuringSigning) {
+  for (MessageType id : {MessageType_MessageType_EthereumTxMetadata,
+                         MessageType_MessageType_LoadClearsignSigner}) {
+    SCOPED_TRACE(id);
+    Flow f(simple_plan());
+    ASSERT_EQ(MONERO_TX_OK, f.begin());
+    fsm_test_clearLastFailure();
+    EXPECT_FALSE(keepkey_before_message_dispatch(id));
+    EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
+              fsm_test_lastFailureCode());
+    EXPECT_FALSE(monero_tx_active());
+    EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+    EXPECT_TRUE(signing_session_is_zero());
   }
 }
 
@@ -2615,6 +2635,7 @@ TEST_F(MoneroTxHandlers, ProgressNamesTheReviewedNetwork) {
 TEST_F(MoneroTxHandlers, DecliningAnyReviewScreenOpensNoSession) {
   const Plan plan = simple_plan();
   const int screens = review_screens(plan);
+  ASSERT_GT(screens, 3);
   for (int accepted = 0; accepted < screens; ++accepted) {
     Flow f(plan);
     fsm_test_clearLastFailure();
@@ -2626,6 +2647,24 @@ TEST_F(MoneroTxHandlers, DecliningAnyReviewScreenOpensNoSession) {
     EXPECT_TRUE(signing_session_is_zero());
     kkconfirm_drain();
   }
+}
+
+TEST_F(MoneroTxHandlers, EmptyPaymentIdDoesNotReturnAPlainAddress) {
+  MoneroGetAddress request{};
+  request.address_n_count = 3;
+  request.address_n[0] = 0x8000002c;
+  request.address_n[1] = 0x80000080;
+  request.address_n[2] = 0x80000000;
+  request.has_payment_id = true;
+  request.payment_id.size = 0;
+  MoneroAddress address{};
+  EXPECT_FALSE(reply(MessageType_MessageType_MoneroAddress, &address,
+                     [&] { fsm_msgMoneroGetAddress(&request); }));
+  EXPECT_EQ(std::vector<MessageType>{MessageType_MessageType_Failure}, written);
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Monero integrated addresses are not supported",
+               fsm_test_lastFailureMessage());
+  EXPECT_FALSE(address.has_address);
 }
 
 TEST_F(MoneroTxHandlers, ViewKeyRequiresBothPromptsAndScrubsResponse) {
