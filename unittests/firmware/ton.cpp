@@ -3,6 +3,7 @@ extern "C" {
 #include "keepkey/board/memory.h"
 #include "keepkey/firmware/app_layout.h"
 #include "keepkey/firmware/coins.h"
+#include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/storage.h"
 #include "keepkey/firmware/ton.h"
@@ -14,14 +15,15 @@ extern "C" {
 #include "trezor/crypto/memzero.h"
 }
 #include "gtest/gtest.h"
+#include "kkconfirm_driver.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <vector>
 
-bool kkconfirm_preload(int, int);
-int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_captured_titles(void);
@@ -48,9 +50,13 @@ TonSignTx request(const TonVector& v) {
   m.has_raw_tx = m.has_to_address = m.has_amount = m.has_seqno = true;
   m.has_expire_at = m.has_bounce = m.has_memo = m.has_workchain = true;
   m.raw_tx.size = 32;
+  if (strlen(v.hash) != 2 * m.raw_tx.size) {
+    ADD_FAILURE() << "Invalid TON hash length";
+    return m;
+  }
   for (size_t i = 0; i < 32; i++) {
     unsigned byte = 0;
-    sscanf(v.hash + 2 * i, "%2x", &byte);
+    EXPECT_EQ(1, sscanf(v.hash + 2 * i, "%2x", &byte));
     m.raw_tx.bytes[i] = byte;
   }
   strcpy(m.to_address, v.address);
@@ -82,9 +88,11 @@ TEST(TonTransfer, MatchesIndependentCellHashesAtInlineAndReferenceBoundaries) {
     // Workchain and bounce are optional on the wire: the address carries the
     // workchain, and an absent bounce means bounce.
     m.has_workchain = false;
+    m.workchain = 0;
     EXPECT_TRUE(ton_verify_transfer(&m)) << v.hash;
     if (v.bounce) {
       m.has_bounce = false;
+      m.bounce = false;
       EXPECT_TRUE(ton_verify_transfer(&m)) << v.hash;
     }
   }
@@ -178,6 +186,24 @@ TEST(TonTransfer, RejectsNulInWireMemoEvenWhenPrefixMatchesHash) {
   }
 }
 
+TEST(TonTransfer, AcceptsBothBase64AlphabetsForTheSameRecipient) {
+  bool checked = false;
+  for (const auto& v : TON_VECTORS) {
+    if (!strchr(v.address, '-') || !strchr(v.address, '_')) continue;
+    auto m = request(v);
+    ASSERT_TRUE(ton_verify_transfer(&m));
+    for (auto& c : m.to_address) {
+      if (c == '-') c = '+';
+      if (c == '_') c = '/';
+    }
+    EXPECT_TRUE(ton_verify_transfer(&m));
+    m.to_address[2] = '!';
+    EXPECT_FALSE(ton_verify_transfer(&m));
+    checked = true;
+  }
+  EXPECT_TRUE(checked);
+}
+
 TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
   const auto& v = desktop_vector("Hello TON!");
   auto m = request(v);
@@ -191,8 +217,11 @@ TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   for (size_t i = 0; i < 12; i++) {
     uint32_t w = 0;
-    for (size_t j = 0; j < 4; j++)
-      w = w << 6 | (strchr(abc, b64[4 * i + j]) - abc);
+    for (size_t j = 0; j < 4; j++) {
+      const auto* p = strchr(abc, b64[4 * i + j]);
+      ASSERT_NE(nullptr, p);
+      w = w << 6 | (p - abc);
+    }
     raw[3 * i] = w >> 16;
     raw[3 * i + 1] = w >> 8;
     raw[3 * i + 2] = w;
@@ -213,10 +242,16 @@ TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
   }
   EXPECT_FALSE(ton_verify_transfer(&m));
 
-  m = request(v);
-  m.memo[5] = '\n';
+  // @ton/core 0.63.1, using storeUint(0, 32).storeBuffer(memo) for
+  // each exact byte sequence. Only the text filter should refuse them.
+  auto bad = v;
+  bad.memo = "Hello\nTON!";
+  bad.hash = "1431bb09e6f8d93e65983d3af30f0c4d6a712d48fb12bb26d71df442f1e85745";
+  m = request(bad);
   EXPECT_FALSE(ton_verify_transfer(&m));
-  m.memo[5] = (char)0xc3;
+  bad.memo = "Hello\xc3TON!";
+  bad.hash = "e789acda9fe9d02a366f30fab7727767f7faf63ce3d5f2bdae1f4524f5ed05cd";
+  m = request(bad);
   EXPECT_FALSE(ton_verify_transfer(&m));
 }
 
@@ -266,6 +301,7 @@ class TonSignTxHandler : public ::testing::Test {
   }
   void TearDown() override {
     kk_test_set_message_hook(nullptr);
+    contact_book_clear();
     kkconfirm_drain();
     storage_wipe();
     storage_reset();
@@ -320,7 +356,7 @@ class TonSignTxHandler : public ::testing::Test {
       if (!hdnode_private_ckd(&node, m.address_n[i])) return false;
     hdnode_fill_public_key(&node);
     const bool ok =
-        sig.signature.size == 64 &&
+        sig.has_signature && sig.signature.size == 64 &&
         ed25519_sign_open(m.raw_tx.bytes, m.raw_tx.size, &node.public_key[1],
                           sig.signature.bytes) == 0;
     memzero(&node, sizeof(node));
@@ -353,14 +389,51 @@ TEST_F(TonSignTxHandler, VerifiedTransferIsReviewedInFullAndSigned) {
 
   // bounce=false is shown as such (Desktop sends it for uninitialized
   // recipients even when the address is bounceable).
-  for (const auto& w : TON_VECTORS) {
-    if (w.bounce || w.address[0] != 'E' || !from_desktop(w)) continue;
-    m = request(w);
-    ASSERT_TRUE(sign(&m, &sig));
-    EXPECT_NE(std::string::npos, shown().find("Bounce: no"));
-    EXPECT_TRUE(verifies(m, sig));
-    break;
-  }
+  const auto* w = std::find_if(
+      std::begin(TON_VECTORS), std::end(TON_VECTORS), [](const TonVector& t) {
+        return !t.bounce && t.address[0] == 'E' && from_desktop(t);
+      });
+  ASSERT_NE(std::end(TON_VECTORS), w);
+  m = request(*w);
+  ASSERT_TRUE(sign(&m, &sig));
+  EXPECT_NE(std::string::npos, shown().find("Bounce: no"));
+  EXPECT_TRUE(verifies(m, sig));
+}
+
+TEST_F(TonSignTxHandler, DecliningCertifiedContactStopsSigningAndAllowsRetry) {
+  // Single-entry proof for the Desktop deposit recipient. The test attestor
+  // is the secp256k1 generator, immediately after the 38-byte manifest.
+  static const uint8_t proof[] =
+      "KKABPRF1\x01\0\0\0\x01\x01"
+      "\x3d\x1a\x68\x15\x6f\x98\xdc\xc5\x5c\x8e\x61\x2c\xce\x12\xac\x0d"
+      "\x3c\x54\x17\xc5\xa2\x41\x29\x66\x5f\x5c\xf4\xba\xed\x24\xba\xfb"
+      "\x02\x79\xbe\x66\x7e\xf9\xdc\xbb\xac\x55\xa0\x62\x95\xce\x87\x0b"
+      "\x07\x02\x9b\xfc\xdb\x2d\xce\x28\xd9\x59\xf2\x81\x5b\x16\xf8\x17\x98"
+      "\x90\x7d\xf6\x64\x94\x34\x7e\x6e\x41\x74\x6f\x0b\x2d\x53\xb5\x55"
+      "\x16\x75\x9c\x7d\x90\x42\x25\x23\xc8\x10\xc3\xb7\x53\xbb\xe2\xe7"
+      "\x7e\x71\x9c\xfb\x1a\x7e\x2f\xc0\x76\xc8\xb5\xbf\x4f\x6e\xb9\xde"
+      "\x4d\xe3\x76\x90\x97\xa1\x89\x0b\xac\xa6\x70\x36\x0d\x3b\xea\x17"
+      "\x08ton:-239\x04\x42"
+      "0:6365f49c853e1084398709b77c5e7526061c1b9c4ec6555c0129f526099df9d9"
+      "\x05"
+      "Alice\0\0";
+  constexpr size_t manifest_end = sizeof("KKABPRF1") - 1 + 38;
+  const auto* attestor = proof + manifest_end;
+  ASSERT_TRUE(contact_book_process_proof(proof, sizeof(proof) - 1, attestor));
+  contact_book_begin();
+  const auto& v = desktop_vector("deposit id 4417 \"x\" \\ ~");
+  auto m = request(v);
+  TonSignedTx sig{};
+  ASSERT_FALSE(sign(&m, &sig, 0));
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(std::vector<std::string>{"Certified contact"}, titles);
+  EXPECT_EQ(std::vector<std::string>{"Alice\nton:-239"}, bodies);
+  EXPECT_EQ(nullptr, contact_book_label());
+
+  m = request(v);
+  ASSERT_TRUE(sign(&m, &sig));
+  EXPECT_TRUE(verifies(m, sig));
+  EXPECT_NE(std::string::npos, shown().find(v.address));
 }
 
 TEST_F(TonSignTxHandler, DecliningAnyTransferPromptStopsSigningAndAllowsRetry) {
@@ -413,30 +486,43 @@ TEST_F(TonSignTxHandler, LyingTransferFieldsAreRefusedBeforeAnyScreen) {
   EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
   EXPECT_TRUE(bodies.empty());
 
-  // A partial claim cannot be verified, so it is refused too.
+  // Even one claim on its own must keep this off the blind path.
   m = request(v);
-  m.has_seqno = false;
-  EXPECT_FALSE(sign(&m, &sig));
-  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
-  EXPECT_TRUE(bodies.empty());
+  m.has_workchain = false;
+  const auto claims = {&TonSignTx::has_to_address, &TonSignTx::has_amount,
+                       &TonSignTx::has_seqno,      &TonSignTx::has_expire_at,
+                       &TonSignTx::has_bounce,     &TonSignTx::has_memo};
+  for (auto flag : claims) m.*flag = false;
+  for (auto flag : claims) {
+    auto partial = m;
+    partial.*flag = true;
+    EXPECT_FALSE(sign(&partial, &sig));
+    EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+    EXPECT_TRUE(bodies.empty());
+  }
 }
 
 // Without transfer fields (or with a raw_tx that is not a cell hash) the blind
 // path is unchanged: AdvancedMode only, and only the byte count is shown.
 TEST_F(TonSignTxHandler, BlindPathIsUnchanged) {
   const auto& v = desktop_vector("Hello TON!");
-  TonSignTx m = request(v);
-  m.has_to_address = m.has_amount = m.has_seqno = m.has_expire_at = false;
-  m.has_bounce = m.has_memo = false;
+  TonSignTx m{};
+  m.has_raw_tx = true;
+  m.raw_tx = request(v).raw_tx;
   TonSignedTx sig = {};
-  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
-  EXPECT_FALSE(sign(&m, &sig));
-  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
-
-  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
-  ASSERT_TRUE(sign(&m, &sig));
-  EXPECT_TRUE(verifies(m, sig));
-  EXPECT_EQ(std::vector<std::string>{"Sign 32-byte TON transaction?"}, bodies);
+  // Workchain alone is a network hint, not a transfer claim.
+  for (bool hint : {false, true}) {
+    m.has_workchain = hint;
+    m.workchain = hint ? v.workchain : 0;
+    ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+    EXPECT_FALSE(sign(&m, &sig));
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+    ASSERT_TRUE(sign(&m, &sig));
+    EXPECT_TRUE(verifies(m, sig));
+    EXPECT_EQ(std::vector<std::string>{"Sign 32-byte TON transaction?"},
+              bodies);
+  }
 
   // 64 bytes is not a WalletV4R2 cell hash: any fields sent with it are
   // ignored, never shown, exactly as before.
@@ -444,6 +530,50 @@ TEST_F(TonSignTxHandler, BlindPathIsUnchanged) {
   m.raw_tx.size = 64;
   ASSERT_TRUE(sign(&m, &sig));
   EXPECT_EQ(std::vector<std::string>{"Sign 64-byte TON transaction?"}, bodies);
+}
+
+TEST_F(TonSignTxHandler, GetAddressShowsNetworkOrFullDerivationPath) {
+  const uint32_t h = 0x80000000;
+  const uint32_t path[] = {h | 44, h | 607, h | 1, h, h, h};
+  struct Case {
+    bool testnet;
+    size_t count;
+    const char* label;
+    bool paged;
+  };
+  for (const auto& c : {Case{false, 6, "TON Account #1", true},
+                        Case{true, 6, "TON Testnet Account #1", true},
+                        Case{false, 3, "m/44'/607'/1'", false}}) {
+    SCOPED_TRACE(c.label);
+    TonGetAddress m{};
+    m.address_n_count = c.count;
+    std::copy_n(path, c.count, m.address_n);
+    m.has_testnet = m.has_show_display = m.show_display = true;
+    m.testnet = c.testnet;
+    ASSERT_TRUE(kkconfirm_preload(c.paged ? 3 : 1, 0));
+    TonAddress result{};
+    kk_test_set_message_hook([&](MessageType type, const void* msg) {
+      if (type == MessageType_MessageType_TonAddress)
+        result = *static_cast<const TonAddress*>(msg);
+    });
+    kkconfirm_capture_start();
+    fsm_msgTonGetAddress(&m);
+    bodies = kkconfirm_capture_finish();
+    kk_test_set_message_hook(nullptr);
+    EXPECT_EQ(0, kkconfirm_drain());
+    ASSERT_TRUE(result.has_address);
+    EXPECT_EQ(48u, strlen(result.address));
+    if (c.paged) {
+      EXPECT_EQ((std::vector<std::string>{"Account", "Address", "Address QR"}),
+                kkconfirm_captured_titles());
+      EXPECT_EQ(
+          (std::vector<std::string>{c.label, result.address, result.address}),
+          bodies);
+    } else {
+      EXPECT_EQ(std::vector<std::string>{c.label}, kkconfirm_captured_titles());
+      EXPECT_EQ(std::vector<std::string>{result.address}, bodies);
+    }
+  }
 }
 }  // namespace
 
