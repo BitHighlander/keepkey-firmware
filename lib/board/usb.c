@@ -21,12 +21,9 @@
 #include <libopencm3/usb/usbd.h>
 #include <libopencm3/usb/hid.h>
 #include <libopencm3/stm32/gpio.h>
-#include <libopencm3/usb/hid.h>
-#include <libopencm3/usb/usbd.h>
 #include <libopencm3/usb/dwc/otg_fs.h>
 #include <libopencm3/stm32/desig.h>
 #include <libopencm3/stm32/rcc.h>
-#include "keepkey/board/keepkey_board.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/timer.h"
 #else
@@ -448,17 +445,22 @@ bool msg_write(MessageType msg_id, const void* msg) {
 
   framebuf->frame.header.len = __builtin_bswap32(os.bytes_written);
 
+#ifndef EMULATOR
+  const uint32_t start = getSysTime();
+#endif
   // Chunk out data
   for (uint32_t pos = 1; pos < sizeof(framebuf->frame) + os.bytes_written;
-       pos += 64 - 1) {
-    uint8_t tmp_buffer[64] = {0};
+       pos += USB_SEGMENT_SIZE - 1) {
+    uint8_t tmp_buffer[USB_SEGMENT_SIZE] = {0};
 
     tmp_buffer[0] = '?';
 
-    memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos, 64 - 1);
+    memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos,
+           sizeof(tmp_buffer) - 1);
 
 #ifndef EMULATOR
-    if (!usb_write_packet(ENDPOINT_ADDRESS_IN, tmp_buffer, USB_REPLY_TIMEOUT))
+    if (!usb_write_packet(ENDPOINT_ADDRESS_IN, tmp_buffer, start,
+                          USB_REPLY_TIMEOUT))
       return false;
 #else
     if (emulatorSocketWrite(0, tmp_buffer, sizeof(tmp_buffer)) !=
@@ -494,17 +496,21 @@ bool msg_debug_write(MessageType msg_id, const void* msg) {
 
   framebuf->frame.header.len = __builtin_bswap32(os.bytes_written);
 
+#ifndef EMULATOR
+  const uint32_t start = getSysTime();
+#endif
   // Chunk out data
   for (uint32_t pos = 1; pos < sizeof(framebuf->frame) + os.bytes_written;
-       pos += 64 - 1) {
-    uint8_t tmp_buffer[64] = {0};
+       pos += USB_SEGMENT_SIZE - 1) {
+    uint8_t tmp_buffer[USB_SEGMENT_SIZE] = {0};
 
     tmp_buffer[0] = '?';
 
-    memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos, 64 - 1);
+    memcpy(tmp_buffer + 1, ((const uint8_t*)framebuf) + pos,
+           sizeof(tmp_buffer) - 1);
 
 #ifndef EMULATOR
-    if (!usb_write_packet(ENDPOINT_ADDRESS_DEBUG_IN, tmp_buffer,
+    if (!usb_write_packet(ENDPOINT_ADDRESS_DEBUG_IN, tmp_buffer, start,
                           USB_REPLY_TIMEOUT))
       return false;
 #else
