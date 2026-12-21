@@ -667,11 +667,11 @@ static struct {
  * showed every leaf again (4.2x the screens of plain streaming). The first
  * field walk shows the walk's warnings, and any value too long for a field to
  * capture, which a raw field then points back to. */
-#define SHOW_ALL 0 /* plain streaming, the domain, or no field walk */
-#define SHOW_RAW 4
+#define SHOW_ALL 0   /* plain streaming, the domain, or no field walk */
 #define SHOW_FIRST 1 /* the first field walk */
 #define SHOW_NONE 2  /* every later field walk */
 #define SHOW_REST 3  /* the last walk: the values no field showed */
+#define SHOW_RAW 4   /* every value, after an inner call lowered the tier */
 
 static bool leaf_bit(uint16_t i) {
   return e712.leaf_shown[i / 8] & (1u << (i % 8));
@@ -1136,6 +1136,8 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
   }
   if (!ethereum_allowanceAmountIsUnlimited(value + 36) || !warning_shown())
     return EIP712_LEAF_OK;
+  /* `to` is e712.multisend.to itself (pointer identity) only for a call read
+   * from inside a MultiSend batch, whose token is that call's own `to`. */
   if (to && to != e712.multisend.to)
     return ethereum_confirmUnlimitedApproval(cid, value + 16, to, true)
                ? EIP712_LEAF_OK
@@ -1347,7 +1349,8 @@ static uint8_t safe_contract_on(const uint8_t* address, uint64_t chain) {
   for (size_t i = 0; i < sizeof(safe_chains) / sizeof(safe_chains[0]); i++)
     if (safe_chains[i] == chain) bit = (uint16_t)(1u << i);
   if (!bit || !address) return SAFE_LIB_NONE;
-  for (size_t i = 0; i < sizeof(safe_contracts) / 20; i++)
+  for (size_t i = 0; i < sizeof(safe_contracts) / sizeof(safe_contracts[0]);
+       i++)
     if ((safe_contract_info[i] & bit) &&
         memcmp(address, safe_contracts[i], 20) == 0)
       return (uint8_t)(safe_contract_info[i] >> 12);
@@ -1416,12 +1419,13 @@ bool eip712_stream_safe_multisend(const uint8_t address[20],
 /* ── Approves inside a MultiSend ──────────────────────────────────────
  * Safe's MultiSend and MultiSendCallOnly take multiSend(bytes transactions),
  * each call packed as operation(1) | to(20) | value(32) | dataLength(32) |
- * data. An approve() or increaseAllowance() of 2^255 or more among them
- * gets the top-level policy: a dirty spender word is refused, and
- * the UNLIMITED warning, naming the spender and the inner `to` as the token,
- * comes as soon as its 68 bytes are read. Matched by selector, not address:
- * the device cannot tell which contract SafeTx.to is, and another contract
- * with this selector costs at most an extra warning.
+ * data. An approve(), increaseAllowance() or increaseApproval() of 2^255 or
+ * more among them gets the top-level policy: a dirty spender word is
+ * refused, and the UNLIMITED warning, naming the spender and the inner `to`
+ * as the token, comes as soon as its 68 bytes are read. Matched by
+ * selector, not address: the device cannot tell which contract SafeTx.to
+ * is, and another contract with this selector costs at most an extra
+ * warning.
  *
  * An inner delegatecall (operation 1) runs code the device does not read,
  * with the Safe's authority: it is warned about before its data. A
@@ -1433,7 +1437,7 @@ bool eip712_stream_safe_multisend(const uint8_t address[20],
  * else (v1.0.0's ABI words, a cut header, a call running past `length`, a
  * call to 0x0, which MultiSend 1.5.0 runs as the Safe itself) stops the scan
  * with the "Batch not checked" warning, before the bytes that follow; the bytes
- * themselves are always shown in full. */
+ * themselves are then shown as any other value is. */
 enum { MS_OFF, MS_SELECTOR, MS_OFFSET, MS_LENGTH, MS_HEADER, MS_DATA };
 #define MS_HEADER_LEN 85
 #define MS_SEEN_HUGE 1      /* dataLength exceeds 32 bits */
@@ -2982,7 +2986,8 @@ static bool review_leaf_approval(const Eip712FieldType* field,
   if (field->data_type != EthereumTypedDataStructAck_EthereumDataType_BYTES ||
       field->has_size)
     return true;
-  /* Ordinary bytes keep develop's approve/increaseAllowance policy. */
+  /* Ordinary bytes keep develop's approve/increaseAllowance policy;
+   * increaseApproval is read only in SafeTx data. */
   if (!safe_data() && (len < 68 || (memcmp(value, "\x09\x5e\xa7\xb3", 4) &&
                                     memcmp(value, "\x39\x50\x93\x51", 4))))
     return true;
@@ -3111,11 +3116,14 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
       return false;
     }
     /* The outer array screen includes every declared dimension. Empty inner
-     * arrays still need their own screen because they have no leaf values. */
+     * arrays still need their own screen because they have no leaf values.
+     * Any other inner count has no screen, so no walk has it left to show. */
     if (e712.permit2 == 1 && !permit2_flush()) return false;
-    if ((len == 0 || arr->u.a.level_index == 0) &&
-        !review_approved(eip712_confirm_array(arr, len)))
-      return false;
+    if (len == 0 || arr->u.a.level_index == 0) {
+      if (!review_approved(eip712_confirm_array(arr, len))) return false;
+    } else {
+      eip712_stream_leaf_covered();
+    }
 
     arr->u.a.array_len = len;
     arr->member_index = 0;

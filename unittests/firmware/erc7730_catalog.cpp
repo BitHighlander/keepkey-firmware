@@ -492,6 +492,31 @@ TEST_F(Erc7730SigningHandlers, LegacyJsonIsDisabled) {
                response.message);
 }
 
+// Resuming a typed-data root after an inner call needs its domain's
+// verifyingContract (@.to). Without one the review ends there: the workflow
+// fails, and the preload and identity go with it.
+TEST_F(Erc7730SigningHandlers, TypedResumeWithoutDomainFactsFails) {
+  const uint8_t selector[4] = {0x12, 0x34, 0x56, 0x78};
+  EthereumSignTx tx;
+  prepare(selector, &tx);
+  Erc7730CatalogIdentity identity{};
+  ASSERT_TRUE(erc7730_catalog_preloaded(&identity));
+  eip712_stream_abort();  // no typed data: no domain facts
+  static Erc7730Workflow workflow;
+  workflow = Erc7730Workflow{};
+  workflow.phase = ERC7730_WORKFLOW_FETCH;
+  workflow.typed_root = true;
+  workflow.depth = 1;
+  workflow.fetch_depth = 0;
+  memcpy(workflow.frames[0].definition_id, identity.definition_id, 32);
+  memcpy(&workflow.identity, &identity, sizeof(identity));
+  EXPECT_FALSE(erc7730_workflow_fetch_complete(&workflow));
+  EXPECT_EQ(workflow.phase, ERC7730_WORKFLOW_FAILED);
+  EXPECT_FALSE(erc7730_catalog_preloaded(&identity));
+  const Erc7730CatalogIdentity none{};
+  EXPECT_EQ(0, memcmp(&workflow.identity, &none, sizeof(none)));
+}
+
 // 7.17: an approve() or increaseAllowance() definition starts its replay like
 // any other, with the allowance policy armed for the first calldata pass; a
 // short recognized allowance is refused before review begins.
@@ -1516,8 +1541,9 @@ TEST(Erc7730Catalog, AnyAddressCoversSafeSettingsAndNothingElse) {
     EXPECT_FALSE(
         erc7730_catalog_matches_calldata(&identity, 10, safe, selector));
   }
-  /* transfer(address,uint256), createWithContext and remove(bytes32) are
-   * never any-address: they name their contract. */
+  /* Never any-address: transfer(address,uint256), which names its contract,
+   * and selectors outside the list, among them near misses (0x3365582d is
+   * one bit from setDomainVerifier, 0x95ea7b30 approve shifted a nibble). */
   const uint8_t refused[][4] = {{0xa9, 0x05, 0x9c, 0xbb},
                                 {0x0d, 0x0d, 0x98, 0x00},
                                 {0x33, 0x65, 0x58, 0x2d},

@@ -207,7 +207,6 @@ typedef struct {
   bool binding_header_match;
   bool binding_zero_deployment;
   bool binding_name_pinned;
-  bool leaf_finalized;
   bool failed;
 } Erc7730CatalogVerifier;
 

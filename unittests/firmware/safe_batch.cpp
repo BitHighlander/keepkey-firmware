@@ -99,3 +99,57 @@ TEST(SafeBatch, RefusesTruncationTrailingBytesDirtyPaddingAndHugeLengths) {
   EXPECT_TRUE(accepts(batch(SAFE_BATCH_MAX_CALLS), 1024));
   EXPECT_FALSE(accepts(batch(SAFE_BATCH_MAX_CALLS + 1), 1024));
 }
+
+namespace {
+/* One CALL of `size` data bytes, packed as MultiSend's multiSend(bytes). */
+std::vector<uint8_t> single_call(uint32_t size) {
+  std::vector<uint8_t> out(SAFE_BATCH_PREFIX);
+  const uint8_t selector[4] = {0x8d, 0x80, 0xff, 0x0a};
+  std::copy(selector, selector + 4, out.begin());
+  out[35] = 32;
+  out.push_back(0);
+  out.insert(out.end(), 20, 0x11);
+  out.insert(out.end(), 32, 0);  // value
+  out.insert(out.end(), 28, 0);  // dataLength, high bytes
+  for (int shift = 24; shift >= 0; shift -= 8) out.push_back(size >> shift);
+  out.insert(out.end(), size, 0x5a);
+  const uint32_t packed = out.size() - SAFE_BATCH_PREFIX;
+  for (unsigned i = 0; i < 4; i++)
+    out[SAFE_BATCH_PREFIX - 1 - i] = packed >> (i * 8);
+  while ((out.size() - SAFE_BATCH_PREFIX) % 32) out.push_back(0);
+  return out;
+}
+}  // namespace
+
+// A call's length word is read a byte at a time. Before its last byte the
+// partial word must never be taken for the call's end: a first call with
+// dataLength 0x9800..0x98ff has 0x98 == 152 == its own header byte 83 + 1.
+TEST(SafeBatch, APartialLengthWordIsNotTheEndOfTheCall) {
+  for (uint32_t size : {0x9800u, 0x98ffu, 0x9700u, 0u, 1u}) {
+    SCOPED_TRACE(size);
+    const auto bytes = single_call(size);
+    ASSERT_EQ(bytes.size() % 32, SAFE_BATCH_PREFIX % 32);
+    for (size_t chunk : {size_t{1}, size_t{85}, bytes.size()}) {
+      SafeBatch b{};
+      ASSERT_TRUE(safe_batch_begin(&b, bytes.size(), 0));
+      for (size_t i = 0; i < bytes.size(); i += chunk)
+        ASSERT_TRUE(safe_batch_feed(&b, bytes.data() + i,
+                                    std::min(chunk, bytes.size() - i)));
+      ASSERT_TRUE(safe_batch_finish(&b));
+      EXPECT_EQ(b.count, 1);
+      EXPECT_EQ(b.offset, SAFE_BATCH_PREFIX + 85u);
+      EXPECT_EQ(b.length, size);
+    }
+  }
+}
+
+// A call whose dataLength runs past the packed length is refused, however
+// little past it.
+TEST(SafeBatch, RefusesACallLongerThanThePackedBytes) {
+  auto bytes = single_call(40);
+  const size_t length_low = SAFE_BATCH_PREFIX + 84;
+  ASSERT_EQ(bytes[length_low], 40);
+  bytes[length_low] = 41;
+  EXPECT_FALSE(accepts(bytes, 1));
+  EXPECT_FALSE(accepts(bytes, bytes.size()));
+}

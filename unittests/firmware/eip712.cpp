@@ -168,7 +168,7 @@ TEST(EIP712, DomainChainIdRejectsNoncanonicalValues) {
  * host's string and nothing consumes a numeric value -- so a uint32 parse must
  * not be what decides whether the domain can be signed at all. It used to fail
  * with GENERAL_ERROR, making EIP-712 signing impossible on those chains. The
- * only bound is the width chainStr can show unclipped. */
+ * only bound is DS_CHAINID_MAX_DIGITS, the 20 digits of a 64-bit value. */
 TEST(EIP712, DomainAcceptsChainIdAboveThirtyTwoBits) {
   for (const char* value :
        {"4294967296", "11297108109", "18446744073709551615"}) {
@@ -176,7 +176,7 @@ TEST(EIP712, DomainAcceptsChainIdAboveThirtyTwoBits) {
     EXPECT_EQ(SUCCESS, encodeDomainField("chainId", value));
     EXPECT_EQ(0, kkconfirm_drain());
   }
-  // 21 digits do not fit the summary line unclipped: refuse, never clip.
+  // 21 digits are more than any 64-bit chain id: refuse.
   ASSERT_TRUE(kkconfirm_preload(2, 0));
   EXPECT_EQ(GENERAL_ERROR,
             encodeDomainField("chainId", "184467440737095516150"));

@@ -165,8 +165,9 @@ bool eip712_domain_facts_observe(
     const uint8_t* value, uint16_t value_len);
 
 bool eip712_stream_domain_facts(Eip712DomainFacts* facts);
-/* Pinned canonical MultiSend at the current domain's chain. */
+/* `hash` is the typeHash of Safe's own SafeTx. */
 bool eip712_stream_safe_tx_type(const uint8_t hash[32]);
+/* `address` is Safe's pinned MultiSend or MultiSendCallOnly on `chain_id`. */
 bool eip712_stream_safe_multisend(const uint8_t address[20], uint64_t chain_id);
 /* Called only after a signed embedded formatter selects canonical SafeTx.data.
  * Suppresses its raw hex, preserving every device-owned warning. Failure of

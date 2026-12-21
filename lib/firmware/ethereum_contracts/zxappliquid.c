@@ -21,8 +21,6 @@
 #include "keepkey/firmware/ethereum_contracts/zxliquidtx.h"
 
 #include "keepkey/board/confirm_sm.h"
-#include "keepkey/board/font.h"
-#include "keepkey/board/layout.h"
 #include "keepkey/board/util.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
@@ -135,7 +133,7 @@ bool zx_confirmApproveLiquidity(uint32_t data_total,
   /* No calc_str_line()/BODY_ROWS guard here on purpose: confirm() now runs
    * every body through confirm_body_fits()/page_body_confirm(), so an
    * over-long amount is paginated behind its own hold rather than silently
-   * clipped. See the comment at lib/board/confirm_sm.c:313. */
+   * clipped. See page_body_confirm() in lib/board/confirm_sm.c. */
   if (memcmp(allowance, MAX_ALLOWANCE, 32) == 0) {
     strlcpy(amount_text, "UNLIMITED LP", sizeof(amount_text));
   } else if (bn_format(&amount, NULL, " LP", 18, 0, false, amount_text,
