@@ -2409,6 +2409,50 @@ void zcashTexClaimDigest(ZcashTexStep2& t) {
 #if !BITCOIN_ONLY
 NearDeposit nearTestDeposit(const char* pair);
 
+TEST_F(ReviewHandlers, ZcashNearShieldedValueAndRepeat) {
+  enum Case { kMatch, kMismatch, kRepeat };
+  for (Case c : {kMatch, kMismatch, kRepeat}) {
+    SCOPED_TRACE(c);
+    std::vector<ZcashPCZTAction> actions;
+    for (const auto& v : kZcashMemoBundle)
+      actions.push_back(zcashFabricatedAction(actions.size(), v));
+    if (c == kRepeat)
+      actions[1] = zcashFabricatedAction(1, kZcashMemoBundle[0]);
+    for (size_t i = 1; i < actions.size(); ++i) actions[i].is_spend = false;
+    uint8_t digest[32];
+    zcashBundleDigest(actions, 10000, digest);
+    auto msg = zcashSignRequest(actions.size(), digest, 10000, 10000);
+
+    NearDeposit deposit = nearTestDeposit("zec-eth");
+    ASSERT_TRUE(zcash_orchard_receiver_to_unified_address(
+        actions[0].recipient.bytes, "u", deposit.address,
+        sizeof(deposit.address)));
+    ASSERT_EQ(20000u, actions[0].value);
+    const uint64_t amount = actions[0].value + (c == kMismatch);
+    snprintf(deposit.send, sizeof(deposit.send), "0.%08llu ZEC",
+             (unsigned long long)amount);
+    memset(deposit.amount, 0, sizeof(deposit.amount));
+    for (size_t i = 0; i < sizeof(amount); ++i)
+      deposit.amount[sizeof(deposit.amount) - 1 - i] = amount >> (8 * i);
+    contact_book_store_order(&deposit);
+    const auto run = zcashRunTex(msg, {}, {}, actions);
+    EXPECT_EQ(c != kMismatch, zcashShown(run, "~ Verified deposit"));
+    EXPECT_EQ(c == kMatch, run.signed_pczt);
+    if (c == kMatch) {
+      ASSERT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+      EXPECT_EQ(1u, run.orchard.size());
+      EXPECT_TRUE(zcashShown(run, deposit.address));
+      EXPECT_TRUE(zcashShown(run, "Not text. SHA-256:"));
+    } else {
+      EXPECT_STREQ("Refused: not the signed 1Click payment",
+                   fsm_test_lastFailureMessage());
+      EXPECT_TRUE(run.orchard.empty());
+      EXPECT_FALSE(contact_book_is_order());
+    }
+    contact_book_clear();
+  }
+}
+
 // A transparent-only ZEC payment to the signed 1Click deposit (0.05 ZEC):
 // the matched amount shows the NEAR 1CLICK page in place of the "Zcash
 // Output" page, another amount or a second payment to the deposit is refused

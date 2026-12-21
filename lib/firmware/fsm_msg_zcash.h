@@ -378,11 +378,11 @@ static bool zcash_verify_and_confirm_orchard_output(
   char amount_str[32];
   zcash_format_amount(msg->value, amount_str, sizeof(amount_str));
 
-  /* Two screens: a 106-char UA fills the 3-row body and draw_string silently
-   * truncates, which would drop the amount -- the only place the user verifies
-   * the Orchard output value. Amount first, then the address via confirm(),
-   * which paginates. */
-  if (!contact_book_confirm_address("bip122:00040fe8ec8471911baa1db1266ea15d",
+  /* Compare the value bound by cmx. Keep the shielded-send review in full:
+   * a 106-char UA fills the 3-row body, so show the amount first, then the
+   * address via confirm(), which paginates. */
+  if (!contact_book_pay_u64(NULL, 0, msg->value) ||
+      !contact_book_confirm_address("bip122:00040fe8ec8471911baa1db1266ea15d",
                                     shown) ||
       !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Zcash Output",
                "Send shielded ZEC?\nAmount: %s", amount_str)) {
