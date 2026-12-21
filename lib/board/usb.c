@@ -420,10 +420,14 @@ __attribute__((weak)) void emulator_message_written(MessageType id,
 #endif
 
 bool msg_write(MessageType msg_id, const void* msg) {
-  if (msg_handler_rejected()) return false;
+  return msg_write_result(msg_id, msg) == MSG_WRITE_COMPLETE;
+}
+
+MsgWriteResult msg_write_result(MessageType msg_id, const void* msg) {
+  if (!msg || msg_handler_rejected()) return MSG_WRITE_NOT_SENT;
   const pb_field_t* fields = message_fields(NORMAL_MSG, msg_id, OUT_MSG);
 
-  if (!fields) return false;
+  if (!fields) return MSG_WRITE_NOT_SENT;
 
   /* Encode into the shared frame arena instead of a 12 KB automatic — that
    * stack frame overflowed the zcash-privacy variant's SRAM gap. Safe on the
@@ -438,7 +442,7 @@ bool msg_write(MessageType msg_id, const void* msg) {
   pb_ostream_t os =
       pb_ostream_from_buffer(framebuf->buffer, sizeof(framebuf->buffer));
 
-  if (!pb_encode(&os, fields, msg)) return false;
+  if (!pb_encode(&os, fields, msg)) return MSG_WRITE_NOT_SENT;
 #ifdef EMULATOR
   emulator_message_written(msg_id, msg);
 #endif
@@ -461,15 +465,15 @@ bool msg_write(MessageType msg_id, const void* msg) {
 #ifndef EMULATOR
     if (!usb_write_packet(ENDPOINT_ADDRESS_IN, tmp_buffer, start,
                           USB_REPLY_TIMEOUT))
-      return false;
+      return pos == 1 ? MSG_WRITE_NOT_SENT : MSG_WRITE_UNCERTAIN;
 #else
     if (emulatorSocketWrite(0, tmp_buffer, sizeof(tmp_buffer)) !=
         sizeof(tmp_buffer))
-      return false;
+      return MSG_WRITE_UNCERTAIN;
 #endif
   }
 
-  return true;
+  return MSG_WRITE_COMPLETE;
 }
 
 #if DEBUG_LINK

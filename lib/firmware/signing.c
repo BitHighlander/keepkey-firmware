@@ -304,9 +304,11 @@ void signing_test_reply(bool segwit, bool signed_input, bool empty_witness,
 /* A validated signing stage renews the idle deadline before its response. */
 static void send_signing_request(void) {
   note_workflow_progress();
-  /* A reply that times out can already have delivered its signature. */
-  msg_write(MessageType_MessageType_TxRequest, &resp);
-  update_payment_history();
+  /* A partial reply might have delivered its signature. A request rejected
+   * before any transmission cannot have done so. */
+  if (msg_write_result(MessageType_MessageType_TxRequest, &resp) !=
+      MSG_WRITE_NOT_SENT)
+    update_payment_history();
 }
 
 void send_req_1_input(void) {
