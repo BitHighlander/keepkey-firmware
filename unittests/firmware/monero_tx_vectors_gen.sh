@@ -55,7 +55,7 @@ c++ -std=c++14 -O2 -I"$S/src" -I"$S/contrib/epee/include" \
   -L"$DEPS/libsodium/lib" -lsodium -L"$DEPS/unbound/lib" -lunbound \
   -L"$DEPS/hidapi/lib" -lhidapi -framework AppKit -framework CoreFoundation \
   -framework IOKit -framework Security
-if ! "$OUT/monero_tx_core_verify" "$OUT/tx_records.bin" \
+if ! "$OUT/monero_tx_core_verify" --generate "$OUT/tx_records.bin" \
   "$OUT/monero_tx_vectors.h" >"$OUT/tx_core_verify.log"; then
   cat "$OUT/tx_core_verify.log"
   echo "Monero Core disagrees with a record; header NOT updated" >&2

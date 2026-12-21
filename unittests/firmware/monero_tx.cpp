@@ -32,6 +32,7 @@ bool keepkey_before_message_dispatch(MessageType msg_id);
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -915,11 +916,48 @@ TEST(MoneroFixtures, RejectWriteError) {
   EXPECT_FALSE(finish_fixture(out));
 }
 
-TEST(MoneroFixtures, RejectPartialVerification) {
-  EXPECT_FALSE(complete_vectors(1, 0, 0));
-  EXPECT_FALSE(complete_vectors(14, 5, 7));
-  EXPECT_FALSE(complete_vectors(14, 6, 6));
-  EXPECT_TRUE(complete_vectors(14, 6, 7));
+TEST(MoneroFixtures, ExceptionsCannotVerifyARejection) {
+  std::string why;
+  EXPECT_EQ(CoreResult::Rejected, check_fixture([] { return false; }, why));
+  EXPECT_EQ(
+      CoreResult::Error,
+      check_fixture(
+          []() -> bool { throw std::runtime_error("fixture harness error"); },
+          why));
+  EXPECT_EQ("fixture harness error", why);
+}
+
+TEST(MoneroFixtures, RejectRepeatedOrMisclassifiedRecords) {
+  MoneroTxCorpus corpus;
+  EXPECT_FALSE(corpus.consume('A', false, "1in-tampered-fee"));
+  EXPECT_FALSE(corpus.consume('A', true, "sweep-0-0"));
+  EXPECT_FALSE(corpus.consume('T', true, "own-mainnet"));
+  EXPECT_FALSE(corpus.consume('T', true, "1in-tampered-fee"));
+  EXPECT_FALSE(corpus.consume('T', false, "unknown"));
+  EXPECT_TRUE(corpus.consume('T', true, "sweep-0-0"));
+  EXPECT_FALSE(corpus.consume('T', true, "sweep-0-0"));
+  EXPECT_TRUE(corpus.consume('T', false, "1in-tampered-fee"));
+  EXPECT_FALSE(corpus.consume('T', false, "1in-tampered-fee"));
+  EXPECT_TRUE(corpus.consume('A', true, "own-mainnet"));
+  EXPECT_FALSE(corpus.consume('A', true, "own-mainnet"));
+  EXPECT_FALSE(corpus.complete(MONERO_TX_VECTORS_CORE));
+}
+
+TEST(MoneroFixtures, RequireCompleteCorpusAndPinnedCore) {
+  MoneroTxCorpus corpus;
+  for (const auto& tx : monero_tx_vectors)
+    ASSERT_TRUE(corpus.consume('T', true, tx.name)) << tx.name;
+  for (const auto& address : monero_tx_address_vectors)
+    ASSERT_TRUE(corpus.consume('A', true, address.name)) << address.name;
+  for (const auto* name :
+       {"1in-tampered-clsag", "1in-tampered-fee", "1in-tampered-ecdh",
+        "1in-tampered-output-key", "1in-tampered-pseudo-out",
+        "2in-tampered-first-clsag", "2in-tampered-range-proof"}) {
+    EXPECT_FALSE(corpus.complete("v0.18.5.4"));
+    ASSERT_TRUE(corpus.consume('T', false, name)) << name;
+  }
+  EXPECT_FALSE(corpus.complete("v0.18.5.3"));
+  EXPECT_TRUE(corpus.complete("v0.18.5.4"));
 }
 
 TEST_F(MoneroTx, EveryVectorWasVerifiedByMoneroCore) {
