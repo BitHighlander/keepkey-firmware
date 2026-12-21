@@ -226,17 +226,21 @@ jobs:
               manifest_hashes[variant] = digest(arm_manifest)
               if manifest_hashes[variant] != evidence['manifest_sha256']:
                   raise SystemExit('%s ARM manifest hash mismatch' % variant)
-              # CI's manifest also lists the link map and
-              # stack-usage archive. Every listed file must be present and
-              # byte-identical; the firmware image set (.bin/.elf) must equal
-              # the audited one exactly, with nothing extra alongside it.
-              for item in evidence['files']:
+              # Require the two SRAM inputs even if a manifest omits them.
+              files = evidence['files']
+              names = {item['name'] for item in files}
+              if (files != json.loads(arm_manifest.read_bytes())['files'] or
+                      len(names) != len(files) or
+                      not {'firmware.keepkey.map', 'stack-usage.tgz'} <= names):
+                  raise SystemExit('%s incomplete or inconsistent ARM manifest' % variant)
+              # Verify every listed file and reject extra firmware images.
+              for item in files:
                   path = variant_dir / item['name']
                   if not path.is_file() or digest(path) != item['sha256']:
                       raise SystemExit('%s audited ARM file mismatch: %s' %
                                        (variant, item['name']))
               expected = {item['name']: item['sha256']
-                          for item in evidence['files']
+                          for item in files
                           if item['name'].endswith(('.bin', '.elf'))}
               actual = {path.name: digest(path)
                         for path in variant_dir.iterdir()
@@ -313,6 +317,10 @@ jobs:
           evidence = manifest['arm']['variants'][os.environ['PRODUCT']]
           hashes = {item['name']: item['sha256'] for item in evidence['files']}
           arm_dir = Path('audited-arm')
+          for name in ('firmware.keepkey.map', 'stack-usage.tgz'):
+              path = arm_dir / name
+              if not path.is_file() or digest(path) != hashes.get(name):
+                  raise SystemExit('audited SRAM input missing or changed: ' + name)
           release = Path('release')
           release.mkdir()
           # Firmware only. Bootloader/updater outputs, if any ever appear in

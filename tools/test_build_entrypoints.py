@@ -1,16 +1,23 @@
 """Build interfaces preserve native declarations and caller argument boundaries."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 from tools import check_bitcoin_only_identity as identity
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def workflow_python(script, step):
+    body = script.split("- name: " + step, 1)[1].split("python3 - <<'PY'\n", 1)[1]
+    return textwrap.dedent(body.split("\n          PY", 1)[0])
 
 
 class BuildEntrypoints(unittest.TestCase):
@@ -44,7 +51,6 @@ class BuildEntrypoints(unittest.TestCase):
                     check(variant, payload, required - {name})
 
     def test_release_body_warns_before_variants(self):
-        import textwrap
         script = (ROOT / ".github/workflows/release.yml").read_text()
         body = script.split("      - name: Generate release body\n        run: |\n")[1]
         snippet = textwrap.dedent(body.split("          ### Variants")[0] + "          ### Variants\n          EOF\n")
@@ -98,13 +104,62 @@ class BuildEntrypoints(unittest.TestCase):
                                  commands[0])
                 self.assertIn("python3 tools/check_sram_budget.py", commands[1])
 
-    def test_release_stages_only_verified_evidence(self):
-        import hashlib
-        import textwrap
+    def test_presign_validation_requires_both_sram_inputs(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        verify = workflow_python(script, "Verify audited source and binary hashes")
 
+        def git_value(name):
+            return subprocess.check_output(["git", "rev-parse", name], cwd=ROOT, text=True).strip()
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp, "audited-report")
+            report.mkdir()
+            variants = ("full", "bitcoin-only")
+            env = dict(os.environ, GIT_DIR=git_value("--absolute-git-dir"),
+                       GITHUB_SHA=git_value("HEAD"), CI_RUN_ID="123", GITHUB_OUTPUT=str(Path(tmp, "outputs")))
+            complete = {v: [] for v in variants}
+            info = dict(firmware_sha=env["GITHUB_SHA"], python_sha=git_value("HEAD:deps/python-keepkey"),
+                        run_url="runs/123", release_capability_gaps=complete, required_controls=complete)
+            for kind, name in (("pdf", "test-report.pdf"), ("html", "test-evidence.html")):
+                (report / name).write_bytes(name.encode())
+                info[kind] = dict(path=name, sha256=digest(name.encode()))
+
+            def validate(omit=None):
+                evidence, hashes = {}, {}
+                for variant in variants:
+                    arm = Path(tmp, "audited-arm", variant)
+                    arm.mkdir(parents=True, exist_ok=True)
+                    files = []
+                    for name in ("build-firmware.keepkey.bin", "build-firmware.keepkey.elf",
+                                 "firmware.keepkey.map", "stack-usage.tgz"):
+                        (arm / name).write_bytes(name.encode())
+                        if (variant, name) != omit:
+                            files.append(dict(name=name, sha256=digest(name.encode())))
+                    data = json.dumps(dict(variant=variant, files=files)).encode()
+                    (arm / "arm-build-manifest.json").write_bytes(data)
+                    hashes[variant] = digest(data)
+                    evidence[variant] = dict(files=files, manifest_sha256=hashes[variant])
+                info["arm"] = dict(variants=evidence, manifest_set_sha256=digest(json.dumps(
+                    hashes, sort_keys=True).encode()))
+                (report / "test-report-manifest.json").write_text(json.dumps(info))
+                return subprocess.run(["python3", "-c", verify], cwd=tmp, env=env, capture_output=True, text=True)
+
+            result = validate()
+            self.assertEqual(0, result.returncode, result.stderr)
+            for variant in variants:
+                for name in ("firmware.keepkey.map", "stack-usage.tgz"):
+                    with self.subTest(variant=variant, omitted=name):
+                        refused = validate((variant, name))
+                        self.assertNotEqual(0, refused.returncode)
+                        self.assertIn(variant + " incomplete", refused.stderr)
+
+    def test_release_stages_only_verified_evidence(self):
         script = (ROOT / ".github/workflows/release.yml").read_text()
         prepare = script.split("- name: Prepare the audited binaries")[1]
-        stage = textwrap.dedent(prepare.split("python3 - <<'PY'\n")[1].split("\n          PY")[0])
+        stage = workflow_python(script, "Prepare the audited binaries")
         self.assertIn("EXPECTED_REPORT: ${{ needs.validate.outputs.report_sha256 }}", prepare)
         self.assertIn("report_sha256: ${{ steps.presign.outputs.report_sha256 }}", script)
         for product in ("full", "bitcoin-only"):
@@ -118,10 +173,9 @@ class BuildEntrypoints(unittest.TestCase):
                     path.write_bytes(path.name.encode())
                     return hashlib.sha256(path.read_bytes()).hexdigest()
 
-                files = []
-                for ext in ("bin", "elf"):
-                    src = arm / ("build-firmware.keepkey." + ext)
-                    files.append({"name": src.name, "sha256": record(src)})
+                sources = [arm / name for name in ("build-firmware.keepkey.bin", "build-firmware.keepkey.elf",
+                                                    "firmware.keepkey.map", "stack-usage.tgz")]
+                files = [{"name": path.name, "sha256": record(path)} for path in sources]
                 info = {"arm": {"variants": {product: {"files": files}}}}
                 html = report / "test-evidence.html"
                 pdf = report / "test-report.pdf"
@@ -137,17 +191,21 @@ class BuildEntrypoints(unittest.TestCase):
                     return subprocess.run(["python3", "-c", stage], cwd=root, env=env,
                                           capture_output=True)
 
-                for path in (manifest, src, pdf, html):
-                    data = path.read_bytes()
-                    path.write_bytes(data + b" ")
-                    self.assertNotEqual(run().returncode, 0, path)
-                    path.write_bytes(data)
+                for path in (manifest, *sources, pdf, html):
+                    with self.subTest(changed=path.name):
+                        data = path.read_bytes()
+                        path.write_bytes(data + b" ")
+                        changed = run()
+                        path.write_bytes(data)
+                        self.assertNotEqual(changed.returncode, 0, path)
                 html.unlink()
                 self.assertNotEqual(run().returncode, 0)
                 record(html)
                 result = run()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 staged = root / "release"
+                for source in sources[:2]:
+                    self.assertEqual(source.read_bytes(), (staged / source.name.removeprefix("build-")).read_bytes())
                 self.assertEqual((staged / html.name).read_bytes(), html.read_bytes())
                 self.assertEqual((staged / "presign-test-report.pdf").read_bytes(), pdf.read_bytes())
                 self.assertEqual((staged / "presign-evidence-manifest.json").read_bytes(),
