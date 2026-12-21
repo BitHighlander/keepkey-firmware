@@ -1573,11 +1573,17 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   // reviewed above in full: contract, counterparty and base units.
   if (token == NULL && data_total > 0 && data_needs_confirm) {
     /* A host may not keep the selector or a Safe's operation off the review
-     * by sending a tiny first chunk, in either mode. That is a refusal, not a
-     * decline. */
-    if (msg->data_initial_chunk.size < (data_total < ETHEREUM_UNVERIFIED_PREFIX
-                                            ? data_total
-                                            : ETHEREUM_UNVERIFIED_PREFIX)) {
+     * by sending a tiny first chunk, in either mode. AdvancedMode needs only
+     * the selector, and a Safe exec's words through `operation`; ERC-7730
+     * streams start with the selector alone. A refusal, not a decline. */
+    const uint32_t chunk = msg->data_initial_chunk.size;
+    const uint32_t prefix =
+        storage_isPolicyEnabled("AdvancedMode") &&
+                !(chunk >= 4 &&
+                  erc7730_safe_exec_selector(msg->data_initial_chunk.bytes))
+            ? 4u
+            : ETHEREUM_UNVERIFIED_PREFIX;
+    if (chunk < (data_total < prefix ? data_total : prefix)) {
       fsm_sendFailure(FailureType_Failure_SyntaxError,
                       _("Data arrived in a shape the device will not sign"));
       ethereum_signing_abort();

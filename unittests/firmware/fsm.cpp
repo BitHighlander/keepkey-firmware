@@ -2637,7 +2637,7 @@ TEST_F(AutoLockProgress, EthereumChunksRenewButFeaturePollingDoesNot) {
   start.to.size = 20;
   start.to.bytes[0] = 1;
   start.has_data_initial_chunk = start.has_data_length = true;
-  start.data_initial_chunk.size = 1;
+  start.data_initial_chunk.size = 4;  // AdvancedMode: the selector
   start.data_initial_chunk.bytes[0] = 1;
   start.data_length = 4096;
   HDNode node = {};
