@@ -9,7 +9,7 @@
 #include "keepkey/firmware/ton.h"
 #include "keepkey/firmware/solana.h"
 #include "trezor/crypto/base58.h"
-
+#include "trezor/crypto/cash_addr.h"
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/memzero.h"
 #include "trezor/crypto/secp256k1.h"
@@ -477,6 +477,35 @@ void contact_book_begin(void) {
 
 bool contact_book_consuming(void) { return proof_consuming; }
 
+static const char* bch_payload(const char* address) {
+  static const char prefix[] = "bitcoincash:";
+  return strncasecmp(address, prefix, sizeof(prefix) - 1)
+             ? address
+             : address + sizeof(prefix) - 1;
+}
+
+/* Mainnet P2PKH uses version zero in both formats. Map the legacy P2SH
+ * version to CashAddr's type byte before comparing the two HASH160s. */
+enum { BCH_LEGACY_P2SH = 5, BCH_CASH_P2SH = 8, BCH_DEST_SIZE = 1 + 20 };
+static bool bch_destination(const char* text, uint8_t raw[MAX_ADDR_RAW_SIZE]) {
+  if (base58_decode_check(text, HASHER_SHA2D, raw, BCH_DEST_SIZE) ==
+      BCH_DEST_SIZE) {
+    if (raw[0] == 0) return true;
+    if (raw[0] != BCH_LEGACY_P2SH) return false;
+    raw[0] = BCH_CASH_P2SH;
+    return true;
+  }
+  /* The decoder requires a prefix in the same case as the payload. */
+  char full[MAX_ADDR_SIZE];
+  const char* prefix =
+      *text == 'P' || *text == 'Q' ? "BITCOINCASH" : "bitcoincash";
+  const int n = snprintf(full, sizeof(full), "%s:%s", prefix, text);
+  size_t len;
+  return n > 0 && (size_t)n < sizeof(full) &&
+         cash_addr_decode(raw, &len, "bitcoincash", full) &&
+         len == BCH_DEST_SIZE && (raw[0] == 0 || raw[0] == BCH_CASH_P2SH);
+}
+
 bool contact_book_confirm_address(const char* network, const char* address) {
   const int8_t p = payment();
   if (is_order && address && network &&
@@ -487,8 +516,12 @@ bool contact_book_confirm_address(const char* network, const char* address) {
       if (!ton_contact_address(signed_address, raw)) return false;
       signed_address = raw;
     } else if (!strcmp(proof.order.source->prefix, "bch")) {
-      if (!strncmp(signed_address, "bitcoincash:", 12)) signed_address += 12;
-      if (!strncasecmp(address, "bitcoincash:", 12)) address += 12;
+      signed_address = bch_payload(signed_address);
+      address = bch_payload(address);
+      uint8_t expected[MAX_ADDR_RAW_SIZE], actual[MAX_ADDR_RAW_SIZE];
+      if (bch_destination(signed_address, expected) &&
+          bch_destination(address, actual))
+        return memcmp(expected, actual, BCH_DEST_SIZE) || deposit(p);
     }
     /* Another spelling of the deposit (letter case, a destination tag) is
      * refused, not compared as some other address. */

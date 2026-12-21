@@ -33,6 +33,7 @@ extern "C" {
 #include "keepkey/firmware/ripple.h"
 #include "trezor/crypto/address.h"
 #include "trezor/crypto/base58.h"
+#include "trezor/crypto/cash_addr.h"
 #endif
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/mayachain.h"
@@ -5696,6 +5697,70 @@ const struct {
 // The verified deposit of a fixture, for signers tested elsewhere.
 NearDeposit nearTestDeposit(const char* pair) {
   return verifiedOrder(pair).deposit;
+}
+
+TEST_F(ContactBookSigning, NearSwapBitcoinCashDestinations) {
+  static const NearChain chain = {"bch",
+                                  "bip122:000000000000000000651ef99cb9fcbe",
+                                  "BitcoinCash",
+                                  "BCH",
+                                  8,
+                                  NEAR_UTXO};
+  NearDeposit order = {};
+  order.source = &chain;
+  order.amount[sizeof(order.amount) - 1] = 1;
+  strcpy(order.send, "0.00000001 BCH");
+
+  for (bool script : {false, true}) {
+    SCOPED_TRACE(script);
+    uint8_t raw[21] = {};
+    raw[1] = 0x42;
+    char legacy[64], otherType[64], cash[130], different[130];
+    raw[0] = script ? 5 : 0;
+    ASSERT_TRUE(base58_encode_check(raw, sizeof(raw), HASHER_SHA2D, legacy,
+                                    sizeof(legacy)));
+    raw[0] = script ? 0 : 5;
+    ASSERT_TRUE(base58_encode_check(raw, sizeof(raw), HASHER_SHA2D, otherType,
+                                    sizeof(otherType)));
+    raw[0] = script ? 8 : 0;
+    ASSERT_TRUE(cash_addr_encode(cash, "bitcoincash", raw, sizeof(raw)));
+    raw[1] ^= 1;
+    ASSERT_TRUE(cash_addr_encode(different, "bitcoincash", raw, sizeof(raw)));
+    const auto* colon = strchr(cash, ':');
+    ASSERT_NE(nullptr, colon);
+    const std::string payload = colon + 1;
+    const std::string upperPrefix = "BITCOINCASH:" + payload;
+    std::string upper = cash;
+    for (char& c : upper)
+      if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    const std::pair<std::string, std::string> aliases[] = {
+        {cash, legacy},    {legacy, cash},         {payload, legacy},
+        {legacy, payload}, {upperPrefix, payload}, {payload, upperPrefix},
+        {legacy, upper},   {upper, cash}};
+    for (const auto& pair : aliases) {
+      SCOPED_TRACE(pair.first);
+      SCOPED_TRACE(pair.second);
+      strcpy(order.address, pair.first.c_str());
+      ASSERT_TRUE(kkconfirm_preload(8, 1));
+      auto pay = [&](const char* to, uint64_t amount) {
+        return contact_book_pay_u64(nullptr, 0, amount) &&
+               contact_book_confirm_coin(chain.coin, to);
+      };
+      contact_book_store_order(&order);
+      EXPECT_TRUE(pay(otherType, 2));
+      EXPECT_FALSE(contact_book_covered());
+      EXPECT_TRUE(pay(different, 2));
+      EXPECT_FALSE(contact_book_covered());
+      EXPECT_TRUE(pay(pair.second.c_str(), 1));
+      EXPECT_TRUE(contact_book_covered());
+      EXPECT_FALSE(pay(pair.first.c_str(), 1));
+      EXPECT_TRUE(contact_book_refused());
+      contact_book_store_order(&order);
+      EXPECT_FALSE(pay(pair.second.c_str(), 2));
+      EXPECT_TRUE(contact_book_refused());
+      kkconfirm_drain();
+    }
+  }
 }
 
 TEST_F(ContactBookSigning, NearSwapReviewShowsTheDepositFirst) {
