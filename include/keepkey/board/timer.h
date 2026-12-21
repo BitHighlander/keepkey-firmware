@@ -61,6 +61,8 @@ void kk_timer_init(void);
 #ifdef EMULATOR
 /* Select local delay ticks for a library whose host supplies the clock. */
 void timer_set_poll_driven(bool enabled);
+/* The standalone emulator's socket wait, for its main loop's delay. */
+void timer_set_host_packet_wait(int (*wait)(int ms));
 /* Poll-driven clock only. The outer poll loop ticks a fixed period per pass;
  * a nested wait for the host (PIN, confirm, passphrase, dice) never returns
  * to it, so it ticks by wall time instead. Both share one baseline, so no
