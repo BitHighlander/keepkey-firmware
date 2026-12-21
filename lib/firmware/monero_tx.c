@@ -431,9 +431,10 @@ static MoneroTxResult plan_build(const bignum256modm spend,
     /* The device knows what kind of address its own one is. */
     if (own && (d->has_is_subaddress && d->is_subaddress) != (account != 0))
       return MONERO_TX_ERR_REQUEST;
-    if (change < 0 && plan->self[j] && !integrated &&
-        d->amount == t->change_dts.amount)
+    if (plan->self[j] && !integrated && d->amount == t->change_dts.amount) {
+      if (change >= 0) return MONERO_TX_ERR_CHANGE;
       change = (int)j;
+    }
   }
   if (t->has_change_dts && change < 0) return MONERO_TX_ERR_CHANGE;
   plan->change_index = change < 0 ? MONERO_TX_OUTPUTS : (uint8_t)change;
