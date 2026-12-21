@@ -1016,8 +1016,6 @@ def render_reports(pdf, arguments, monero=None):
                    cwd=str(ROOT), check=True)
     artifacts = {}
     for kind, path in targets.items():
-        if kind == "html" and not path.exists() and not path.is_symlink():
-            continue
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             fail("missing or invalid rendered report: " + path.name)
         digest = sha256_file(path)

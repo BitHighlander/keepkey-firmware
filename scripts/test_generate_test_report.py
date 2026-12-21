@@ -176,7 +176,8 @@ class RenderedReports(unittest.TestCase):
             receipt.write_text("old receipt")
             manifest = Path(tmp, "manifest.json")
             args = ["--isolated-junit=isolated.xml", "--safe-junit=safe.xml"]
-            run.side_effect = lambda *a, **kw: pdf.write_bytes(b"PDF")
+            html = Path(tmp, "test-evidence.html")
+            run.side_effect = lambda *a, **kw: (pdf.write_bytes(b"PDF"), html.write_bytes(b"HTML"))
             report.render_reports(pdf, args, monero={"manifest_path": manifest})
             self.assertFalse(receipt.exists())
             run.assert_called_once_with(
@@ -185,7 +186,7 @@ class RenderedReports(unittest.TestCase):
                  "--canonical-renderer", str(report.REPORT_GENERATOR), "--",
                  "--output=%s" % pdf] + args, cwd=str(report.ROOT), check=True)
 
-    def test_optional_html_is_bound_only_when_this_run_produces_it(self):
+    def test_current_pdf_and_html_are_both_required(self):
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(
                 report.subprocess, "run") as run:
             pdf = Path(tmp, "test-report.pdf")
@@ -198,7 +199,8 @@ class RenderedReports(unittest.TestCase):
                 self.assertEqual(digest + "  " + path.name + "\n",
                                  Path(str(path) + ".sha256").read_text())
             run.side_effect = lambda *a, **kw: pdf.write_bytes(b"new PDF")
-            self.assertEqual({"pdf"}, set(report.render_reports(pdf, [])))
+            with self.assertRaisesRegex(RuntimeError, html.name):
+                report.render_reports(pdf, [])
             self.assertFalse(html.exists() or Path(str(html) + ".sha256").exists())
             run.side_effect = lambda *a, **kw: (pdf.write_bytes(b"PDF"), html.touch())
             with self.assertRaisesRegex(RuntimeError, html.name):
