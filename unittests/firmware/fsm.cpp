@@ -5531,6 +5531,12 @@ void expectRefusal(const PaymentRun& run) {
   EXPECT_EQ(FailureType_Failure_ActionCancelled, run.failure);
   EXPECT_STREQ("Refused: not the signed 1Click payment",
                fsm_test_lastFailureMessage());
+  // A UTXO signer first asks for its input and output. runPayment also
+  // checks that none of those requests carries a signature.
+  ASSERT_FALSE(run.replies.empty());
+  EXPECT_EQ(MessageType_MessageType_Failure, run.replies.back());
+  for (size_t i = 0; i + 1 < run.replies.size(); i++)
+    EXPECT_EQ(MessageType_MessageType_TxRequest, run.replies[i]);
   std::string why;
   for (const auto& page : run.pages)
     if (isRefusal(page)) why += page.second;
@@ -5664,11 +5670,6 @@ TEST_F(ContactBookSigning, NearSwapAnotherAmountIsRefused) {
       ASSERT_TRUE(contact_book_is_order());
       const auto run = runPayment(c.kind, order, delta);
       expectRefusal(run);
-      // A UTXO signer first asks for its input and output.
-      ASSERT_FALSE(run.replies.empty());
-      EXPECT_EQ(MessageType_MessageType_Failure, run.replies.back());
-      for (size_t i = 0; i + 1 < run.replies.size(); i++)
-        EXPECT_EQ(MessageType_MessageType_TxRequest, run.replies[i]);
       EXPECT_EQ(0u, depositPages(run.pages));
       expectEmptySlot();
       // Refused, not reviewed: the same request without an order signs.
@@ -5695,6 +5696,7 @@ TEST_F(ContactBookSigning, NearSwapSameAmountElsewhereIsReviewedAsToday) {
     const auto baseline = runPayment(c.kind, order, 0, other);
     ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
     loadOrder(namedOrder(c.pair));
+    ASSERT_TRUE(contact_book_is_order());
     const auto run = runPayment(c.kind, order, 0, other);
     EXPECT_EQ(baseline.pages, run.pages);
     EXPECT_EQ(baseline.replies, run.replies);
@@ -5718,6 +5720,7 @@ TEST_F(ContactBookSigning, NearSwapUncheckedTransferIsNotCompared) {
       const auto baseline = runPayment(Payment::Transfer, order, delta);
       ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
       loadOrder(namedOrder("usdcsol-eth"));
+      ASSERT_TRUE(contact_book_is_order());
       const auto run = runPayment(Payment::Transfer, order, delta);
       EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
       EXPECT_EQ(baseline.pages, run.pages);
@@ -5753,6 +5756,9 @@ TEST_F(ContactBookSigning, NearSwapUnknownTokenIsPaidOnce) {
     ~Reset() { repeat = 1; }
   } reset;
   const auto order = verifiedOrder("usdcsol-eth");
+  const auto baseline = runPayment(Payment::Checked, order);
+  ASSERT_EQ(0, baseline.failure);
+  ASSERT_FALSE(baseline.pages.empty());
   NearDeposit unknown = order.deposit;
   memset(unknown.amount, 0, sizeof(unknown.amount));
   unknown.token_len = 1;
@@ -5762,9 +5768,11 @@ TEST_F(ContactBookSigning, NearSwapUnknownTokenIsPaidOnce) {
     contact_book_store_order(&unknown);
     const auto run = runPayment(Payment::Checked, order);
     EXPECT_GE(depositPages(run.pages), 1u);
-    if (n == 1)
+    if (n == 1) {
       EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
-    else
+      EXPECT_TRUE(missingPages(baseline.pages, run.pages).empty());
+      EXPECT_EQ(baseline.replies, run.replies);
+    } else
       expectRefusal(run);
     contact_book_clear();
   }
