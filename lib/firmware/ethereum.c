@@ -177,8 +177,9 @@ static bool ethereum_isERC20ApproveCall(const EthereumSignTx* msg) {
 /* approve(spender, amount), increaseAllowance(spender, amount) and
  * d73dd623 increaseApproval(spender, amount) share a layout and each can grant
  * everything, so the allowance policy covers all three. len < 4 matches a
- * selector prefix. */
+ * selector prefix; only the first 4 bytes are ever compared. */
 bool ethereum_isAllowanceSelector(const uint8_t* data, size_t len) {
+  if (len > 4) len = 4;
   return memcmp(data, "\x09\x5e\xa7\xb3", len) == 0 ||
          memcmp(data, "\x39\x50\x93\x51", len) == 0 ||
          memcmp(data, "\xd7\x3d\xd6\x23", len) == 0;
@@ -340,6 +341,7 @@ bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
 bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
                                    size_t buflen, const char** title) {
   static const uint8_t zero[31] = {0};
+  if (!msg || !buf || !title) return false;
   const uint8_t* data = msg->data_initial_chunk.bytes;
   const size_t len = msg->data_initial_chunk.size;
   if (!msg->has_to || msg->to.size != 20 || !ethereum_valueIsZero(msg) ||
@@ -352,7 +354,7 @@ bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
   const bool from_to = memcmp(data, "\x23\xb8\x72\xdd", 4) == 0;
   const bool safe_nft = memcmp(data, "\x42\x84\x2e\x0e", 4) == 0;
   if (len == 68 ? !(operator_call || increase || decrease)
-                : !(from_to || safe_nft) || memcmp(data + 36, zero, 12) != 0)
+                : (!(from_to || safe_nft) || memcmp(data + 36, zero, 12) != 0))
     return false;
 
   char contract[43] = "0x";
@@ -1985,6 +1987,16 @@ static int eip712_sign(const uint8_t* ds_hash, const uint8_t* msg_hash,
 void ethereum_typed_hash_sign(const EthereumSignTypedHash* msg,
                               const HDNode* node,
                               EthereumTypedDataSignature* resp) {
+  /* Populate response-only fields after every confirmation. Emulator debug
+   * requests (including screenshot capture) share msg_resp and can clear data
+   * prepared before the confirmation callbacks complete. The address is
+   * derived before signing, so a failure leaves no signature behind. */
+  uint8_t pubkeyhash[20] = {0};
+  if (!hdnode_get_ethereum_pubkeyhash(node, pubkeyhash)) {
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _("Ethereum address derivation failed"));
+    return;
+  }
   uint8_t v = 0;
   if (0 != eip712_sign(msg->domain_separator_hash.bytes,
                        msg->message_hash.bytes, msg->has_message_hash, node, &v,
@@ -1996,15 +2008,6 @@ void ethereum_typed_hash_sign(const EthereumSignTypedHash* msg,
 
   resp->signature.bytes[64] = 27 + v;
   resp->signature.size = 65;
-  /* Populate response-only fields after every confirmation. Emulator debug
-   * requests (including screenshot capture) share msg_resp and can clear data
-   * prepared before the confirmation callbacks complete. */
-  uint8_t pubkeyhash[20] = {0};
-  if (!hdnode_get_ethereum_pubkeyhash(node, pubkeyhash)) {
-    fsm_sendFailure(FailureType_Failure_Other,
-                    _("Ethereum address derivation failed"));
-    return;
-  }
   resp->address[0] = '0';
   resp->address[1] = 'x';
   ethereum_address_checksum(pubkeyhash, resp->address + 2, false, 0);
@@ -2164,6 +2167,8 @@ void e712_types_values(Ethereum712TypesValues* msg,
                        "EIP-712 Primary Type", (const uint8_t*)primeType,
                        strlen(primeType))) {
       failMessage(USER_CANCELLED);
+      memzero(domainSeparatorHash, 32);
+      have_ds = false;
       return;
     }
     if (!ethereum_eip712_is_domain_primary_type(
@@ -2201,6 +2206,9 @@ void e712_types_values(Ethereum712TypesValues* msg,
     if (!hdnode_get_ethereum_pubkeyhash(node, signer_pubkeyhash)) {
       fsm_sendFailure(FailureType_Failure_Other,
                       _("Ethereum address derivation failed"));
+      memzero(domainSeparatorHash, 32);
+      memzero(messageHash, 32);
+      have_ds = false;
       return;
     }
     ethereum_address_checksum(signer_pubkeyhash, signer_address + 2, false, 0);
