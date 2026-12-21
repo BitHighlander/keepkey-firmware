@@ -1519,7 +1519,6 @@ Erc7730CatalogResult erc7730_catalog_feed(Erc7730CatalogVerifier* v,
             v->failed = true;
             return ERC7730_CATALOG_BAD_PROGRAM;
           }
-          v->leaf_finalized = true;
           v->state = STREAM_PROOF_COUNT;
         }
         break;

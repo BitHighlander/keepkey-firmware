@@ -42,7 +42,6 @@
 #define STRBUFSIZE 511
 #define MAX_USERDEF_TYPES 10  // This is max number of user defined type allowed
 #define MAX_TYPESTRING 33     // maximum size for a type string
-#define MAX_ENCBYTEN_SIZE 66
 
 typedef enum {
   NOT_ENCODABLE = 0,
