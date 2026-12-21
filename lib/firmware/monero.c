@@ -18,8 +18,7 @@
  */
 
 /* Monero wallet keys and addresses, ported from the emulator research
- * (tools/monero-feasibility/commands) and checked against Monero Core
- * fixtures in unittests/firmware/monero.cpp. */
+ * and checked against Monero Core fixtures in unittests/firmware/monero.cpp. */
 
 #include "keepkey/firmware/monero.h"
 
