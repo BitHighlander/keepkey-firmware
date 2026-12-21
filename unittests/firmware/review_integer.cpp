@@ -2,16 +2,12 @@ extern "C" {
 #include "keepkey/firmware/eip712.h"
 #include "trezor/crypto/sha3.h"
 int encodableType(const char*);
-int encodeBytes(const char*, uint8_t*);
-int encodeBytesN(const char*, const char*, uint8_t*);
 int parseVals(const json_t*, const json_t*, const json_t*, struct SHA3_CTX*);
 }
 #include "gtest/gtest.h"
+#include "kkconfirm_driver.h"
 #include <cstring>
 #include <string>
-
-bool kkconfirm_preload(int, int);
-int kkconfirm_drain(void);
 
 TEST(Eip712, MissingFieldRefusedWithoutDereferenceOrHashMutation) {
   char types[] = "{\"Review\":[{\"name\":\"value\",\"type\":\"int256\"}]}";
@@ -26,7 +22,7 @@ TEST(Eip712, MissingFieldRefusedWithoutDereferenceOrHashMutation) {
   const SHA3_CTX original = ctx;
   ASSERT_TRUE(kkconfirm_preload(0, 1));
   EXPECT_EQ(JSON_TYPE_WNOVAL, parseVals(t, json_getProperty(t, "Review"),
-                                      json_getChild(v), &ctx));
+                                        json_getChild(v), &ctx));
   EXPECT_EQ(0, memcmp(&ctx, &original, sizeof(ctx)));
   EXPECT_EQ(2, kkconfirm_drain());
 }
@@ -36,11 +32,13 @@ TEST(Eip712, MissingFieldRefusedWithoutDereferenceOrHashMutation) {
 // value screens are shown before the integer is encoded (the same order
 // EIP712.IntegerValuesRejectNoncanonicalDecimal pins in eip712.cpp).
 TEST(Eip712, DecimalOverflowRefusedWithoutHashMutation) {
-  for (const char* value :
-       {"57896044618658097711785492504343953926634992332820282019728792003956564819968",
-        "-57896044618658097711785492504343953926634992332820282019728792003956564819969",
-        "9999999999999999999999999999999999999999999999999999999999999999999999999999999"
-        "9999999999999999999999999999999999"}) {
+  for (const char* value : {"57896044618658097711785492504343953926634992332820"
+                            "282019728792003956564819968",
+                            "-5789604461865809771178549250434395392663499233282"
+                            "0282019728792003956564819969",
+                            "99999999999999999999999999999999999999999999999999"
+                            "99999999999999999999999999999"
+                            "9999999999999999999999999999999999"}) {
     char types[] = "{\"Review\":[{\"name\":\"value\",\"type\":\"int256\"}]}";
     std::string values = std::string("{\"value\":\"") + value + "\"}";
     json_t tp[16], vp[8];
@@ -138,25 +136,39 @@ TEST(Eip712, DecimalSignPaddingMatchesParsedValue) {
   }
 }
 
-
 // Out-of-range values are refused after the field and value screens (tip
 // order, see eip712.cpp). A type name that is not a canonical intN/uintN is
 // refused before any screen.
 TEST(Eip712, IntegerWidthAndValueMustMatchBeforeHashing) {
-  struct Case { const char* type; const char* value; int screens; };
+  struct Case {
+    const char* type;
+    const char* value;
+    int screens;
+  };
   const Case cases[] = {
-      {"int8", "128", 2}, {"int8", "-129", 2}, {"uint8", "256", 2},
-      {"uint8", "-1", 2}, {"int16", "32768", 2}, {"int16", "-32769", 2},
-      {"uint16", "65536", 2}, {"int56", "36028797018963968", 2},
-      {"uint56", "72057594037927936", 2}, {"int", "1", 0}, {"uint", "1", 0},
-      {"int0", "1", 0}, {"int7", "1", 0}, {"int264", "1", 0},
-      {"int08", "1", 0}, {"int256junk", "1", 0},
+      {"int8", "128", 2},
+      {"int8", "-129", 2},
+      {"uint8", "256", 2},
+      {"uint8", "-1", 2},
+      {"int16", "32768", 2},
+      {"int16", "-32769", 2},
+      {"uint16", "65536", 2},
+      {"int56", "36028797018963968", 2},
+      {"uint56", "72057594037927936", 2},
+      {"int", "1", 0},
+      {"uint", "1", 0},
+      {"int0", "1", 0},
+      {"int7", "1", 0},
+      {"int264", "1", 0},
+      {"int08", "1", 0},
+      {"int256junk", "1", 0},
       {"uint99999999999999999999", "1", 0},
   };
   for (const auto& c : cases) {
     SCOPED_TRACE(std::string(c.type) + ":" + c.value);
-    std::string types = std::string("{\"Review\":[{\"name\":\"value\",\"type\":\"") +
-                        c.type + "\"}]}";
+    std::string types =
+        std::string("{\"Review\":[{\"name\":\"value\",\"type\":\"") + c.type +
+        "\"}]}";
     std::string values = std::string("{\"value\":\"") + c.value + "\"}";
     json_t tp[16], vp[8];
     const json_t* t = json_create(&types[0], tp, 16);
@@ -181,7 +193,8 @@ TEST(Eip712, NarrowIntegerBoundaryMatchesIndependentEncoding) {
     for (int64_t value : {-bound, bound - 1, 2 * bound - 1}) {
       const bool is_unsigned = value == 2 * bound - 1;
       std::string type = (is_unsigned ? "uint" : "int") + std::to_string(width);
-      std::string types = "{\"Review\":[{\"name\":\"value\",\"type\":\"" + type + "\"}]}";
+      std::string types =
+          "{\"Review\":[{\"name\":\"value\",\"type\":\"" + type + "\"}]}";
       std::string values = "{\"value\":\"" + std::to_string(value) + "\"}";
       json_t tp[16], vp[8];
       const json_t* t = json_create(&types[0], tp, 16);
@@ -214,15 +227,16 @@ TEST(Eip712, NarrowIntegerBoundaryMatchesIndependentEncoding) {
   }
 }
 
-
 TEST(Eip712, MalformedHexNeverPublishesEncodedOutput) {
-  for (const char* value : {"", "0", "0x1", "0x123", "0xgg", "1234", "0x01zz"}) {
+  for (const char* value :
+       {"", "0", "0x1", "0x123", "0xgg", "1234", "0x01zz"}) {
     uint8_t out[32];
     memset(out, 0xa5, sizeof(out));
     EXPECT_NE(SUCCESS, encodeBytes(value, out)) << value;
     for (uint8_t b : out) EXPECT_EQ(0xa5, b);
   }
-  for (const char* type : {"bytes", "bytes0", "bytes33", "bytes256", "bytes01", "bytes1x"}) {
+  for (const char* type :
+       {"bytes", "bytes0", "bytes33", "bytes256", "bytes01", "bytes1x"}) {
     uint8_t out[32];
     memset(out, 0xa5, sizeof(out));
     EXPECT_NE(SUCCESS, encodeBytesN(type, "0x01", out)) << type;
@@ -258,19 +272,32 @@ TEST(Eip712, ByteEncodingMatchesIndependentHashAndRightPadding) {
 }
 
 TEST(Eip712, MismatchedJsonShapesAndFixedArraysAreRejectedBeforeHashing) {
-  struct Case { const char* type; const char* value; };
+  struct Case {
+    const char* type;
+    const char* value;
+  };
   const Case cases[] = {
-      {"int256", "{}"}, {"uint256", "[]"}, {"string", "{}"},
-      {"address", "[]"}, {"bytes1", "null"}, {"bool", "{}"},
-      {"bool", "\"not a boolean\""}, {"", "\"x\""},
-      {"string[]", "\"x\""}, {"string[2]", "[\"one\"]"},
+      {"int256", "{}"},
+      {"uint256", "[]"},
+      {"string", "{}"},
+      {"address", "[]"},
+      {"bytes1", "null"},
+      {"bool", "{}"},
+      {"bool", "\"not a boolean\""},
+      {"", "\"x\""},
+      {"string[]", "\"x\""},
+      {"string[2]", "[\"one\"]"},
       {"string[1]", "[\"one\",\"two\"]"},
-      {"string[9999999999999999999]", "[]"}, {"string[0]", "[]"},
-      {"stringevil", "\"x\""}, {"addressWrong", "\"x\""},
+      {"string[9999999999999999999]", "[]"},
+      {"string[0]", "[]"},
+      {"stringevil", "\"x\""},
+      {"addressWrong", "\"x\""},
   };
   for (const auto& c : cases) {
     SCOPED_TRACE(std::string(c.type) + ":" + c.value);
-    std::string types = std::string("{\"Review\":[{\"name\":\"value\",\"type\":\"") + c.type + "\"}]}";
+    std::string types =
+        std::string("{\"Review\":[{\"name\":\"value\",\"type\":\"") + c.type +
+        "\"}]}";
     std::string values = std::string("{\"value\":") + c.value + "}";
     json_t tp[16], vp[16];
     const json_t* t = json_create(&types[0], tp, 16);
@@ -281,22 +308,32 @@ TEST(Eip712, MismatchedJsonShapesAndFixedArraysAreRejectedBeforeHashing) {
     sha3_256_Init(&ctx);
     const SHA3_CTX original = ctx;
     ASSERT_TRUE(kkconfirm_preload(0, 1));
-    EXPECT_NE(SUCCESS, parseVals(t, json_getProperty(t, "Review"), json_getChild(v), &ctx));
+    EXPECT_NE(SUCCESS, parseVals(t, json_getProperty(t, "Review"),
+                                 json_getChild(v), &ctx));
     EXPECT_EQ(0, memcmp(&ctx, &original, sizeof(ctx)));
     EXPECT_EQ(2, kkconfirm_drain());
   }
 }
 
 TEST(Eip712, MalformedBytesAndAddressesRejectedBeforeAnyValueScreen) {
-  struct Case { const char* type; const char* value; };
+  struct Case {
+    const char* type;
+    const char* value;
+  };
   const Case cases[] = {
-      {"bytes", "\"0x1\""}, {"bytes", "\"0xzz\""}, {"bytes1", "\"0x0102\""},
-      {"bytes1", "\"0xzz\""}, {"address", "\"0xzz\""},
-      {"address[]", "[\"0x0000000000000000000000000000000000000001\",\"0xzz\"]"},
+      {"bytes", "\"0x1\""},
+      {"bytes", "\"0xzz\""},
+      {"bytes1", "\"0x0102\""},
+      {"bytes1", "\"0xzz\""},
+      {"address", "\"0xzz\""},
+      {"address[]",
+       "[\"0x0000000000000000000000000000000000000001\",\"0xzz\"]"},
   };
   for (const auto& c : cases) {
     SCOPED_TRACE(std::string(c.type) + ":" + c.value);
-    std::string types = std::string("{\"Review\":[{\"name\":\"value\",\"type\":\"") + c.type + "\"}]}";
+    std::string types =
+        std::string("{\"Review\":[{\"name\":\"value\",\"type\":\"") + c.type +
+        "\"}]}";
     std::string values = std::string("{\"value\":") + c.value + "}";
     json_t tp[16], vp[16];
     const json_t* t = json_create(&types[0], tp, 16);
@@ -309,7 +346,8 @@ TEST(Eip712, MalformedBytesAndAddressesRejectedBeforeAnyValueScreen) {
     // A queued "No" must survive: no value screen may be shown for input
     // the encoder is going to reject.
     ASSERT_TRUE(kkconfirm_preload(0, 1));
-    const int ret = parseVals(t, json_getProperty(t, "Review"), json_getChild(v), &ctx);
+    const int ret =
+        parseVals(t, json_getProperty(t, "Review"), json_getChild(v), &ctx);
     EXPECT_NE(SUCCESS, ret);
     EXPECT_NE(USER_CANCELLED, ret);
     EXPECT_EQ(0, memcmp(&ctx, &original, sizeof(ctx)));
@@ -319,10 +357,14 @@ TEST(Eip712, MalformedBytesAndAddressesRejectedBeforeAnyValueScreen) {
 
 TEST(Eip712, BytesNTypeWidthIsStrictInTypeHashAndEncoder) {
   // bytes288 used to wrap through uint8_t to 32 and enter the typehash.
-  for (const char* type : {"bytes0", "bytes01", "bytes33", "bytes288", "bytes1x"})
+  for (const char* type :
+       {"bytes0", "bytes01", "bytes33", "bytes288", "bytes1x"})
     EXPECT_EQ(NOT_ENCODABLE, encodableType(type)) << type;
   for (const char* type : {"bytes1", "bytes32", "bytes32[]", "bytes"})
     EXPECT_NE(NOT_ENCODABLE, encodableType(type)) << type;
   uint8_t out[32];
-  EXPECT_NE(SUCCESS, encodeBytesN("bytes288", "0x01", out));
+  const char payload[] =
+      "0x000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+  ASSERT_EQ(SUCCESS, encodeBytesN("bytes32", payload, out));
+  EXPECT_EQ(BYTESN_SIZE_ERROR, encodeBytesN("bytes288", payload, out));
 }
