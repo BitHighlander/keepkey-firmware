@@ -379,7 +379,9 @@ static void delay_tick(void) {
  * packet per millisecond made every emulator message cost several. The clock
  * still ticks once per elapsed millisecond. */
 static int (*host_packet_wait)(int ms);
-void timer_set_host_packet_wait(int (*wait)(int ms)) { host_packet_wait = wait; }
+void timer_set_host_packet_wait(int (*wait)(int ms)) {
+  host_packet_wait = wait;
+}
 
 static bool delay_host_packet_waiting(void) {
   if (!poll_driven_timer || !host_packet_wait) return false;
