@@ -31,6 +31,7 @@
  * I/O goes through ring buffers (below), so skip the BSD socket headers and
  * helpers entirely — they don't exist on MinGW/Windows. */
 #include <arpa/inet.h>
+#include <poll.h>
 #include <sys/socket.h>
 
 struct usb_socket {
@@ -121,6 +122,12 @@ size_t emulatorSocketWrite(int iface, const void* buffer, size_t size) {
   return libkkemu_socketWrite(iface, buffer, size);
 }
 
+/* The host drives this loop; the caller keeps its own sleep. */
+int emulatorSocketWait(int ms) {
+  (void)ms;
+  return 0;
+}
+
 #else
 /* Standard mode: UDP sockets (standalone kkemu binary) */
 
@@ -155,6 +162,11 @@ size_t emulatorSocketRead(int* iface, void* buffer, size_t size) {
   }
 
   return 0;
+}
+
+int emulatorSocketWait(int ms) {
+  struct pollfd fds[2] = {{usb_main.fd, POLLIN, 0}, {usb_debug.fd, POLLIN, 0}};
+  return poll(fds, 2, ms) > 0;
 }
 
 size_t emulatorSocketWrite(int iface, const void* buffer, size_t size) {
