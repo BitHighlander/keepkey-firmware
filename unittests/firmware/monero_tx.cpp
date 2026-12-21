@@ -1124,6 +1124,20 @@ TEST_F(MoneroTx, ChangeIsWhatTheDeviceDerivesNeverWhatTheHostDeclares) {
 
 /* ------------------------------------------------- refusals at init */
 
+TEST_F(MoneroTx, IntegratedDestinationRequiresOnePaidRecipient) {
+  Flow split(sweep_plan(2));
+  auto& outputs = split.plan.init.tsx_data.outputs;
+  --outputs[0].amount;
+  ++outputs[1].amount;
+  EXPECT_ENDED(MONERO_TX_ERR_INTEGRATED, split.begin());
+  EXPECT_STREQ(
+      "Monero: only one integrated address and no other paid recipient",
+      monero_tx_result_text(MONERO_TX_ERR_INTEGRATED));
+  ++outputs[0].amount;
+  --outputs[1].amount;
+  EXPECT_EQ(MONERO_TX_OK, split.begin());
+}
+
 TEST_F(MoneroTx, InitRefusesWhatSevenSeventeenDoesNotSign) {
   const uint8_t* key = signer_wallet().key_seed;
   MoneroTxReview review;
@@ -1133,12 +1147,6 @@ TEST_F(MoneroTx, InitRefusesWhatSevenSeventeenDoesNotSign) {
     MoneroTxResult expected;
     std::function<void(MoneroTxInitRequest&)> change;
   };
-  Flow split(sweep_plan(2));
-  --split.plan.init.tsx_data.outputs[0].amount;
-  ++split.plan.init.tsx_data.outputs[1].amount;
-  EXPECT_STREQ(
-      "Monero: only one integrated address and no other paid recipient",
-      monero_tx_result_text(split.begin()));
   const Recipient third = other_address(0, 2);
   const std::vector<Case> cases = {
       {MONERO_TX_ERR_OUTPUT_COUNT,
@@ -1303,12 +1311,23 @@ TEST_F(MoneroTx, BeginOpensOnlyThePlanThatWasReviewed) {
                  monero_tx_begin(key, &changed.init, review.digest, &ack))
         << "change " << i;
   }
-  /* Another wallet cannot use this approval either. */
-  EXPECT_NE(MONERO_TX_OK, monero_tx_begin(other_wallet().key_seed, &p.init,
-                                          review.digest, &ack));
-  EXPECT_FALSE(monero_tx_active());
   EXPECT_EQ(MONERO_TX_OK, monero_tx_begin(key, &p.init, review.digest, &ack));
   EXPECT_TRUE(monero_tx_active());
+}
+
+TEST_F(MoneroTx, NoChangeApprovalIsBoundToTheReviewedWallet) {
+  const Plan p = sweep_plan();
+  MoneroTxReview mine, other;
+  MoneroTxInitAck ack;
+  ASSERT_EQ(MONERO_TX_OK,
+            monero_tx_review(signer_wallet().key_seed, &p.init, &mine));
+  ASSERT_EQ(MONERO_TX_OK,
+            monero_tx_review(other_wallet().key_seed, &p.init, &other));
+  EXPECT_ENDED(
+      MONERO_TX_ERR_APPROVAL,
+      monero_tx_begin(other_wallet().key_seed, &p.init, mine.digest, &ack));
+  EXPECT_EQ(MONERO_TX_OK, monero_tx_begin(other_wallet().key_seed, &p.init,
+                                          other.digest, &ack));
 }
 
 /* ------------------------------------------------------------ inputs */
@@ -1970,19 +1989,36 @@ TEST_F(MoneroTx, AbortedClsagEndsTheSessionAndLeavesTheArenaAlone) {
 }
 
 TEST_F(MoneroTx, ProvingNeedsItsScratch) {
-  Flow f(simple_plan());
-  ASSERT_EQ(MONERO_TX_OK, f.begin());
-  ASSERT_EQ(MONERO_TX_OK, f.set_inputs());
-  ASSERT_EQ(MONERO_TX_OK, f.vinis());
-  EXPECT_FALSE(monero_tx_next_output_proves());
-  ASSERT_EQ(MONERO_TX_OK, f.output(0));
-  EXPECT_TRUE(monero_tx_next_output_proves());
-  const MoneroTxSetOutputRequest req = f.output_request(1);
-  MoneroTxSetOutputAck ack;
-  EXPECT_ENDED(MONERO_TX_ERR_INTERNAL,
-               monero_tx_set_output(&req, &ack, scratch + 1,
-                                    sizeof(scratch) - 1, nullptr, nullptr));
-  EXPECT_FALSE(monero_tx_next_output_proves());
+  enum Fault { Missing, Short, Misaligned };
+  for (Fault fault : {Missing, Short, Misaligned}) {
+    SCOPED_TRACE(fault);
+    void* buffer = fault == Missing ? nullptr : scratch + (fault == Misaligned);
+    const size_t missing = fault == Short ? 1 : 0;
+    Flow bp(simple_plan());
+    ASSERT_EQ(MONERO_TX_OK, bp.begin());
+    ASSERT_EQ(MONERO_TX_OK, bp.set_inputs());
+    ASSERT_EQ(MONERO_TX_OK, bp.vinis());
+    EXPECT_FALSE(monero_tx_next_output_proves());
+    ASSERT_EQ(MONERO_TX_OK, bp.output(0));
+    ASSERT_TRUE(monero_tx_next_output_proves());
+    const auto output = bp.output_request(1);
+    EXPECT_ENDED(MONERO_TX_ERR_INTERNAL,
+                 monero_tx_set_output(&output, &bp.out_acks[1], buffer,
+                                      MONERO_TX_BPP_SCRATCH_BYTES - missing,
+                                      nullptr, nullptr));
+    EXPECT_FALSE(monero_tx_next_output_proves());
+    EXPECT_FALSE(bp.out_acks[1].has_bp_plus);
+
+    Flow clsag(simple_plan());
+    ASSERT_EQ(MONERO_TX_OK, clsag.to_signing());
+    const auto input = clsag.sign_request(0);
+    MoneroTxSignInputAck ack{};
+    EXPECT_ENDED(MONERO_TX_ERR_INTERNAL,
+                 monero_tx_sign_input(&input, &ack, buffer,
+                                      MONERO_TX_CLSAG_SCRATCH_BYTES - missing,
+                                      nullptr, nullptr));
+    EXPECT_FALSE(ack.has_clsag_enc);
+  }
 }
 
 /* --------------------------------------------- session and dispatch */
