@@ -53,8 +53,10 @@ const char* kMax =
 
 struct Order {
   Erc7730Settle settle{};
-  uint64_t chain = 1;
+  const uint64_t chain;
   bool refused = false;
+
+  explicit Order(uint64_t chain_id = 1) : chain(chain_id) {}
 
   // One item as the review shows it: type, identifier, then each amount
   // (an NFT item's through erc7730_settle_format_nft_amount, which the
@@ -98,7 +100,9 @@ struct Order {
     return pay(type, token, amount, amount, to_signer);
   }
 
-  std::string review(uint64_t chain, int expected) {
+  std::string review(uint64_t expected_chain, int expected) {
+    EXPECT_EQ(expected_chain, chain)
+        << "items and review must use the same chain";
     Erc7730SettleVerdict verdict = ERC7730_SETTLE_CALM;
     char body[ERC7730_SETTLE_BODY_MAX];
     if (refused ||
@@ -147,7 +151,7 @@ TEST(Erc7730Settle, RealListingShowsBothSides) {
                 .review(1, ERC7730_SETTLE_CALM),
             screen({}, kSellerNft, "0.01974 ETH"));
   // Avalanche, ERC-1155 x2.
-  EXPECT_EQ(Order()
+  EXPECT_EQ(Order(43114)
                 .give(3, kNft, "2", nullptr, "650")
                 .pay(0, kZero, "55242000000000000", true)
                 .pay(0, kZero, "558000000000000", false)
@@ -162,7 +166,7 @@ TEST(Erc7730Settle, RealListingShowsBothSides) {
             screen({}, kSellerNft, "0.5 WETH"));
   // Base: the cheapest real listing, 0.000025 ETH, is under the floor. The
   // line is a fact, not a price; the listing still shows both sides.
-  EXPECT_EQ(Order()
+  EXPECT_EQ(Order(8453)
                 .give()
                 .pay(0, kZero, "25000000000000", true)
                 .review(8453, ERC7730_SETTLE_DUST),
@@ -298,11 +302,9 @@ TEST(Erc7730Settle, ItemTypeDecidesWhatIsReceived) {
         << c.first;
   }
   // A type beyond Seaport's: its amount screen refuses the review.
-  EXPECT_EQ(Order()
-                .give()
-                .pay(6, kZero, "1000000000000000000", true)
-                .review(1, -1),
-            "<refused>");
+  EXPECT_EQ(
+      Order().give().pay(6, kZero, "1000000000000000000", true).review(1, -1),
+      "<refused>");
   // Start and end in two tokens: unread.
   Order order;
   order.give();
@@ -367,18 +369,19 @@ TEST(Erc7730Settle, EveryNftGivenIsListed) {
                    pay));
   // The same NFT twice is one line; a third and fourth are counted, and
   // the screen says it does not list everything given (review r2).
-  EXPECT_EQ(Order()
-                .give(2, kNft, "1", nullptr, "1")
-                .give(3, kNft, "1", nullptr, "3")
-                .give(3, kNft, "1", nullptr, "3")
-                .give(3, kNft, "100", nullptr, "4")
-                .give(2, kNft, "1", nullptr, "5")
-                .pay(0, kZero, "500000000000000000", true)
-                .review(1, ERC7730_SETTLE_GIVEN_UNLISTED),
-            screen({kMoreItems},
-                   std::string("NFT ID 1\n") + kNftAddress +
-                       "\n2 of NFT ID 3\n" + kNftAddress + "\n+ 2 more NFT items",
-                   pay));
+  EXPECT_EQ(
+      Order()
+          .give(2, kNft, "1", nullptr, "1")
+          .give(3, kNft, "1", nullptr, "3")
+          .give(3, kNft, "1", nullptr, "3")
+          .give(3, kNft, "100", nullptr, "4")
+          .give(2, kNft, "1", nullptr, "5")
+          .pay(0, kZero, "500000000000000000", true)
+          .review(1, ERC7730_SETTLE_GIVEN_UNLISTED),
+      screen({kMoreItems},
+             std::string("NFT ID 1\n") + kNftAddress + "\n2 of NFT ID 3\n" +
+                 kNftAddress + "\n+ 2 more NFT items",
+             pay));
   // NFTs and coins given: NFTs first.
   EXPECT_EQ(Order()
                 .give()
@@ -391,7 +394,7 @@ TEST(Erc7730Settle, EveryNftGivenIsListed) {
 // The table knows tokens per chain: WETH on Polygon is not in it, so a real
 // Polygon listing paid in WETH warns (a firmware table limit, stated).
 TEST(Erc7730Settle, TokensUnknownOnTheChainAreNotValued) {
-  EXPECT_EQ(Order()
+  EXPECT_EQ(Order(137)
                 .give()
                 .pay(1, kPolygonWeth, "3613500000000000", true)
                 .pay(1, kPolygonWeth, "36500000000000", false)
@@ -400,7 +403,7 @@ TEST(Erc7730Settle, TokensUnknownOnTheChainAreNotValued) {
                    "3613500000000000\nunknown token\n"
                    "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619"));
   // Mainnet WETH's address on another chain is not WETH.
-  Order()
+  Order(8453)
       .give()
       .pay(1, kWeth, "500000000000000000", true)
       .review(8453, ERC7730_SETTLE_UNVALUED);
@@ -605,10 +608,11 @@ TEST(Erc7730Settle, GivingAnUnknownErc20Warns) {
                    "0.001 ETH"));
   {
     // Mainnet WETH is not in the table on Base: the same order warns there.
-    Order order;
-    order.chain = 8453;
+    Order order(8453);
     order.give(1, kWeth, "500000000000000000");
     EXPECT_TRUE(order.settle.gives_unknown_token);
+    order.pay(0, kZero, "1000000000000000", true)
+        .review(8453, ERC7730_SETTLE_GIVES_UNKNOWN_TOKEN);
   }
   // Controls: a token the table lists, the native coin, an NFT given, and an
   // unknown token paid out, not given.
@@ -650,8 +654,8 @@ TEST(Erc7730Settle, StablecoinDustWarns) {
 }
 
 // Review r1 (HIGH): a coin the table lists but nobody values (Dentacoin, no
-// decimals) is above any floor in units. The device cannot tell; the screen
-// is neutral, never "You receive", and shows what is given.
+// decimals) is above any floor in units. The screen shows both sides without
+// offering reassurance about the price, safety or value of the trade.
 TEST(Erc7730Settle, ReviewDeadTableTokenShowsWhatIsGiven) {
   const std::string body = Order()
                                .give()
@@ -928,8 +932,7 @@ TEST(Erc7730Settle, ReviewAnNftItemNamingThePlaceholderSaysWhatItIs) {
                    "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
                    "0.5 ETH"));
   // On a chain whose table has no sentinel, the same.
-  Order other;
-  other.chain = 8453;
+  Order other(8453);
   other.give(2, kEeee, "1", nullptr, "7")
       .pay(0, kZero, "500000000000000000", true)
       .review(8453, ERC7730_SETTLE_NFT_PLACEHOLDER);
@@ -959,8 +962,7 @@ TEST(Erc7730Settle, ReviewAnErc721NamingAnUnlistedTokenWarns) {
   // the device cannot tell it from an NFT. The 1e12 wei paid is under the
   // floor; Desktop checks the contract (supportsInterface, decimals) before
   // the device.
-  Order base;
-  base.chain = 8453;
+  Order base(8453);
   EXPECT_EQ(base.give(2, kBaseUsdc, "1", nullptr, "10000000000")
                 .pay(0, kZero, "1000000000000", true)
                 .review(8453, ERC7730_SETTLE_DUST),
@@ -988,8 +990,7 @@ TEST(Erc7730Settle, ReviewAnErc721NamingAnUnlistedTokenWarns) {
       .pay(0, kZero, "10000000000000000", true)
       .review(1, ERC7730_SETTLE_GIVES_BY_CRITERIA);
   // ENS's address on another chain is not ENS.
-  Order other;
-  other.chain = 8453;
+  Order other(8453);
   other.give(2, kEns, "1", nullptr, kMax)
       .pay(0, kZero, "10000000000000000", true)
       .review(8453, ERC7730_SETTLE_LARGE_NFT_ID);
@@ -998,9 +999,7 @@ TEST(Erc7730Settle, ReviewAnErc721NamingAnUnlistedTokenWarns) {
 // Review r1: a line too long for the screen refuses the review (fails
 // closed), never a cut-off line.
 TEST(Erc7730Settle, ReviewALongNftLineFailsClosed) {
-  EXPECT_EQ(Order()
-                .pay(3, kNft, kMax, kMax, true, kMax)
-                .review(1, -1),
+  EXPECT_EQ(Order().pay(3, kNft, kMax, kMax, true, kMax).review(1, -1),
             "<refused>");
 }
 
@@ -1157,8 +1156,7 @@ TEST(Erc7730Settle, ReviewR2HashedIdCollections) {
       .give(2, kEns, "1", nullptr, kUdNamehash)
       .pay(0, kZero, "50000000000000000", true)
       .review(1, ERC7730_SETTLE_CALM);
-  Order base;
-  base.chain = 8453;
+  Order base(8453);
   base.give(2, kUd, "1", nullptr, kUdNamehash)
       .pay(0, kZero, "50000000000000000", true)
       .review(8453, ERC7730_SETTLE_LARGE_NFT_ID);
@@ -1250,10 +1248,10 @@ TEST(Erc7730Settle, ReviewR2Attacks) {
 namespace {
 
 // Chain-1 ERC-721 collections whose live IDs are all 2^64 or more (review r3;
-// ~/keepkey-audit-rigs/issuer/batch6/sources/hashed-ids-onchain-6d.json: ERC-165
-// says ERC-721, and each of their 50 latest transfers has such an ID). Each
-// with an ID one of them moved on chain, and its address as the device shows
-// it.
+// ~/keepkey-audit-rigs/issuer/batch6/sources/hashed-ids-onchain-6d.json:
+// ERC-165 says ERC-721, and each of their 50 latest transfers has such an ID).
+// Each with an ID one of them moved on chain, and its address as the device
+// shows it.
 struct Collection {
   const char* name;
   const char* token;
@@ -1345,8 +1343,7 @@ const Coin kNeverNft[] = {
      "0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84"},
     {"wstETH", "7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0",
      "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0"},
-    {"USDe", "4c9edd5852cd905f086c759e8383e09bff1e68b3",
-     "0x4c9EDD5852cd905f086C759E8383e09bff1E68B3"},
+    {"USDe", kUsde, "0x4c9EDD5852cd905f086C759E8383e09bff1E68B3"},
     {"APE", "4d224452801aced8b2f0aebe155379bb5d594381",
      "0x4d224452801ACEd8B2F0aebE155379bb5D594381"},
 };
@@ -1364,20 +1361,18 @@ std::string coinAsNft(const char* ticker) {
 TEST(Erc7730Settle, ReviewR3HashedIdCollections) {
   for (const auto& c : kHashed) {
     SCOPED_TRACE(c.name);
-    EXPECT_EQ(Order()
-                  .give(2, c.token, "1", nullptr, c.id)
-                  .pay(0, kZero, "50000000000000000", true)
-                  .pay(0, kZero, "1250000000000000", false)
-                  .review(1, ERC7730_SETTLE_CALM),
-              screen({}, std::string("NFT ID ") + c.id + "\n" + c.shown,
-                     "0.05 ETH"));
-    Order base;
-    base.chain = 8453;
+    EXPECT_EQ(
+        Order()
+            .give(2, c.token, "1", nullptr, c.id)
+            .pay(0, kZero, "50000000000000000", true)
+            .pay(0, kZero, "1250000000000000", false)
+            .review(1, ERC7730_SETTLE_CALM),
+        screen({}, std::string("NFT ID ") + c.id + "\n" + c.shown, "0.05 ETH"));
+    Order base(8453);
     EXPECT_EQ(base.give(2, c.token, "1", nullptr, c.id)
                   .pay(0, kZero, "50000000000000000", true)
                   .review(8453, ERC7730_SETTLE_LARGE_NFT_ID),
-              screen({kLargeId},
-                     std::string("NFT ID ") + c.id + "\n" + c.shown,
+              screen({kLargeId}, std::string("NFT ID ") + c.id + "\n" + c.shown,
                      "0.05 ETH"));
   }
 }
@@ -1390,20 +1385,18 @@ TEST(Erc7730Settle, ReviewR3HashedIdCollections) {
 TEST(Erc7730Settle, ReviewR4HashedIdCollectionsFromRealFills) {
   for (const auto& c : kHashedR4) {
     SCOPED_TRACE(c.name);
-    EXPECT_EQ(Order()
-                  .give(2, c.token, "1", nullptr, c.id)
-                  .pay(0, kZero, "50000000000000000", true)
-                  .pay(0, kZero, "1250000000000000", false)
-                  .review(1, ERC7730_SETTLE_CALM),
-              screen({}, std::string("NFT ID ") + c.id + "\n" + c.shown,
-                     "0.05 ETH"));
-    Order base;
-    base.chain = 8453;
+    EXPECT_EQ(
+        Order()
+            .give(2, c.token, "1", nullptr, c.id)
+            .pay(0, kZero, "50000000000000000", true)
+            .pay(0, kZero, "1250000000000000", false)
+            .review(1, ERC7730_SETTLE_CALM),
+        screen({}, std::string("NFT ID ") + c.id + "\n" + c.shown, "0.05 ETH"));
+    Order base(8453);
     EXPECT_EQ(base.give(2, c.token, "1", nullptr, c.id)
                   .pay(0, kZero, "50000000000000000", true)
                   .review(8453, ERC7730_SETTLE_LARGE_NFT_ID),
-              screen({kLargeId},
-                     std::string("NFT ID ") + c.id + "\n" + c.shown,
+              screen({kLargeId}, std::string("NFT ID ") + c.id + "\n" + c.shown,
                      "0.05 ETH"));
   }
 }
@@ -1434,15 +1427,13 @@ TEST(Erc7730Settle, ReviewR3NeverAnNft) {
                   .pay(0, kZero, kCent, true)
                   .review(1, ERC7730_SETTLE_COIN_AS_NFT),
               screen({coinAsNft(c.ticker), kCriteria},
-                     std::string("1 NFT by criteria\n") + c.shown,
-                     "0.01 ETH"));
+                     std::string("1 NFT by criteria\n") + c.shown, "0.01 ETH"));
     // Received as an NFT, too.
     Order()
         .give(1, kWeth, "500000000000000000")
         .pay(2, c.token, "1", "1", true, "7")
         .review(1, ERC7730_SETTLE_COIN_AS_NFT);
-    Order base;
-    base.chain = 8453;
+    Order base(8453);
     base.give(2, c.token, "1", nullptr, "1000000")
         .pay(0, kZero, kCent, true)
         .review(8453, ERC7730_SETTLE_CALM);
