@@ -4804,6 +4804,29 @@ TEST(NearSwap, StrictTerms) {
   EXPECT_FALSE(change("Tolerance\":100", "Tolerance\":10001"));
   EXPECT_FALSE(change("minAmountOut\":\"", "minAmountOut\":\"99999"));
 }
+
+TEST(NearSwap, AmountBounds) {
+  auto parse = [](const std::string& units) {
+    std::string terms = orders[0].terms;  // Arbitrum ETH, 18 decimal places
+    for (const char* field :
+         {"amount", "amountIn", "minAmountIn", "amountInFormatted"}) {
+      const std::string key = "\"" + std::string(field) + "\":\"";
+      const auto start = terms.find(key) + key.size();
+      auto value = units;
+      if (!strcmp(field, "amountInFormatted"))
+        value.insert(value.size() - 18, ".");
+      terms.replace(start, terms.find('"', start) - start, value);
+    }
+    return test_near_parse(terms.c_str());
+  };
+  std::string max =
+      "115792089237316195423570985008687907853269984665640564039457584007913129"
+      "639935";
+  EXPECT_TRUE(parse(max));
+  ++max.back();
+  EXPECT_FALSE(parse(max));
+}
+
 namespace {
 NearSwapOrder namedOrder(const std::string& name) {
   for (const auto& o : orders)
@@ -4819,12 +4842,49 @@ NearOrder verifiedOrder(const std::string& name) {
   return order;
 }
 
+bool parsesOrigin(const char* pair, const std::string& id) {
+  auto q = namedOrder(pair).quote_projection;
+  std::string terms(reinterpret_cast<const char*>(q.bytes), q.size);
+  const std::string key = "\"originAsset\":\"";
+  const auto start = terms.find(key) + key.size();
+  terms.replace(start, terms.find('"', start) - start, id);
+  return test_near_parse(terms.c_str());
+}
+
 void expectEmptySlot() {
   EXPECT_FALSE(contact_book_is_order());
   EXPECT_FALSE(contact_book_consuming());
   EXPECT_EQ(nullptr, contact_book_label());
 }
 }  // namespace
+
+TEST(NearSwap, TokenIdentifiers) {
+  const std::string contract = "0x1111111111111111111111111111111111111111";
+  for (const std::string prefix : {"1cs_v1:eth:erc20:", "1cs_v1:bnb:bep20:"}) {
+    EXPECT_TRUE(parsesOrigin("eth-zec", prefix + contract));
+    for (const std::string& invalid :
+         {std::string(), std::string("0x"), "0x" + std::string(40, '0'),
+          contract + "0"})
+      EXPECT_FALSE(parsesOrigin("eth-zec", prefix + invalid))
+          << prefix << invalid;
+  }
+  const std::string spl = "1cs_v1:sol:spl:";
+  EXPECT_TRUE(parsesOrigin(
+      "usdcsol-eth", spl + "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"));
+  for (const char* invalid :
+       {"", "1", "0", "111111111111111111111111111111111"})
+    EXPECT_FALSE(parsesOrigin("usdcsol-eth", spl + invalid)) << invalid;
+}
+
+TEST(NearSwap, NativeIdentifiers) {
+  const std::string prefix = "nep245:v2_1.omni.hot.tg:";
+  for (size_t n : {0, 1, 19, 20, 21}) {
+    SCOPED_TRACE(n);
+    const std::string suffix(n, '1');
+    EXPECT_EQ(n == 20, parsesOrigin("eth-zec", prefix + "1_" + suffix));
+    EXPECT_EQ(n == 0, parsesOrigin("ton-eth", prefix + "1117_" + suffix));
+  }
+}
 
 TEST_F(ContactBookSigning, NearSwapPaths) {
   constexpr uint32_t h = 0x80000000;

@@ -93,6 +93,7 @@ static bool addr(bytes* s, uint8_t out[20]) {
 }
 
 bool near_swap_evm_address(const char* text, uint8_t out[20]) {
+  if (!text || !out) return false;
   bytes s = {(const uint8_t*)text, strlen(text)};
   return addr(&s, out) && !s.n;
 }
@@ -290,32 +291,35 @@ static bool asset(const char* id, int places, bytes value, NearDeposit* source,
       if (!take(&s, c->prefix) || !take(&s, ":")) continue;
       native = take(&s, "native:coin");
       if (!native) {
-        if (c->kind == NEAR_EVM && (take(&s, "erc20:") || take(&s, "bep20:")))
-          evm = addr(&s, contract);
-        else if (c->kind == NEAR_SOL && take(&s, "spl:") && s.n) {
+        if (c->kind == NEAR_EVM && (take(&s, "erc20:") || take(&s, "bep20:"))) {
+          if (!addr(&s, contract)) return false;
+          evm = true;
+        } else if (c->kind == NEAR_SOL && take(&s, "spl:")) {
           len = sizeof(contract);
-          if (b58tobin(contract, &len, (const char*)s.p) && len == 32)
-            key = contract;
+          if (!b58tobin(contract, &len, (const char*)s.p) ||
+              len != sizeof(contract))
+            return false;
+          key = contract;
           s.n = 0;
         } else
           continue;
       }
-      if (s.n) continue;
+      if (s.n) return false;
     } else if ((c->kind == NEAR_EVM || c->kind == NEAR_TON) &&
                take(&s, "nep245:v2_1.omni.hot.tg:") &&
                take(&s, c->kind == NEAR_TON ? "1117" : c->network + 7) &&
                take(&s, "_")) {
       const char* text = (const char*)s.p;
       /* TON uses an empty suffix. EVM native ids encode 20 zero bytes. */
-      native =
-          (!s.n && c->kind == NEAR_TON) || (s.n && strspn(text, "1") == s.n);
-      if (!native) {
+      native = strspn(text, "1") == s.n;
+      if (native) {
+        if (s.n != (c->kind == NEAR_TON ? 0u : 20u)) return false;
+      } else {
         size_t n = 20;
-        if (!s.n ||
-            strspn(
+        if (strspn(
                 text,
                 "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz") !=
-                s.n)
+            s.n)
           continue;
         if (c->kind == NEAR_EVM) {
           if (!b58tobin(contract, &n, text) || n != 20) continue;
@@ -364,10 +368,7 @@ static bool asset(const char* id, int places, bytes value, NearDeposit* source,
         source->amount[j] = (uint8_t)carry;
         carry >>= 8;
       }
-      if (carry) {
-        memzero(source->amount, 32);
-        break;
-      }
+      if (carry) return false;
     }
   }
   return (!source || *chain) && format_units(value, places, symbol, out);
@@ -438,6 +439,7 @@ static bool decode_terms(bytes s, NearOrder* v) {
 }
 
 bool near_swap_verify(const NearSwapOrder* msg, NearOrder* v) {
+  if (!msg || !v) return false;
   bytes proof = {msg->quote_projection.bytes, msg->quote_projection.size};
   return msg->version == 1 && msg->manager_signature.size == 64 && proof.n &&
          proof.n <= sizeof(msg->quote_projection.bytes) &&
