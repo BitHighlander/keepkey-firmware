@@ -5090,7 +5090,10 @@ enum class Payment {
   Transfer,
   Checked,
   Close,
-  Withdraw
+  Withdraw,
+  StakeWithdraw,
+  VoteWithdraw,
+  Jupiter
 };
 
 // Test variants: an all-zero token contract or mint, a Solana payment
@@ -5133,9 +5136,11 @@ uint64_t orderUnits64(const NearOrder& order, int delta) {
 
 void solanaPayment(Payment kind, const NearOrder& order, int delta,
                    const char* to) {
-  const bool token = kind != Payment::Sol && kind != Payment::Withdraw;
+  const bool stake = kind == Payment::StakeWithdraw;
   const bool checked = kind == Payment::Checked;
-  const uint8_t program = kind == Payment::Withdraw ? 5 : checked ? 4 : 3;
+  const uint8_t program = kind == Payment::Withdraw || stake ? 5
+                          : checked                          ? 4
+                                                             : 3;
   SolanaSignTx tx = {};
   const uint32_t path[] = {0x8000002c, 0x800001f5, 0x80000000, 0x80000000};
   tx.address_n_count = 4;
@@ -5145,16 +5150,47 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
   raw[0] = 1;  // legacy, one signer
   raw[2] = program - 2;
   raw[3] = program + 1;
-  auto key = [&](int i) { return raw + 4 + 32 * i; };
+  auto key = [&](int i) {
+    return raw + (kind == Payment::Jupiter ? 5 : 4) + 32 * i;
+  };
   auto decode = [&](int i, const char* address) {
     size_t n = 32;
     ASSERT_TRUE(b58tobin(key(i), &n, address));
     ASSERT_EQ(32u, n);
   };
+  if (kind == Payment::Jupiter) {
+    // The existing-account JupiterZ Fill in test_jupiter_rfq.py. The
+    // synthetic maker is fee payer and the device signs as taker (slot 1).
+    const uint8_t header[] = {SOL_VERSION_FLAG, 2, 0, 6, 11};
+    memcpy(raw, header, sizeof(header));
+    memset(key(0), 0x11, 32);
+    decode(1, order.refund);
+    memcpy(key(6), SOL_COMPUTE_BUDGET_PROGRAM, 32);
+    decode(7, "So11111111111111111111111111111111111111112");
+    memcpy(key(8), SOL_TOKEN_PROGRAM, 32);
+    decode(9, "61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH");
+    decode(10, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    ASSERT_TRUE(
+        solana_deriveAssociatedTokenAddress(key(1), key(8), key(10), key(2)));
+    ASSERT_TRUE(
+        solana_deriveAssociatedTokenAddress(key(0), key(8), key(10), key(3)));
+    ASSERT_TRUE(
+        solana_deriveAssociatedTokenAddress(key(0), key(8), key(7), key(4)));
+    memset(key(11), 0x44, 32);  // blockhash
+    auto ixs = contactHex(
+        "0306000903a86100000000000006000502400d0300"    // unit price and limit
+        "090b01000904020307080a080525a860b7a35c0a28a0"  // Fill
+        "0065cd1d00000000801d2c040000000080d8db7000000000050000000000");
+    tx.raw_tx.size = std::copy(ixs.begin(), ixs.end(), key(12)) - raw;
+    ASSERT_EQ(462u, tx.raw_tx.size);
+    return receiveMessage(MessageType_MessageType_SolanaSignTx,
+                          SolanaSignTx_fields, &tx);
+  }
   decode(0, order.refund);
   memset(key(1), 0x11, 32);  // token or nonce account
   decode(2, to);
-  if (token) decode(program, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+  if (checked || kind == Payment::Transfer || kind == Payment::Close)
+    memcpy(key(program), SOL_TOKEN_PROGRAM, 32);
   if (checked || kind == Payment::Transfer) {
     // The deposit's token account; an unchecked transfer names no mint.
     uint8_t mint[32], ata[32];
@@ -5186,6 +5222,18 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
       break;
     case Payment::Withdraw:
       ix = {5, 1, 2, 3, 4, 0, 12, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+      break;
+    case Payment::StakeWithdraw:
+      memcpy(key(program), SOL_STAKE_PROGRAM, 32);
+      decode(3, "SysvarC1ock11111111111111111111111111111111");
+      decode(4, "SysvarStakeHistory1111111111111111111111111");
+      ix = {5, 1, 2, 3, 4, 0, 12, SOL_STAKE_WITHDRAW_IX, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 0, 0};
+      break;
+    case Payment::VoteWithdraw:
+      memcpy(key(program), SOL_VOTE_PROGRAM, 32);
+      ix = {3, 1, 2, 0, 12, SOL_VOTE_WITHDRAW_IX, 0, 0, 0, 1, 0, 0,
+            0, 0, 0, 0, 0};
       break;
     case Payment::Sol:
       ix = {2, 0, 2, 12, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
@@ -5756,13 +5804,24 @@ TEST_F(ContactBookSigning, NearSwapCheckedTransferToDepositWallet) {
 TEST_F(ContactBookSigning, NearSwapOtherMovesToTheDepositAreRefused) {
   const PaymentCase cases[] = {{"usdcsol-eth", Payment::Close},
                                {"sol-zec", Payment::Withdraw},
+                               {"sol-zec", Payment::StakeWithdraw},
+                               {"sol-zec", Payment::VoteWithdraw},
                                {"eth-zec", Payment::Wan}};
   for (auto c : cases) {
     SCOPED_TRACE(c.pair);
+    SCOPED_TRACE(static_cast<int>(c.kind));
     const auto order = verifiedOrder(c.pair);
-    ASSERT_EQ(0, runPayment(c.kind, order).failure)
-        << fsm_test_lastFailureMessage();
+    const auto baseline = runPayment(c.kind, order);
+    ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
+    if (c.kind == Payment::StakeWithdraw || c.kind == Payment::VoteWithdraw) {
+      loadOrder(namedOrder("eth-zec"));
+      ASSERT_TRUE(contact_book_is_order());
+      const auto other = runPayment(c.kind, order);
+      EXPECT_EQ(baseline.pages, other.pages);
+      EXPECT_EQ(baseline.replies, other.replies);
+    }
     loadOrder(namedOrder(c.pair));
+    ASSERT_TRUE(contact_book_is_order());
     const auto run = runPayment(c.kind, order);
     expectRefusal(run);
     EXPECT_EQ(0u, depositPages(run.pages));
@@ -5799,7 +5858,31 @@ TEST_F(ContactBookSigning, NearSwapUnknownTokenIsPaidOnce) {
   }
 }
 
-// Only a Solana order makes certified and Jupiter Solana reviews refuse.
+TEST_F(ContactBookSigning, NearSwapJupiterRefusesOnlySolanaOrders) {
+  const auto order = verifiedOrder("sol-zec");
+  const auto baseline = runPayment(Payment::Jupiter, order);
+  ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
+  ASSERT_EQ(2u, baseline.pages.size());
+  EXPECT_EQ("SOLANA: JUPITERZ TO ME (5 BPS)", baseline.pages[0].first);
+  EXPECT_EQ(std::vector<MessageType>{MessageType_MessageType_SolanaSignedTx},
+            baseline.replies);
+  for (const char* pair : {"sol-zec", "usdcsol-eth", "eth-zec"}) {
+    SCOPED_TRACE(pair);
+    loadOrder(namedOrder(pair));
+    ASSERT_TRUE(contact_book_is_order());
+    const auto run = runPayment(Payment::Jupiter, order);
+    if (std::string(pair) == "eth-zec") {
+      EXPECT_EQ(baseline.pages, run.pages);
+      EXPECT_EQ(baseline.replies, run.replies);
+    } else {
+      expectRefusal(run);
+      EXPECT_EQ(0u, depositPages(run.pages));
+    }
+    expectEmptySlot();
+  }
+}
+
+// Both native and token orders on Solana are identified by their source.
 TEST_F(ContactBookSigning, NearSwapSolanaOrderIsKnown) {
   for (const char* pair : {"sol-zec", "usdcsol-eth", "btc-eth", "eth-zec"}) {
     SCOPED_TRACE(pair);
