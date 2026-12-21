@@ -133,7 +133,8 @@ TEST(Signing, HistoryCommitsOnLastSignature) {
       released += *p == 'S';
       char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
       txin_dgst_getstrs(prev, cur, sizeof(prev));
-      EXPECT_EQ(released == 2, strcmp(prev, cur) == 0) << replies << " at " << p;
+      EXPECT_EQ(released == 2, strcmp(prev, cur) == 0)
+          << replies << " at " << p;
     }
   }
   signing_abort();
