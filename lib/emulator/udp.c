@@ -122,12 +122,6 @@ size_t emulatorSocketWrite(int iface, const void* buffer, size_t size) {
   return libkkemu_socketWrite(iface, buffer, size);
 }
 
-/* The host drives this loop; the caller keeps its own sleep. */
-int emulatorSocketWait(int ms) {
-  (void)ms;
-  return 0;
-}
-
 #else
 /* Standard mode: UDP sockets (standalone kkemu binary) */
 
