@@ -5030,6 +5030,40 @@ TEST_F(ContactBookSigning, NearSwapMalformedDuringReview) {
   expectEmptySlot();
 }
 
+TEST_F(ContactBookSigning, NearSwapResetDuringPreload) {
+  const auto m = namedOrder("eth-zec");
+  const auto expected = loadOrder(m);
+  ASSERT_GE(expected.size(), 2u);
+  for (size_t page : {size_t(1), expected.size()}) {
+    SCOPED_TRACE(page);
+    contact_book_clear();
+    ASSERT_TRUE(kkconfirm_preload(10, 1));
+    bool reset = false, stored = false;
+    kkconfirm_capture_start();
+    kk_test_set_message_hook([&](MessageType id, const void*) {
+      stored |= id == MessageType_MessageType_Success;
+    });
+    kk_test_set_poll_hook([&] {
+      if (!reset && kkconfirm_captured_titles().size() == page) {
+        reset = true;
+        msg_transport_reset();
+      }
+    });
+    receiveMessage(MessageType_MessageType_NearSwapOrder, NearSwapOrder_fields,
+                   &m);
+    kk_test_set_poll_hook({});
+    kk_test_set_message_hook({});
+    auto pages = kkconfirm_capture_finish();
+    kkconfirm_drain();
+    EXPECT_TRUE(reset);
+    EXPECT_FALSE(stored);
+    EXPECT_EQ(page, pages.size());
+    expectEmptySlot();
+  }
+  EXPECT_EQ(expected, loadOrder(m));
+  EXPECT_TRUE(contact_book_is_order());
+}
+
 TEST_F(ContactBookSigning, NearSwapBadEnvelope) {
   const auto valid = namedOrder("btc-eth");
   for (auto change : {0, 1, 2}) {
@@ -5258,7 +5292,8 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
                  &tx);
 }
 
-void bitcoinPayment(const char* address, uint64_t amount, const char* second) {
+void bitcoinPayment(const char* address, uint64_t amount, const char* second,
+                    const std::function<void()>& between = {}) {
   SignTx start = {};
   start.inputs_count = 1;
   start.outputs_count = second ? 2 : 1;
@@ -5269,19 +5304,25 @@ void bitcoinPayment(const char* address, uint64_t amount, const char* second) {
   auto& input = ack.tx.inputs[0];
   input.prev_hash.size = 32;
   input.has_script_type = input.has_amount = true;
-  input.amount = amount + (second ? 20000 : 10000);
+  const uint64_t secondAmount = !second                    ? 0
+                                : !strcmp(address, second) ? amount
+                                                           : 10000;
+  input.amount = amount + secondAmount + 10000;
   input.script_type = InputScriptType_SPENDWITNESS;
   input.address_n_count = 5;
   input.address_n[0] = 0x80000054;
   input.address_n[1] = input.address_n[2] = 0x80000000;
   receiveMessage(MessageType_MessageType_TxAck, TxAck_fields, &ack);
+  bool first = true;
   for (const char* to : {address, second}) {
     if (!to) break;
+    if (!first && between) between();
     ack = {};
     ack.has_tx = true;
     ack.tx.outputs_count = 1;
     auto& out = ack.tx.outputs[0];
-    out.amount = to == address ? amount : 10000;
+    out.amount = first ? amount : secondAmount;
+    first = false;
     out.has_address = true;
     strcpy(out.address, to);
     out.script_type = OutputScriptType_PAYTOADDRESS;
@@ -5410,7 +5451,7 @@ struct PaymentCase {
   const char* pair;
   Payment kind;
 };
-enum class Decision { Accept, DeclineDeposit, Reset };
+enum class Decision { Accept, DeclineDeposit, Reset, ResetLast };
 using Pages = std::vector<std::pair<std::string, std::string>>;
 Pages paymentReview(PaymentCase c, Decision action) {
   const auto order = verifiedOrder(c.pair);
@@ -5431,7 +5472,10 @@ Pages paymentReview(PaymentCase c, Decision action) {
     if (titles.size() == answered) return;
     answered = titles.size();
     bool deposit = titles.back().find("NEAR 1CLICK") == 0;
-    if (action == Decision::Reset && answered == 1) {
+    if ((action == Decision::Reset && answered == 1) ||
+        (action == Decision::ResetLast &&
+         answered == (c.kind == Payment::Eth ? 2u : 3u))) {
+      EXPECT_TRUE(deposit);
       EXPECT_TRUE(contact_book_is_order());
       msg_transport_reset();
       EXPECT_FALSE(contact_book_is_order());
@@ -5445,11 +5489,16 @@ Pages paymentReview(PaymentCase c, Decision action) {
   kk_test_set_message_hook({});
   auto titles = kkconfirm_captured_titles();
   auto bodies = kkconfirm_capture_finish();
-  EXPECT_EQ(-2, kkconfirm_drain());  // No trailing sentinel pair.
+  const int pending = kkconfirm_drain();  // No trailing sentinel pair.
+  const bool reset = action == Decision::Reset || action == Decision::ResetLast;
+  if (!reset) EXPECT_EQ(-2, pending);
   EXPECT_FALSE(titles.empty()) << fsm_test_lastFailureMessage();
   if (action == Decision::Accept) {
     EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
     EXPECT_EQ(1u, replies.size());
+  } else if (reset) {
+    EXPECT_TRUE(replies.empty());  // The transport is gone.
+    EXPECT_FALSE(fsm_workflowInProgress());
   } else {
     EXPECT_EQ(std::vector<MessageType>{MessageType_MessageType_Failure},
               replies);
@@ -5478,16 +5527,24 @@ TEST_F(ContactBookSigning, NearSwapDepositReset) {
     loadOrder(namedOrder(c.pair));
     ASSERT_TRUE(contact_book_is_order());
     auto pages = paymentReview(c, Decision::Reset);
-    ASSERT_EQ(c.kind == Payment::Eth ? 1u : 2u, pages.size());
+    ASSERT_EQ(1u, pages.size());
+    EXPECT_EQ("NEAR 1CLICK 1/2", pages.front().first);
+    loadOrder(namedOrder(c.pair));
+    ASSERT_TRUE(contact_book_is_order());
+    pages = paymentReview(c, Decision::ResetLast);
+    ASSERT_EQ(c.kind == Payment::Eth ? 2u : 3u, pages.size());
     std::string body;
     for (size_t i = 0; i < pages.size(); i++) {
-      EXPECT_EQ("NEAR 1CLICK " + std::to_string(i + 1) + "/2", pages[i].first);
+      EXPECT_EQ(
+          i < 2 ? "NEAR 1CLICK " + std::to_string(i + 1) + "/2" : "NEAR 1CLICK",
+          pages[i].first);
       EXPECT_FALSE(pages[i].second.empty());
       body += pages[i].second;
     }
-    EXPECT_EQ(std::string("~ Verified deposit\nSend ") +
-                  verifiedOrder(c.pair).deposit.send +
-                  (c.kind == Payment::Eth ? "\n" : " on Base"),
+    const auto deposit = verifiedOrder(c.pair).deposit;
+    EXPECT_EQ(std::string("~ Verified deposit\nSend ") + deposit.send +
+                  (c.kind == Payment::Eth ? "\n" : " on Base") +
+                  deposit.address,
               body);
   }
 }
@@ -5949,6 +6006,64 @@ TEST_F(ContactBookSigning, NearSwapSolanaOrderIsKnown) {
     contact_book_clear();
   }
   EXPECT_FALSE(contact_book_is_sol_order());
+}
+
+TEST_F(ContactBookSigning, NearSwapPollBetweenOutputs) {
+  const auto order = verifiedOrder("btc-eth");
+  const char* to = order.deposit.address;
+  enum Event { FeaturesPoll, CoinsPoll, PingPoll, Reset, ResetThenIdle };
+  for (auto event : {FeaturesPoll, CoinsPoll, PingPoll, Reset, ResetThenIdle}) {
+    SCOPED_TRACE(event);
+    loadOrder(namedOrder("btc-eth"));
+    ASSERT_TRUE(contact_book_is_order());
+    ASSERT_TRUE(kkconfirm_preload(12, 1));
+    bool between = false;
+    kk_test_set_message_hook([](MessageType type, const void* msg) {
+      if (type == MessageType_MessageType_TxRequest) {
+        const auto* request = static_cast<const TxRequest*>(msg);
+        EXPECT_FALSE(request->has_serialized &&
+                     request->serialized.has_signature);
+      }
+    });
+    bitcoinPayment(to, orderUnits64(order, 0), to, [&] {
+      between = true;
+      EXPECT_TRUE(signing_is_active());
+      EXPECT_TRUE(contact_book_consuming());
+      if (event == Reset || event == ResetThenIdle) {
+        msg_transport_reset();
+        if (event == ResetThenIdle) {
+          toggle_screensaver();
+          EXPECT_FALSE(signing_is_active());
+        }
+        return;
+      }
+      GetFeatures features = {};
+      GetCoinTable coins = {};
+      Ping ping = {};
+      if (event == FeaturesPoll)
+        receiveMessage(MessageType_MessageType_GetFeatures, GetFeatures_fields,
+                       &features);
+      else if (event == CoinsPoll)
+        receiveMessage(MessageType_MessageType_GetCoinTable,
+                       GetCoinTable_fields, &coins);
+      else
+        receiveMessage(MessageType_MessageType_Ping, Ping_fields, &ping);
+      EXPECT_TRUE(contact_book_is_order());
+      EXPECT_TRUE(contact_book_consuming());
+    });
+    kk_test_set_message_hook({});
+    kkconfirm_drain();
+    EXPECT_TRUE(between);
+    if (event == Reset || event == ResetThenIdle)
+      EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
+                fsm_test_lastFailureCode());
+    else
+      EXPECT_STREQ("Refused: not the signed 1Click payment",
+                   fsm_test_lastFailureMessage());
+    EXPECT_FALSE(signing_is_active());
+    expectEmptySlot();
+    signing_abort();
+  }
 }
 
 TEST_F(ContactBookSigning, NearSwapSecondOutputIsReviewed) {

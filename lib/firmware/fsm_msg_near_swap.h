@@ -156,7 +156,7 @@ void fsm_msgNearSwapOrder(NearSwapOrder* msg) {
   else if (!near_swap_review(&order,
                              msg->payout_address_n_count ? payout : NULL,
                              msg->refund_address_n_count ? refund : NULL) ||
-           msg_handler_rejected() || reset_msg_stack)
+           near_interrupted || msg_handler_rejected() || reset_msg_stack)
     fsm_sendFailure(FailureType_Failure_ActionCancelled, "Order cancelled");
   else {
     RESP_INIT(Success);
