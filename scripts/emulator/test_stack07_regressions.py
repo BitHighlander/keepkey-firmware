@@ -37,6 +37,9 @@ MAIL_FINAL_BUTTONS = 2
 # annotated fields (10-11), raw values (12-13), final consent (14-15).
 MAIL_CERTIFIED_REVIEW = 3  # runtime signer, unverified-data warning, intent
 MAIL_CERTIFIED_DECLINABLE = (7, 8, 9, 10, 11, 12, 13)
+# Buttons 12 and 13 are the last walk's raw "EIP-712 Message" screens: the
+# typed-data stream reports their decline, not the signing flow.
+MAIL_FIRST_RAW_VALUE_BUTTON = 12
 # Empty Mail: six domain requests, then the final screen (two requests).
 EMPTY_MAIL_FINAL_SCREEN = 7
 EMPTY_MAIL_BUTTONS = 8
@@ -161,7 +164,9 @@ class TestStack07Regressions(Erc7730Harness, common.KeepKeyTest):
             result, buttons, _, _ = self._walk(
                 self._typed_start(), envelope, doc, cancel_button=declined)
             assert_failure(self, result, types.Failure_ActionCancelled,
-                           "EIP-712 cancelled" if declined >= 12 else "Signing cancelled by user")
+                           "EIP-712 cancelled"
+                           if declined >= MAIL_FIRST_RAW_VALUE_BUTTON
+                           else "Signing cancelled by user")
             self.assertEqual(buttons, declined)
             self.client.init_device()
             result, buttons, _, _ = self._walk(self._typed_start(), doc=doc)

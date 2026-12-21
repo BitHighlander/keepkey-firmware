@@ -407,6 +407,10 @@ class CallGraph(unittest.TestCase):
             table.__getitem__.side_effect = {
                 "st_value": 9, "st_info": {"type": "STT_NOTYPE"}}.__getitem__
             self.assertIn(0x1600, read_elf(__file__, {"sbox": 4})[3])
+            # A configured table the image lacks is an error, not a skip.
+            symbols.remove(table)
+            with self.assertRaisesRegex(Failure, "missing byte tables.*sbox"):
+                read_elf(__file__, {"sbox": 4})
 
     def test_stored_function_pointer_must_be_wired(self):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):
