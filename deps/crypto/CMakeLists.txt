@@ -77,7 +77,7 @@ set(sources
     trezor-firmware/crypto/aes/aestab.c)
 
 # Pallas/Orchard curve arithmetic (~2.4k LOC) -- only the Zcash shielded engine
-# uses it. Excluded from the default and bitcoin-only images.
+# uses it. Excluded from bitcoin-only images.
 if(${KK_ZCASH_PRIVACY})
   list(APPEND sources
       trezor-firmware/crypto/pallas.c
@@ -125,9 +125,3 @@ include_directories(
 
 
 add_library(trezorcrypto ${sources})
-
-# The Monero sources, and the ed25519-donna helper they call, are compiled
-# only with USE_MONERO=1.
-if(${KK_MONERO})
-  target_compile_options(trezorcrypto PRIVATE -UUSE_MONERO -DUSE_MONERO=1)
-endif()

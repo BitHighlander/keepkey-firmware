@@ -156,8 +156,7 @@ if(${KK_MONERO})
                "${monero_vectors_h}")
   set_source_files_properties(monero_probe.c monero_tx_probe.c
       monero_tx_session_probe.c monero_key_image_session_probe.c
-      PROPERTIES COMPILE_OPTIONS
-      "-UUSE_MONERO;-DUSE_MONERO=1;-U__SSE__;-U__MMX__")
+      PROPERTIES COMPILE_OPTIONS "-U__SSE__;-U__MMX__")
 endif()
 
 # zcash.cpp exercises the Orchard engine (lib/firmware/zcash.c), which is only
