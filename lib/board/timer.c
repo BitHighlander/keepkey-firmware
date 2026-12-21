@@ -32,6 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 #endif
+#include "keepkey/emulator/emulator.h"
 #endif
 
 #include "keepkey/board/keepkey_board.h"
@@ -375,6 +376,17 @@ static void delay_tick(void) {
 }
 
 #ifdef EMULATOR
+/* Serve a host packet as soon as it lands, not after the tick's sleep: one
+ * packet per millisecond made every emulator message cost several. The clock
+ * still ticks once per elapsed millisecond. */
+static bool delay_host_packet_waiting(void) {
+  if (!poll_driven_timer) return false;
+  uint64_t now = monotonic_ms();
+  return now < tick_due_ms && emulatorSocketWait((int)(tick_due_ms - now));
+}
+#endif
+
+#ifdef EMULATOR
 void timer_poll_ticks(uint32_t ms) {
   while (ms--) timerisr_usr();
   if (poll_driven_timer) tick_due_ms = monotonic_ms() + 1;
@@ -424,6 +436,9 @@ void delay_ms_with_callback(uint32_t ms, callback_func_t callback_func,
   while (remaining_delay > 0) {
     if (remaining_delay % frequency_ms == 0) {
       (*callback_func)();
+#ifdef EMULATOR
+      if (delay_host_packet_waiting()) continue;
+#endif
     }
     delay_tick();
   }
