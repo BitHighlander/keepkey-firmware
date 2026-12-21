@@ -2,14 +2,14 @@
 
 #include <string.h>
 
-bool safe_batch_begin(SafeBatch* batch, uint32_t total, uint16_t wanted) {
-  if (!batch) return false;
-  memset(batch, 0, sizeof(*batch));
-  batch->total = total;
-  batch->wanted = wanted;
-  batch->next = 68;
-  batch->failed = total < 68 || wanted >= SAFE_BATCH_MAX_CALLS;
-  return !batch->failed;
+bool safe_batch_begin(SafeBatch* b, uint32_t total, uint16_t wanted) {
+  if (!b) return false;
+  memset(b, 0, sizeof(*b));
+  b->total = total;
+  b->wanted = wanted;
+  b->next = SAFE_BATCH_PREFIX;
+  b->failed = total < SAFE_BATCH_PREFIX || wanted >= SAFE_BATCH_MAX_CALLS;
+  return !b->failed;
 }
 
 bool safe_batch_feed(SafeBatch* b, const uint8_t* bytes, size_t length) {
@@ -24,15 +24,16 @@ bool safe_batch_feed(SafeBatch* b, const uint8_t* bytes, size_t length) {
       if (v != selector[at]) goto invalid;
     } else if (at < 36) {
       if (v != (at == 35 ? 32 : 0)) goto invalid;
-    } else if (at < 68) {
+    } else if (at < SAFE_BATCH_PREFIX) {
       if (at < 64 && v != 0) goto invalid;
       b->packed_end = (b->packed_end << 8) | v;
-      if (at == 67) {
+      if (at == SAFE_BATCH_PREFIX - 1u) {
         const uint32_t size = b->packed_end;
-        if (!size || size > b->total - 68 ||
-            (uint64_t)((size + 31ull) / 32ull) * 32ull != b->total - 68)
+        const uint32_t room = b->total - SAFE_BATCH_PREFIX;
+        if (!size || size > room ||
+            (uint64_t)((size + 31ull) / 32ull) * 32ull != room)
           goto invalid;
-        b->packed_end += 68;
+        b->packed_end += SAFE_BATCH_PREFIX;
       }
     } else if (at >= b->packed_end) {
       if (v != 0 || b->next != b->packed_end) goto invalid;
@@ -64,7 +65,10 @@ bool safe_batch_feed(SafeBatch* b, const uint8_t* bytes, size_t length) {
     } else if (b->count == b->wanted && b->prefix_length < sizeof(b->prefix)) {
       b->prefix[b->prefix_length++] = v;
     }
-    if (at >= 68 && at < b->packed_end && at + 1u == b->payload_end) {
+    /* A call ends at its last data byte, or at its header's last byte when
+     * it has none. Before that byte payload_end is still a partial length. */
+    if (at >= SAFE_BATCH_PREFIX && at < b->packed_end && at - b->next >= 84u &&
+        at + 1u == b->payload_end) {
       b->next = b->payload_end;
       b->count++;
     }
