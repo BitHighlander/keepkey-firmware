@@ -1429,20 +1429,7 @@ jobs:
         # KK_CLEARSIGN_TEST_ROOT at startup, so no lib may carry its bytes.
         # publish-emulator-libs checks the same bytes again.
         run: |
-          python3 - <<'EOF'
-          import sys
-          PRODUCTION_ROOT = bytes.fromhex(
-              "027c1fde75db6c36393e095e0dc5ab9a5bcf1ae9eb92b5d36e212a2bf7f8a6e321")
-          ALPHA_ROOT = bytes.fromhex(
-              "02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7")
-          for name in ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll"):
-              data = open("emulator-libs/" + name, "rb").read()
-              if PRODUCTION_ROOT not in data:
-                  sys.exit("::error::%s does not contain the production ClearSign root" % name)
-              if ALPHA_ROOT in data:
-                  sys.exit("::error::%s contains the alpha ClearSign root" % name)
-              print("Production ClearSign root present, alpha root absent: %s" % name)
-          EOF
+          python3 scripts/release/check-emulator-roots.py emulator-libs
 
       - name: Upload emulator libraries
         # Always upload, even on later test failure — the binaries are
@@ -1770,32 +1757,8 @@ jobs:
       - name: Stage release assets
         run: |
           FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+')
-          # Both binaries or no publish. The upload side already enforces
-          # this; asserting again here means a hand-crafted or partially
-          # expired artifact cannot slip a one-platform release through.
-          for asset in libkkemu-macos-arm64.dylib libkkemu-win-x64.dll; do
-            test -f "release-dylib/$asset" || \
-              (echo "::error::$asset missing — refusing to publish a partial emulator release" && exit 1)
-          done
-          # Every 7.16+ build compiles in the production ClearSign root, and
-          # Vault turns certified ClearSign on from the firmware version alone,
-          # so a lib without the root's 33 bytes would refuse every
-          # certificate. The alpha root is an emulator test root read from
-          # KK_CLEARSIGN_TEST_ROOT, never compiled in. Refuse to publish
-          # either mistake.
-          python3 - <<'EOF'
-          import sys
-          PRODUCTION_ROOT = bytes.fromhex(
-              "027c1fde75db6c36393e095e0dc5ab9a5bcf1ae9eb92b5d36e212a2bf7f8a6e321")
-          ALPHA_ROOT = bytes.fromhex(
-              "02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7")
-          for name in ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll"):
-              data = open("release-dylib/" + name, "rb").read()
-              if PRODUCTION_ROOT not in data or ALPHA_ROOT in data:
-                  sys.exit("::error::%s does not carry exactly the production "
-                           "ClearSign root -- refusing to publish it." % name)
-              print("Production ClearSign root present, alpha root absent: %s" % name)
-          EOF
+          # Recheck both libraries after artifact transfer.
+          python3 scripts/release/check-emulator-roots.py release-dylib
           # Traceability — which firmware/commit these binaries correspond to.
           {
             echo "firmware_version=${FW_VERSION}"

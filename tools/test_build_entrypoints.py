@@ -254,6 +254,42 @@ class BuildEntrypoints(unittest.TestCase):
             for name in required:
                 self.assertEqual(name, (published / name).read_text())
 
+    def test_emulator_root_policy_at_all_three_gates(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        production = bytes.fromhex("027c1fde75db6c36393e095e0dc5ab9a5bcf1ae9eb92b5d36e212a2bf7f8a6e321")
+        alpha = bytes.fromhex("02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7")
+        for script, step, end, directory in (
+                (ci, "Assert ClearSign root in emulator libraries", "- name: Upload emulator libraries", "emulator-libs"),
+                (ci, "Stage release assets", "# Traceability", "release-dylib"),
+                (release, "Attach emulator libraries", "cp emulator-libs/", "emulator-libs")):
+            section = script.split("- name: " + step, 1)[1].split(end, 1)[0]
+            gate = textwrap.dedent(section[section.index("          python3 "):])
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+                libs = Path(tmp, directory)
+                libs.mkdir()
+                paths = [libs / name for name in ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll")]
+
+                def run():
+                    return subprocess.run(["bash", "-ec", gate], cwd=tmp, capture_output=True, text=True)
+
+                for path in paths:
+                    path.write_bytes(production)
+                valid = run()
+                self.assertEqual(0, valid.returncode, valid.stderr)
+                for path in paths:
+                    for invalid in (b"", b"unrelated", alpha, production + alpha, None):
+                        with self.subTest(step=step, library=path.name, invalid=invalid):
+                            if invalid is None:
+                                path.unlink()
+                            else:
+                                path.write_bytes(invalid)
+                            result = run()
+                            path.write_bytes(production)
+                            self.assertNotEqual(0, result.returncode)
+                            self.assertIn(path.name, result.stderr)
+
     def test_bootloader_inspection(self):
         script = (ROOT / ".github/workflows/release.yml").read_text()
         gate = script.split("stop rather than publish it.")[1].split("\n\n")[0]
