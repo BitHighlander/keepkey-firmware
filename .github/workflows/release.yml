@@ -271,11 +271,9 @@ jobs:
           - variant: full
             arm_output: arm_full_artifact
             suffix: ""
-            cmake_flags: ""
           - variant: bitcoin-only
             arm_output: arm_bitcoin_artifact
             suffix: "-bitcoin-only"
-            cmake_flags: "-DKK_BITCOIN_ONLY=ON"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -317,6 +315,19 @@ jobs:
           evidence = manifest['arm']['variants'][os.environ['PRODUCT']]
           hashes = {item['name']: item['sha256'] for item in evidence['files']}
           arm_dir = Path('audited-arm')
+          build_bytes = (arm_dir / 'arm-build-manifest.json').read_bytes()
+          if hashlib.sha256(build_bytes).hexdigest() != evidence['manifest_sha256']:
+              raise SystemExit('ARM build manifest changed after validation')
+          build = json.loads(build_bytes)
+          if build['variant'] != os.environ['PRODUCT'] or build['files'] != evidence['files']:
+              raise SystemExit('ARM build manifest does not match the audited product')
+          builder = []
+          for key in ('runner_image', 'builder_image', 'cmake_flags'):
+              value = build.get(key)
+              if not isinstance(value, str) or not value.strip() or not value.isprintable():
+                  raise SystemExit('invalid ARM build provenance: ' + key)
+              builder.append(key + '=' + value + '\n')
+          Path('audited-builder.txt').write_text(''.join(builder), encoding='utf-8')
           for name in ('firmware.keepkey.map', 'stack-usage.tgz'):
               path = arm_dir / name
               if not path.is_file() or digest(path) != hashes.get(name):
@@ -439,10 +450,8 @@ jobs:
             echo "source_repository=${GITHUB_REPOSITORY}"
             echo "source_ref=${GITHUB_REF}"
             echo "workflow_ref=${GITHUB_WORKFLOW_REF}"
-            echo "builder_image=${BASE_IMAGE}"
-            echo "runner_image=${ImageOS:-unknown}"
+            cat ../audited-builder.txt
             echo "variant=${VARIANT}"
-            echo "cmake_flags=${{ matrix.cmake_flags }}"
             echo "audited_ci_run_id=${{ needs.validate.outputs.ci_run_id }}"
             echo "audited_arm_artifact=${{ needs.validate.outputs[matrix.arm_output] }}"
           } > "PROVENANCE${SUFFIX}.txt"

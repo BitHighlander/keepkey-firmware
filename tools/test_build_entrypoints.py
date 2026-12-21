@@ -156,10 +156,34 @@ class BuildEntrypoints(unittest.TestCase):
                         self.assertNotEqual(0, refused.returncode)
                         self.assertIn(variant + " incomplete", refused.stderr)
 
+    def test_arm_manifest_records_builder_inputs(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("  build-arm-firmware:\n", 1)[1].split("  unit-tests:\n", 1)[0]
+        bind = workflow_python(job, "Bind ARM outputs to source commits")
+        git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip()
+        for product, extra in (("full", ""), ("bitcoin-only", "-DKK_BITCOIN_ONLY=ON")):
+            with self.subTest(product=product), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "bin")
+                output.mkdir()
+                for name in ("test.bin", "test.elf", "firmware.keepkey.map", "stack-usage.tgz"):
+                    (output / name).write_text(name)
+                flags = ("-DCMAKE_BUILD_TYPE=MinSizeRel " + extra).strip()
+                env = dict(os.environ, GIT_DIR=git_dir, ARM_VARIANT=product, ImageOS="ubuntu24",
+                           ImageVersion="20261201.1", RESOLVED_BASE="mirror/image@sha256:" + "a" * 64,
+                           ARM_CMAKE_FLAGS=flags)
+                subprocess.run(["python3", "-c", bind], cwd=tmp, env=env, check=True)
+                build = json.loads((output / "arm-build-manifest.json").read_bytes())
+                self.assertEqual("ubuntu24:20261201.1", build.get("runner_image"))
+                self.assertEqual(env["RESOLVED_BASE"], build.get("builder_image"))
+                self.assertEqual(flags, build.get("cmake_flags"))
+        self.assertIn("cmake ${ARM_CMAKE_FLAGS} /root/keepkey-firmware", job)
+        self.assertRegex(job, r"ARM_CMAKE_FLAGS: .*\$\{\{ matrix.cmake_flags \}\}")
+
     def test_release_stages_only_verified_evidence(self):
         script = (ROOT / ".github/workflows/release.yml").read_text()
         prepare = script.split("- name: Prepare the audited binaries")[1]
         stage = workflow_python(script, "Prepare the audited binaries")
+        record_step = script.split("- name: Record build provenance")[1].split("run: |")[1].split("\n\n")[0]
         self.assertIn("EXPECTED_REPORT: ${{ needs.validate.outputs.report_sha256 }}", prepare)
         self.assertIn("report_sha256: ${{ steps.presign.outputs.report_sha256 }}", script)
         for product in ("full", "bitcoin-only"):
@@ -176,14 +200,20 @@ class BuildEntrypoints(unittest.TestCase):
                 sources = [arm / name for name in ("build-firmware.keepkey.bin", "build-firmware.keepkey.elf",
                                                     "firmware.keepkey.map", "stack-usage.tgz")]
                 files = [{"name": path.name, "sha256": record(path)} for path in sources]
-                info = {"arm": {"variants": {product: {"files": files}}}}
+                builder = dict(runner_image="ubuntu24:20261201.1", builder_image="mirror/image@sha256:" + "a" * 64,
+                               cmake_flags="-DCMAKE_BUILD_TYPE=MinSizeRel" +
+                               (" -DKK_BITCOIN_ONLY=ON" if product == "bitcoin-only" else ""))
+                build = arm / "arm-build-manifest.json"
+                build.write_text(json.dumps(dict(variant=product, files=files, **builder)))
+                evidence = dict(files=files, manifest_sha256=hashlib.sha256(build.read_bytes()).hexdigest())
+                info = {"arm": {"variants": {product: evidence}}}
                 html = report / "test-evidence.html"
                 pdf = report / "test-report.pdf"
                 for key, path in (("pdf", pdf), ("html", html)):
                     info[key] = {"path": path.name, "sha256": record(path)}
                 manifest = report / "test-report-manifest.json"
                 manifest.write_text(json.dumps(info))
-                env = dict(os.environ, PRODUCT=product,
+                env = dict(os.environ, PRODUCT=product, ImageOS="packager", BASE_IMAGE="package-image",
                            EXPECTED_REPORT=hashlib.sha256(manifest.read_bytes()).hexdigest())
 
                 def run():
@@ -191,7 +221,7 @@ class BuildEntrypoints(unittest.TestCase):
                     return subprocess.run(["python3", "-c", stage], cwd=root, env=env,
                                           capture_output=True)
 
-                for path in (manifest, *sources, pdf, html):
+                for path in (manifest, *sources, pdf, html, build):
                     with self.subTest(changed=path.name):
                         data = path.read_bytes()
                         path.write_bytes(data + b" ")
@@ -210,6 +240,31 @@ class BuildEntrypoints(unittest.TestCase):
                 self.assertEqual((staged / "presign-test-report.pdf").read_bytes(), pdf.read_bytes())
                 self.assertEqual((staged / "presign-evidence-manifest.json").read_bytes(),
                                  manifest.read_bytes())
+                suffix = "" if product == "full" else "-bitcoin-only"
+                step = record_step.replace("${{ matrix.variant }}", product).replace("${{ matrix.suffix }}", suffix)
+                step = step.replace("${{ needs.validate.outputs.ci_run_id }}", "123")
+                step = step.replace("${{ needs.validate.outputs[matrix.arm_output] }}", "artifact-" + product)
+                step = step.replace("${{ matrix.cmake_flags }}", "-DPACKAGING=1")
+                subprocess.run(["bash", "-ec", step], cwd=staged, env=env, check=True, capture_output=True)
+                provenance = (staged / ("PROVENANCE" + suffix + ".txt")).read_text().splitlines()
+                for key, value in builder.items():
+                    with self.subTest(product=product, field=key):
+                        recorded = [line for line in provenance if line.startswith(key + "=")]
+                        self.assertEqual([key + "=" + value], recorded)
+                    for invalid in (None, "two\nlines"):
+                        with self.subTest(product=product, field=key, invalid=invalid):
+                            malformed = dict(variant=product, files=files, **builder)
+                            if invalid is None:
+                                del malformed[key]
+                            else:
+                                malformed[key] = invalid
+                            build.write_text(json.dumps(malformed))
+                            evidence["manifest_sha256"] = hashlib.sha256(build.read_bytes()).hexdigest()
+                            manifest.write_text(json.dumps(info))
+                            env["EXPECTED_REPORT"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+                            refused = run()
+                            self.assertNotEqual(0, refused.returncode)
+                            self.assertIn(("invalid ARM build provenance: " + key).encode(), refused.stderr)
 
     def test_release_assets_require_both_products(self):
         script = (ROOT / ".github/workflows/release.yml").read_text()

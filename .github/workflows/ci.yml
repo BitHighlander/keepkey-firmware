@@ -576,6 +576,9 @@ jobs:
       packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Pass the same options to CMake and the audited build manifest.
+      ARM_CMAKE_FLAGS: -C /root/keepkey-firmware/cmake/caches/device.cmake -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_COLOR_MAKEFILE=ON ${{ matrix.cmake_flags }}
     strategy:
       fail-fast: false
       # Both release variants must compile on every PR. Without the
@@ -662,10 +665,7 @@ jobs:
             -v ${{ github.workspace }}:/root/keepkey-firmware:z \
             "${RESOLVED_BASE}" /bin/sh -ec "\
               mkdir /root/build; cd /root/build; \
-              cmake -C /root/keepkey-firmware/cmake/caches/device.cmake /root/keepkey-firmware \
-                ${{ matrix.cmake_flags }} \
-                -DCMAKE_BUILD_TYPE=MinSizeRel \
-                -DCMAKE_COLOR_MAKEFILE=ON; \
+              cmake ${ARM_CMAKE_FLAGS} /root/keepkey-firmware; \
               make; \
               mkdir -p /root/keepkey-firmware/bin; \
               cp bin/*.bin /root/keepkey-firmware/bin/; \
@@ -782,6 +782,9 @@ jobs:
                   ["git", "rev-parse", "HEAD:deps/python-keepkey"],
                   text=True).strip(),
               "variant": os.environ["ARM_VARIANT"],
+              "runner_image": os.environ["ImageOS"] + ":" + os.environ["ImageVersion"],
+              "builder_image": os.environ["RESOLVED_BASE"],
+              "cmake_flags": os.environ["ARM_CMAKE_FLAGS"].strip(),
               "files": files,
           }
           with open("bin/arm-build-manifest.json", "w", encoding="utf-8") as handle:
