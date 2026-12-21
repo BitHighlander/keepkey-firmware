@@ -304,6 +304,7 @@ jobs:
       - name: Validate release report evidence gates
         run: |
           python3 -B -m unittest tools/test_build_entrypoints.py
+          python3 -B -m unittest discover -s unittests/host -p test_emulator_release.py -v
           sh scripts/release/hash-manifest.sh --self-test
           python3 -B -m unittest scripts/emulator/test_ci_shard.py
           python3 -B tools/erc7730-validate/check_revocations.py
@@ -1782,9 +1783,6 @@ jobs:
             echo "::notice::$GITHUB_REF_NAME is at $head; not publishing $GITHUB_SHA"
             exit 0
           fi
-          # Idempotent: create the rolling tag on first use, then replace
-          # its assets in place. The notes are rewritten on every publish
-          # because they name the branch and commit of the libs now attached.
           NOTES="Rolling build of the KeepKey emulator native libraries.
 
           - \`libkkemu-macos-arm64.dylib\` — macOS Apple Silicon
@@ -1799,12 +1797,4 @@ jobs:
           Both platforms are published together; CI fails rather than
           shipping one without the other. Updated on every push to
           \`develop\` and \`alpha\`. Not a signed firmware release."
-          if ! gh release view emulator-dylib-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create emulator-dylib-latest --repo "$GITHUB_REPOSITORY" \
-              --prerelease --title "Emulator libraries (rolling)" --notes "First upload pending"
-          fi
-          gh release upload emulator-dylib-latest release-dylib/* \
-            --repo "$GITHUB_REPOSITORY" --clobber
-          gh release download emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --dir uploaded
-          diff -r release-dylib uploaded
-          gh release edit emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
+          python3 scripts/release/publish-emulator-libs.py "$NOTES"
