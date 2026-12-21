@@ -17,8 +17,8 @@
  * along with this library.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Key-image sync (Trezor's wire protocol), ported from the emulator research
- * (tools/monero-feasibility/commands/key-image.c). The wallet sends the
+/* Key-image sync (Trezor's wire protocol). unittests/firmware/monero.cpp
+ * checks the transcript and Core key images. The wallet sends the
  * outputs it believes it owns; for each the device proves ownership, computes
  * the key image and a one-member ring signature over it, and returns both
  * encrypted. Only the final, correctly bound transcript releases the key.

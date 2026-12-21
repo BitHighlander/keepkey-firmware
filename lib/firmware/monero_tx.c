@@ -20,8 +20,9 @@
 /* Monero streamed transaction signing. See keepkey/firmware/monero_tx.h for
  * the protocol and the key schedule. The transaction is built as Monero Core
  * v0.18.5.4 builds it (construct_tx_with_tx_key, genRctSimple,
- * get_pre_mlsag_hash, device_default); the unit tests check the assembled
- * transactions with Core itself. */
+ * get_pre_mlsag_hash, device_default). Offline fixture generation runs Core
+ * via unittests/firmware/monero_tx_vectors_gen.sh. Ordinary unit tests
+ * compare the assembled transaction sizes and digests to those fixtures. */
 
 #include "keepkey/firmware/monero_tx.h"
 
