@@ -2829,17 +2829,33 @@ TEST_F(MoneroTxHandlers, InitializeDuringAProofResetsTheDevice) {
   expect_wiped();
 }
 
-TEST_F(MoneroTxHandlers, ExpiryDuringTheRangeProofStopsBeforeReturningProof) {
-  Flow f(simple_plan());
-  ASSERT_TRUE(init(f, review_screens(f.plan)));
-  ASSERT_TRUE(inputs_and_first_output(f));
-  xmr_test_rng_interrupt = [] {
-    advance_monero_test_clock(MONERO_TX_SESSION_MS + 1);
-    keepkey_user_activity();
-  };
-  EXPECT_FALSE(output(f, 1));
-  EXPECT_FALSE(f.out_acks[1].has_bp_plus);
-  expect_wiped();
+TEST_F(MoneroTxHandlers, ExpiryDuringProvingReportsTheSessionDeadline) {
+  for (bool clsag : {false, true}) {
+    SCOPED_TRACE(clsag);
+    Flow f(simple_plan());
+    ASSERT_TRUE(init(f, review_screens(f.plan)));
+    ASSERT_TRUE(inputs_and_first_output(f));
+    if (clsag) {
+      ASSERT_TRUE(output(f, 1));
+      ASSERT_TRUE(all_out(f));
+    }
+    written.clear();
+    xmr_test_rng_interrupt = [] {
+      advance_monero_test_clock(MONERO_TX_SESSION_MS + 1);
+      keepkey_user_activity();
+    };
+    EXPECT_FALSE(clsag ? sign(f, 0) : output(f, 1));
+    EXPECT_EQ(nullptr, xmr_test_rng_interrupt);
+    EXPECT_EQ(std::vector<MessageType>{MessageType_MessageType_Failure},
+              written);
+    EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
+              fsm_test_lastFailureCode());
+    EXPECT_STREQ("Monero signing session expired",
+                 fsm_test_lastFailureMessage());
+    if (!clsag) EXPECT_FALSE(f.out_acks[1].has_bp_plus);
+    EXPECT_TRUE(f.sign_acks.empty());
+    expect_wiped();
+  }
 }
 
 TEST_F(MoneroTxHandlers, NonzeroUnlockTimeFailsBeforeAnyScreen) {

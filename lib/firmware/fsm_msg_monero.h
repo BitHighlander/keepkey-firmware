@@ -456,7 +456,7 @@ static void monero_tx_show_progress(const char* text, uint32_t permil) {
 typedef struct {
   const char* text;
   uint32_t base, span, last;
-  bool interrupted;
+  bool interrupted, expired;
 } MoneroProving;
 
 /* The crypto module's progress callback: redraw, and poll the host. Any
@@ -473,7 +473,10 @@ static bool monero_proving_step(void* context, uint32_t done, uint32_t total) {
   }
   /* The handler still owns its arena pointer. Stop before crypto reads it
    * again; the engine wipes the expired session after unwinding. */
-  if (!monero_tx_active()) return false;
+  if (!monero_tx_active()) {
+    proving->expired = true;
+    return false;
+  }
   const uint32_t permil =
       proving->base + (total ? proving->span * done / total : 0);
   if (permil != proving->last) {
@@ -495,7 +498,7 @@ static void monero_tx_fail_proving(MoneroTxResult result,
     layoutHome();
     return;
   }
-  monero_tx_fail(result);
+  monero_tx_fail(proving->expired ? MONERO_TX_ERR_EXPIRED : result);
 }
 
 static void monero_tx_init(const MoneroTxInitRequest* msg) {
@@ -593,7 +596,8 @@ void fsm_msgMoneroTxAllInputsSet(const MoneroTxAllInputsSetRequest* msg) {
 }
 
 void fsm_msgMoneroTxSetOutput(const MoneroTxSetOutputRequest* msg) {
-  MoneroProving proving = {_("Monero: range proof"), 70, 780, 0, false};
+  MoneroProving proving = {
+      .text = _("Monero: range proof"), .base = 70, .span = 780};
   void* scratch = NULL;
   if (monero_tx_next_output_proves()) {
     scratch = frame_arena_scratch(MONERO_TX_BPP_SCRATCH_BYTES);
@@ -632,8 +636,9 @@ void fsm_msgMoneroTxSignInput(const MoneroTxSignInputRequest* msg) {
              (unsigned long)(position + 1), (unsigned long)inputs);
   else
     inputs = 1;
-  MoneroProving proving = {text, 850 + 140 * position / inputs, 140 / inputs, 0,
-                           false};
+  MoneroProving proving = {.text = text,
+                           .base = 850 + 140 * position / inputs,
+                           .span = 140 / inputs};
   void* scratch = frame_arena_scratch(MONERO_TX_CLSAG_SCRATCH_BYTES);
   RESP_INIT(MoneroTxSignInputAck);
   const MoneroTxResult result =
