@@ -54,6 +54,8 @@ extern "C" {
 }
 
 extern "C" bool keepkey_before_message_dispatch(MessageType msg_id);
+extern "C" void kk_test_fail_next_write(void);
+void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
 bool kkconfirm_preload(int, int);
 bool kkconfirm_preload_no_sentinel(int, int);
 bool kkconfirm_sendCancel(void);
@@ -2586,6 +2588,34 @@ TEST_F(OfflineHandlers, ZcashFailedReplyReleasesArena) {
   fsm_msgZcashTransparentInput(&t.input);
   EXPECT_TRUE(msg_take_tiny_rejection());
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
+  EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  EXPECT_TRUE(signing_session_is_zero());
+}
+
+TEST_F(ReviewHandlers, ZcashFailedFinalTransparentWriteStopsPCZT) {
+  auto t = zcashTexStep2(false);
+  zcashTexClaimDigest(t);
+  ASSERT_TRUE(kkconfirm_preload(10, 0));
+  bool attempted = false, replied = false;
+  kk_test_set_message_hook([&](MessageType id, const void* msg) {
+    if (id == MessageType_MessageType_ZcashTransparentSigned) {
+      EXPECT_FALSE(attempted);
+      attempted = true;
+      EXPECT_EQ(
+          1u,
+          static_cast<const ZcashTransparentSigned*>(msg)->signatures_count);
+      kk_test_fail_next_write();
+    }
+    replied |= id == MessageType_MessageType_ZcashSignedPCZT;
+  });
+  fsm_msgZcashSignPCZT(&t.msg);
+  fsm_msgZcashTransparentOutput(&t.output);
+  fsm_msgZcashTransparentInput(&t.input);
+  kk_test_set_message_hook({});
+  EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(attempted);
+  EXPECT_FALSE(replied);
+  EXPECT_FALSE(zcashSignatureEmitted(kkconfirm_readResponseIds()));
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_TRUE(signing_session_is_zero());
 }
