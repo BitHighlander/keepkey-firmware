@@ -160,7 +160,7 @@ size_t emulatorSocketRead(int* iface, void* buffer, size_t size) {
 
 int emulatorSocketWait(int ms) {
   struct pollfd fds[2] = {{usb_main.fd, POLLIN, 0}, {usb_debug.fd, POLLIN, 0}};
-  return poll(fds, 2, ms) > 0;
+  return poll(fds, 2, ms) > 0 && ((fds[0].revents | fds[1].revents) & POLLIN);
 }
 
 size_t emulatorSocketWrite(int iface, const void* buffer, size_t size) {

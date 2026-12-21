@@ -337,14 +337,15 @@ jobs:
           [ "$FAILED" = "0" ] || exit 1
 
       - name: Pinned submodules sit on their declared branches
+        shell: bash
         run: |
+          repo=$(mktemp -d)
+          git -C "$repo" init -q
           git config -f .gitmodules --get-regexp '\.branch$' | while read -r key branch; do
             name=${key#submodule.}; name=${name%.branch}
             path=$(git config -f .gitmodules "submodule.$name.path")
             url=$(git config -f .gitmodules "submodule.$name.url")
             pin=$(git rev-parse "HEAD:$path")
-            repo=$(mktemp -d)
-            git -C "$repo" init -q
             git -C "$repo" fetch -q --filter=tree:0 "$url" "refs/heads/$branch"
             git -C "$repo" merge-base --is-ancestor "$pin" FETCH_HEAD ||
               { echo "::error::$path pin $pin is not on $url $branch"; exit 1; }
