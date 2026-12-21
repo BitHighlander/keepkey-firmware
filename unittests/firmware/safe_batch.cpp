@@ -31,34 +31,43 @@ std::vector<uint8_t> batch(unsigned count = 2) {
 }
 
 bool accepts(const std::vector<uint8_t>& data, size_t chunk,
-             uint16_t wanted = 0) {
+             uint16_t wanted = 0, SafeBatch* selected = nullptr) {
   SafeBatch b{};
   if (!safe_batch_begin(&b, data.size(), wanted)) return false;
   for (size_t i = 0; i < data.size(); i += chunk) {
     if (!safe_batch_feed(&b, data.data() + i, std::min(chunk, data.size() - i)))
       return false;
   }
-  return safe_batch_finish(&b);
+  if (!safe_batch_finish(&b)) return false;
+  if (selected) *selected = b;
+  return true;
 }
 }  // namespace
 
 TEST(SafeBatch, LocatesEachCallAcrossEveryChunkBoundary) {
   const auto bytes = batch();
-  for (size_t size : {1, 2, 3, 31, 32, 33, 67, 68, 85, 128, 1024}) {
-    ASSERT_TRUE(accepts(bytes, size, 0));
-    ASSERT_TRUE(accepts(bytes, size, 1));
+  constexpr size_t header = 1 + 20 + 32 + 32;  // operation, to, value, length
+  constexpr size_t payload = 4;
+  for (size_t size = 1; size <= bytes.size(); ++size) {
+    SCOPED_TRACE(size);
+    for (uint16_t index : {0, 1}) {
+      SCOPED_TRACE(index);
+      SafeBatch b{};
+      ASSERT_TRUE(accepts(bytes, size, index, &b));
+      const size_t start = 68 + index * (header + payload);
+      EXPECT_EQ(2, b.count);
+      EXPECT_EQ(start + header, b.offset);
+      EXPECT_EQ(payload, b.length);
+      EXPECT_TRUE(
+          std::equal(b.to, b.to + sizeof(b.to), bytes.begin() + start + 1));
+      EXPECT_TRUE(std::equal(b.value, b.value + sizeof(b.value),
+                             bytes.begin() + start + 1 + sizeof(b.to)));
+      ASSERT_EQ(payload, b.prefix_length);
+      EXPECT_TRUE(std::equal(b.prefix, b.prefix + payload,
+                             bytes.begin() + start + header));
+    }
     EXPECT_FALSE(accepts(bytes, size, 2));
   }
-  SafeBatch b{};
-  ASSERT_TRUE(safe_batch_begin(&b, bytes.size(), 1));
-  ASSERT_TRUE(safe_batch_feed(&b, bytes.data(), bytes.size()));
-  ASSERT_TRUE(safe_batch_finish(&b));
-  EXPECT_EQ(b.count, 2);
-  EXPECT_EQ(b.offset, 68u + 89u + 85u);
-  EXPECT_EQ(b.length, 4u);
-  EXPECT_EQ(b.to[0], 2);
-  EXPECT_EQ(b.value[31], 2);
-  EXPECT_EQ(b.prefix[3], 1);
 }
 
 TEST(SafeBatch, RefusesDelegatecallsEvenAfterTheSelectedCall) {

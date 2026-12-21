@@ -2232,6 +2232,13 @@ Eip712ReqKind walkSafeTx(const Bytes& data, bool data_first, int screens,
   *bodies = kkconfirm_capture_finish();
   *titles = kkconfirm_captured_titles();
   const Eip712ReqKind kind = eip712_stream_next()->kind;
+  if (kind == EIP712_REQ_CANCELLED) {
+    // Handling an Ack already sets waiting to idle. A cancelled session
+    // must also discard the domain before the test cleans up.
+    EXPECT_EQ(EIP712_IDLE, eip712_stream_waiting());
+    Eip712DomainFacts facts{};
+    EXPECT_FALSE(eip712_stream_domain_facts(&facts));
+  }
   eip712_stream_abort();
   return kind;
 }
@@ -2502,7 +2509,8 @@ std::string joinParts(const LongRun& r, const std::string& type,
   *parts = 0;
   EXPECT_EQ(r.bodies.size(), r.titles.size());
   for (size_t i = 1; i < r.titles.size(); ++i)
-    EXPECT_TRUE(r.titles[i] == "EIP-712 Message" || r.titles[i].find("EIP-712 Message ") == 0);
+    EXPECT_TRUE(r.titles[i] == "EIP-712 Message" ||
+                r.titles[i].find("EIP-712 Message ") == 0);
   for (const std::string& body : r.bodies) {
     if (body.compare(0, 6, "data (") != 0) {
       in_part = in_part && body.compare(0, 2, "n\n") != 0;
@@ -3077,10 +3085,9 @@ TEST(Eip712Stream, AdditionalSafeApprovalFamiliesHaveDeviceOwnedScreens) {
                           [](const std::string& t) {
                             return t.rfind("Operator approval", 0) == 0;
                           }));
-  EXPECT_TRUE(std::any_of(result.titles.begin(), result.titles.end(),
-                          [](const std::string& t) {
-                            return t.rfind("approve", 0) == 0;
-                          }));
+  EXPECT_TRUE(std::any_of(
+      result.titles.begin(), result.titles.end(),
+      [](const std::string& t) { return t.rfind("approve", 0) == 0; }));
 }
 
 TEST(Eip712Stream, MultiSendFiniteApproveHasNoWarning) {
@@ -3098,8 +3105,9 @@ TEST(Eip712Stream, MultiSendFiniteApproveHasNoWarning) {
 TEST(Eip712Stream, MultiSendApproveOfTwoToThe255Warns) {
   Bytes threshold = approveCall(0, 0x00);
   threshold[36] = 0x80;
-  const MsRun r = signMultiSend(multiSendCall(packedCall(kDai, threshold)),
-                                400, 0, false, "9641d764fc13c8B624c04430C7356C1C7C8102e2");
+  const MsRun r =
+      signMultiSend(multiSendCall(packedCall(kDai, threshold)), 400, 0, false,
+                    "9641d764fc13c8B624c04430C7356C1C7C8102e2");
   ASSERT_EQ(r.kind, EIP712_REQ_DONE);
   ASSERT_EQ(r.warned.size(), 1u);
   EXPECT_EQ(r.bodies[r.warned[0]], allowText(threshold, "DAI"));
@@ -3129,7 +3137,8 @@ TEST(Eip712Stream, ApprovalSelectorInOrdinaryBytesSignsAsHex) {
     EXPECT_EQ(r.message_hash, expectedLongHash(data, false));
     unsigned parts;
     std::string shown = joinParts(r, "bytes", &parts);
-    if (!parts) for (const auto& body : r.bodies) shown += body;
+    if (!parts)
+      for (const auto& body : r.bodies) shown += body;
     EXPECT_NE(shown.find(hexText(data)), std::string::npos);
   };
   // approve and increaseAllowance cut short of their 68 bytes, as on develop.
@@ -3254,7 +3263,6 @@ TEST(Eip712Stream, MultiSendDecliningTheWarningSignsNothing) {
     EXPECT_EQ(r.warned[0], r.titles.size() - 1);
     EXPECT_EQ(r.bodies[r.warned[0] - 1].compare(0, 6, "value\n"), 0);
     EXPECT_EQ(r.first_data, SIZE_MAX);
-    EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
   }
 }
 
@@ -3577,7 +3585,6 @@ TEST(Eip712Stream, SafeTxMultiSendExemptionRequiresTheDeploymentChain) {
             clean, static_cast<int>(r.safe_delegated[0]), 1, operation_first,
             std::get<0>(c), place, std::get<1>(c), std::get<2>(c));
         EXPECT_EQ(refused.kind, EIP712_REQ_CANCELLED);
-        EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
       }
     }
   }
@@ -3650,7 +3657,6 @@ TEST(Eip712Stream, DecliningADelegatecallWarningSignsNothing) {
     EXPECT_EQ(r.kind, EIP712_REQ_CANCELLED);
     EXPECT_EQ(r.titles.size(), (size_t)before + 1);
     EXPECT_EQ(r.titles.back(), title);
-    EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
   }
 }
 
@@ -3874,16 +3880,15 @@ TEST(Eip712Stream, SafeTxDelegatecallToANonPinnedAddressOnBaseWarns) {
                             to, place, 8453);
           EXPECT_EQ(declined.kind, EIP712_REQ_CANCELLED);
           EXPECT_EQ(declined.titles.size(), r.safe_delegated[0] + 1);
-          EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
         }
       }
     }
   }
 }
 
-// SafeMigration takes no address from its data: a delegatecall to it says
-// what it does, on each chain it is listed for, in any member order.
-// Anywhere else, the full-authority warning.
+// A pinned SafeMigration delegatecall gets a description when the SafeTx
+// presents to, data and operation in that order. Other orders and unlisted
+// deployments get the full-authority warning.
 TEST(Eip712Stream, SafeTxSafeLibrariesSayWhatTheyDo) {
   struct Lib {
     const std::vector<SafeDeployment>* deployments;
@@ -3926,6 +3931,7 @@ TEST(Eip712Stream, SafeTxSafeLibrariesSayWhatTheyDo) {
       // A plain call (operation 0) runs nothing as the Safe: no screen.
       const MsRun call = signMultiSend(lib.data, 400, 0, false, d.address,
                                        TO_FIRST, d.chains[0]);
+      ASSERT_EQ(call.kind, EIP712_REQ_DONE);
       EXPECT_TRUE(screensTitled(call.titles, call.bodies, lib.title).empty());
       EXPECT_TRUE(call.safe_delegated.empty());
     }
@@ -4013,7 +4019,8 @@ TEST(Eip712Stream, SafeTxL2MigrationNeedsSafesOwnArguments) {
   const auto eth = signMultiSend(abiCall("fe51f643", {base_l2}), 400, 1, false,
                                  kSafeToL2Setups[0].address, TO_FIRST, 1);
   EXPECT_EQ(screensTitled(eth.titles, eth.bodies, "Safe migration"),
-            std::vector<std::string>{squeezed(std::string("SafeTx ") + kToL2SetupText)});
+            std::vector<std::string>{
+                squeezed(std::string("SafeTx ") + kToL2SetupText)});
   // Each SafeL2 and handler counts only on the chains it is listed for.
   for (const SafeDeployment& l2 : kSafeL2Singletons) {
     for (const SafeDeployment& handler : kSafeFallbackHandlers) {
@@ -4060,8 +4067,9 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
         titles = r.titles;
         bodies = r.bodies;
       } else {
-        ASSERT_EQ(walkSafeTx(call, false, 400, &titles, &bodies, -1, false, target),
-                  EIP712_REQ_DONE);
+        ASSERT_EQ(
+            walkSafeTx(call, false, 400, &titles, &bodies, -1, false, target),
+            EIP712_REQ_DONE);
       }
       const std::vector<std::string> said =
           screensTitled(titles, bodies, "Permit2 approval");
@@ -4069,8 +4077,10 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
       const std::string until =
           squeezed(std::string("3 base units until ") +
                    (zero ? "the end of the block that executes it" : date));
-      EXPECT_EQ(said[0], "Token0x0000000000000000000000000000000000000001"
-                         "Spender0x0000000000000000000000000000000000000002" + until);
+      EXPECT_EQ(said[0],
+                "Token0x0000000000000000000000000000000000000001"
+                "Spender0x0000000000000000000000000000000000000002" +
+                    until);
     }
   }
 }
@@ -4136,7 +4146,6 @@ TEST(Eip712Stream, DecliningASafeLibraryScreenSignsNothing) {
         signMultiSend(c.data, before, 1, false, c.to, TO_FIRST, 8453);
     EXPECT_EQ(r.kind, EIP712_REQ_CANCELLED);
     EXPECT_EQ(r.titles.size(), (size_t)before + 1);
-    EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
   }
 }
 
@@ -4186,7 +4195,6 @@ TEST(Eip712Stream, DecliningASafeApprovalScreenSignsNothing) {
       ASSERT_EQ(r.titles.size(), (size_t)before + 1);
       EXPECT_EQ(r.titles.back().rfind(c.title, 0), 0u);
       EXPECT_EQ(r.first_data, SIZE_MAX);
-      EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
     }
   }
 }
@@ -4221,7 +4229,6 @@ TEST(Eip712Stream, MultiSendZeroDestinationIsNotChecked) {
       ASSERT_EQ(declined.titles.size(), r.unchecked[0] + 1);
       EXPECT_EQ(declined.titles.back(), "Batch not checked");
       EXPECT_EQ(declined.first_data, SIZE_MAX);
-      EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
     }
   }
 }
@@ -4392,8 +4399,8 @@ TEST(Eip712Stream, SafeUpgradeNeedsSafesDomainAndPrimaryType) {
   }
 }
 
-TEST(Eip712Stream, RealSafeTxsHashAsOnChainAndReadCalm) {
-  // One canonical batch per chain (two on Base), then Safe's libraries.
+TEST(Eip712Stream, RealSafeTxsMatchOnChainHashesAndExpectedReviews) {
+  // Canonical batches (two on Base), then Safe's libraries and warnings.
   const std::map<std::string, std::vector<std::string>> library = {
       {"gnosis-safemigration150-l2",
        {"Safe migration", std::string("SafeTx ") + kMigrationText}},
@@ -4457,8 +4464,8 @@ TEST(Eip712Stream, RealSafeTxsHashAsOnChainAndReadCalm) {
           (uint32_t)strtoul(chain.substr(56).c_str(), nullptr, 16));
     }
   }
-  // A real batch on every chain with a public RPC; BNB Chain (56) and
-  // Robinhood Chain (4663) are covered by the tests above only.
+  // The real batches omit Ethereum (1), BNB Chain (56) and Robinhood
+  // Chain (4663). The deployment tests above exercise those chains.
   EXPECT_EQ(batch_chains,
             (std::set<uint32_t>{10, 100, 137, 143, 324, 8453, 42161, 43114}));
 }
@@ -4516,18 +4523,21 @@ TEST(Eip712Stream, SafeTxValueIsShownInTheChainsCoin) {
   ASSERT_STREQ(real.doc.id, "base-native-send");
   const auto send = walkDoc(real.doc);
   ASSERT_EQ(send.kind, EIP712_REQ_DONE);
-  EXPECT_EQ(squeezedAll({
-                "chainId\nuint256: 8453",
-                "verifyingContract\naddress: 0xA80fA74CcF66EaD317d6c432D1877Fa6b3764146"}),
+  EXPECT_EQ(squeezedAll({"chainId\nuint256: 8453",
+                         "verifyingContract\naddress: "
+                         "0xA80fA74CcF66EaD317d6c432D1877Fa6b3764146"}),
             screensTitled(send.titles, send.bodies, "EIP-712 Domain"));
-  EXPECT_EQ(squeezedAll({
-                "to\naddress: 0x957f996D64fD4aB8dC07140aE0fc1ebA281a7808",
-                "value\nuint256: 0.85 ETH", "data\nbytes: 0x", "operation\nuint8: 0",
-                "safeTxGas\nuint256: 0", "baseGas\nuint256: 0", "gasPrice\nuint256: 0",
-                "gasToken\naddress: 0x0000000000000000000000000000000000000000",
-                "refundReceiver\naddress: 0x0000000000000000000000000000000000000000",
-                "nonce\nuint256: 25"}),
-            screensTitled(send.titles, send.bodies, "EIP-712 Message"));
+  EXPECT_EQ(
+      squeezedAll(
+          {"to\naddress: 0x957f996D64fD4aB8dC07140aE0fc1ebA281a7808",
+           "value\nuint256: 0.85 ETH", "data\nbytes: 0x", "operation\nuint8: 0",
+           "safeTxGas\nuint256: 0", "baseGas\nuint256: 0",
+           "gasPrice\nuint256: 0",
+           "gasToken\naddress: 0x0000000000000000000000000000000000000000",
+           "refundReceiver\naddress: "
+           "0x0000000000000000000000000000000000000000",
+           "nonce\nuint256: 25"}),
+      screensTitled(send.titles, send.bodies, "EIP-712 Message"));
   EXPECT_EQ(valueScreen(send), "value\nuint256: 0.85 ETH");
   const std::vector<std::tuple<uint32_t, const char*, const char*>> cases = {
       {1, "1500000000000000000", "1.5 ETH"},
@@ -5820,19 +5830,24 @@ TEST(Eip712Stream, SafeToL2SetupIsPinnedPerChain) {
   dirty[4] = 1;
   EXPECT_FALSE(eip712_safe_setup_to_l2(1, setup141.data(), dirty.data()));
   auto other = call(l2141);
-  other[0] = 0xef;  // migrateToL2
+  std::copy_n(fromHex("ef2624ae").begin(), 4, other.begin());
+  const char method[] = "migrateToL2(address)";
+  uint8_t digest[32];
+  keccak_256(reinterpret_cast<const uint8_t*>(method), sizeof(method) - 1,
+             digest);
+  ASSERT_EQ(0, memcmp(digest, other.data(), 4));
   EXPECT_FALSE(eip712_safe_setup_to_l2(1, setup141.data(), other.data()));
   EXPECT_FALSE(eip712_safe_setup_to_l2(1, nullptr, call(l2141).data()));
   EXPECT_FALSE(eip712_safe_setup_to_l2(1, setup141.data(), nullptr));
 }
 
 TEST(Eip712Constants, MatchCanonicalPreimages) {
-#define EIP712_FIXED(name, text, digest)                                  \
-  do {                                                                    \
+#define EIP712_FIXED(name, text, digest)                                   \
+  do {                                                                     \
     static_assert(sizeof(digest) == 33, "expected a complete Keccak-256"); \
-    uint8_t actual[32];                                                   \
-    keccak_256(reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1,  \
-               actual);                                                   \
+    uint8_t actual[32];                                                    \
+    keccak_256(reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1,   \
+               actual);                                                    \
     EXPECT_EQ(0, memcmp(actual, digest, sizeof(actual))) << #name;         \
   } while (false);
 #include "keepkey/firmware/eip712_fixed.def"
