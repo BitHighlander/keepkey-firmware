@@ -17,6 +17,8 @@ extern "C" {
 #include "trezor/crypto/monero/serialize.h"
 #include "trezor/crypto/monero/xmr.h"
 #include "trezor/crypto/sha3.h"
+bool monero_clsag_probe(xmr_clsag_sig *sig, xmr_clsag_workspace *ws,
+                        unsigned challenge);
 }
 
 #include "monero_crypto_vectors.h"
@@ -644,6 +646,22 @@ TEST_F(MoneroCrypto, ClsagWithCheckedRngVerifiesAtEveryRealIndex) {
     ge25519_scalarmult(&I.p, &Hp.p, Sc::load(r.p).v);
     pack(want, I);
     EXPECT_EQ(memcmp(s.I, want, 32), 0);
+  }
+}
+
+TEST_F(MoneroCrypto, ClsagRejectsZeroChallengesAndWipes) {
+  xmr_clsag_sig sig;
+  xmr_test_rng_replay(kXmrClsagVectors[0].rng_seed);
+  ASSERT_TRUE(monero_clsag_probe(&sig, &cws, 0));
+  for (unsigned round : {1u, 2u, XMR_CLSAG_MAX_RING}) {
+    SCOPED_TRACE(round);
+    memset(&sig, 0xa5, sizeof(sig));
+    memset(&cws, 0xa5, sizeof(cws));
+    xmr_test_rng_replay(kXmrClsagVectors[0].rng_seed);
+    EXPECT_FALSE(monero_clsag_probe(&sig, &cws, round));
+    EXPECT_EQ(1u, xmr_test_rng_draws());
+    EXPECT_TRUE(all_zero(&sig, sizeof(sig)));
+    EXPECT_TRUE(all_zero(&cws, sizeof(cws)));
   }
 }
 
