@@ -172,11 +172,16 @@ static bool kkconfirm_pollTiny() {
 
 #define KKCONFIRM_DRAIN_GRACE_US 200000
 static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
-  static bool initialized = false;
+  static bool initialized = false, bound = false;
   if (!initialized) {
-    kk_test_board_init();  // canvas + runnable queues for confirm's draw path
-    fsm_init();            // registers the usb rx callback + message maps
-    usbInit("");           // binds the emulator UDP ports
+    // A failed readiness check is retried by the next preload. The ports
+    // stay bound: binding them again would end the process.
+    if (!bound) {
+      kk_test_board_init();  // canvas + runnable queues for confirm's draw path
+      fsm_init();            // registers the usb rx callback + message maps
+      usbInit("");           // binds the emulator UDP ports
+      bound = true;
+    }
     // Direct handler tests have no incoming request to set the reply peer.
     // Wait for loopback delivery before the empty-queue poll consumes the
     // handshake. Otherwise the first ButtonRequest can precede its peer.

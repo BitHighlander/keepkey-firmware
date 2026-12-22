@@ -271,6 +271,10 @@ class DeviceControls(unittest.TestCase):
         self.assertGreaterEqual(sum(k.startswith("ContactBookSigning.") for k in orders), 24)
         self.assertIn("NearSwap.AuthenticatedCorpus", orders)
         self.assertIn("ReviewHandlers.ZcashNearDepositReplacesTheOutputPage", orders)
+        # Its signed-TEX case refuses a payment that is not the 1Click order.
+        tex = "ReviewHandlers.ZcashTexStep1PaysTheOwnOneTimeAddress"
+        self.assertIn(tex, declared)
+        orders.add(tex)
         orders.add("test_msg_solana_two_step.TestSolanaTwoStep."
                    "test_near_sol_order_refuses_certified_review")
         orders.update(report.python_cases("test_msg_near_swap"))

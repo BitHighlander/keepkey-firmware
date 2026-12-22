@@ -78,10 +78,10 @@ uint32_t now;
 int busy, sent;
 bool reset_pending;
 bool reset_on_attempt;
+int calls;  // attempts in the current test
 // Each attempt takes one tick, so a wait is measured in attempts.
 uint16_t usbd_ep_write_packet(usbd_device*, uint8_t ep, const void*,
                               uint16_t length) {
-  static int calls;
   if (++calls > 1000000) {
     ADD_FAILURE() << "the transmit loop has no limit";
     abort();
@@ -100,7 +100,14 @@ bool usb_reset_pending() { return reset_pending; }
 #undef getSysTime
 }  // namespace
 
-TEST(USBTransmit, AbsentReaderCannotHoldTheDevice) {
+// The attempt limit catches an unbounded wait within one test, not the sum
+// over a repeated run.
+class USBTransmit : public ::testing::Test {
+ protected:
+  void SetUp() override { calls = 0; }
+};
+
+TEST_F(USBTransmit, AbsentReaderCannotHoldTheDevice) {
   uint8_t packet[64] = {0};
   for (uint32_t start : {0u, UINT32_MAX - 100}) {  // also across clock wrap
     now = start;
@@ -121,7 +128,7 @@ TEST(USBTransmit, AbsentReaderCannotHoldTheDevice) {
   }
 }
 
-TEST(USBTransmit, ReplyDeadlineSpansPackets) {
+TEST_F(USBTransmit, ReplyDeadlineSpansPackets) {
   uint8_t packet[USB_SEGMENT_SIZE] = {};
   for (uint8_t ep : {ENDPOINT_ADDRESS_IN, ENDPOINT_ADDRESS_DEBUG_IN}) {
     for (uint32_t start : {0u, UINT32_MAX - 100u}) {
@@ -140,7 +147,7 @@ TEST(USBTransmit, ReplyDeadlineSpansPackets) {
   }
 }
 
-TEST(USBTransmit, BusResetEndsTheWait) {
+TEST_F(USBTransmit, BusResetEndsTheWait) {
   uint8_t packet[USB_SEGMENT_SIZE] = {};
   now = sent = 0;
   reset_pending = true;
@@ -162,7 +169,7 @@ TEST(USBTransmit, BusResetEndsTheWait) {
   reset_on_attempt = reset_pending = false;
 }
 
-TEST(USBTransmit, AbsentSecurityKeyReaderWaitsOncePerReply) {
+TEST_F(USBTransmit, AbsentSecurityKeyReaderWaitsOncePerReply) {
   U2FHID_FRAME packet = {};
   packet.init.cmd = U2FHID_KEEPALIVE;
   now = sent = 0;
@@ -184,7 +191,7 @@ TEST(USBTransmit, AbsentSecurityKeyReaderWaitsOncePerReply) {
   EXPECT_EQ(1, sent);
 }
 
-TEST(USBTransmit, SecurityKeyContinuationsShareDeadline) {
+TEST_F(USBTransmit, SecurityKeyContinuationsShareDeadline) {
   U2FHID_FRAME packet = {};
   packet.init.cmd = U2FHID_PING;
   const uint32_t start = UINT32_MAX - 100;

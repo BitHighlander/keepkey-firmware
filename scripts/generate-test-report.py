@@ -593,7 +593,10 @@ def device_controls(product, fw_version):
         # A suffix after the suite name limits collection to a method prefix.
         native["fsm.cpp"] = {**native["fsm.cpp"], "NearSwap": 6,
                              "ContactBookSigning.NearSwap": 32}
-        native["review_handlers.cpp"] = {"ReviewHandlers.ZcashNear": 2}
+        # The TEX step-1 test also carries the signed-TEX order refusal.
+        native["review_handlers.cpp"] = {
+            "ReviewHandlers.ZcashNear": 2,
+            "ReviewHandlers.ZcashTexStep1PaysTheOwnOneTimeAddress": 1}
     for source, suites in native.items():
         path = ROOT / "unittests" / "firmware" / source
         tests = re.findall(r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", path.read_text(), re.M)

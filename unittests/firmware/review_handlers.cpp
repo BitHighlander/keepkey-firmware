@@ -2475,6 +2475,7 @@ TEST_F(ReviewHandlers, ZcashNearShieldedValueAndRepeat) {
     ASSERT_TRUE(zcash_orchard_receiver_to_unified_address(
         actions[0].recipient.bytes, "u", deposit.address,
         sizeof(deposit.address)));
+    const auto plain = zcashRunTex(msg, {}, {}, actions);  // no order
     contact_book_store_order(&deposit);
     const auto run = zcashRunTex(msg, {}, {}, actions);
     EXPECT_EQ(c != kMismatch, zcashShown(run, "~ Verified deposit"));
@@ -2484,6 +2485,20 @@ TEST_F(ReviewHandlers, ZcashNearShieldedValueAndRepeat) {
       EXPECT_EQ(1u, run.orchard.size());
       EXPECT_TRUE(zcashShown(run, deposit.address));
       EXPECT_TRUE(zcashShown(run, "Not text. SHA-256:"));
+      // Shielded Zcash keeps its whole ordinary review after the deposit
+      // pages: the amount, the full recipient and the memo.
+      ASSERT_TRUE(plain.signed_pczt);
+      EXPECT_TRUE(zcashShown(plain, "Send shielded ZEC?\nAmount: "));
+      const auto first = std::find_if(
+          run.screens.begin(), run.screens.end(), [](const std::string& s) {
+            return s.find("~ Verified deposit") == 0;
+          });
+      ASSERT_NE(run.screens.end(), first);
+      ASSERT_GT(run.screens.size(), plain.screens.size());
+      auto rest = run.screens;
+      const auto at = rest.begin() + (first - run.screens.begin());
+      rest.erase(at, at + (run.screens.size() - plain.screens.size()));
+      EXPECT_EQ(plain.screens, rest);
     } else {
       EXPECT_STREQ("Refused: not the signed 1Click payment",
                    fsm_test_lastFailureMessage());
