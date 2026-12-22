@@ -294,6 +294,8 @@ void signing_test_reply(bool segwit, bool signed_input, bool empty_witness,
   to.is_segwit = segwit;
   resp.has_serialized = true;
   resp.serialized.has_signature = signed_input;
+  /* A 64-byte signature, so the reply needs a second packet. */
+  resp.serialized.signature.size = signed_input ? 64 : 0;
   resp.request_type = finished ? RequestType_TXFINISHED : RequestType_TXINPUT;
   if (signed_input || empty_witness) signatures++;
   update_payment_history();
@@ -303,9 +305,11 @@ void signing_test_reply(bool segwit, bool signed_input, bool empty_witness,
 /* A validated signing stage renews the idle deadline before its response. */
 static void send_signing_request(void) {
   note_workflow_progress();
-  /* A reply that times out can already have delivered its signature. */
-  msg_write(MessageType_MessageType_TxRequest, &resp);
-  update_payment_history();
+  /* A partial reply might have delivered its signature. A request rejected
+   * before any transmission cannot have done so. */
+  if (msg_write_result(MessageType_MessageType_TxRequest, &resp) !=
+      MSG_WRITE_NOT_SENT)
+    update_payment_history();
 }
 
 void send_req_1_input(void) {

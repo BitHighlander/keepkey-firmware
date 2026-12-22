@@ -9,7 +9,7 @@
 #include "keepkey/firmware/ton.h"
 #include "keepkey/firmware/solana.h"
 #include "trezor/crypto/base58.h"
-
+#include "trezor/crypto/cash_addr.h"
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/memzero.h"
 #include "trezor/crypto/secp256k1.h"
@@ -26,7 +26,9 @@ static bool proof_available;
 static bool proof_consuming;
 static bool is_order;
 static bool covered;
-static bool matched; /* a payment of this request covered the deposit */
+/* a payment of this request went to the deposit, even one whose amount
+ * cannot be compared */
+static bool matched;
 static bool refused; /* the next Failure says the device refused */
 /* 1 the order's amount, -1 refused, 2 a payment not comparable, 0 none */
 static int8_t paid;
@@ -40,6 +42,9 @@ bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
   uint8_t any = 0, diff = len != proof.order.token_len;
   paid = 0;
   covered = false;
+  if (len > sizeof(proof.order.token) || size > sizeof(proof.order.amount) ||
+      (len && !token) || (size && !amount))
+    return false;
   if (!is_order) return true;
   /* An order whose asset the device knows has an amount: another asset or
    * amount to its deposit is refused. */
@@ -90,7 +95,7 @@ bool contact_book_refuse_request(void) {
   contact_book_clear();
   refused = true;
   review(ButtonRequestType_ButtonRequest_Other, "NEAR 1CLICK REFUSED",
-         "Not the signed order's coin or amount, or a second payment. "
+         "This request does not match the signed 1Click order. "
          "Nothing is signed.");
   return false;
 }
@@ -107,6 +112,9 @@ static bool deposit(int8_t p) {
 
 void contact_book_store_order(const NearDeposit* deposit) {
   contact_book_clear();
+  if (!deposit || !deposit->source || !deposit->source->network ||
+      !deposit->source->prefix)
+    return;
   proof.order = *deposit;
   is_order = proof_available = true;
 }
@@ -133,6 +141,7 @@ bool contact_book_confirm_ata(const uint8_t program[32], const uint8_t mint[32],
   uint8_t owner[32], ata[32];
   size_t len = sizeof(owner);
   const int8_t p = payment();
+  if (!program || !mint || !recipient) return false;
   return !is_order || proof.order.source->kind != NEAR_SOL ||
          !b58tobin(owner, &len, proof.order.address) || len != 32 ||
          !solana_deriveAssociatedTokenAddress(owner, program, mint, ata) ||
@@ -477,6 +486,35 @@ void contact_book_begin(void) {
 
 bool contact_book_consuming(void) { return proof_consuming; }
 
+static const char* bch_payload(const char* address) {
+  static const char prefix[] = "bitcoincash:";
+  return strncasecmp(address, prefix, sizeof(prefix) - 1)
+             ? address
+             : address + sizeof(prefix) - 1;
+}
+
+/* Mainnet P2PKH uses version zero in both formats. Map the legacy P2SH
+ * version to CashAddr's type byte before comparing the two HASH160s. */
+enum { BCH_LEGACY_P2SH = 5, BCH_CASH_P2SH = 8, BCH_DEST_SIZE = 1 + 20 };
+static bool bch_destination(const char* text, uint8_t raw[MAX_ADDR_RAW_SIZE]) {
+  if (base58_decode_check(text, HASHER_SHA2D, raw, BCH_DEST_SIZE) ==
+      BCH_DEST_SIZE) {
+    if (raw[0] == 0) return true;
+    if (raw[0] != BCH_LEGACY_P2SH) return false;
+    raw[0] = BCH_CASH_P2SH;
+    return true;
+  }
+  /* The decoder requires a prefix in the same case as the payload. */
+  char full[MAX_ADDR_SIZE];
+  const char* prefix =
+      *text == 'P' || *text == 'Q' ? "BITCOINCASH" : "bitcoincash";
+  const int n = snprintf(full, sizeof(full), "%s:%s", prefix, text);
+  size_t len;
+  return n > 0 && (size_t)n < sizeof(full) &&
+         cash_addr_decode(raw, &len, "bitcoincash", full) &&
+         len == BCH_DEST_SIZE && (raw[0] == 0 || raw[0] == BCH_CASH_P2SH);
+}
+
 bool contact_book_confirm_address(const char* network, const char* address) {
   const int8_t p = payment();
   if (is_order && address && network &&
@@ -487,15 +525,23 @@ bool contact_book_confirm_address(const char* network, const char* address) {
       if (!ton_contact_address(signed_address, raw)) return false;
       signed_address = raw;
     } else if (!strcmp(proof.order.source->prefix, "bch")) {
-      if (!strncmp(signed_address, "bitcoincash:", 12)) signed_address += 12;
-      if (!strncasecmp(address, "bitcoincash:", 12)) address += 12;
+      signed_address = bch_payload(signed_address);
+      address = bch_payload(address);
+      uint8_t expected[MAX_ADDR_RAW_SIZE], actual[MAX_ADDR_RAW_SIZE];
+      if (bch_destination(signed_address, expected) &&
+          bch_destination(address, actual))
+        return memcmp(expected, actual, BCH_DEST_SIZE) || deposit(p);
     }
     /* Another spelling of the deposit (letter case, a destination tag) is
-     * refused, not compared as some other address. */
+     * refused, not compared as some other address. Solana keys have no
+     * checksum: another letter case there is another key. Two direct
+     * calls, not a pointer to either: the stack-depth gate needs every
+     * call target. */
     const size_t n = strlen(signed_address);
-    if (strncasecmp(signed_address, address, n) ||
-        (address[n] && address[n] != '?'))
-      return true;
+    const int spelled = proof.order.source->kind == NEAR_SOL
+                            ? strncmp(signed_address, address, n)
+                            : strncasecmp(signed_address, address, n);
+    if (spelled || (address[n] && address[n] != '?')) return true;
     return deposit(strcmp(signed_address, address) ? -1 : p);
   }
   if (!address || !contact_book_match(network, CONTACT_BOOK_DEST_ADDRESS_TEXT,

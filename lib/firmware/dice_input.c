@@ -259,7 +259,7 @@ static void dice_draw_screen(uint32_t count, uint32_t target, uint8_t position,
 }
 
 /* Arm the button ISRs, reset press state, and announce the screen. */
-static void dice_session_begin(void) {
+static bool dice_session_begin(void) {
   reset_msg_stack = false;
 
   dice_accept = false;
@@ -282,7 +282,7 @@ static void dice_session_begin(void) {
   memset(&br, 0, sizeof(br));
   br.has_code = true;
   br.code = ButtonRequestType_ButtonRequest_DiceRoll;
-  msg_write(MessageType_MessageType_ButtonRequest, &br);
+  return msg_write(MessageType_MessageType_ButtonRequest, &br);
 }
 
 static void dice_session_end(void) {
@@ -358,7 +358,7 @@ bool dice_input_collect(char *rolls, uint32_t target) {
     return false;
   }
 
-  dice_session_begin();
+  if (!dice_session_begin()) goto dice_exit;
 
   snprintf(status, sizeof(status), _("PRESS next HOLD ok"));
 

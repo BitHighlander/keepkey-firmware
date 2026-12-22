@@ -233,16 +233,15 @@ bool confirm_with_icon(ButtonRequestType type, IconType iconNum,
                        const char* request_title, const char* request_body, ...)
     __attribute__((format(printf, 4, 5)));
 
-/// Like confirm, but always \returns true.
+/// \returns false on cancellation, formatting failure or a failed request.
 /// \param request_title   Title of confirm message.
 /// \param request_body    Body of confirm message.
 bool review(ButtonRequestType type, const char* request_title,
             const char* request_body, ...)
     __attribute__((format(printf, 3, 4)));
 
-/// Like confirm, but always \returns true. Does not message the host for
-/// ButtonAcks. \param request_title   Title of confirm message. \param
-/// request_body    Body of confirm message.
+/// Review without requesting a ButtonAck from the host.
+/// \returns false on cancellation or formatting failure.
 bool review_without_button_request(const char* request_title,
                                    const char* request_body, ...)
     __attribute__((format(printf, 2, 3)));
@@ -252,7 +251,7 @@ bool review_with_icon(ButtonRequestType type, IconType iconNum,
     __attribute__((format(printf, 4, 5)));
 
 /// A short press skips the hold. Check the result before advancing.
-/// \returns false on cancellation or formatting failure.
+/// \returns false on cancellation, formatting failure or a failed request.
 /// \param request_title   Title of confirm message.
 /// \param request_body    Body of confirm message.
 bool review_immediate(ButtonRequestType type, const char* request_title,
