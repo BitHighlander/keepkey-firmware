@@ -39,6 +39,7 @@
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/cosmos.h"
 #include "keepkey/firmware/crypto.h"
+#include "keepkey/firmware/digidollar.h"
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_workflow.h"

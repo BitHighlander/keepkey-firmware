@@ -43,6 +43,7 @@ if(NOT ${KK_BITCOIN_ONLY})
   list(APPEND sources
       coins.cpp
       cosmos.cpp
+      digidollar.cpp
       eip712.cpp
       ethereum.cpp
       near_swap_probe.c
