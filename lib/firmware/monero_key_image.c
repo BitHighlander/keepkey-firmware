@@ -234,7 +234,7 @@ static bool export_one(KeyImageSession* s, const MoneroTransferDetails* td,
   bool ok = false;
   if (permil) *permil = 0;
   if (!owned_output(s, td, tmp.secret, &tmp.output)) goto done;
-  if (permil) *permil = UINT32_MAX; /* Internal failure past this point. */
+  if (permil) *permil = MONERO_KEY_IMAGE_EXPORT_FAILED; /* Owned: internal. */
   /* I = x * Hp(P). Then Core's one-member ring signature over I:
    * c = Hs(I || kG || kHp(P)), r = k - cx. */
   xmr_hash_to_ec(&tmp.hp, td->out_key.bytes, 32);
@@ -284,7 +284,7 @@ bool monero_key_image_step(const MoneroKeyImageSyncStepRequest* request,
                            MoneroKeyImageSyncStepAck* response,
                            uint32_t* permil) {
   KeyImageSession* s = monero_key_image_active() ? session() : NULL;
-  if (permil) *permil = UINT32_MAX - 1; /* Batch rejected before export. */
+  if (permil) *permil = MONERO_KEY_IMAGE_BAD_BATCH;
   if (!s || !request || !response || !request->tdis_count ||
       request->tdis_count > 4 || request->tdis_count > s->count - s->processed)
     goto failure;

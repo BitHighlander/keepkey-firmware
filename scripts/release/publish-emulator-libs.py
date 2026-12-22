@@ -36,16 +36,29 @@ def download(api, asset):
     return gh("api", f"{api}/assets/{asset['id']}", "-H", "Accept: application/octet-stream")
 
 
+def version_fields(text, kind):
+    # The one parser for both the staged and the published VERSION.txt.
+    fields = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key in fields:
+            raise RuntimeError("malformed %s VERSION.txt" % kind)
+        fields[key] = value
+    return fields
+
+
+def complete(release):
+    # Exactly the published file set, each one uploaded and nonempty.
+    assets = release["assets"]
+    return (sorted(a["name"] for a in assets) == sorted(FILES) and
+            all(a["state"] == "uploaded" and a["size"] > 0 for a in assets))
+
+
 def published_number(api, release):
     versions = [a for a in release["assets"] if a["name"] == "VERSION.txt" and a["state"] == "uploaded"]
     if len(versions) != 1:
         raise RuntimeError("missing or ambiguous published VERSION.txt")
-    fields = {}
-    for line in download(api, versions[0]).decode().splitlines():
-        key, sep, value = line.partition("=")
-        if not sep or key in fields:
-            raise RuntimeError("malformed published VERSION.txt")
-        fields[key] = value
+    fields = version_fields(download(api, versions[0]).decode(), "published")
     if "run_number" in fields:
         if not re.fullmatch(r"[1-9][0-9]*", fields["run_number"]):
             raise RuntimeError("invalid published run number")
@@ -78,6 +91,20 @@ def retag(api, release, tag, draft):
     return updated
 
 
+def move_tag(api, sha):
+    # Publishing under an existing tag ignores --target, so the rolling tag
+    # would keep naming the first commit ever published. Point it at the
+    # commit these binaries were built from. The assets are already live, so
+    # a failure here only leaves the tag behind: warn, never roll back.
+    ref = api.rsplit("/", 1)[0] + "/git/refs/tags/" + TAG
+    try:
+        moved = json.loads(gh("api", ref, "-X", "PATCH", "-f", "sha=" + sha, "-F", "force=true"))
+        if moved["object"]["sha"] != sha:
+            raise RuntimeError("tag not moved")
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, RuntimeError):
+        print("::warning::Could not move tag " + TAG + " to " + sha)
+
+
 def discard_draft(api, tag):
     try:
         draft = releases(api).get(tag)
@@ -93,13 +120,23 @@ def publish(directory, notes):
     stage = TAG + "-stage-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
     index = releases(api)
     previous = index.get(TAG)
-    if not previous:
-        # Recover a complete set parked by an interrupted handover.
-        parked = [r for tag, r in index.items()
-                  if r["draft"] and tag == f"{TAG}-previous-{r['id']}"]
+    parked = [r for tag, r in index.items()
+              if r["draft"] and tag == f"{TAG}-previous-{r['id']}"]
+    if previous:
+        # A live set makes every parked backup stale (a failed cleanup left
+        # it). Remove them before parking the live set, so no interruption
+        # can ever leave two backups and no live release.
+        for stale in parked:
+            gh("api", f"{api}/{stale['id']}", "-X", "DELETE")
+    else:
+        # Recover a complete set parked by an interrupted handover. Check it
+        # while it is still a draft: never publish an unverified backup.
         if len(parked) > 1:
             raise RuntimeError("ambiguous previous rolling release")
         if parked:
+            if not complete(parked[0]):
+                raise RuntimeError("incomplete parked rolling release")
+            published_number(api, parked[0])
             previous = retag(api, parked[0], TAG, False)
     if previous and (previous["draft"] or previous.get("immutable")):
         raise RuntimeError("the rolling release is not a mutable published release")
@@ -112,8 +149,8 @@ def publish(directory, notes):
     paths = [directory / name for name in FILES]
     if any(p.is_symlink() or not p.is_file() or not p.stat().st_size for p in paths):
         raise RuntimeError("missing or invalid rolling release assets")
-    version = (directory / "VERSION.txt").read_text().splitlines()
-    if [line for line in version if line.startswith("run_number=")] != [f"run_number={number}"]:
+    version = version_fields((directory / "VERSION.txt").read_text(), "rolling")
+    if version.get("run_number") != str(number):
         raise RuntimeError("rolling VERSION.txt does not identify this run")
     backup = None
     published = False
@@ -142,6 +179,7 @@ def publish(directory, notes):
             if backup:
                 retag(api, previous, TAG, False)
             discard_draft(api, stage)
+    move_tag(api, os.environ["GITHUB_SHA"])
     if backup:
         discard_draft(api, backup)
 

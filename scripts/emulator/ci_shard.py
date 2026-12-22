@@ -87,6 +87,8 @@ def merge(parts, count, output):
         ordered[index::count] = cases
         elapsed += duration
         skipped += skips
+    if not math.isfinite(elapsed):
+        raise ValueError("merged JUnit duration overflows")
 
     root = ET.Element("testsuites")
     suite = ET.SubElement(root, "testsuite", name="pytest", tests=str(len(ordered)),

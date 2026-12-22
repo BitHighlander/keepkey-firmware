@@ -30,6 +30,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,12 @@ static std::string why;
       return false;         \
     }                       \
   } while (0)
+// A transaction that disagrees with its own record is a harness error. It
+// must never count as Core rejecting it, which a negative record accepts.
+#define CONSISTENT(cond, text)                             \
+  do {                                                     \
+    if (!(cond)) throw std::runtime_error("record " text); \
+  } while (0)
 
 static bool verify(const std::string &blob, const rct::key &prefix_hash,
                    const rct::key &message, uint64_t fee,
@@ -99,8 +106,8 @@ static bool verify(const std::string &blob, const rct::key &prefix_hash,
   cryptonote::transaction tx;
   REQUIRE(cryptonote::parse_and_validate_tx_from_blob(blob, tx), "parse");
   REQUIRE(tx.version == 2, "version");
-  REQUIRE(tx.vin.size() == inputs.size(), "input count");
-  REQUIRE(tx.vout.size() == outputs.size(), "output count");
+  CONSISTENT(tx.vin.size() == inputs.size(), "input count");
+  CONSISTENT(tx.vout.size() == outputs.size(), "output count");
   REQUIRE(cryptonote::check_inputs_types_supported(tx), "input types");
   REQUIRE(cryptonote::check_outs_valid(tx), "outs valid");
   REQUIRE(cryptonote::check_output_types(tx, 16), "output types at HF16");

@@ -332,6 +332,7 @@ class DeviceControls(unittest.TestCase):
         full = report.device_controls("full", self.VERSION)
         btc = report.device_controls("bitcoin-only", self.VERSION)
         self.assertIn("Storage.BitcoinOnlyBandRefused", full - btc)
+        self.assertIn("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish", full - btc)
         self.assertIn("Storage.BitcoinOnlyBandMigrates", btc - full)
         self.assertEqual(12, sum(k.startswith("AutoLockProgress.") for k in full - btc))
         rows = [passed(key) for key in full | report.BASE_REQUIRED_CASES |
@@ -411,6 +412,57 @@ class BitcoinOnlyControls(unittest.TestCase):
                           (root / "merged-btc.xml").read_text())
 
 
+class JunitInputs(unittest.TestCase):
+    def test_a_case_outside_the_serialized_suites_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "junit.xml"
+            path.write_text(
+                '<testsuites><testsuite><testcase name="direct"/></testsuite>'
+                '<testsuites><testsuite><testcase name="wrapped"/></testsuite>'
+                '</testsuites></testsuites>')
+            with self.assertRaisesRegex(RuntimeError, "outside a top-level suite"):
+                report.merge_junit([path], root / "merged.xml", input_root=root)
+
+    def test_only_a_gtest_disabled_prefix_marks_a_case_disabled(self):
+        for attrs, status in (
+                ({"classname": "tests.test_x.TestX", "name": "test_ok[DISABLED_FOO]"}, "pass"),
+                ({"classname": "tests.test_DISABLED_x", "name": "test_ok"}, "pass"),
+                ({"classname": "Suite", "name": "DISABLED_Case"}, "skip"),
+                ({"classname": "DISABLED_Suite", "name": "Case"}, "skip"),
+                ({"classname": "Values/DISABLED_Suite", "name": "Case/0"}, "skip")):
+            with self.subTest(**attrs):
+                self.assertEqual(status, report.case_status(ET.Element("testcase", attrs)))
+
+    def test_each_native_suite_needs_a_pass_and_no_failure_or_error(self):
+        for variant, names in (
+                ("full", ("firmware", "board", "crypto", "zcash-display",
+                          "pallas-ct", "zcash-crypto")),
+                ("bitcoin-only", ("firmware", "board", "crypto"))):
+            with tempfile.TemporaryDirectory() as directory:
+                product = Path("test-reports") / variant
+                native = Path(directory) / product / "firmware-unit"
+                native.mkdir(parents=True)
+                good = '<testsuite><testcase classname="%s" name="ok"/>%s</testsuite>'
+                for name in names:
+                    (native / (name + ".xml")).write_text(good % (name, ""))
+                self.assertEqual(len(names), len(report.require_native_junit(
+                    directory, product, variant)))
+                for name in names:
+                    for kind, body in (
+                            ("all skipped", '<testsuite><testcase classname="%s" name="s">'
+                                            '<skipped/></testcase></testsuite>' % name),
+                            ("failure", good % (name, '<testcase classname="%s" name="f">'
+                                                      '<failure/></testcase>' % name)),
+                            ("error", good % (name, '<testcase classname="%s" name="e">'
+                                                    '<error/></testcase>' % name))):
+                        with self.subTest(variant=variant, suite=name, kind=kind):
+                            (native / (name + ".xml")).write_text(body)
+                            with self.assertRaisesRegex(SystemExit, "invalid native JUnit results: " + name):
+                                report.require_native_junit(directory, product, variant)
+                            (native / (name + ".xml")).write_text(good % (name, ""))
+
+
 class ContractEvidence(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -459,6 +511,20 @@ class ContractEvidence(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, filename):
                     report.validate_contract_junit(self.root)
                 del case.attrib["status"]
+
+    def test_each_product_is_judged_by_its_own_missing_capabilities(self):
+        path = (self.root / report.CONTRACT_JUNIT_DIRS["bitcoin-only"] /
+                "junit-stack06-contracts.xml")
+        tree = ET.parse(path)
+        case = next(c for c in tree.getroot() if "%s.%s" % (
+            c.get("classname"), c.get("name")) in report._SESSION_BOTH)
+        ET.SubElement(case, "skipped", {
+            "message": report.CAPABILITY_SKIP_PREFIX + "session-trust-lifetime"})
+        tree.write(path)
+        report.validate_contract_junit(self.root, set(), {"session-trust-lifetime"})
+        with self.assertRaisesRegex(
+                RuntimeError, "bitcoin-only junit-stack06-contracts.xml contract cases wrong"):
+            report.validate_contract_junit(self.root, {"session-trust-lifetime"}, set())
 
     def test_each_missing_contract_file_is_refused(self):
         for path in self.paths:

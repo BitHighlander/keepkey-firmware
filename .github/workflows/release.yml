@@ -6,7 +6,8 @@
 # applies the release-only product checks to those bytes, computes hashes,
 # and creates a draft GitHub Release with all artifacts.
 #
-# Tag a commit only after its CI workflow has completed successfully.
+# Tag a commit only after its CI workflow has completed successfully on a
+# push to master: only that run's evidence is accepted.
 #
 # Usage:
 #   git tag -a v7.17.0-rc1 -m "KeepKey firmware 7.17.0 RC1 test candidate"
@@ -226,11 +227,15 @@ jobs:
               manifest_hashes[variant] = digest(arm_manifest)
               if manifest_hashes[variant] != evidence['manifest_sha256']:
                   raise SystemExit('%s ARM manifest hash mismatch' % variant)
-              # Require the two SRAM inputs even if a manifest omits them.
+              # Require the two SRAM inputs, and the firmware image and its
+              # ELF once each, even if a manifest omits them.
               files = evidence['files']
               names = {item['name'] for item in files}
+              images = sorted(name.rsplit('.', 1)[1] for name in names
+                              if name.endswith(('-firmware.keepkey.bin',
+                                                '-firmware.keepkey.elf')))
               if (files != json.loads(arm_manifest.read_bytes())['files'] or
-                      len(names) != len(files) or
+                      len(names) != len(files) or images != ['bin', 'elf'] or
                       not {'firmware.keepkey.map', 'stack-usage.tgz'} <= names):
                   raise SystemExit('%s incomplete or inconsistent ARM manifest' % variant)
               # Verify every listed file and reject extra firmware images.
@@ -408,13 +413,13 @@ jobs:
 
       # A RELEASE PUBLISHES FIRMWARE ONLY -- never a bootloader.
       #
-      # The build produces bin/bootloader.bin, and this step used to copy it
-      # into release/, where the rename turned it into bootloader.v<ver>.bin and
-      # release-assets/* published it. A bootloader is a separately signed
-      # artifact with its own rollout, and shipping one as a side effect of
-      # tagging firmware is how a device gets bricked by an image nobody
-      # reviewed as a bootloader release. It is no longer copied, so it cannot
-      # be renamed, hashed or attached.
+      # A bootloader is a separately signed artifact with its own rollout, and
+      # shipping one as a side effect of tagging firmware is how a device gets
+      # bricked by an image nobody reviewed as a bootloader release. The ARM
+      # build does not build the bootloader tools, CI fails if a bootloader,
+      # updater or bootstrap image reaches its outputs, only the firmware
+      # image and its ELF are staged into release/, and the release assets
+      # are checked for a bootloader once more before publication.
       #
       # Renaming has to happen BEFORE hashing, or the manifest names files that
       # are never published.
@@ -595,6 +600,11 @@ jobs:
             test -s docs/release/7.17.md
             NOTICE=$(sed '1s/^# /### /' docs/release/7.17.md)
           fi
+          if [ "${{ needs.validate.outputs.is_prerelease }}" = true ]; then
+            DRAFT="**DRAFT TEST CANDIDATE** — RC artifacts are unsigned and intended for release-candidate testing."
+          else
+            DRAFT="**DRAFT RELEASE** — these artifacts are unsigned."
+          fi
           cat > release-body.md <<EOF
           ## KeepKey Firmware ${{ needs.validate.outputs.tag_name }}
 
@@ -630,8 +640,7 @@ jobs:
           # HASHES.txt, or HASHES-bitcoin-only.txt for that variant
           \`\`\`
 
-          > **DRAFT TEST CANDIDATE** — RC artifacts are unsigned and intended for
-          > release-candidate testing. Firmware must be signed by 3/5 key holders
+          > ${DRAFT} Firmware must be signed by 3/5 key holders
           > before publishing a production release.
           >
           > The attached \`HASHES*.txt\` describes the **unsigned** build. Signing

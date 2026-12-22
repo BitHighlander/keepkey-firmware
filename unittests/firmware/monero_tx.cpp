@@ -337,11 +337,15 @@ struct Flow {
   }
 
   bool accept_input(const MoneroTxSetInputAck& ack) {
-    /* Three header bytes and the trailing key image, even before offsets. */
-    if (!ack.has_vini || ack.vini.size < 3 + 32 ||
+    /* Three header bytes, a varint of at least one byte per ring offset and
+     * the trailing key image; then every field the later requests copy. */
+    if (!ack.has_vini || ack.vini.size < 3 + MONERO_TX_RING_SIZE + 32 ||
         ack.vini.size > sizeof(ack.vini.bytes) ||
         ack.vini.size > sizeof(MoneroTxInputViniRequest{}.vini.bytes) ||
-        ack.vini.size > sizeof(MoneroTxSignInputRequest{}.vini.bytes))
+        ack.vini.size > sizeof(MoneroTxSignInputRequest{}.vini.bytes) ||
+        !ack.has_vini_hmac || ack.vini_hmac.size != 32 || !ack.has_pseudo_out ||
+        ack.pseudo_out.size != 32 || !ack.has_pseudo_out_hmac ||
+        ack.pseudo_out_hmac.size != 32)
       return false;
     in_acks.push_back(ack);
     return true;
@@ -391,10 +395,19 @@ struct Flow {
     return monero_tx_all_inputs_set();
   }
 
+  /* Init issued a 32-byte ticket for each of the two outputs. */
+  bool output_ticket(unsigned j) const {
+    return init_ack.dst_hmacs_count == 2 && j < 2 &&
+           init_ack.dst_hmacs[j].size == 32;
+  }
+
+  /* Without its init ticket the request carries no MAC at all. */
   MoneroTxSetOutputRequest output_request(unsigned j) const {
     MoneroTxSetOutputRequest req = {};
-    req.has_dst = req.has_dst_hmac = true;
+    req.has_dst = true;
     req.dst = plan.init.tsx_data.outputs[j];
+    if (!output_ticket(j)) return req;
+    req.has_dst_hmac = true;
     req.dst_hmac.size = 32;
     memcpy(req.dst_hmac.bytes, init_ack.dst_hmacs[j].bytes, 32);
     return req;
@@ -465,7 +478,24 @@ struct Flow {
     return r;
   }
 
+  /* Every reply field prefix() and assemble() consume, present and at its
+   * exact or bounded length, before any of it is copied. */
+  bool outputs_complete() const {
+    for (unsigned j = 0; j < 2; ++j) {
+      const MoneroTxSetOutputAck& a = out_acks[j];
+      if (!a.has_tx_out || a.tx_out.size != 35 || !a.has_out_pk ||
+          a.out_pk.size != 64 || !a.has_ecdh_info || a.ecdh_info.size != 8)
+        return false;
+    }
+    const auto& bp = out_acks[1].bp_plus;
+    return out_acks[1].has_bp_plus && bp.size && bp.size <= sizeof(bp.bytes) &&
+           all_out.has_extra &&
+           all_out.extra.size <= sizeof(all_out.extra.bytes) &&
+           all_out.has_rct_type && all_out.has_fee;
+  }
+
   Bytes prefix() const {
+    if (!outputs_complete()) return {};
     Bytes tx;
     const MoneroTxData& t = plan.init.tsx_data;
     put_varint(tx, 2);
@@ -484,6 +514,7 @@ struct Flow {
   /* The complete transaction, as a host assembles it for relay. */
   Bytes assemble() const {
     Bytes tx = prefix();
+    if (tx.empty()) return {};
     tx.push_back((uint8_t)all_out.rct_type);
     put_varint(tx, all_out.fee);
     for (unsigned j = 0; j < 2; ++j) append(tx, out_acks[j].ecdh_info.bytes, 8);
@@ -870,18 +901,82 @@ TEST_F(MoneroTx, ProbeUsesLittleEndianIndicesAndSignaturePositions) {
 
 TEST_F(MoneroTx, RejectInvalidInputAcknowledgmentsBeforeSorting) {
   Flow f(simple_plan());
-  MoneroTxSetInputAck ack{};
-  ack.vini.size = sizeof(ack.vini.bytes);
-  EXPECT_FALSE(f.accept_input(ack));
-  ack.has_vini = true;
-  for (size_t size :
-       {size_t{0}, size_t{31}, size_t{34}, sizeof(ack.vini.bytes) + 1}) {
+  MoneroTxSetInputAck complete{};
+  complete.has_vini = complete.has_vini_hmac = true;
+  complete.has_pseudo_out = complete.has_pseudo_out_hmac = true;
+  complete.vini.size = 3 + MONERO_TX_RING_SIZE + 32; /* shortest encoding */
+  complete.vini_hmac.size = complete.pseudo_out.size = 32;
+  complete.pseudo_out_hmac.size = 32;
+  for (size_t size : {size_t{0}, size_t{31}, size_t{35}, size_t{50},
+                      sizeof(complete.vini.bytes) + 1}) {
+    MoneroTxSetInputAck ack = complete;
     ack.vini.size = size;
     EXPECT_FALSE(f.accept_input(ack)) << size;
   }
+  const std::vector<std::function<void(MoneroTxSetInputAck&)>> missing = {
+      [](MoneroTxSetInputAck& a) { a.has_vini = false; },
+      [](MoneroTxSetInputAck& a) { a.has_vini_hmac = false; },
+      [](MoneroTxSetInputAck& a) { a.vini_hmac.size = 31; },
+      [](MoneroTxSetInputAck& a) { a.has_pseudo_out = false; },
+      [](MoneroTxSetInputAck& a) { a.pseudo_out.size = 31; },
+      [](MoneroTxSetInputAck& a) { a.has_pseudo_out_hmac = false; },
+      [](MoneroTxSetInputAck& a) { a.pseudo_out_hmac.size = 31; }};
+  for (size_t i = 0; i < missing.size(); ++i) {
+    MoneroTxSetInputAck ack = complete;
+    missing[i](ack);
+    EXPECT_FALSE(f.accept_input(ack)) << i;
+  }
   EXPECT_TRUE(f.in_acks.empty());
-  ack.vini.size = sizeof(ack.vini.bytes);
-  EXPECT_TRUE(f.accept_input(ack));
+  EXPECT_TRUE(f.accept_input(complete));
+  complete.vini.size = sizeof(complete.vini.bytes);
+  EXPECT_TRUE(f.accept_input(complete));
+}
+
+TEST_F(MoneroTx, OutputRequestsNeedTheirInitTicket) {
+  Flow f(simple_plan());
+  ASSERT_EQ(MONERO_TX_OK, f.begin());
+  EXPECT_TRUE(f.output_ticket(0));
+  EXPECT_TRUE(f.output_ticket(1));
+  EXPECT_FALSE(f.output_ticket(2));
+  f.init_ack.dst_hmacs[1].size = 31;
+  EXPECT_FALSE(f.output_ticket(1));
+  f.init_ack.dst_hmacs[1].size = 32;
+  f.init_ack.dst_hmacs_count = 1;
+  EXPECT_FALSE(f.output_ticket(0));
+  EXPECT_FALSE(f.output_ticket(1));
+  const MoneroTxSetOutputRequest req = f.output_request(1);
+  EXPECT_FALSE(req.has_dst_hmac);
+  EXPECT_EQ(0u, req.dst_hmac.size);
+}
+
+TEST_F(MoneroTx, MalformedOutputStopsAssembly) {
+  const Flow good = signed_flow(simple_plan());
+  ASSERT_FALSE(::testing::Test::HasFailure());
+  ASSERT_FALSE(good.prefix().empty());
+  ASSERT_FALSE(good.assemble().empty());
+  const std::vector<std::function<void(Flow&)>> malformed = {
+      [](Flow& f) { f.out_acks[0].has_tx_out = false; },
+      [](Flow& f) { f.out_acks[1].tx_out.size = 34; },
+      [](Flow& f) { f.out_acks[0].tx_out.size = 36; },
+      [](Flow& f) { f.out_acks[1].has_out_pk = false; },
+      [](Flow& f) { f.out_acks[0].out_pk.size = 63; },
+      [](Flow& f) { f.out_acks[1].has_ecdh_info = false; },
+      [](Flow& f) { f.out_acks[0].ecdh_info.size = 7; },
+      [](Flow& f) { f.out_acks[1].has_bp_plus = false; },
+      [](Flow& f) { f.out_acks[1].bp_plus.size = 0; },
+      [](Flow& f) {
+        f.out_acks[1].bp_plus.size = sizeof(f.out_acks[1].bp_plus.bytes) + 1;
+      },
+      [](Flow& f) { f.all_out.has_extra = false; },
+      [](Flow& f) { f.all_out.extra.size = sizeof(f.all_out.extra.bytes) + 1; },
+      [](Flow& f) { f.all_out.has_rct_type = false; },
+      [](Flow& f) { f.all_out.has_fee = false; }};
+  for (size_t i = 0; i < malformed.size(); ++i) {
+    Flow f = good;
+    malformed[i](f);
+    EXPECT_TRUE(f.prefix().empty()) << i;
+    EXPECT_TRUE(f.assemble().empty()) << i;
+  }
 }
 
 TEST_F(MoneroTx, MalformedSignatureStopsAssembly) {
@@ -2781,7 +2876,7 @@ TEST_F(MoneroTxHandlers, EmptyPaymentIdDoesNotReturnAPlainAddress) {
                      [&] { fsm_msgMoneroGetAddress(&request); }));
   EXPECT_EQ(std::vector<MessageType>{MessageType_MessageType_Failure}, written);
   EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
-  EXPECT_STREQ("Monero integrated addresses are not supported",
+  EXPECT_STREQ("Monero integrated address generation is not supported",
                fsm_test_lastFailureMessage());
   EXPECT_FALSE(address.has_address);
 }

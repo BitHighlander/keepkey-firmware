@@ -45,7 +45,6 @@ KK_XMR_TX_RECORDS="$STAGE/tx_records.bin" \
   exit 1
 }
 
-# shellcheck disable=SC2086
 c++ -std=c++14 -O2 -I"$S/src" -I"$S/contrib/epee/include" \
   -I"$S/external/easylogging++" -I"$S/external" -I"$B" \
   -I"$DEPS/boost/include" -I"$DEPS/libsodium/include" \

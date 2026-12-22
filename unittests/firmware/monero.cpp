@@ -20,6 +20,7 @@ bool keepkey_before_message_dispatch(MessageType msg_id);
 #include "generated/monero_core_vectors.h"
 
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -35,11 +36,14 @@ std::string label_wallet(const MoneroCoreCase& c) {
   return label.substr(0, label.find("-sub"));
 }
 
+/* Every fixture wallet has 24 cases. Throw rather than return fewer, so a
+ * test that indexes the result fails instead of reading past it. */
 std::vector<const MoneroCoreCase*> wallet_cases(const std::string& wallet) {
   std::vector<const MoneroCoreCase*> out;
   for (size_t i = 0; i < MONERO_CORE_CASE_COUNT; ++i)
     if (label_wallet(monero_core_cases[i]) == wallet)
       out.push_back(&monero_core_cases[i]);
+  if (out.size() != 24) throw std::runtime_error("no fixture wallet " + wallet);
   return out;
 }
 
@@ -230,6 +234,11 @@ TEST_F(MoneroSession, KeyImagesMatchMoneroCore) {
   }
 }
 
+TEST(MoneroFixtures, UnknownWalletHasNoCasesToIndex) {
+  EXPECT_THROW(wallet_cases("abandon-account9"), std::runtime_error);
+  EXPECT_EQ(24u, wallet_cases("abandon-account0").size());
+}
+
 TEST_F(MoneroSession, WrongTranscriptReleasesNoKeyAndWipes) {
   const auto cases = wallet_cases("abandon-account0");
   std::vector<MoneroTransferDetails> tds = {transfer(*cases[0], true)};
@@ -274,7 +283,7 @@ TEST_F(MoneroSession, EmptyBatchEndsTheSessionWithoutAnImage) {
   memset(&ack, 0xa5, sizeof(ack));
   uint32_t permil = 0;
   EXPECT_FALSE(monero_key_image_step(&step, &ack, &permil));
-  EXPECT_EQ(UINT32_MAX - 1, permil);
+  EXPECT_EQ(MONERO_KEY_IMAGE_BAD_BATCH, permil);
   EXPECT_EQ(0u, ack.kis_count);
   const uint8_t empty[sizeof(ack)] = {};
   EXPECT_EQ(0, memcmp(empty, &ack, sizeof(ack)));
@@ -300,7 +309,7 @@ TEST_F(MoneroSession, MoreOutputsThanAnnouncedEndTheSession) {
   MoneroKeyImageSyncStepAck ack = {};
   uint32_t permil = 0;
   EXPECT_FALSE(monero_key_image_step(&step, &ack, &permil));
-  EXPECT_EQ(UINT32_MAX - 1, permil);
+  EXPECT_EQ(MONERO_KEY_IMAGE_BAD_BATCH, permil);
   EXPECT_EQ(0u, ack.kis_count);
   EXPECT_FALSE(monero_key_image_active());
   EXPECT_TRUE(signing_session_is_zero());

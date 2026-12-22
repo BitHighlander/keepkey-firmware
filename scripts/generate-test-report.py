@@ -365,8 +365,13 @@ def case_status(testcase):
         return "fail"
     if testcase.find("error") is not None:
         return "error"
+    # GoogleTest disables a test or suite by a DISABLED_ name prefix. Match
+    # only that prefix, so parameter text such as test_x[DISABLED_Y] stays.
+    disabled_name = any(part.startswith("DISABLED_") for part in
+                        re.split(r"[./]", testcase.get("classname", "")) +
+                        [testcase.get("name", "")])
     if (testcase.get("status", "run") != "run" or testcase.get("result", "completed") != "completed"
-            or testcase.get("disabled", "false") not in ("false", "0") or "DISABLED_" in (testcase.get("classname", "") + "." + testcase.get("name", ""))):
+            or testcase.get("disabled", "false") not in ("false", "0") or disabled_name):
         if testcase.find("skipped") is None:
             ET.SubElement(testcase, "skipped")
     if testcase.find("skipped") is not None:
@@ -388,7 +393,12 @@ def merge_junit(paths, output=None, input_root=None):
         if not suites:
             fail("JUnit contains no suites: %s" % path)
         root.extend(suites)
-        for testcase in source_root.iter("testcase"):
+        # Count exactly what is serialized: a case outside these suites
+        # (such as one inside a nested <testsuites>) would be dropped.
+        serialized = [case for suite in suites for case in suite.iter("testcase")]
+        if len(serialized) != len(list(source_root.iter("testcase"))):
+            fail("JUnit testcase outside a top-level suite: %s" % path)
+        for testcase in serialized:
             status = case_status(testcase)
             skipped = testcase.find("skipped")
             cases.append({
@@ -767,11 +777,17 @@ def contracts(variant):
             yield f"junit-{suite}.xml", {variant: dict.fromkeys(sorted(cases), "pass")}
 
 
-def validate_contract_junit(root, missing_capabilities=frozenset()):
+def validate_contract_junit(root, missing_capabilities=frozenset(),
+                            btc_missing_capabilities=None):
+    """Each product is judged by its own missing capabilities. Bitcoin-only
+    uses missing_capabilities too when btc_missing_capabilities is None."""
+    missing = {"full": missing_capabilities,
+               "bitcoin-only": missing_capabilities
+               if btc_missing_capabilities is None else btc_missing_capabilities}
     inputs = []
     for variant, directory in sorted(CONTRACT_JUNIT_DIRS.items()):
         inputs.extend(validate_product_contract_junit(
-            root, directory, variant, missing_capabilities))
+            root, directory, variant, missing[variant]))
     return inputs
 
 
@@ -1078,7 +1094,8 @@ def main():
     btc_cases, btc_inputs = merge_junit(
         [btc_junit] + require_native_junit(ROOT, btc_dir, "bitcoin-only"), BTC_MERGED_JUNIT)
     btc_missing_capabilities = release_missing_capabilities(btc_cases)
-    contract_inputs = validate_contract_junit(ROOT, missing_capabilities)
+    contract_inputs = validate_contract_junit(
+        ROOT, missing_capabilities, btc_missing_capabilities)
     contract_inputs += validate_native_contract_junit(ROOT, missing_capabilities)
 
     screenshot_root = ROOT / "test-reports" / "screenshots"

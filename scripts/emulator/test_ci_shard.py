@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import subprocess
 from types import SimpleNamespace
@@ -87,8 +88,18 @@ class Shards(unittest.TestCase):
                 self.assertIsNotNone(merged[1].find("skipped"))
                 self.output.unlink()
 
-    def test_missing_and_unexpected_worker(self):
-        (self.parts / "broad-1").rename(self.parts / "broad-2")
+    def test_unexpected_worker(self):
+        shutil.copytree(self.parts / "broad-1", self.parts / "broad-2")
+        self.reject()
+
+    def test_missing_worker(self):
+        shutil.rmtree(self.parts / "broad-1")
+        self.reject()
+
+    def test_overflowing_total_duration(self):
+        for index in (0, 1):
+            path = self.parts / ("broad-%d/python-keepkey/junit.xml" % index)
+            path.write_text(path.read_text().replace('time="1.5"', 'time="1e308"'))
         self.reject()
 
     def test_nonzero_worker_status(self):

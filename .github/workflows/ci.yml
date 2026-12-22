@@ -766,8 +766,11 @@ jobs:
               return value.hexdigest()
 
           images = sorted(glob.glob("bin/*.bin") + glob.glob("bin/*.elf"))
-          if not images:
-              raise SystemExit("no ARM outputs found")
+          # The release packages only the firmware image and its ELF: both
+          # must be here, once each.
+          for suffix in ("-firmware.keepkey.bin", "-firmware.keepkey.elf"):
+              if sum(path.endswith(suffix) for path in images) != 1:
+                  raise SystemExit("expected one ARM output ending " + suffix)
           files = []
           for path in images + ["bin/firmware.keepkey.map", "bin/stack-usage.tgz"]:
               files.append({
@@ -1146,9 +1149,9 @@ jobs:
   # GNU ld link is gone (only lib/board/keepkey_board.c defines it), but
   # a Linux run of this job has not been added yet.
   #
-  # Why a separate job from python-integration-tests:
+  # Why separate from the UDP integration jobs:
   #   - Different artifact: .dylib (in-process FFI), not the kkemu
-  #     UDP binary the existing job builds.
+  #     UDP binary that build-emulator builds and python-workers runs.
   #   - Different transport in tests: KK_TRANSPORT=dylib instead of UDP.
   #   - Catches a class of bugs the UDP path hides — the standalone
   #     kkemu binary has its own poll thread; the dylib does not, so
@@ -1462,8 +1465,8 @@ jobs:
         run: |
           pip install -e .
           # python-keepkey's setup.py doesn't list pytest as a dep;
-          # the existing python-integration-tests job runs inside a
-          # Docker image that has it baked. We're running on a vanilla
+          # the python-workers job runs inside a Docker image that has
+          # it baked. We're running on a vanilla
           # macos runner so we install it explicitly. Pin pytest-timeout
           # too — even though pytest-timeout can't break the dylib's C
           # busy-loop (documented at length in the test_dylib_confirm_flow
