@@ -275,6 +275,46 @@ class DeviceControls(unittest.TestCase):
         self.assertIn("test_storage_version_gate.TestStorageVersionGateSource."
                       "test_last_shipped_never_moves_backwards", full & bitcoin)
 
+    def test_each_near_order_control_is_required_only_for_full(self):
+        native = report.ROOT / "unittests" / "firmware"
+        declared = {
+            f"{suite}.{method}"
+            for source in ("fsm.cpp", "review_handlers.cpp")
+            for suite, method in re.findall(
+                r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)",
+                (native / source).read_text(), re.M)
+        }
+        orders = {key for key in declared if key.startswith((
+            "NearSwap.", "ContactBookSigning.NearSwap", "ReviewHandlers.ZcashNear"))}
+        self.assertGreaterEqual(sum(k.startswith("ContactBookSigning.") for k in orders), 24)
+        self.assertIn("NearSwap.AuthenticatedCorpus", orders)
+        for key in ("NearSwap.VerifyClearsAReusedOutput",
+                    "ContactBookSigning.NearSwapLostSuccessClearsTheOrder",
+                    "ContactBookSigning.NearSwapCheckedTransferWithOwnerHint"):
+            self.assertIn(key, orders)
+        self.assertIn("ReviewHandlers.ZcashNearDepositReplacesTheOutputPage", orders)
+        # Its signed-TEX case refuses a payment that is not the 1Click order.
+        tex = "ReviewHandlers.ZcashTexStep1PaysTheOwnOneTimeAddress"
+        self.assertIn(tex, declared)
+        orders.add(tex)
+        orders.add("test_msg_solana_two_step.TestSolanaTwoStep."
+                   "test_near_sol_order_refuses_certified_review")
+        orders.update(report.python_cases("test_msg_near_swap"))
+        self.assertFalse(orders & report.device_controls("bitcoin-only", self.VERSION))
+
+        # Supply the expected controls independently of what the gate collects.
+        names = sorted(orders | report.device_controls("full", self.VERSION))
+        rows = [passed("tests." + key) for key in names]
+        rows += [passed(report.CENSUS_TEST + cap.replace("-", "_"))
+                 for cap in report.RELEASE_CAPABILITIES[self.VERSION]["full"]]
+        self.assertEqual([], report.release_control_gaps(self.VERSION, "full", rows))
+        for i, key in enumerate(names):
+            if key in orders:
+                with self.subTest(key=key):
+                    gaps = report.release_control_gaps(
+                        self.VERSION, "full", rows[:i] + rows[i + 1:])
+                    self.assertEqual([key + ": missing"], gaps)
+
     def test_each_product_requires_its_controls_exactly_once(self):
         for product in ("full", "bitcoin-only"):
             required = report.device_controls(product, self.VERSION)

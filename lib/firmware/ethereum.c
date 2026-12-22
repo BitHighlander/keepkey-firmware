@@ -131,12 +131,14 @@ static bool ethereum_valueIsZero(const EthereumSignTx* msg) {
   return true;
 }
 
+/* transfer(address,uint256) selector followed by the address padding. */
+static const uint8_t transfer_prefix[16] = {0xa9, 0x05, 0x9c, 0xbb};
+
 bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg) {
   if (msg->has_to && msg->to.size == 20 && ethereum_valueIsZero(msg) &&
       msg->data_initial_chunk.size == 68 &&
-      memcmp(msg->data_initial_chunk.bytes,
-             "\xa9\x05\x9c\xbb\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-             16) == 0) {
+      memcmp(msg->data_initial_chunk.bytes, transfer_prefix,
+             sizeof(transfer_prefix)) == 0) {
     return true;
   }
   return false;
@@ -1319,6 +1321,16 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       erc7730_workflow_allowance_checked(erc7730_workflow_state());
   const size_t selector_bytes =
       msg->data_initial_chunk.size < 4 ? msg->data_initial_chunk.size : 4;
+  /* The order compares both transfer words before requesting more data.
+   * Even a split selector must not send a payment down the raw-call path. */
+  if (data_total == 68 && msg->data_initial_chunk.size < data_total &&
+      msg->to.size == 20 && contact_book_is_order() &&
+      !memcmp(msg->data_initial_chunk.bytes, transfer_prefix, selector_bytes)) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Data arrived in a shape the device will not sign"));
+    ethereum_signing_abort();
+    return;
+  }
   if (msg->has_to && msg->to.size == 20 && data_total >= 4 &&
       !allowance_checked && msg->data_initial_chunk.size < 68 &&
       ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes,

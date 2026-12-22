@@ -121,7 +121,8 @@ def timestamp(value):
 
 
 def verify_quote(reply, order):
-    """The exact flat subset of SDK 0.1.26 accepted by the firmware."""
+    """The flat subset of SDK 0.1.26 this runner supports. Stricter than the
+    firmware, which also accepts a referral and a nonzero quote waiting time."""
     require(set(reply) - {"correlationId"} == {"quoteRequest", "quote", "timestamp", "signature"},
             "Unexpected provider envelope")
     request = dict(reply["quoteRequest"])
@@ -160,7 +161,6 @@ def verify_quote(reply, order):
     signature = tools.b58decode(reply["signature"][8:], None)
     require(signature and "ed25519:" + tools.b58encode(signature) == reply["signature"],
             "Invalid manager signature encoding")
-    signature = signature.rjust(64, b"\0")
     require(len(signature) == 64, "Bad signature length")
     public = eddsa.import_public_key(tools.b58decode(MANAGER, 32))
     message = tools.b58encode(hashlib.sha256(projection).digest()).encode("ascii")
@@ -193,7 +193,44 @@ def check_pending(order, reply, proof, started):
     require_fresh(order, reply, started)
 
 
+# The terminal reply of each single-step signer: its type and signature size
+# (None: a DER signature, which XRP returns with its serialized transaction).
+SIGNED = {"sol": ("SolanaSignedTx", 64), "ton": ("TonSignedTx", 64),
+          "trx": ("TronSignedTx", 65), "xrp": ("RippleSignedTx", None)}
+
+
+def is_der(sig):
+    """A whole DER ECDSA signature: a SEQUENCE of exactly two INTEGERs."""
+    if not 8 <= len(sig) <= 72 or sig[0] != 0x30 or sig[1] != len(sig) - 2:
+        return False
+    at = 2
+    for _ in range(2):
+        if at + 2 > len(sig) or sig[at] != 0x02 or not 1 <= sig[at + 1] <= 33:
+            return False
+        at += 2 + sig[at + 1]
+    return at == len(sig)
+
+
+def check_signature(source, result):
+    """Only a complete terminal reply counts as a signing trial."""
+    if source in EVM:
+        require(type(result).__name__ == "EthereumTxRequest" and
+                not result.HasField("data_length") and result.HasField("signature_v") and
+                len(result.signature_r) == len(result.signature_s) == 32,
+                "Missing EVM signature")
+        return
+    name, size = SIGNED[ALIAS.get(source, source)]
+    require(type(result).__name__ == name and
+            (len(result.signature) == size if size else is_der(result.signature)) and
+            (name != "RippleSignedTx" or result.serialized_tx),
+            "Missing signature")
+
+
 def run_trial(client, source, dest):
+    review_only = source in COINS or source == "usdtton"
+    if not review_only:
+        require(proto.Features.CAPABILITY_NEAR_SWAP_MATCHED in client.features.capabilities,
+                "Signing requires 1Click matched-payment capability 39")
     origin, refund_path, amount = ROUTES[source]
     destination, payout_path, _ = ROUTES[dest]
     refund = address(client, source)
@@ -218,17 +255,13 @@ def run_trial(client, source, dest):
     try:
         client.near_swap_order(*proof, payout_path, script_type(payout_path),
                                refund_path, script_type(refund_path))
-        if source in COINS or source == "usdtton":
+        if review_only:
             print("PASS   Order reviewed only. Nothing was signed.")
             return
-        require_fresh(order, reply, started)
         print("Only approve if NEAR 1CLICK and the remaining signing details match.")
+        check_pending(order, reply, proof, started)
         result = client.call(payment(source, refund_path, dict(order, **quote)))
-        if source in EVM:
-            require(len(result.signature_r) == len(result.signature_s) == 32,
-                    "Missing EVM signature")
-        else:
-            require(result.signature, "Missing signature")
+        check_signature(source, result)
         del result
         print("PASS   Signature discarded. No funds or signed transaction sent.")
     finally:

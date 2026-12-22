@@ -636,7 +636,8 @@ static bool page_body_confirm(const char* request_title, const char* body,
       page_ack.has_code = true;
       page_ack.code = ButtonRequestType_ButtonRequest_Other;
       button_request_acked = false;
-      msg_write(MessageType_MessageType_ButtonRequest, &page_ack);
+      if (!msg_write(MessageType_MessageType_ButtonRequest, &page_ack))
+        goto done;
     }
 
     if (!confirm_screen(page_title, page_buf, layout_notification_func,
@@ -714,9 +715,8 @@ bool confirm(ButtonRequestType type, const char* request_title,
   memset(&resp, 0, sizeof(ButtonRequest));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-
-  bool ret =
+  const bool ret =
+      msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
       confirm_helper(request_title, strbuf, &layout_standard_notification,
                      false, NO_ICON, false, true);
   memzero(strbuf, sizeof(strbuf));
@@ -727,8 +727,8 @@ bool confirm_with_wide_title(ButtonRequestType type, const char* request_title,
                              const char* request_body) {
   button_request_acked = false;
   const ButtonRequest resp = {.has_code = true, .code = type};
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-  return confirm_helper(request_title, request_body,
+  return msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
+         confirm_helper(request_title, request_body,
                         &layout_standard_notification_wide_title, false,
                         NO_ICON, false, true);
 }
@@ -767,7 +767,7 @@ bool confirm_constant_power_paged(ButtonRequestType type,
   memset(&resp, 0, sizeof(resp));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
+  if (!msg_write(MessageType_MessageType_ButtonRequest, &resp)) return false;
 
   static CONFIDENTIAL char sub[BODY_CHAR_MAX];
   const char* p = request_body ? request_body : "";
@@ -798,8 +798,10 @@ bool confirm_constant_power_paged(ButtonRequestType type,
       memset(&resp, 0, sizeof(resp));
       resp.has_code = true;
       resp.code = type;
-      button_request_acked = false;
-      msg_write(MessageType_MessageType_ButtonRequest, &resp);
+      if (!msg_write(MessageType_MessageType_ButtonRequest, &resp)) {
+        ok = false;
+        break;
+      }
       decided_via_debug = false;
     }
 #endif
@@ -834,9 +836,8 @@ bool confirm_constant_power(ButtonRequestType type, const char* request_title,
   memset(&resp, 0, sizeof(ButtonRequest));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-
-  bool ret =
+  const bool ret =
+      msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
       confirm_helper(request_title, strbuf, &layout_constant_power_notification,
                      true, NO_ICON, false, true);
   memzero(strbuf, sizeof(strbuf));
@@ -847,6 +848,7 @@ bool confirm_with_custom_button_request(const ButtonRequest* button_request,
                                         const char* request_title,
                                         const char* request_body, ...) {
   button_request_acked = false;
+  if (!button_request) return false;
 
   va_list vl;
   va_start(vl, request_body);
@@ -858,9 +860,8 @@ bool confirm_with_custom_button_request(const ButtonRequest* button_request,
   }
 
   /* Send button request */
-  msg_write(MessageType_MessageType_ButtonRequest, button_request);
-
-  bool ret =
+  const bool ret =
+      msg_write(MessageType_MessageType_ButtonRequest, button_request) &&
       confirm_helper(request_title, strbuf, &layout_standard_notification,
                      false, NO_ICON, false, true);
   memzero(strbuf, sizeof(strbuf));
@@ -895,9 +896,8 @@ bool confirm_with_custom_layout(layout_notification_t layout_notification_func,
   memset(&resp, 0, sizeof(ButtonRequest));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-
-  bool ret =
+  const bool ret =
+      msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
       confirm_helper(request_title, strbuf, &layout_standard_notification,
                      false, NO_ICON, false, true);
   memzero(strbuf, sizeof(strbuf));
@@ -943,10 +943,10 @@ bool confirm_address_with_custom_layout(
   memset(&resp, 0, sizeof(ButtonRequest));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-
-  bool ret = confirm_helper(request_title, strbuf, layout_notification_func,
-                            false, NO_ICON, false, true);
+  const bool ret =
+      msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
+      confirm_helper(request_title, strbuf, layout_notification_func, false,
+                     NO_ICON, false, true);
   memzero(strbuf, sizeof(strbuf));
   return ret;
 }
@@ -990,9 +990,8 @@ bool confirm_with_icon(ButtonRequestType type, IconType iconNum,
   memset(&resp, 0, sizeof(ButtonRequest));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-
-  bool ret =
+  const bool ret =
+      msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
       confirm_helper(request_title, strbuf, &layout_standard_notification,
                      false, iconNum, false, true);
   memzero(strbuf, sizeof(strbuf));
@@ -1017,9 +1016,8 @@ bool review(ButtonRequestType type, const char* request_title,
   memset(&resp, 0, sizeof(ButtonRequest));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-
   const bool shown =
+      msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
       confirm_helper(request_title, strbuf, &layout_standard_notification,
                      false, NO_ICON, false, true);
   memzero(strbuf, sizeof(strbuf));
@@ -1065,9 +1063,8 @@ bool review_with_icon(ButtonRequestType type, IconType iconNum,
   memset(&resp, 0, sizeof(ButtonRequest));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-
   const bool shown =
+      msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
       confirm_helper(request_title, strbuf, &layout_standard_notification,
                      false, iconNum, false, true);
   memzero(strbuf, sizeof(strbuf));
@@ -1092,9 +1089,8 @@ bool review_immediate(ButtonRequestType type, const char* request_title,
   memset(&resp, 0, sizeof(ButtonRequest));
   resp.has_code = true;
   resp.code = type;
-  msg_write(MessageType_MessageType_ButtonRequest, &resp);
-
   const bool shown =
+      msg_write(MessageType_MessageType_ButtonRequest, &resp) &&
       confirm_helper(request_title, strbuf, &layout_standard_notification,
                      false, NO_ICON, true, true);
   memzero(strbuf, sizeof(strbuf));

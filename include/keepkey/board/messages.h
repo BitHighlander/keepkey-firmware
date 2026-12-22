@@ -160,6 +160,13 @@ void msg_release_decode_buffer(void);
 void* msg_decoded_request_response_scratch(void);
 
 bool msg_write(MessageType msg_id, const void* msg);
+/* A failed transport write may have released some of a signed response. */
+typedef enum {
+  MSG_WRITE_NOT_SENT,
+  MSG_WRITE_UNCERTAIN,
+  MSG_WRITE_COMPLETE
+} MsgWriteResult;
+MsgWriteResult msg_write_result(MessageType msg_id, const void* msg);
 
 #if DEBUG_LINK
 bool msg_debug_write(MessageType msg_id, const void* msg);
