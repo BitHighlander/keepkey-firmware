@@ -1,4 +1,8 @@
 
+bool cosmos_single_send(bool send, uint32_t count) {
+  return send && count == 1;
+}
+
 static void cosmos_formatAmount(uint64_t amount, char* out, size_t out_len) {
   if (!bn_format_uint64(amount, NULL, " ATOM", 6, 0, false, out, out_len)) {
     strlcpy(out, "AMOUNT TOO LARGE TO DISPLAY", out_len);
@@ -561,8 +565,19 @@ void fsm_msgCosmosMsgAck(const CosmosMsgAck* msg) {
   }
 
   if (sign_tx->has_memo && (strlen(sign_tx->memo) > 0)) {
-    if (!confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmMemo, _("Memo"),
-                       (const uint8_t*)sign_tx->memo, strlen(sign_tx->memo))) {
+    /* A THORChain/Maya swap memo (the Cosmos Hub send to an inbound address)
+     * is shown field by field. Anything the parser does not recognise, and
+     * every non-swap memo, is still paged raw exactly as before. A refused
+     * memo screen is a refusal to sign and is never re-asked as raw bytes. */
+    const size_t memo_len = strlen(sign_tx->memo);
+    const ThorchainMemoResult memo_result =
+        cosmos_single_send(msg->has_send, sign_tx->msg_count)
+            ? thorchain_parseConfirmAnyMemo(sign_tx->memo, memo_len)
+            : THORCHAIN_MEMO_UNPARSED;
+    if (memo_result == THORCHAIN_MEMO_CANCELLED ||
+        (memo_result == THORCHAIN_MEMO_UNPARSED &&
+         !confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmMemo, _("Memo"),
+                        (const uint8_t*)sign_tx->memo, memo_len))) {
       tendermint_signAbort();
       fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
       layoutHome();

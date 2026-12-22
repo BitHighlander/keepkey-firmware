@@ -26,6 +26,9 @@
 #define ETH_ADDRESS                                                          \
   "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" \
   "\x00\x00"
+#define ETH_NATIVE                                                           \
+  "\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee\xee" \
+  "\xee\xee"
 
 /* THORChain ETH router (mainnet), current v4.1.1.
  * NOTE: THORChain migrates this router periodically (v1 42a5ed.. -> v3
@@ -50,7 +53,10 @@
 #define THOR_ROUTER_BASE "00dc6100103bc402d490aee3f9a5560cbd91f1d4"
 
 /* Maya Protocol deposits through its OWN router, with the same calldata shape,
- * and this decoder narrates both. Same migration caveat as THOR_ROUTER. */
+ * and this decoder narrates both. Same migration caveat as THOR_ROUTER.
+ * Ethereum router v4 (mainnet), verified on Etherscan
+ * (0xe3985e6b61b814f7cdb188766562ba71b446b46d). The prior pin
+ * d89dce57.. has never held contract code on mainnet. */
 #define MAYA_ROUTER "e3985e6b61b814f7cdb188766562ba71b446b46d"
 /* Maya's Arbitrum One (42161) router, from Mayanode /inbound_addresses
  * (2026-10-07), verified source checked: same deposit ABI and native-value
