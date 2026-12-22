@@ -1332,6 +1332,7 @@ static bool signing_check_fee(void) {
                  "Confirm Fee",
                  "Really spend %s on fees? %s%" PRIu64 " sat/byte.", fee_str,
                  /* A transfer's threshold includes Core's 0.1 DGB floor. */
+                 // cppcheck-suppress knownConditionTrueFalse -- 0 on btc-only
                  dd_sign_fee_allowance()
                      ? "DigiDollar transfer fees should be less than 0.1 DGB "
                        "plus "
