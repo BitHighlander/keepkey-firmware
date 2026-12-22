@@ -4011,11 +4011,14 @@ Shown signApproval(EthereumSignTx* msg, int yes) {
   fsm_init();
   fsm_test_clearLastFailure();
   kkconfirm_drain();
-  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  Shown shown;
   HDNode node = {};
   const uint8_t seed[32] = {1};
-  EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
-  Shown shown;
+  if (!kkconfirm_preload(yes, 1) ||
+      !hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node)) {
+    ADD_FAILURE() << "Setup failed; nothing was signed";
+    return shown;
+  }
   kk_test_set_message_hook([&](MessageType id, const void* reply) {
     if (id == MessageType_MessageType_EthereumTxRequest &&
         replySigns(*static_cast<const EthereumTxRequest*>(reply)))
@@ -4042,6 +4045,7 @@ TEST(Fsm, UnlimitedApprovalSignsAfterTheWarning) {
   Shown shown = signApproval(&msg, 3);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(shown.signature);
   EXPECT_FALSE(ethereum_signing_isInProgress());
   ASSERT_EQ(3u, shown.titles.size()) << ::testing::PrintToString(shown.titles);
   EXPECT_EQ("UNLIMITED approval", shown.titles[0]);
@@ -4114,6 +4118,7 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
     Shown shown = signApproval(&msg, 20);
     EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
         << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(shown.signature);
     const std::string last = finalBody(shown, "Transaction");
     EXPECT_EQ(0u, last.find(c.phrase))
         << ::testing::PrintToString(shown.bodies);
@@ -4130,6 +4135,7 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
   Shown shown = signApproval(&other, 20);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(shown.signature);
   // Here the data hash follows the Transaction screen, and nothing else.
   ASSERT_EQ((std::vector<std::string>{"Send", "NOT VERIFIED", "Unverified Call",
                                       "Unverified Call", "Transaction",
@@ -4265,6 +4271,7 @@ TEST(Fsm, LargeAmountsStayWholeOnOneScreen) {
     Shown shown = signApproval(&msg, 20);
     EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
         << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(shown.signature);
     size_t holders = 0;
     for (const auto& body : shown.bodies)
       if (body.find(c.second) != std::string::npos) holders++;
@@ -4303,7 +4310,11 @@ Streamed streamSafeExec(uint32_t first, uint32_t op_byte, int yes) {
   fsm_test_clearLastFailure();
   kkconfirm_drain();
   ScopedFlash flash;  // a policy needs storage
-  EXPECT_TRUE(storage_setPolicy("AdvancedMode", true));
+  Streamed out;
+  if (!storage_setPolicy("AdvancedMode", true)) {
+    ADD_FAILURE() << "AdvancedMode could not be set";
+    return out;
+  }
   std::vector<uint8_t> data(4 + 10 * 32, 0);
   memcpy(data.data(), "\x6a\x76\x12\x02", 4);
   if (op_byte) data[op_byte] = 1;
@@ -4312,17 +4323,18 @@ Streamed streamSafeExec(uint32_t first, uint32_t op_byte, int yes) {
   msg.data_length = data.size();
   msg.data_initial_chunk.size = first;
   memcpy(msg.data_initial_chunk.bytes, data.data(), first);
-  Streamed out;
-  kk_test_set_message_hook([&](MessageType id, const void* reply) {
-    if (id != MessageType_MessageType_EthereumTxRequest) return;
-    const auto& r = *static_cast<const EthereumTxRequest*>(reply);
-    if (r.has_signature_r || r.has_signature_s || r.has_signature_v)
-      out.signature = true;
-  });
-  EXPECT_TRUE(kkconfirm_preload(yes, 1));
   HDNode node = {};
   const uint8_t seed[32] = {1};
-  EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  if (!kkconfirm_preload(yes, 1) ||
+      !hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node)) {
+    ADD_FAILURE() << "Setup failed; nothing was signed";
+    return out;
+  }
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id == MessageType_MessageType_EthereumTxRequest &&
+        replySigns(*static_cast<const EthereumTxRequest*>(reply)))
+      out.signature = true;
+  });
   kkconfirm_capture_start();
   ethereum_signing_init(&msg, &node, true);
   if (ethereum_signing_isInProgress()) {
@@ -4412,6 +4424,7 @@ TEST(Fsm, FiniteApprovalHasNoUnlimitedWarning) {
   Shown shown = signApproval(&msg, 3);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(shown.signature);
   EXPECT_EQ(
       (std::vector<std::string>{"Approve 1/2", "Approve 2/2", "Transaction"}),
       shown.titles);
@@ -4455,6 +4468,7 @@ TEST(Fsm, ThorchainDepositOfAnUnknownTokenSignsTheLargestAmount) {
   Shown shown = signApproval(&msg, 20);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(shown.signature);
   EXPECT_FALSE(ethereum_signing_isInProgress());
   ASSERT_FALSE(shown.titles.empty());
   EXPECT_EQ("Transaction", shown.titles.back())

@@ -25,7 +25,7 @@ for (const amount of [0n, 1000000000n, 18446744073709551615n])
 const cpp = `/* TON v4R2 transfer vectors: {to_address, amount, seqno, expire_at, bounce,
  * memo, workchain, signing-cell hash}.
  *
- * The first block is alpha's, generated with pinned @ton/core 0.63.1. The
+ * The first block is generated here with pinned @ton/core 0.63.1. The
  * second block is from KeepKey Desktop's own builder (txbuilder/ton.ts
  * buildTonTransfer, @ton/core 0.63.1), with addresses derived by its
  * tonV4R2Address: amount-length edges, seqno 0 deploy expiry, bounce=false to

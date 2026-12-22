@@ -281,7 +281,7 @@ TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
   EXPECT_FALSE(ton_verify_transfer(&m));
 }
 
-// Contact-book key (alpha): workchain:lowercase-hash of the signed account,
+// Contact-book key: workchain:lowercase-hash of the signed account,
 // the same for the bounceable and non-bounceable forms of one address.
 TEST(TonTransfer, ContactKeyIsTheSignedWorkchainAndAccount) {
   for (const auto& v : TON_VECTORS) {
@@ -475,7 +475,7 @@ TEST_F(TonSignTxHandler, DecliningALongMemoContinuationPageSignsNothing) {
         return from_desktop(t) && strlen(t.memo) == 120;
       });
   ASSERT_NE(std::end(TON_VECTORS), v);
-  std::string escaped;  // printable ASCII but space, backslash and ~ as is
+  std::string escaped;  // printable ASCII as is; space, \, ~ and others as \xNN
   for (const char* c = v->memo; *c; c++) {
     char token[5];
     const uint8_t b = (uint8_t)*c;
@@ -582,8 +582,7 @@ TEST_F(TonSignTxHandler, DecliningAnyTransferPromptStopsSigningAndAllowsRetry) {
 }
 
 // A host that lies about the recipient or amount for the hash it sends is
-// refused before any screen, even with AdvancedMode on (on 7.17 RC10 this
-// was blind-signed there).
+// refused before any screen, even with AdvancedMode on.
 TEST_F(TonSignTxHandler, LyingTransferFieldsAreRefusedBeforeAnyScreen) {
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
   const auto& v = desktop_vector("deposit id 4417 \"x\" \\ ~");
