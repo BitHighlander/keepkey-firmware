@@ -171,6 +171,50 @@ static bool kkconfirm_pollTiny() {
 }
 
 #define KKCONFIRM_DRAIN_GRACE_US 200000
+// Loopback delivery is asynchronous: a frame sent earlier may still be in
+// flight when the socket reads empty. Queue a marker behind everything sent so
+// far on the same socket, then let the real tiny-message reader consume each
+// earlier frame until the marker arrives. Only this driver reads the emulator
+// socket meanwhile. Removing the marker here keeps it out of the decoder and
+// leaves host replies intact. Returns the frames consumed, or -1.
+static int kkconfirm_consumeThroughMarker(void) {
+  static const char marker[] = "kkconfirm-end";
+  if (!kkconfirm_send(marker, sizeof(marker))) {
+    ADD_FAILURE() << "Could not send confirmation queue marker";
+    return -1;
+  }
+  const int fd = kkconfirm_receive_socket();
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::microseconds(KKCONFIRM_DRAIN_GRACE_US);
+  int n = 0;
+  while (std::chrono::steady_clock::now() < deadline) {
+    char head[sizeof(marker) + 1];
+    const ssize_t size = recv(fd, head, sizeof(head), MSG_PEEK | MSG_DONTWAIT);
+    if (size < 0) {
+      if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        ADD_FAILURE() << "Could not inspect confirmation queue";
+        return -1;
+      }
+      pollfd ready = {fd, POLLIN, 0};
+      poll(&ready, 1, 10);
+      continue;
+    }
+    if (size == sizeof(marker) && memcmp(head, marker, sizeof(marker)) == 0) {
+      if (recv(fd, head, sizeof(head), MSG_DONTWAIT) != size) {
+        ADD_FAILURE() << "Could not consume confirmation queue marker";
+        return -1;
+      }
+      // As before, finish with an empty poll to clear the last tiny ID and
+      // service the debug endpoint.
+      while (kkconfirm_pollTiny()) ++n;
+      return n;
+    }
+    if (kkconfirm_pollTiny()) ++n;
+  }
+  ADD_FAILURE() << "Timed out waiting for confirmation queue marker";
+  return -1;
+}
+
 static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
   static bool initialized = false, bound = false;
   if (!initialized) {
@@ -195,9 +239,11 @@ static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
   }
 
   // Start from a known-empty queue so a failed preceding test cannot lend its
-  // decisions to the next one.
-  while (kkconfirm_pollTiny()) {
-  }
+  // decisions to the next one. Polling until the socket reads empty is not
+  // enough: a decision still in flight on loopback (a test that left its
+  // rejection sentinel queued) arrives after the poll and answers the next
+  // screen.
+  if (kkconfirm_consumeThroughMarker() < 0) return false;
   // The same client socket receives ButtonRequests and terminal responses.
   // Discard earlier output so response assertions cannot pass on stale data.
   kkconfirm_discardResponses();
@@ -226,49 +272,16 @@ bool kkconfirm_preload_no_sentinel(int nYes, int nNo) {
   return kkconfirm_preload_impl(nYes, nNo, false);
 }
 
-// Loopback delivery is asynchronous. Queue a marker after the decisions on
-// the same socket, then let the real tiny-message reader consume each earlier
-// frame. Only this driver reads the emulator socket while draining. Removing
-// the marker here keeps it out of the decoder and leaves host replies intact.
+// Every frame still queued, through a marker, so none in flight is missed.
 int kkconfirm_drain(void) {
   // Some tests drain before the first preload has initialized USB.
   if (kkconfirm_fd < 0) return -KKCONFIRM_MSGS_PER_SCREEN;
-  static const char marker[] = "kkconfirm-end";
-  if (!kkconfirm_send(marker, sizeof(marker))) {
-    ADD_FAILURE() << "Could not send confirmation queue marker";
-    return -1;
-  }
-  const int fd = kkconfirm_receive_socket();
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::microseconds(KKCONFIRM_DRAIN_GRACE_US);
   int n = pending_screens * KKCONFIRM_MSGS_PER_SCREEN;
   pending_screens = 0;
-  while (std::chrono::steady_clock::now() < deadline) {
-    char head[sizeof(marker) + 1];
-    const ssize_t size = recv(fd, head, sizeof(head), MSG_PEEK | MSG_DONTWAIT);
-    if (size < 0) {
-      if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-        ADD_FAILURE() << "Could not inspect confirmation queue";
-        return -1;
-      }
-      pollfd ready = {fd, POLLIN, 0};
-      poll(&ready, 1, 10);
-      continue;
-    }
-    if (size == sizeof(marker) && memcmp(head, marker, sizeof(marker)) == 0) {
-      if (recv(fd, head, sizeof(head), MSG_DONTWAIT) != size) {
-        ADD_FAILURE() << "Could not consume confirmation queue marker";
-        return -1;
-      }
-      // As before, finish with an empty poll to clear the last tiny ID and
-      // service the debug endpoint. Discount the trailing rejection pair.
-      while (kkconfirm_pollTiny()) ++n;
-      return n - KKCONFIRM_MSGS_PER_SCREEN;
-    }
-    if (kkconfirm_pollTiny()) ++n;
-  }
-  ADD_FAILURE() << "Timed out waiting for confirmation queue marker";
-  return -1;
+  const int consumed = kkconfirm_consumeThroughMarker();
+  if (consumed < 0) return -1;
+  // Discount the trailing rejection pair.
+  return n + consumed - KKCONFIRM_MSGS_PER_SCREEN;
 }
 
 // Queue a host Cancel behind the confirmations already preloaded, so a later
