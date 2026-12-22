@@ -1330,10 +1330,14 @@ static bool signing_check_fee(void) {
                 dd_sign_fee_allowance()) {
     if (!confirm(ButtonRequestType_ButtonRequest_FeeOverThreshold,
                  "Confirm Fee",
-                 "Really spend %s on fees? Except in times of high "
-                 "network congestion, fees should be less than %" PRIu64
-                 " sat/byte.",
-                 fee_str, coin->network->maxfee_kb / 1000)) {
+                 "Really spend %s on fees? %s%" PRIu64 " sat/byte.", fee_str,
+                 /* A transfer's threshold includes Core's 0.1 DGB floor. */
+                 dd_sign_fee_allowance()
+                     ? "DigiDollar transfer fees should be less than 0.1 DGB "
+                       "plus "
+                     : "Except in times of high network congestion, fees "
+                       "should be less than ",
+                 coin->network->maxfee_kb / 1000)) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Fee over threshold. Signing cancelled.");
       signing_abort();
