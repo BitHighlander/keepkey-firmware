@@ -128,6 +128,7 @@ static bool lock_deferred(void) {
 bool auto_lock_if_due(void) {
   update_idle_time();
 #if !BITCOIN_ONLY
+  fsm_abort_interrupted_order();
   if (solana_review_take_redraw() ||
       (solana_review_active() && solana_review_expire(home_clock_ms()))) {
     layoutHome();

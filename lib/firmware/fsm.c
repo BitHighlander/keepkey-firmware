@@ -563,14 +563,26 @@ static bool reject_stale_continuation(const char* text) {
 /* Init can be waiting for a PIN or a confirmation before it owns the arena. */
 static bool monero_initializing;
 #endif
+/* The preload is local until the last approval. Interrupt its prompt even
+ * before an order exists in the contact slot. */
+static bool near_reviewing, near_interrupted;
 
 bool keepkey_transport_interrupted(void) {
+  if (near_reviewing || (contact_book_is_order() && contact_book_consuming()))
+    near_interrupted = true;
   if (contact_book_is_order()) contact_book_clear();
   solana_review_interrupt();
 #if MONERO_SIGNING
   if (monero_session_invalidate() || monero_initializing) return true;
 #endif
-  return solana_review_interrupted();
+  return near_interrupted || solana_review_interrupted();
+}
+
+void fsm_abort_interrupted_order(void) {
+  if (!near_interrupted) return;
+  near_interrupted = false;
+  fsm_abort_signing_workflows();
+  layoutHome();
 }
 #endif
 
@@ -614,9 +626,10 @@ static bool fsm_dispatchGate(MessageType msg_id) {
     case MessageType_MessageType_GetCoinTable:
     case MessageType_MessageType_Ping:
 #if !BITCOIN_ONLY
-      /* A status poll ends a 1Click order: the order must be the very next
-       * signing request. Other preloads survive it (below). */
-      if (contact_book_is_order()) contact_book_clear();
+      /* A poll invalidates an unused order. A signer already consuming it
+       * still needs the match history for every subsequent output. */
+      if (contact_book_is_order() && !contact_book_consuming())
+        contact_book_clear();
 #endif
       return true;
     case MessageType_MessageType_TxAck:
@@ -863,6 +876,8 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
   if (signing && !fsm_workflowInProgress()) layoutHome();
   auto_lock_if_due();
 #if !BITCOIN_ONLY
+  near_reviewing = msg_id == MessageType_MessageType_NearSwapOrder ||
+                   (contact_book_is_order() && contact_book_consuming());
   local_replays = 2;
 #endif
   return true;
@@ -870,6 +885,8 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
 
 void keepkey_after_message_dispatch(void) {
 #if !BITCOIN_ONLY
+  near_reviewing = false;
+  fsm_abort_interrupted_order();
   drain_local_replays();
   local_replays = 0;
   if (contact_book_consuming() && !fsm_workflowInProgress())
@@ -979,8 +996,8 @@ static void abort_signing_engines(void) {
  * Messages that return earlier in keepkey_before_message_dispatch() keep it:
  * the status requests answered there (GetFeatures, GetCoinTable, unprotected
  * Ping), an active workflow's own acks, and the preload's own chunks and
- * consumers. A loaded NEAR 1Click order, unlike the preload, does not survive
- * those status requests: they clear it. */
+ * consumers. A loaded NEAR 1Click order survives status requests only while
+ * being consumed. */
 void fsm_abort_signing_workflows(void) {
   abort_signing_engines();
 #if !BITCOIN_ONLY

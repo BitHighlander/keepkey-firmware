@@ -586,14 +586,22 @@ def device_controls(product, fw_version):
     if fw_version != "7.17.0":
         return frozenset()
     required = set()
-    suites_by_source = dict(_DEVICE_SUITES)
+    native = _DEVICE_SUITES.copy()
     if product == "full":
-        suites_by_source["fsm.cpp"] = dict(suites_by_source["fsm.cpp"], NearSwap=3)
-    for source, suites in suites_by_source.items():
+        # A suffix after the suite name limits collection to a method prefix.
+        native["fsm.cpp"] = {**native["fsm.cpp"], "NearSwap": 7,
+                             "ContactBookSigning.NearSwap": 34}
+        # The TEX step-1 test also carries the signed-TEX order refusal.
+        native["review_handlers.cpp"] = {
+            "ReviewHandlers.ZcashNear": 2,
+            "ReviewHandlers.ZcashTexStep1PaysTheOwnOneTimeAddress": 1}
+    for source, suites in native.items():
         path = ROOT / "unittests" / "firmware" / source
         tests = re.findall(r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", path.read_text(), re.M)
         for suite, minimum in suites.items():
-            names = {cls + "." + method for cls, method in tests if cls == suite}
+            classname, _, prefix = suite.partition(".")
+            names = {cls + "." + method for cls, method in tests
+                     if cls == classname and method.startswith(prefix)}
             if len(names) < minimum:
                 fail("incomplete native control list for " + suite)
             required.update(names)
@@ -610,6 +618,11 @@ def device_controls(product, fw_version):
                      "test_attested_accounts_are_shown_and_blind_sign_still_follows")
         required.add("test_msg_solana_signtx.TestMsgSolanaSignTx."
                      "test_solana_sign_x402_zero_lut_usdc_payment")
+        refusal = ("test_msg_solana_two_step.TestSolanaTwoStep."
+                   "test_near_sol_order_refuses_certified_review")
+        if refusal not in python_cases("test_msg_solana_two_step"):
+            fail("missing pinned control " + refusal)
+        required.add(refusal)
     elif product == "bitcoin-only":
         required.remove("Storage.BitcoinOnlyBandRefused")
         required.remove("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish")

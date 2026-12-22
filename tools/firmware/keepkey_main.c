@@ -77,7 +77,6 @@ void memory_getDeviceLabel(char *str, size_t len) {
  * the allocator entry points here keeps newlib's malloc (code, the 1 KB
  * __malloc_av_ bin table in .data, sbrk, locks) out of the image. Any call is
  * a bug: halt like a smashed stack. */
-struct _reent;
 __attribute__((used, noreturn)) void *_malloc_r(struct _reent *r, size_t n) {
   (void)r;
   (void)n;
