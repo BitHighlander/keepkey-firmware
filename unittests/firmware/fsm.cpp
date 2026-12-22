@@ -5914,9 +5914,12 @@ TEST_F(ContactBookSigning, NearSwapStreamedTransferRequiresCompleteData) {
       }
       kk_test_set_message_hook({});
       kkconfirm_drain();
-      EXPECT_EQ(!loaded, requested);
-      EXPECT_EQ(!loaded, signed_tx);
-      EXPECT_EQ(loaded ? FailureType_Failure_SyntaxError : 0,
+      // A loaded order needs the whole transfer in one chunk; without one,
+      // AdvancedMode still needs the 4-byte selector up front.
+      const bool refused = loaded || split < 4;
+      EXPECT_EQ(!refused, requested);
+      EXPECT_EQ(!refused, signed_tx);
+      EXPECT_EQ(refused ? FailureType_Failure_SyntaxError : 0,
                 fsm_test_lastFailureCode())
           << fsm_test_lastFailureMessage();
       EXPECT_FALSE(ethereum_signing_isInProgress());
