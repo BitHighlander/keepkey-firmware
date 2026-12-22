@@ -46,12 +46,16 @@ bool monero_tx_probe_key_public(const uint8_t key[32], const uint8_t* base,
   return true;
 }
 
+static void put_le32(uint8_t out[4], uint32_t value) {
+  for (unsigned i = 0; i < 4; ++i) out[i] = (uint8_t)(value >> (8 * i));
+}
+
 static void subaddress_scalar(bignum256modm m, const bignum256modm view,
                               uint32_t major, uint32_t minor) {
   uint8_t data[48] = {'S', 'u', 'b', 'A', 'd', 'd', 'r', 0};
   contract256_modm(data + 8, view);
-  memcpy(data + 40, &major, 4);
-  memcpy(data + 44, &minor, 4);
+  put_le32(data + 40, major);
+  put_le32(data + 44, minor);
   xmr_hash_to_scalar(m, data, sizeof(data));
 }
 
@@ -134,13 +138,15 @@ bool monero_tx_probe_open(const uint8_t key[32], uint32_t position,
                           const uint8_t* sealed, size_t size, uint8_t* plain) {
   chacha20poly1305_ctx ctx;
   uint8_t tag[16], nonce[12] = {0};
-  if (size < 16) return false;
-  memcpy(nonce, &position, 4);
+  if (!key || !sealed || !plain ||
+      size != MONERO_PROBE_CLSAG_BYTES + sizeof(tag))
+    return false;
+  put_le32(nonce, position);
   rfc7539_init(&ctx, key, nonce);
-  chacha20poly1305_decrypt(&ctx, sealed, plain, size - 16);
-  rfc7539_finish(&ctx, 0, (int64_t)(size - 16), tag);
+  chacha20poly1305_decrypt(&ctx, sealed, plain, MONERO_PROBE_CLSAG_BYTES);
+  rfc7539_finish(&ctx, 0, MONERO_PROBE_CLSAG_BYTES, tag);
   memzero(&ctx, sizeof(ctx));
-  return memcmp(tag, sealed + size - 16, 16) == 0;
+  return memcmp(tag, sealed + MONERO_PROBE_CLSAG_BYTES, sizeof(tag)) == 0;
 }
 
 bool monero_tx_probe_decode_address(const char* address, uint64_t* tag,

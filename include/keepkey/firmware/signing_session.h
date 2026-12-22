@@ -48,10 +48,10 @@ typedef enum {
 #endif
 
 /* The Monero share of the arena: the key-image sync session or the streamed
- * signing session, one at a time. The signing session (monero_tx.c) is
- * 1,440 B on the device: two Keccak contexts, the wallet keys, the session
- * keys, the input order, the mask sums and the two outputs' masks, amounts
- * and commitments. Each Monero session static-asserts that it fits. On
+ * signing session, one at a time. The signing session stores the prefix
+ * Keccak context, wallet and session keys, per-input source tags and order,
+ * mask sums and step-specific state. Static assertions in monero_tx.c and
+ * monero_key_image.c check that each session fits this reservation. On
  * builds with Zcash this is smaller than the Zcash session, so Monero adds
  * no RAM (asserted in signing_session.c). */
 #define MONERO_SESSION_BYTES 2048u

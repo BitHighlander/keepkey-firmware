@@ -2,12 +2,12 @@
 unset CDPATH
 set -eo pipefail
 
-# Bound every test individually.
+# Bound every screenshot and broad-suite test individually.
 #
 # A protocol/UI mismatch deadlocks: the firmware blocks waiting for a ButtonAck
 # the test never sends (this release added confirmation screens the pinned suite
 # does not acknowledge), and the test blocks reading a response that never comes.
-# Without a per-test bound that is a 30-minute JOB timeout with no JUnit XML, so
+# Without a per-test bound that is a 35-minute worker timeout with no JUnit XML, so
 # Phase 2 never completes and every file after the stall is unmeasured -- the
 # absence of a result is indistinguishable from a pass.
 #
@@ -39,8 +39,9 @@ export KK_FIRMWARE_VARIANT
 echo "Expected CI build variant: $KK_FIRMWARE_VARIANT"
 
 # ERC-7730 conformance evidence: the official registry is fetched by CI at a
-# pinned commit into the build context, and firmware-unit publishes the
-# firmware-backed program validator. On the full product
+# pinned commit into the build context. CI extracts the program validator
+# and kkemu from the emulator image for the workers. Local Compose uses
+# firmware-unit to populate the shared tools volume. On the full product
 # KK_REQUIRE_ERC7730_EVIDENCE=1 makes a missing registry or validator a test
 # FAILURE instead of a skip. Bitcoin-only firmware has no ERC-7730 engine.
 if [ "$KK_FIRMWARE_VARIANT" = full ]; then
@@ -89,8 +90,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 PY
 
 cd deps/python-keepkey/tests
-# Every suite below runs even if an earlier one fails, so each JUnit file is
-# still produced; the script's exit status reports any failure.
+# An empty screenshot selection, a capture with no PNGs and a failed audit
+# stop at once. Failing tests, the screenshot capture's included, are
+# recorded in RC so the evidence and later suites in the worker still run.
 RC=0
 
 # The tests run from this directory, while keepkeylib lives one level up.
@@ -202,7 +204,8 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
     python3 /kkemu/scripts/emulator/test_contacts_clearsign.py \
       --emulator "$KK_EMULATOR_BIN" \
       --python-keepkey /kkemu/deps/python-keepkey \
-      --junit /kkemu/test-reports/python-keepkey/junit-native-contacts.xml || RC=1
+      --junit /kkemu/test-reports/python-keepkey/junit-native-contacts.xml \
+      --minimum-cases 28 || RC=1
     # These modules require a test root. Keep their results separate from
     # the broad run so missing or skipped cases cannot count as coverage.
     KK_BRIDGE_SWEEP=1 python3 /kkemu/scripts/emulator/test_contacts_clearsign.py \
@@ -222,7 +225,7 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
       --emulator "$KK_EMULATOR_BIN" \
       --python-keepkey /kkemu/deps/python-keepkey \
       --junit /kkemu/test-reports/python-keepkey/junit-jupiter-rfq.xml \
-      --minimum-cases 115 --tests /kkemu/scripts/emulator/solana/test_jupiter_rfq.py || RC=1
+      --minimum-cases 116 --tests /kkemu/scripts/emulator/solana/test_jupiter_rfq.py || RC=1
     echo "=== Block 06 settlement regressions (isolated test root) ==="
     python3 /kkemu/scripts/emulator/test_contacts_clearsign.py \
       --emulator "$KK_EMULATOR_BIN" \

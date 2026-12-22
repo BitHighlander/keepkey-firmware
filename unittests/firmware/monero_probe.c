@@ -26,7 +26,8 @@ bool monero_probe_verify_signature(const uint8_t plain[96],
   ge25519 P, I, hp, L, R, t;
   bignum256modm c, r, check;
   uint8_t transcript[96], c_bytes[32];
-  if (!ge25519_unpack_vartime(&P, out_key) || !ge25519_unpack_vartime(&I, plain))
+  if (!ge25519_unpack_vartime(&P, out_key) ||
+      !ge25519_unpack_vartime(&I, plain))
     return false;
   expand_raw256_modm(c, plain + 32);
   expand_raw256_modm(r, plain + 64);
@@ -45,14 +46,4 @@ bool monero_probe_verify_signature(const uint8_t plain[96],
 
 void monero_probe_keccak(const uint8_t* data, size_t size, uint8_t out[32]) {
   xmr_fast_hash(out, data, size);
-}
-
-void monero_probe_transcript_item(const uint8_t out_key[32],
-                                  const uint8_t tx_pub[32], uint64_t index,
-                                  uint8_t out[32]) {
-  uint8_t data[64 + 10];
-  memcpy(data, out_key, 32);
-  memcpy(data + 32, tx_pub, 32);
-  const int n = xmr_write_varint(data + 64, 10, index);
-  xmr_fast_hash(out, data, 64 + (size_t)n);
 }

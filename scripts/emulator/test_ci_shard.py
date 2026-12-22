@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import subprocess
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ class Shards(unittest.TestCase):
                 ["sh", Path(__file__).with_name("validate-integration.sh"), self.parts],
                 env=dict(os.environ, FW_VERSION="7.17.0", KK_FIRMWARE_VARIANT="full",
                          KK_CI_REHEARSAL=flag), capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
             self.assertIn("Missing integration evidence for " + missing, result.stderr)
 
     def setUp(self):
@@ -67,8 +69,37 @@ class Shards(unittest.TestCase):
             ci_shard.merge(self.parts, 2, self.output)
         self.assertFalse(self.output.exists())
 
-    def test_missing_and_unexpected_worker(self):
-        (self.parts / "broad-1").rename(self.parts / "broad-2")
+    def test_normalizes_nonexecuted_cases_before_counting_skips(self):
+        source = self.xml.read_text()
+        for attr, value in (("status", "notrun"), ("result", "suppressed"), ("disabled", "true")):
+            with self.subTest(attr=attr):
+                suite = ET.fromstring(source).find("testsuite")
+                case = suite.find("testcase")
+                case.remove(case.find("skipped"))
+                case.set(attr, value)
+                suite.set("skipped", "0")
+                ET.ElementTree(suite).write(self.xml)
+                self.reject()
+                suite.set("skipped", "1")
+                ET.ElementTree(suite).write(self.xml)
+                ci_shard.merge(self.parts, 2, self.output)
+                merged = ET.parse(self.output).find("testsuite")
+                self.assertEqual("1", merged.get("skipped"))
+                self.assertIsNotNone(merged[1].find("skipped"))
+                self.output.unlink()
+
+    def test_unexpected_worker(self):
+        shutil.copytree(self.parts / "broad-1", self.parts / "broad-2")
+        self.reject()
+
+    def test_missing_worker(self):
+        shutil.rmtree(self.parts / "broad-1")
+        self.reject()
+
+    def test_overflowing_total_duration(self):
+        for index in (0, 1):
+            path = self.parts / ("broad-%d/python-keepkey/junit.xml" % index)
+            path.write_text(path.read_text().replace('time="1.5"', 'time="1e308"'))
         self.reject()
 
     def test_nonzero_worker_status(self):
@@ -84,7 +115,8 @@ class Shards(unittest.TestCase):
     def test_bad_manifests(self):
         good = json.loads(self.manifest.read_text())
         for change in (dict(index=0), dict(count=1), dict(exitstatus=1), dict(assigned=[]),
-                       dict(assigned=self.nodes[:1]), dict(collected=self.nodes[::-1])):
+                       dict(assigned=self.nodes[:1]), dict(collected=self.nodes[::-1]),
+                       dict(index=True), dict(count=2.0), dict(exitstatus=False)):
             with self.subTest(change=change):
                 self.manifest.write_text(json.dumps(dict(good, **change)))
                 self.reject()

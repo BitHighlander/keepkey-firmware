@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 import unittest.mock
@@ -17,48 +18,39 @@ report = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(report)
 
 
+def write_contracts(directory, variant, prefix=""):
+    paths = []
+    for filename, variants in report.contracts(variant):
+        path = directory / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        suite = ET.Element("testsuite")
+        for name, status in variants[variant].items():
+            classname, method = name.rsplit(".", 1)
+            case = ET.SubElement(suite, "testcase", {
+                "classname": prefix + classname, "name": method})
+            if status == "skip":
+                ET.SubElement(case, "skipped", {"message": report.CONTRACT_SKIP_REASONS[name]})
+        ET.ElementTree(suite).write(path)
+        paths.append(path)
+    return paths
+
+
 class ReleaseCapabilities(unittest.TestCase):
     """A release must not ship with a required capability's controls skipped,
     in either product; a staged block may lack later capabilities."""
 
-    def test_bitcoin_merge(self):
-        import subprocess
-        scripts = Path(__file__).resolve().parent
-        merge = (scripts / "emulator/validate-integration.sh").read_text().split("<<'PY'\n")[1].split("\nPY")[0]
-        with tempfile.TemporaryDirectory() as d:
-            for folder, names in (("python-keepkey", "junit junit-safe-incident junit-native-contacts junit-cosmos-memos"),
-                                  ("firmware-unit", "board crypto firmware pallas-ct zcash-crypto zcash-display")):
-                Path(d, folder).mkdir()
-                for name in names.split():
-                    Path(d, folder, name + ".xml").write_text(f'<testsuite><testcase name="{name}"/></testsuite>')
-            subprocess.run(["python3", "-c", merge], cwd=scripts.parent / "deps/python-keepkey/tests",
-                           env=dict(os.environ, REPORT_ROOT=d, KK_FIRMWARE_VARIANT="bitcoin-only"), check=True)
-            self.assertEqual({".junit", ".board", ".crypto", ".firmware"},
-                             set(report.read_junit_cases(Path(d, "junit-merged.xml"))))
-
-    def test_isolated_pass_does_not_overwrite_broad_skip(self):
-        import subprocess
-        scripts = Path(__file__).resolve().parent
-        merge = (scripts / "emulator/validate-integration.sh").read_text().split("<<'PY'\n")[1].split("\nPY")[0]
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d, "python-keepkey")
-            p.mkdir()
-            native = Path(d, "firmware-unit")
-            native.mkdir()
-            for name in ("board", "crypto", "firmware", "pallas-ct", "zcash-crypto", "zcash-display"):
-                (native / (name + ".xml")).write_text(f'<testsuite><testcase name="{name}"/></testsuite>')
-            for name, by_variant in report.contracts("full"):
-                if name in report.CONTRACT_JUNIT:
-                    continue
-                suite = ET.Element("testsuite")
-                for key in by_variant["full"]:
-                    cls, method = key.rsplit(".", 1)
-                    ET.SubElement(suite, "testcase", classname="tests." + cls, name=method)
-                ET.ElementTree(suite).write(p / name)
-            root = ET.Element("testsuite")
-            case = ET.SubElement(root, "testcase", classname="tests." + cls, name=method)
-            ET.SubElement(case, "skipped")
-            ET.ElementTree(root).write(p / "junit.xml")
+    def integration_inputs(self, variant):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        p = root / "python-keepkey"
+        write_contracts(p, variant, prefix="tests.")
+        (p / "junit.xml").write_text('<testsuite><testcase name="junit"/></testsuite>')
+        native = root / "firmware-unit"
+        native.mkdir()
+        for name in ("board", "crypto", "firmware", "pallas-ct", "zcash-crypto", "zcash-display"):
+            (native / (name + ".xml")).write_text(f'<testsuite><testcase name="{name}"/></testsuite>')
+        if variant == "full":
             cosmos = ET.Element("testsuite")
             for method in ("btc_maya_only_memo_is_titled_mayachain", "btc_shared_chain_memo_keeps_thorchain_title",
                            "cosmos_send_swap_memo_is_parsed", "cosmos_send_maya_only_memo_is_titled_mayachain",
@@ -66,22 +58,76 @@ class ReleaseCapabilities(unittest.TestCase):
                            "cosmos_send_refused_swap_memo_signs_nothing"):
                 ET.SubElement(cosmos, "testcase", classname="test_cosmos_memos.TestCosmosMemos", name="test_" + method)
             ET.ElementTree(cosmos).write(p / "junit-cosmos-memos.xml")
-            def run():
-                return subprocess.run(["python3", "-c", merge], cwd=scripts.parent / "deps/python-keepkey/tests",
-                                      env=dict(os.environ, REPORT_ROOT=d, KK_FIRMWARE_VARIANT="full"),
-                                      capture_output=True, text=True)
-            ok = run()
-            self.assertEqual(ok.returncode, 0, ok.stderr)
-            self.assertEqual(report.read_junit_cases(Path(d, "junit-merged.xml"))["tests." + key][0], "skip")
-            rfq = p / "junit-jupiter-rfq.xml"
-            original = rfq.read_bytes()
-            changed = ET.fromstring(original)
-            changed[0].set("classname", "tests.test_compact.TestCompactSwap")
-            ET.ElementTree(changed).write(rfq)
-            self.assertIn("Unexpected isolated-root cases in " + rfq.name, run().stderr)
-            rfq.write_bytes(original)
-            (p / "junit-safe-incident.xml").write_text("<testsuite/>")
-            self.assertIn("Unexpected isolated-root cases", run().stderr)
+
+        scripts = Path(__file__).resolve().parent
+        merge = (scripts / "emulator/validate-integration.sh").read_text().split("<<'PY'\n")[1].split("\nPY")[0]
+
+        def run():
+            return subprocess.run(["python3", "-c", merge], cwd=scripts.parent / "deps/python-keepkey/tests",
+                                  env=dict(os.environ, REPORT_ROOT=str(root), KK_FIRMWARE_VARIANT=variant),
+                                  capture_output=True, text=True)
+        return p, root / "junit-merged.xml", run
+
+    def test_bitcoin_merge(self):
+        p, merged, run = self.integration_inputs("bitcoin-only")
+        for name in ("safe-incident", "native-contacts", "cosmos-memos"):
+            (p / ("junit-" + name + ".xml")).write_text("<testsuite/>")
+        result = run()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({".junit", ".board", ".crypto", ".firmware"},
+                         set(report.read_junit_cases(merged)))
+
+    def test_integration_checks_all_six_stack_reports_per_product(self):
+        for variant in ("full", "bitcoin-only"):
+            p, _, run = self.integration_inputs(variant)
+            for filename in report.CONTRACT_JUNIT:
+                with self.subTest(variant=variant, filename=filename):
+                    path = p / filename
+                    original = path.read_bytes()
+                    tree = ET.parse(path)
+                    ET.SubElement(tree.getroot()[0], "failure")
+                    tree.write(path)
+                    result = run()
+                    path.write_bytes(original)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn(filename + " has failing case", result.stderr)
+
+    def test_nested_suite_is_serialized_once(self):
+        p, merged, run = self.integration_inputs("bitcoin-only")
+        for wrapper in ("testsuite", "testsuites"):
+            with self.subTest(wrapper=wrapper):
+                (p / "junit.xml").write_text(
+                    f'<{wrapper}><testsuite><testsuite><testcase name="nested"/>'
+                    f'</testsuite></testsuite></{wrapper}>')
+                result = run()
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(1, len(ET.parse(merged).findall(".//testcase[@name='nested']")))
+
+    def test_isolated_pass_does_not_overwrite_broad_skip(self):
+        p, merged, run = self.integration_inputs("full")
+        isolated = ET.parse(p / "junit-isolated-reviews.xml").find("testcase")
+        key = isolated.get("classname") + "." + isolated.get("name")
+        root = ET.Element("testsuite")
+        case = ET.SubElement(root, "testcase", isolated.attrib)
+        ET.SubElement(case, "skipped")
+        ET.ElementTree(root).write(p / "junit.xml")
+        ok = run()
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(report.read_junit_cases(merged)[key][0], "skip")
+        rfq = p / "junit-jupiter-rfq.xml"
+        original = rfq.read_bytes()
+        changed = ET.fromstring(original)
+        changed[0].set("classname", "tests.test_compact.TestCompactSwap")
+        ET.ElementTree(changed).write(rfq)
+        moved = run()
+        self.assertNotEqual(0, moved.returncode)
+        self.assertIn("junit-jupiter-rfq.xml contract cases wrong", moved.stderr)
+        rfq.write_bytes(original)
+        (p / "junit-safe-incident.xml").write_text("<testsuite/>")
+        refused = run()
+        self.assertNotEqual(0, refused.returncode)
+        self.assertIn("contract JUnit contains no test cases", refused.stderr)
+        self.assertIn("junit-safe-incident.xml", refused.stderr)
 
     def test_lists_are_known_and_bitcoin_only_is_a_subset(self):
         for lists in report.RELEASE_CAPABILITIES.values():
@@ -175,7 +221,7 @@ class ReleaseControlGaps(unittest.TestCase):
 
 
 class RenderedReports(unittest.TestCase):
-    def test_optional_html_is_bound_only_when_this_run_produces_it(self):
+    def test_current_pdf_and_html_are_both_required(self):
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(
                 report.subprocess, "run") as run:
             pdf = Path(tmp, "test-report.pdf")
@@ -188,7 +234,8 @@ class RenderedReports(unittest.TestCase):
                 self.assertEqual(digest + "  " + path.name + "\n",
                                  Path(str(path) + ".sha256").read_text())
             run.side_effect = lambda *a, **kw: pdf.write_bytes(b"new PDF")
-            self.assertEqual({"pdf"}, set(report.render_reports(pdf, [])))
+            with self.assertRaisesRegex(RuntimeError, html.name):
+                report.render_reports(pdf, [])
             self.assertFalse(html.exists() or Path(str(html) + ".sha256").exists())
             run.side_effect = lambda *a, **kw: (pdf.write_bytes(b"PDF"), html.touch())
             with self.assertRaisesRegex(RuntimeError, html.name):
@@ -245,6 +292,7 @@ class DeviceControls(unittest.TestCase):
         btc = report.device_controls("bitcoin-only", self.VERSION)
         self.assertIn("Storage.BitcoinOnlyBandRefused", full - btc)
         self.assertIn("U2FWait.TypedDataSignsTheSameAfterU2FIsAnsweredBusy", full - btc)
+        self.assertIn("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish", full - btc)
         self.assertIn("Storage.BitcoinOnlyBandMigrates", btc - full)
         self.assertEqual(12, sum(k.startswith("AutoLockProgress.") for k in full - btc))
         rows = [passed(key) for key in full | report.BASE_REQUIRED_CASES |
@@ -324,6 +372,57 @@ class BitcoinOnlyControls(unittest.TestCase):
                           (root / "merged-btc.xml").read_text())
 
 
+class JunitInputs(unittest.TestCase):
+    def test_a_case_outside_the_serialized_suites_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "junit.xml"
+            path.write_text(
+                '<testsuites><testsuite><testcase name="direct"/></testsuite>'
+                '<testsuites><testsuite><testcase name="wrapped"/></testsuite>'
+                '</testsuites></testsuites>')
+            with self.assertRaisesRegex(RuntimeError, "outside a top-level suite"):
+                report.merge_junit([path], root / "merged.xml", input_root=root)
+
+    def test_only_a_gtest_disabled_prefix_marks_a_case_disabled(self):
+        for attrs, status in (
+                ({"classname": "tests.test_x.TestX", "name": "test_ok[DISABLED_FOO]"}, "pass"),
+                ({"classname": "tests.test_DISABLED_x", "name": "test_ok"}, "pass"),
+                ({"classname": "Suite", "name": "DISABLED_Case"}, "skip"),
+                ({"classname": "DISABLED_Suite", "name": "Case"}, "skip"),
+                ({"classname": "Values/DISABLED_Suite", "name": "Case/0"}, "skip")):
+            with self.subTest(**attrs):
+                self.assertEqual(status, report.case_status(ET.Element("testcase", attrs)))
+
+    def test_each_native_suite_needs_a_pass_and_no_failure_or_error(self):
+        for variant, names in (
+                ("full", ("firmware", "board", "crypto", "zcash-display",
+                          "pallas-ct", "zcash-crypto")),
+                ("bitcoin-only", ("firmware", "board", "crypto"))):
+            with tempfile.TemporaryDirectory() as directory:
+                product = Path("test-reports") / variant
+                native = Path(directory) / product / "firmware-unit"
+                native.mkdir(parents=True)
+                good = '<testsuite><testcase classname="%s" name="ok"/>%s</testsuite>'
+                for name in names:
+                    (native / (name + ".xml")).write_text(good % (name, ""))
+                self.assertEqual(len(names), len(report.require_native_junit(
+                    directory, product, variant)))
+                for name in names:
+                    for kind, body in (
+                            ("all skipped", '<testsuite><testcase classname="%s" name="s">'
+                                            '<skipped/></testcase></testsuite>' % name),
+                            ("failure", good % (name, '<testcase classname="%s" name="f">'
+                                                      '<failure/></testcase>' % name)),
+                            ("error", good % (name, '<testcase classname="%s" name="e">'
+                                                    '<error/></testcase>' % name))):
+                        with self.subTest(variant=variant, suite=name, kind=kind):
+                            (native / (name + ".xml")).write_text(body)
+                            with self.assertRaisesRegex(SystemExit, "invalid native JUnit results: " + name):
+                                report.require_native_junit(directory, product, variant)
+                            (native / (name + ".xml")).write_text(good % (name, ""))
+
+
 class ContractEvidence(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -331,18 +430,7 @@ class ContractEvidence(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.paths = []
         for variant, directory in report.CONTRACT_JUNIT_DIRS.items():
-            for filename, variants in report.contracts(variant):
-                path = self.root / directory / filename
-                path.parent.mkdir(parents=True, exist_ok=True)
-                suite = ET.Element("testsuite")
-                for name, status in variants[variant].items():
-                    classname, method = name.rsplit(".", 1)
-                    case = ET.SubElement(suite, "testcase", {
-                        "classname": classname, "name": method})
-                    if status == "skip":
-                        ET.SubElement(case, "skipped", {"message": report.CONTRACT_SKIP_REASONS[name]})
-                ET.ElementTree(suite).write(path)
-                self.paths.append(path)
+            self.paths.extend(write_contracts(self.root / directory, variant))
 
     def test_complete_variant_contracts_pass(self):
         source = Path(__file__).with_name("emulator") / "test_stack10_regressions.py"
@@ -383,7 +471,7 @@ class ContractEvidence(unittest.TestCase):
 
     def test_jupiter_rfq_requires_every_full_case_without_skip_waivers(self):
         self.assert_swap_contract("junit-jupiter-rfq.xml",
-                                  "test_jupiter_rfq.TestJupiterRfq", 115)
+                                  "test_jupiter_rfq.TestJupiterRfq", 116)
 
     def assert_swap_contract(self, filename, test_class, count):
         self.assertNotIn(filename, dict(report.contracts("bitcoin-only")))
@@ -409,6 +497,20 @@ class ContractEvidence(unittest.TestCase):
         ET.ElementTree(suite).write(path)
         with self.assertRaisesRegex(RuntimeError, filename):
             report.validate_contract_junit(self.root)
+
+    def test_each_product_is_judged_by_its_own_missing_capabilities(self):
+        path = (self.root / report.CONTRACT_JUNIT_DIRS["bitcoin-only"] /
+                "junit-stack06-contracts.xml")
+        tree = ET.parse(path)
+        case = next(c for c in tree.getroot() if "%s.%s" % (
+            c.get("classname"), c.get("name")) in report._SESSION_BOTH)
+        ET.SubElement(case, "skipped", {
+            "message": report.CAPABILITY_SKIP_PREFIX + "session-trust-lifetime"})
+        tree.write(path)
+        report.validate_contract_junit(self.root, set(), {"session-trust-lifetime"})
+        with self.assertRaisesRegex(
+                RuntimeError, "bitcoin-only junit-stack06-contracts.xml contract cases wrong"):
+            report.validate_contract_junit(self.root, {"session-trust-lifetime"}, set())
 
     def test_each_missing_contract_file_is_refused(self):
         for path in self.paths:

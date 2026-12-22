@@ -1,10 +1,13 @@
 """Build interfaces preserve native declarations and caller argument boundaries."""
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 from tools import check_bitcoin_only_identity as identity
@@ -15,6 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def image(data):
     return (b"KPKY" + len(data).to_bytes(4, "little")).ljust(256, b"\0") + data
+
+
+def workflow_python(script, step):
+    body = script.split("- name: " + step, 1)[1].split("python3 - <<'PY'\n", 1)[1]
+    return textwrap.dedent(body.split("\n          PY", 1)[0])
 
 
 class BuildEntrypoints(unittest.TestCase):
@@ -70,12 +78,12 @@ class BuildEntrypoints(unittest.TestCase):
                     check(variant, payload, required - {name})
 
     def test_release_body_warns_before_variants(self):
-        import textwrap
         script = (ROOT / ".github/workflows/release.yml").read_text()
         body = script.split("      - name: Generate release body\n        run: |\n")[1]
         snippet = textwrap.dedent(body.split("          ### Variants")[0] + "          ### Variants\n          EOF\n")
         snippet = snippet.replace("${{ needs.validate.outputs.fw_version }}", "7.17.0")
         snippet = snippet.replace("${{ needs.validate.outputs.tag_name }}", "v7.17.0")
+        snippet = snippet.replace("${{ needs.validate.outputs.is_prerelease }}", "false")
         with tempfile.TemporaryDirectory() as d:
             subprocess.run(["bash", "-ec", snippet.replace("release-body.md", '"$1"'),
                             "generate", str(Path(d, "body"))], cwd=ROOT, check=True)
@@ -83,6 +91,54 @@ class BuildEntrypoints(unittest.TestCase):
             self.assertIn("EOS", warning)
             self.assertIn("Groestlcoin", warning)
             self.assertIn("Before upgrading", warning)
+
+    def test_release_body_warning_matches_the_release_kind(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        step = script.split("      - name: Generate release body\n        run: |\n")[1]
+        step = textwrap.dedent(step.split("\n\n      - name:")[0])
+        for prerelease, tag, present, absent in (
+                ("true", "v7.17.0-rc1", "**DRAFT TEST CANDIDATE**", "**DRAFT RELEASE**"),
+                ("false", "v7.17.0", "**DRAFT RELEASE**", "CANDIDATE")):
+            values = dict(fw_version="7.17.0", tag_name=tag, ci_run_id="123",
+                          is_prerelease=prerelease)
+            snippet = re.sub(r"\$\{\{ needs\.validate\.outputs\.(\w+) \}\}",
+                             lambda m: values[m.group(1)], step)
+            with self.subTest(prerelease=prerelease), tempfile.TemporaryDirectory() as d:
+                subprocess.run(["bash", "-ec", snippet.replace("release-body.md", '"$1"'),
+                                "generate", str(Path(d, "body"))], cwd=ROOT, check=True)
+                body = Path(d, "body").read_text()
+                self.assertIn(present, body)
+                self.assertNotIn(absent, body)
+                self.assertIn("unsigned", body.split("### Signing Checklist")[0])
+                self.assertIn("signed by 3/5 key holders", body)
+
+    def test_release_tag_parser(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        step = script.split("      - name: Extract and verify version\n        id: version\n        run: |\n")[1]
+        step = textwrap.dedent(step.split("\n\n      - name:")[0])
+        # The version comes from CMakeLists.txt with GNU grep -P; pin it here
+        # so the parser runs on any host.
+        read = step.splitlines()[1]
+        self.assertTrue(read.startswith("FW_VERSION=$(sed "), read)
+        version = "7.17.0"
+        step = step.replace(read, "FW_VERSION=" + version)
+        for tag, prerelease in (("v" + version, "false"), ("v%s-rc1" % version, "true"),
+                                ("v%s-rc12" % version, "true"), ("v%s-rc" % version, None),
+                                ("v%s-rcX" % version, None), ("v%s-rc1x" % version, None),
+                                ("v%s-beta1" % version, None), ("v0.0.1", None), ("v0.0.1-rc1", None),
+                                ("v17", None)):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as d:
+                output = Path(d, "output")
+                result = subprocess.run(["bash", "-ec", step], cwd=ROOT, capture_output=True, text=True,
+                                        env=dict(os.environ, GITHUB_REF_NAME=tag, GITHUB_OUTPUT=str(output)))
+                if prerelease is None:
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("::error::", result.stdout)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    self.assertEqual(["fw_version=" + version, "tag_name=" + tag,
+                                      "is_prerelease=" + prerelease], output.read_text().splitlines())
 
     def test_token_rows(self):
         with tempfile.TemporaryDirectory() as d:
@@ -97,32 +153,165 @@ class BuildEntrypoints(unittest.TestCase):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         gates = [s.split("\n\n")[0] for s in ci.split("Enforce RNG source invariants\n        run: |")[1:]]
         self.assertEqual(2, len(gates))
-        for gate in gates + [ci.split("# Count issues by severity")[1].split("\n\n")[0]]:
-            for pattern in (("=0", "random") if gate in gates else ("-c",)):
+        for gate in gates:
+            for pattern in ("=0", "random"):
                 stub = f'grep() {{ case "$*" in *{pattern}*) return 2;; esac; command grep "$@"; }}'
                 with self.subTest(pattern=pattern):
                     self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+        counters = ci.split("# Count issues by severity")[1].split("\n\n")[0]
+        with tempfile.TemporaryDirectory() as d:
+            # A clean report counts zero of each; each counter's own error fails.
+            Path(d, "cppcheck_report.txt").write_text("")
+            self.assertEqual(0, subprocess.call(["bash", "-ec", counters], cwd=d))
+            for severity in ("error", "warning", "style", "performance", "portability"):
+                stub = ("grep() { case \"$*\" in *'\\b%s:'*) return 2;; esac; "
+                        "command grep \"$@\"; }\n" % severity)
+                with self.subTest(severity=severity):
+                    self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + counters], cwd=d))
 
     def test_windows_import_gate(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = ci.split("> win-objdump.txt")[1].split("\n\n")[0]
         shell = ["bash", "-e"] + (["-o", "pipefail"] if "defaults:\n  run:\n    shell: bash" in ci else [])
+        valid = "DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll\n"
+
+        def run(imports, stub=""):
+            Path(d, "win-objdump.txt").write_text(imports)
+            return subprocess.run(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d,
+                                  capture_output=True, text=True)
+
         with tempfile.TemporaryDirectory() as d:
-            Path(d, "win-objdump.txt").write_text("DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll extra\n")
-            for stub in ("", "awk(){ echo kernel32.dll; return 7; }",
+            self.assertEqual(0, run(valid).returncode)
+            for imports, diagnostic in (
+                    ("", "could not read libkkemu.dll imports"),
+                    ("DLL Name: bcrypt.dll\n", "could not read libkkemu.dll imports"),
+                    (valid + "DLL Name: libgcc_s_seh-1.dll\n", "outside the allowed system set"),
+                    ("DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll extra\n", "outside the allowed system set")):
+                with self.subTest(imports=imports):
+                    result = run(imports)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn(diagnostic, result.stdout)
+            for stub in ("awk(){ echo kernel32.dll; return 7; }",
                          'grep(){ if [ "$1" = -v ]; then return 2; fi; command grep "$@"; }'):
                 with self.subTest(stub=stub):
-                    self.assertNotEqual(0, subprocess.call(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d))
+                    self.assertNotEqual(0, run(valid, stub).returncode)
+
+    def test_sram_gates_install_the_pinned_dependency(self):
+        for workflow in ("ci.yml", "release.yml"):
+            with self.subTest(workflow=workflow):
+                source = (ROOT / ".github/workflows" / workflow).read_text()
+                gate = source.split("- name: SRAM budget gate (", 1)[1].split("\n\n", 1)[0]
+                commands = gate.split("run: |", 1)[1].strip().splitlines()
+                self.assertEqual("pip install --quiet --require-hashes -r tools/requirements-sram.txt",
+                                 commands[0])
+                self.assertIn("python3 tools/check_sram_budget.py", commands[1])
+
+    def test_presign_validation_requires_both_sram_inputs(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        verify = workflow_python(script, "Verify audited source and binary hashes")
+
+        def git_value(name):
+            return subprocess.check_output(["git", "rev-parse", name], cwd=ROOT, text=True).strip()
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp, "audited-report")
+            report.mkdir()
+            variants = ("full", "bitcoin-only")
+            env = dict(os.environ, GIT_DIR=git_value("--absolute-git-dir"),
+                       GITHUB_SHA=git_value("HEAD"), CI_RUN_ID="123", GITHUB_OUTPUT=str(Path(tmp, "outputs")))
+            complete = {v: [] for v in variants}
+            info = dict(firmware_sha=env["GITHUB_SHA"], python_sha=git_value("HEAD:deps/python-keepkey"),
+                        run_url="runs/123", release_capability_gaps=complete, required_controls=complete)
+            for kind, name in (("pdf", "test-report.pdf"), ("html", "test-evidence.html")):
+                (report / name).write_bytes(name.encode())
+                info[kind] = dict(path=name, sha256=digest(name.encode()))
+
+            def validate(omit=None, drop=None):
+                evidence, hashes = {}, {}
+                for variant in variants:
+                    arm = Path(tmp, "audited-arm", variant)
+                    arm.mkdir(parents=True, exist_ok=True)
+                    files = []
+                    for name in ("build-firmware.keepkey.bin", "build-firmware.keepkey.elf",
+                                 "variant.keepkey.bin", "firmware.keepkey.map", "stack-usage.tgz"):
+                        if (variant, name) == drop:
+                            # Absent from the manifest and the directory alike.
+                            (arm / name).unlink(missing_ok=True)
+                            continue
+                        (arm / name).write_bytes(name.encode())
+                        if (variant, name) != omit:
+                            files.append(dict(name=name, sha256=digest(name.encode())))
+                    data = json.dumps(dict(variant=variant, files=files)).encode()
+                    (arm / "arm-build-manifest.json").write_bytes(data)
+                    hashes[variant] = digest(data)
+                    evidence[variant] = dict(files=files, manifest_sha256=hashes[variant])
+                info["arm"] = dict(variants=evidence, manifest_set_sha256=digest(json.dumps(
+                    hashes, sort_keys=True).encode()))
+                (report / "test-report-manifest.json").write_text(json.dumps(info))
+                return subprocess.run(["python3", "-c", verify], cwd=tmp, env=env, capture_output=True, text=True)
+
+            result = validate()
+            self.assertEqual(0, result.returncode, result.stderr)
+            for variant in variants:
+                for name in ("firmware.keepkey.map", "stack-usage.tgz"):
+                    with self.subTest(variant=variant, omitted=name):
+                        refused = validate((variant, name))
+                        self.assertNotEqual(0, refused.returncode)
+                        self.assertIn(variant + " incomplete", refused.stderr)
+                for name in ("build-firmware.keepkey.bin", "build-firmware.keepkey.elf"):
+                    with self.subTest(variant=variant, dropped=name):
+                        refused = validate(drop=(variant, name))
+                        self.assertNotEqual(0, refused.returncode)
+                        self.assertIn(variant + " incomplete", refused.stderr)
+
+    def test_arm_manifest_records_builder_inputs(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("  build-arm-firmware:\n", 1)[1].split("  unit-tests:\n", 1)[0]
+        bind = workflow_python(job, "Bind ARM outputs to source commits")
+        git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip()
+        for product, extra in (("full", ""), ("bitcoin-only", "-DKK_BITCOIN_ONLY=ON")):
+            with self.subTest(product=product), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "bin")
+                output.mkdir()
+                images = ("v-firmware.keepkey.bin", "v-firmware.keepkey.elf")
+                for name in images + ("v-variant.keepkey.bin", "firmware.keepkey.map", "stack-usage.tgz"):
+                    (output / name).write_text(name)
+                flags = ("-DCMAKE_BUILD_TYPE=MinSizeRel " + extra).strip()
+                env = dict(os.environ, GIT_DIR=git_dir, ARM_VARIANT=product, ImageOS="ubuntu24",
+                           ImageVersion="20261201.1", RESOLVED_BASE="mirror/image@sha256:" + "a" * 64,
+                           ARM_CMAKE_FLAGS=flags)
+                for image in images:
+                    for change in ("remove", "duplicate"):
+                        with self.subTest(product=product, image=image, change=change):
+                            extra_image = output / ("w" + image[1:])
+                            if change == "remove":
+                                (output / image).rename(extra_image.with_name("kept"))
+                            else:
+                                extra_image.write_text(image)
+                            refused = subprocess.run(["python3", "-c", bind], cwd=tmp, env=env,
+                                                     capture_output=True, text=True)
+                            if change == "remove":
+                                extra_image.with_name("kept").rename(output / image)
+                            else:
+                                extra_image.unlink()
+                            self.assertNotEqual(0, refused.returncode)
+                            self.assertIn("expected one ARM output ending " + image[1:], refused.stderr)
+                subprocess.run(["python3", "-c", bind], cwd=tmp, env=env, check=True)
+                build = json.loads((output / "arm-build-manifest.json").read_bytes())
+                self.assertEqual("ubuntu24:20261201.1", build.get("runner_image"))
+                self.assertEqual(env["RESOLVED_BASE"], build.get("builder_image"))
+                self.assertEqual(flags, build.get("cmake_flags"))
+        self.assertIn("cmake ${ARM_CMAKE_FLAGS} /root/keepkey-firmware", job)
+        self.assertRegex(job, r"ARM_CMAKE_FLAGS: .*\$\{\{ matrix.cmake_flags \}\}")
 
     def test_release_stages_only_verified_evidence(self):
-        import hashlib
-        import textwrap
-
         script = (ROOT / ".github/workflows/release.yml").read_text()
         prepare = script.split("- name: Prepare the audited binaries")[1]
-        stage = textwrap.dedent(prepare.split("python3 - <<'PY'\n")[1].split("\n          PY")[0])
-        assets = script.split("- name: Prepare release assets")[1].split("run: |")[1]
-        copy = textwrap.dedent(assets.split("ls -lh release-assets/")[0])
+        stage = workflow_python(script, "Prepare the audited binaries")
+        record_step = script.split("- name: Record build provenance")[1].split("run: |")[1].split("\n\n")[0]
         self.assertIn("EXPECTED_REPORT: ${{ needs.validate.outputs.report_sha256 }}", prepare)
         self.assertIn("report_sha256: ${{ steps.presign.outputs.report_sha256 }}", script)
         for product in ("full", "bitcoin-only"):
@@ -136,18 +325,23 @@ class BuildEntrypoints(unittest.TestCase):
                     path.write_bytes(path.name.encode())
                     return hashlib.sha256(path.read_bytes()).hexdigest()
 
-                files = []
-                for ext in ("bin", "elf"):
-                    src = arm / ("build-firmware.keepkey." + ext)
-                    files.append({"name": src.name, "sha256": record(src)})
-                info = {"arm": {"variants": {product: {"files": files}}}}
+                sources = [arm / name for name in ("build-firmware.keepkey.bin", "build-firmware.keepkey.elf",
+                                                    "firmware.keepkey.map", "stack-usage.tgz")]
+                files = [{"name": path.name, "sha256": record(path)} for path in sources]
+                builder = dict(runner_image="ubuntu24:20261201.1", builder_image="mirror/image@sha256:" + "a" * 64,
+                               cmake_flags="-DCMAKE_BUILD_TYPE=MinSizeRel" +
+                               (" -DKK_BITCOIN_ONLY=ON" if product == "bitcoin-only" else ""))
+                build = arm / "arm-build-manifest.json"
+                build.write_text(json.dumps(dict(variant=product, files=files, **builder)))
+                evidence = dict(files=files, manifest_sha256=hashlib.sha256(build.read_bytes()).hexdigest())
+                info = {"arm": {"variants": {product: evidence}}}
                 html = report / "test-evidence.html"
                 pdf = report / "test-report.pdf"
                 for key, path in (("pdf", pdf), ("html", html)):
                     info[key] = {"path": path.name, "sha256": record(path)}
                 manifest = report / "test-report-manifest.json"
                 manifest.write_text(json.dumps(info))
-                env = dict(os.environ, PRODUCT=product,
+                env = dict(os.environ, PRODUCT=product, ImageOS="packager", BASE_IMAGE="package-image",
                            EXPECTED_REPORT=hashlib.sha256(manifest.read_bytes()).hexdigest())
 
                 def run():
@@ -155,33 +349,146 @@ class BuildEntrypoints(unittest.TestCase):
                     return subprocess.run(["python3", "-c", stage], cwd=root, env=env,
                                           capture_output=True)
 
-                for path in (manifest, src, pdf, html):
-                    data = path.read_bytes()
-                    path.write_bytes(data + b" ")
-                    self.assertNotEqual(run().returncode, 0, path)
-                    path.write_bytes(data)
+                for path in (manifest, *sources, pdf, html, build):
+                    with self.subTest(changed=path.name):
+                        data = path.read_bytes()
+                        path.write_bytes(data + b" ")
+                        changed = run()
+                        path.write_bytes(data)
+                        self.assertNotEqual(changed.returncode, 0, path)
                 html.unlink()
                 self.assertNotEqual(run().returncode, 0)
                 record(html)
                 result = run()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                artifacts = root / "artifacts"
-                (root / "release").rename(artifacts)
-                for name in ("HASHES.txt", "PROVENANCE.txt", "unrelated.html"):
-                    (artifacts / name).touch()
-                subprocess.check_call(["bash", "-ec", copy], cwd=root)
-                published = root / "release-assets"
-                self.assertEqual((published / html.name).read_bytes(), html.read_bytes())
-                self.assertFalse((published / "unrelated.html").exists())
-                self.assertEqual((published / "presign-test-report.pdf").read_bytes(), pdf.read_bytes())
-                self.assertEqual((published / "presign-evidence-manifest.json").read_bytes(),
+                staged = root / "release"
+                for source in sources[:2]:
+                    self.assertEqual(source.read_bytes(), (staged / source.name.removeprefix("build-")).read_bytes())
+                self.assertEqual((staged / html.name).read_bytes(), html.read_bytes())
+                self.assertEqual((staged / "presign-test-report.pdf").read_bytes(), pdf.read_bytes())
+                self.assertEqual((staged / "presign-evidence-manifest.json").read_bytes(),
                                  manifest.read_bytes())
+                suffix = "" if product == "full" else "-bitcoin-only"
+                step = record_step.replace("${{ matrix.variant }}", product).replace("${{ matrix.suffix }}", suffix)
+                step = step.replace("${{ needs.validate.outputs.ci_run_id }}", "123")
+                step = step.replace("${{ needs.validate.outputs[matrix.arm_output] }}", "artifact-" + product)
+                step = step.replace("${{ matrix.cmake_flags }}", "-DPACKAGING=1")
+                subprocess.run(["bash", "-ec", step], cwd=staged, env=env, check=True, capture_output=True)
+                provenance = (staged / ("PROVENANCE" + suffix + ".txt")).read_text().splitlines()
+                for key, value in builder.items():
+                    with self.subTest(product=product, field=key):
+                        recorded = [line for line in provenance if line.startswith(key + "=")]
+                        self.assertEqual([key + "=" + value], recorded)
+                    for invalid in (None, "two\nlines"):
+                        with self.subTest(product=product, field=key, invalid=invalid):
+                            malformed = dict(variant=product, files=files, **builder)
+                            if invalid is None:
+                                del malformed[key]
+                            else:
+                                malformed[key] = invalid
+                            build.write_text(json.dumps(malformed))
+                            evidence["manifest_sha256"] = hashlib.sha256(build.read_bytes()).hexdigest()
+                            manifest.write_text(json.dumps(info))
+                            env["EXPECTED_REPORT"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+                            refused = run()
+                            self.assertNotEqual(0, refused.returncode)
+                            self.assertIn(("invalid ARM build provenance: " + key).encode(), refused.stderr)
+
+    def test_release_assets_require_both_products(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        assets = script.split("- name: Prepare release assets")[1].split("run: |")[1]
+        copy = assets.split("ls -lh release-assets/")[0].replace(
+            "${{ needs.validate.outputs.fw_version }}", "7.17.0")
+        required = ["presign-test-report.pdf", "test-evidence.html", "presign-evidence-manifest.json"]
+        for suffix in ("", "-bitcoin-only"):
+            required.extend([f"firmware.keepkey.v7.17.0{suffix}.bin", f"firmware.keepkey.v7.17.0{suffix}.elf",
+                             f"HASHES{suffix}.txt", f"PROVENANCE{suffix}.txt"])
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts, published = Path(tmp, "artifacts"), Path(tmp, "release-assets")
+            artifacts.mkdir()
+            for name in required + ["unrelated.html", "firmware.keepkey.v7.16.0.bin", "HASHES-old.txt"]:
+                (artifacts / name).write_text(name)
+
+            def run():
+                shutil.rmtree(published, ignore_errors=True)
+                return subprocess.run(["bash", "-ec", copy], cwd=tmp, capture_output=True, text=True)
+
+            for name in required:
+                with self.subTest(name=name):
+                    path = artifacts / name
+                    path.unlink()
+                    missing = run()
+                    path.touch()
+                    empty = run()
+                    path.write_text(name)
+                    self.assertNotEqual(0, missing.returncode)
+                    self.assertNotEqual(0, empty.returncode)
+                    self.assertIn(name, missing.stdout)
+                    self.assertIn(name, empty.stdout)
+            link = artifacts / "HASHES.txt"
+            link.unlink()
+            link.symlink_to("HASHES-old.txt")
+            self.assertNotEqual(0, run().returncode)
+            link.unlink()
+            link.write_text(link.name)
+            result = run()
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertCountEqual(required, [p.name for p in published.iterdir()])
+            for name in required:
+                self.assertEqual(name, (published / name).read_text())
+
+    def test_emulator_root_policy_at_all_three_gates(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        release = (ROOT / ".github/workflows/release.yml").read_text()
+        production = bytes.fromhex("027c1fde75db6c36393e095e0dc5ab9a5bcf1ae9eb92b5d36e212a2bf7f8a6e321")
+        alpha = bytes.fromhex("02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7")
+        for script, step, end, directory in (
+                (ci, "Assert ClearSign root in emulator libraries", "- name: Upload emulator libraries", "emulator-libs"),
+                (ci, "Stage release assets", "# Traceability", "release-dylib"),
+                (release, "Attach emulator libraries", "cp emulator-libs/", "emulator-libs")):
+            section = script.split("- name: " + step, 1)[1].split(end, 1)[0]
+            gate = textwrap.dedent(section[section.index("          python3 "):])
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
+                libs = Path(tmp, directory)
+                libs.mkdir()
+                paths = [libs / name for name in ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll")]
+
+                def run():
+                    return subprocess.run(["bash", "-ec", gate], cwd=tmp, capture_output=True, text=True)
+
+                for path in paths:
+                    path.write_bytes(production)
+                valid = run()
+                self.assertEqual(0, valid.returncode, valid.stderr)
+                for path in paths:
+                    for invalid in (b"", b"unrelated", alpha, production + alpha, None):
+                        with self.subTest(step=step, library=path.name, invalid=invalid):
+                            if invalid is None:
+                                path.unlink()
+                            else:
+                                path.write_bytes(invalid)
+                            result = run()
+                            path.write_bytes(production)
+                            self.assertNotEqual(0, result.returncode)
+                            self.assertIn(path.name, result.stderr)
 
     def test_bootloader_inspection(self):
         script = (ROOT / ".github/workflows/release.yml").read_text()
         gate = script.split("stop rather than publish it.")[1].split("\n\n")[0]
         for stub in ("ls(){ return 7; }", "ls(){ echo bootloader; }; grep(){ return 7; }"):
             self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+        with tempfile.TemporaryDirectory() as d:
+            assets = Path(d, "release-assets")
+            assets.mkdir()
+            for name in ("firmware.keepkey.v7.17.0.bin", "HASHES.txt"):
+                (assets / name).write_text(name)
+            clean = subprocess.run(["bash", "-ec", gate], cwd=d, capture_output=True, text=True)
+            self.assertEqual(0, clean.returncode, clean.stdout)
+            (assets / "BootLoader.v2.1.5.bin").write_text("bootloader")
+            found = subprocess.run(["bash", "-ec", gate], cwd=d, capture_output=True, text=True)
+            self.assertNotEqual(0, found.returncode)
+            self.assertIn("A bootloader artifact reached the release assets", found.stdout)
 
     def test_manifest_arguments(self):
         with tempfile.TemporaryDirectory() as d:
@@ -247,14 +554,30 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertIn("test_cosmos_memos.py", (scripts / "python-keepkey-tests.sh").read_text())
         self.assertIn("cosmos-memos", (scripts / "validate-integration.sh").read_text())
 
-        import re, runpy
+        import runpy
         report = runpy.run_path(str(ROOT / "scripts/generate-test-report.py"))
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "junit-cosmos-memos.xml")
             names = re.findall(r"def (test_\w+)", (scripts / "test_cosmos_memos.py").read_text())
-            path.write_text("<testsuite>" + "".join(f'<testcase classname="test_cosmos_memos.TestCosmosMemos" name="{n}"><skipped/></testcase>' for n in names) + "</testsuite>")
-            with self.assertRaises(RuntimeError):
-                report["require_cosmos"](path)
+            self.assertEqual(7, len(names))
+
+            def write(cases):
+                path.write_text("<testsuite>" + "".join(
+                    f'<testcase classname="test_cosmos_memos.TestCosmosMemos" name="{n}">{body}</testcase>'
+                    for n, body in cases) + "</testsuite>")
+
+            write((n, "") for n in names)
+            self.assertEqual(path, report["require_cosmos"](path))
+            for name in names:
+                for change in ("removed", "skipped", "failed"):
+                    with self.subTest(case=name, change=change):
+                        if change == "removed":
+                            write((n, "") for n in names if n != name)
+                        else:
+                            body = "<skipped/>" if change == "skipped" else "<failure/>"
+                            write((n, body if n == name else "") for n in names)
+                        with self.assertRaisesRegex(RuntimeError, "Cosmos memo case " + name[len("test_"):] + "$"):
+                            report["require_cosmos"](path)
 
             case = report["ET"].fromstring('<testcase status="notrun" result="suppressed"/>')
             self.assertEqual("skip", report["case_status"](case))

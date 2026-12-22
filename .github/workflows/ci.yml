@@ -1,14 +1,16 @@
 # KeepKey Firmware CI Pipeline
 #
-# FAIL FAST — quick checks gate everything, no wasted compute.
+# Lint, submodule and secret checks gate product builds. Static analysis
+# and crypto tests run independently and feed ci-gate.
 #
-# Stage 1: GATE (seconds, no Docker)
+# Stage 1: GATE (independent checks)
 #   ├─ lint-format        clang-format diff check
 #   ├─ static-analysis    cppcheck static analysis
 #   ├─ secret-scan        gitleaks credential detection
-#   └─ check-submodules   verify all deps present
+#   ├─ check-submodules   verify all deps present
+#   └─ crypto-tests       standalone crypto suite
 #
-# Stage 2: BUILD (parallel, gated by Stage 1)
+# Stage 2: BUILD (parallel after the three build prerequisites)
 #   ├─ build-python-tests Python test environment for each product
 #   ├─ build-emulator     Docker image → artifact  [matrix: full / bitcoin-only]
 #   └─ build-arm-firmware cross-compile → .bin/.elf (downloadable)  [same matrix]
@@ -19,8 +21,9 @@
 #   ├─ python-workers          isolated screenshots, contracts and broad tests
 #   └─ python-integration-tests  verify and combine evidence for each product
 #
-# Stage 4: PUBLISH (manual trigger, all tests must pass)
-#   └─ publish-emulator   DockerHub push, full/default variant only (workflow_dispatch only)
+# Stage 4: PUBLISH (after ci-gate and release-evidence-gate)
+#   ├─ publish-emulator        full DockerHub image on manual request
+#   └─ publish-emulator-libs   rolling macOS and Windows pair on develop and alpha pushes
 
 name: CI
 defaults:
@@ -51,12 +54,10 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Every job here only reads the repository: checkout, build, and run tests.
-# Artifacts move between jobs over the run-scoped artifact token, the GHCR
-# mirror read is anonymous with an explicit fallback, and the DockerHub push
-# authenticates with its own credentials -- nothing needs a writable
-# GITHUB_TOKEN. Declaring the floor once at the workflow level applies it to
-# all jobs, so a new job cannot silently inherit write scope.
+# Jobs default to read-only repository access. Only publish-emulator-libs
+# requests contents write access to update the rolling prerelease. It reads
+# CI history for legacy versions. Artifacts use the run-scoped token, GHCR
+# login is optional and DockerHub uses separate credentials.
 #
 # This closes code-scanning rule actions/missing-workflow-permissions, which
 # had one alert open per job.
@@ -76,7 +77,7 @@ env:
 
 jobs:
   # ═══════════════════════════════════════════════════════════
-  # STAGE 1: GATE — kill bad PRs in seconds
+  # STAGE 1: GATE — independent checks
   # ═══════════════════════════════════════════════════════════
 
   lint-format:
@@ -303,6 +304,7 @@ jobs:
       - name: Validate release report evidence gates
         run: |
           python3 -B -m unittest tools/test_build_entrypoints.py
+          python3 -B -m unittest discover -s unittests/host -p test_emulator_release.py -v
           sh scripts/release/hash-manifest.sh --self-test
           python3 -B -m unittest scripts/emulator/test_ci_shard.py
           sh scripts/preflight_test.sh
@@ -311,6 +313,7 @@ jobs:
           python3 -B -m unittest scripts/test_safe_incident_gate.py
           python3 -B -m unittest discover -s unittests/firmware -p test_eip712_corpus_gen.py -v
           python3 -B -m unittest discover -s fuzzer/corpus -p test_make_seeds.py -v
+          python3 -B -m unittest discover -s unittests/firmware -p test_monero_vectors_gen.py -v
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.
           pip install --quiet --require-hashes -r tools/requirements-sram.txt
           PYTHONPATH=tools python3 -B -m unittest tools/test_check_sram_budget.py
@@ -371,7 +374,7 @@ jobs:
           fi
 
   # ═══════════════════════════════════════════════════════════
-  # STAGE 2: BUILD — compile only after gate passes
+  # Standalone crypto tests run alongside the initial checks.
   # ═══════════════════════════════════════════════════════════
 
   crypto-tests:
@@ -437,7 +440,7 @@ jobs:
           fi
 
   # ═══════════════════════════════════════════════════════════
-  # STAGE 2: BUILD — compile only after gate passes
+  # STAGE 2: BUILD — wait for lint, submodules and secret scan
   # ═══════════════════════════════════════════════════════════
 
   build-emulator:
@@ -494,8 +497,9 @@ jobs:
         run: |
           # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
           # pulled, else the same digest from Docker Hub. Every consumer below
-          # (docker build, docker run, compose build) is handed RESOLVED_BASE
-          # rather than re-tagging, which would need an invalid digest-form tag.
+          # gets RESOLVED_BASE itself, as a build argument or as the image it
+          # runs, rather than re-tagging, which would need an invalid
+          # digest-form tag.
           #
           # stderr is deliberately not suppressed: the fallback stops a mirror
           # problem being fatal, but hiding the error makes auth vs missing tag
@@ -535,7 +539,7 @@ jobs:
             curl -fsS http://127.0.0.1:5000/health &&
               docker exec smoke python3 -c 'import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); s.sendto(b"PINGPING", ("127.0.0.1", 11044)); sys.exit(s.recv(64) != b"PONGPONG")'
           }
-          for attempt in $(seq 20); do
+          for _ in $(seq 20); do
             probe && break
             sleep 2
           done
@@ -576,6 +580,9 @@ jobs:
       packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Pass the same options to CMake and the audited build manifest.
+      ARM_CMAKE_FLAGS: -C /root/keepkey-firmware/cmake/caches/device.cmake -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_COLOR_MAKEFILE=ON ${{ matrix.cmake_flags }}
     strategy:
       fail-fast: false
       # Both release variants must compile on every PR. Without the
@@ -628,8 +635,9 @@ jobs:
         run: |
           # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
           # pulled, else the same digest from Docker Hub. Every consumer below
-          # (docker build, docker run, compose build) is handed RESOLVED_BASE
-          # rather than re-tagging, which would need an invalid digest-form tag.
+          # gets RESOLVED_BASE itself, as a build argument or as the image it
+          # runs, rather than re-tagging, which would need an invalid
+          # digest-form tag.
           #
           # stderr is deliberately not suppressed: the fallback stops a mirror
           # problem being fatal, but hiding the error makes auth vs missing tag
@@ -662,10 +670,7 @@ jobs:
             -v ${{ github.workspace }}:/root/keepkey-firmware:z \
             "${RESOLVED_BASE}" /bin/sh -ec "\
               mkdir /root/build; cd /root/build; \
-              cmake -C /root/keepkey-firmware/cmake/caches/device.cmake /root/keepkey-firmware \
-                ${{ matrix.cmake_flags }} \
-                -DCMAKE_BUILD_TYPE=MinSizeRel \
-                -DCMAKE_COLOR_MAKEFILE=ON; \
+              cmake ${ARM_CMAKE_FLAGS} /root/keepkey-firmware; \
               make; \
               mkdir -p /root/keepkey-firmware/bin; \
               cp bin/*.bin /root/keepkey-firmware/bin/; \
@@ -763,8 +768,11 @@ jobs:
               return value.hexdigest()
 
           images = sorted(glob.glob("bin/*.bin") + glob.glob("bin/*.elf"))
-          if not images:
-              raise SystemExit("no ARM outputs found")
+          # The release packages only the firmware image and its ELF: both
+          # must be here, once each.
+          for suffix in ("-firmware.keepkey.bin", "-firmware.keepkey.elf"):
+              if sum(path.endswith(suffix) for path in images) != 1:
+                  raise SystemExit("expected one ARM output ending " + suffix)
           files = []
           for path in images + ["bin/firmware.keepkey.map", "bin/stack-usage.tgz"]:
               files.append({
@@ -782,6 +790,9 @@ jobs:
                   ["git", "rev-parse", "HEAD:deps/python-keepkey"],
                   text=True).strip(),
               "variant": os.environ["ARM_VARIANT"],
+              "runner_image": os.environ["ImageOS"] + ":" + os.environ["ImageVersion"],
+              "builder_image": os.environ["RESOLVED_BASE"],
+              "cmake_flags": os.environ["ARM_CMAKE_FLAGS"].strip(),
               "files": files,
           }
           with open("bin/arm-build-manifest.json", "w", encoding="utf-8") as handle:
@@ -905,8 +916,9 @@ jobs:
         run: |
           # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
           # pulled, else the same digest from Docker Hub. Every consumer below
-          # (docker build, docker run, compose build) is handed RESOLVED_BASE
-          # rather than re-tagging, which would need an invalid digest-form tag.
+          # gets RESOLVED_BASE itself, as a build argument or as the image it
+          # runs, rather than re-tagging, which would need an invalid
+          # digest-form tag.
           #
           # stderr is deliberately not suppressed: the fallback stops a mirror
           # problem being fatal, but hiding the error makes auth vs missing tag
@@ -1135,9 +1147,9 @@ jobs:
   # GNU ld link is gone (only lib/board/keepkey_board.c defines it), but
   # a Linux run of this job has not been added yet.
   #
-  # Why a separate job from python-integration-tests:
+  # Why separate from the UDP integration jobs:
   #   - Different artifact: .dylib (in-process FFI), not the kkemu
-  #     UDP binary the existing job builds.
+  #     UDP binary that build-emulator builds and python-workers runs.
   #   - Different transport in tests: KK_TRANSPORT=dylib instead of UDP.
   #   - Catches a class of bugs the UDP path hides — the standalone
   #     kkemu binary has its own poll thread; the dylib does not, so
@@ -1361,11 +1373,9 @@ jobs:
             --output test-reports/emulator/standalone-backoff.json
 
       # ── Windows emulator DLL (cross-compiled from this macOS runner) ──
-      # Uses cmake/toolchains/mingw-w64-x86_64.cmake, so no Windows runner
-      # is needed. BLOCKING on purpose: the DLL and the dylib are the same
-      # deliverable on two platforms, and this job is the only place either
-      # is built. When the cross-build was non-blocking, a regression here
-      # produced a macOS-only set and stayed green.
+      # This cross-build supplies the published DLL alongside the macOS
+      # dylib. Both are required. The separate windows-dylib-build job
+      # checks the Linux cross-build without publishing its output.
       - name: Install MinGW-w64
         run: brew install mingw-w64
 
@@ -1426,20 +1436,7 @@ jobs:
         # KK_CLEARSIGN_TEST_ROOT at startup, so no lib may carry its bytes.
         # publish-emulator-libs checks the same bytes again.
         run: |
-          python3 - <<'EOF'
-          import sys
-          PRODUCTION_ROOT = bytes.fromhex(
-              "027c1fde75db6c36393e095e0dc5ab9a5bcf1ae9eb92b5d36e212a2bf7f8a6e321")
-          ALPHA_ROOT = bytes.fromhex(
-              "02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7")
-          for name in ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll"):
-              data = open("emulator-libs/" + name, "rb").read()
-              if PRODUCTION_ROOT not in data:
-                  sys.exit("::error::%s does not contain the production ClearSign root" % name)
-              if ALPHA_ROOT in data:
-                  sys.exit("::error::%s contains the alpha ClearSign root" % name)
-              print("Production ClearSign root present, alpha root absent: %s" % name)
-          EOF
+          python3 scripts/release/check-emulator-roots.py emulator-libs
 
       - name: Upload emulator libraries
         # Always upload, even on later test failure — the binaries are
@@ -1466,8 +1463,8 @@ jobs:
         run: |
           pip install -e .
           # python-keepkey's setup.py doesn't list pytest as a dep;
-          # the existing python-integration-tests job runs inside a
-          # Docker image that has it baked. We're running on a vanilla
+          # the python-workers job runs inside a Docker image that has
+          # it baked. We're running on a vanilla
           # macos runner so we install it explicitly. Pin pytest-timeout
           # too — even though pytest-timeout can't break the dylib's C
           # busy-loop (documented at length in the test_dylib_confirm_flow
@@ -1619,7 +1616,7 @@ jobs:
           done
 
   # ═══════════════════════════════════════════════════════════
-  # STAGE 4: PUBLISH — manual trigger only, all tests must pass
+  # STAGE 4: PUBLISH — manual DockerHub push and rolling library prerelease
 
   # ═══════════════════════════════════════════════════════════
   # GATE: one authoritative answer for the whole graph
@@ -1741,7 +1738,8 @@ jobs:
   # macOS dylib and Windows DLL ship together, always. They are
   # one deliverable on two platforms; a release carrying only
   # one is a broken release, not a partial success, so every
-  # check here is fatal.
+  # asset and promotion check here is fatal. Once the new set
+  # is live, a failed tag move or draft cleanup only warns.
   # ═══════════════════════════════════════════════════════════
   publish-emulator-libs:
     concurrency: emulator-dylib-latest
@@ -1754,6 +1752,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # Resolve the last unnumbered VERSION.txt against its CI push run.
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -1767,37 +1767,14 @@ jobs:
       - name: Stage release assets
         run: |
           FW_VERSION=$(sed -n '/^project/,/)/p' CMakeLists.txt | grep -oP '\d+\.\d+\.\d+')
-          # Both binaries or no publish. The upload side already enforces
-          # this; asserting again here means a hand-crafted or partially
-          # expired artifact cannot slip a one-platform release through.
-          for asset in libkkemu-macos-arm64.dylib libkkemu-win-x64.dll; do
-            test -f "release-dylib/$asset" || \
-              (echo "::error::$asset missing — refusing to publish a partial emulator release" && exit 1)
-          done
-          # Every 7.16+ build compiles in the production ClearSign root, and
-          # Vault turns certified ClearSign on from the firmware version alone,
-          # so a lib without the root's 33 bytes would refuse every
-          # certificate. The alpha root is an emulator test root read from
-          # KK_CLEARSIGN_TEST_ROOT, never compiled in. Refuse to publish
-          # either mistake.
-          python3 - <<'EOF'
-          import sys
-          PRODUCTION_ROOT = bytes.fromhex(
-              "027c1fde75db6c36393e095e0dc5ab9a5bcf1ae9eb92b5d36e212a2bf7f8a6e321")
-          ALPHA_ROOT = bytes.fromhex(
-              "02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7")
-          for name in ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll"):
-              data = open("release-dylib/" + name, "rb").read()
-              if PRODUCTION_ROOT not in data or ALPHA_ROOT in data:
-                  sys.exit("::error::%s does not carry exactly the production "
-                           "ClearSign root -- refusing to publish it." % name)
-              print("Production ClearSign root present, alpha root absent: %s" % name)
-          EOF
+          # Recheck both libraries after artifact transfer.
+          python3 scripts/release/check-emulator-roots.py release-dylib
           # Traceability — which firmware/commit these binaries correspond to.
           {
             echo "firmware_version=${FW_VERSION}"
             echo "commit=${GITHUB_SHA}"
             echo "branch=${GITHUB_REF_NAME}"
+            echo "run_number=${GITHUB_RUN_NUMBER}"
             date -u +built_at=%Y-%m-%dT%H:%M:%SZ
           } > release-dylib/VERSION.txt
           cat release-dylib/VERSION.txt
@@ -1807,35 +1784,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A rerun of an older run must not roll the libraries back.
+          # Reject stale branch tips here. The publisher also compares run
+          # numbers across both branches under the shared concurrency lock.
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
           if [ "$head" != "$GITHUB_SHA" ]; then
             echo "::notice::$GITHUB_REF_NAME is at $head; not publishing $GITHUB_SHA"
             exit 0
           fi
-          # Idempotent: create the rolling tag on first use, then replace
-          # its assets in place. The notes are rewritten on every publish
-          # because they name the branch and commit of the libs now attached.
           NOTES="Rolling build of the KeepKey emulator native libraries.
 
           - \`libkkemu-macos-arm64.dylib\` — macOS Apple Silicon
           - \`libkkemu-win-x64.dll\` — Windows x86_64 (MinGW cross-build)
-          - \`VERSION.txt\` — firmware version + commit these correspond to
+          - \`VERSION.txt\` — firmware version, commit, branch and CI run number
 
           Current build: \`${GITHUB_REF_NAME}\` at \`${GITHUB_SHA}\`.
           The libs compile in the production ClearSign root. Certificates
           signed by the alpha test root verify only when the host sets
           \`KK_CLEARSIGN_TEST_ROOT\` before the emulator starts.
 
-          Both platforms are published together; CI fails rather than
-          shipping one without the other. Updated on every push to
-          \`develop\` and \`alpha\`. Not a signed firmware release."
-          if ! gh release view emulator-dylib-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create emulator-dylib-latest --repo "$GITHUB_REPOSITORY" \
-              --prerelease --title "Emulator libraries (rolling)" --notes "First upload pending"
-          fi
-          gh release upload emulator-dylib-latest release-dylib/* \
-            --repo "$GITHUB_REPOSITORY" --clobber
-          gh release download emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --dir uploaded
-          diff -r release-dylib uploaded
-          gh release edit emulator-dylib-latest --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
+          CI publishes both platforms together from the newest eligible
+          \`develop\` or \`alpha\` push. This prerelease contains emulator
+          libraries only."
+          python3 scripts/release/publish-emulator-libs.py "$NOTES"

@@ -31,7 +31,10 @@
  * construct_tx_with_tx_key does for RingCT type 6 (CLSAG + Bulletproofs+,
  * view tags, hard fork 16 or later): the tx prefix, the tx extra, every
  * output key, view tag, commitment and encrypted amount, the range proof and
- * every CLSAG. The host stores only public pieces, each with a device MAC.
+ * every CLSAG. The host stores only public pieces. Those it must hand back
+ * carry a device MAC: each output (dst_hmacs), each vini and each
+ * pseudo-output. Output data, the tx extra, the range proof and the sealed
+ * CLSAGs are only relayed and carry none.
  *
  * SECRETS. The spend and view keys, the per-transaction master K, the
  * output masks and pseudo-output masks never leave the device. Only final,
@@ -62,8 +65,9 @@
  * ChaCha20-Poly1305 using le32(position) followed by eight zero bytes as
  * the nonce. Only final releases Kopen after signing every input in order.
  *
- * FAILURE. Every function that fails ends the session and wipes it; the
- * host restarts from review. There is no half state. The session lives in
+ * FAILURE. Every session step (begin through final) that fails ends the
+ * session and wipes it; review is stateless and only refuses. The host
+ * restarts from review. There is no half state. The session lives in
  * the shared CONFIDENTIAL signing-session arena (signing_session.h, owner
  * SIGNING_SESSION_MONERO_TX) and expires MONERO_TX_SESSION_MS after begin.
  *
@@ -72,9 +76,9 @@
  * the declared amount. Every other output is shown as a recipient, even
  * when its amount is zero. Without declared change both are recipients.
  * Ring size 16, 1..64 inputs, at most one integrated destination with an
- * 8-byte payment ID. Additional tx keys are produced when distinct
- * recipients include both standard addresses and subaddresses, or more
- * than one subaddress. */
+ * 8-byte payment ID and no other distinct paid recipient. Additional
+ * tx keys are produced when distinct recipients include both standard
+ * addresses and subaddresses, or more than one subaddress. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -85,6 +89,12 @@
 #include "messages-monero.pb.h"
 
 #define MONERO_TX_RING_SIZE 16u
+/* An encoded vini: 02 00 count, a varint per ring offset, the key image.
+ * Offsets are strictly increasing deltas that sum below 2^64, so at most
+ * one needs 10 bytes and the rest at most 9. */
+#define MONERO_TX_VINI_MIN_BYTES (3u + MONERO_TX_RING_SIZE + 32u)
+#define MONERO_TX_VINI_MAX_BYTES \
+  (3u + 10u + (MONERO_TX_RING_SIZE - 1u) * 9u + 32u)
 #define MONERO_TX_OUTPUTS 2u
 #define MONERO_TESTNET_ZERO "Monero TESTNET zero"
 #define MONERO_STAGENET_ZERO "Monero STAGENET zero"
@@ -112,10 +122,10 @@ typedef enum {
   MONERO_TX_ERR_RCT_TYPE,     /* range proof version is not 4 (BP+) */
   MONERO_TX_ERR_INPUT_COUNT,  /* not 1..64 inputs */
   MONERO_TX_ERR_PAYMENT_ID,   /* payment ID is not 8 bytes, or unpaired */
-  MONERO_TX_ERR_INTEGRATED,   /* more than one integrated destination */
+  MONERO_TX_ERR_INTEGRATED,   /* >1 integrated address or another payee */
   MONERO_TX_ERR_POINT,        /* a key is not a canonical prime-order point */
   MONERO_TX_ERR_SCALAR,       /* a scalar is not canonical */
-  MONERO_TX_ERR_CHANGE,       /* declared change is not the wallet's own */
+  MONERO_TX_ERR_CHANGE,       /* no unique own-address and amount match */
   MONERO_TX_ERR_AMOUNT,       /* amounts overflow 64 bits */
   MONERO_TX_ERR_RING,         /* ring unsorted, duplicated or malformed */
   MONERO_TX_ERR_NOT_OWNED,    /* the real output is not this wallet's */
@@ -146,7 +156,6 @@ typedef struct {
   uint32_t num_inputs;
   uint64_t fee;
   uint64_t total; /* every recipient amount plus the fee */
-  uint64_t unlock_time;
   bool has_payment_id;
   uint8_t payment_id[8];
   MoneroTxReviewOutput outputs[MONERO_TX_OUTPUTS];
@@ -194,6 +203,9 @@ MoneroTxResult monero_tx_sign_input(const MoneroTxSignInputRequest* request,
                                     void* progress_ctx);
 /* Releases Kopen and payment-proof transaction keys only after all inputs. */
 MoneroTxResult monero_tx_final(MoneroTxFinalAck* ack);
+
+/* Reviewed network for signing progress. Defaults to mainnet when idle. */
+uint32_t monero_tx_network(void);
 
 /* Inputs and position, for the progress display. False without a session. */
 bool monero_tx_progress(uint32_t* inputs, uint32_t* signed_inputs);

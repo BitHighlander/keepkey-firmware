@@ -73,7 +73,6 @@ class FixtureChecks(unittest.TestCase):
 
     def test_occupied_socket_stops_before_launch(self):
         import socket
-        from unittest.mock import patch
         from scripts.emulator.owned_emulator import owned_emulator
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as busy:
             busy.bind(("127.0.0.1", 0))
@@ -84,8 +83,7 @@ class FixtureChecks(unittest.TestCase):
                 launch.assert_not_called()
 
     def test_unrelated_pong_cannot_authorize_a_suite(self):
-        import tempfile
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock
         from scripts.emulator.owned_emulator import owned_emulator
         child = MagicMock()
         child.poll.return_value = None
