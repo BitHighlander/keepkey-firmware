@@ -47,8 +47,6 @@ enum {
 #define TX_OUT_BYTES 35u
 #define EXTRA_BYTES 110u /* 01 R | optional 04 02 R0 R1 | optional nonce */
 #define DEST_BYTES 73u   /* le64 amount | spend | view | flags */
-#define VINI_MIN_BYTES 35u
-#define VINI_MAX_BYTES 200u
 #define CLSAG_PLAIN_BYTES ((MONERO_TX_RING_SIZE + 2u) * 32u)
 
 /* Public keys and payment ID needed to build extra once all inputs arrive. */
@@ -108,7 +106,8 @@ _Static_assert(MONERO_TX_BPP_SCRATCH_BYTES <= XMR_FRAME_ARENA_FLOOR_BYTES &&
                "proving scratch must fit the frame arena");
 _Static_assert(sizeof(((MoneroTxAllOutSetAck*)0)->extra.bytes) >= EXTRA_BYTES,
                "tx extra does not fit its field");
-_Static_assert(sizeof(((MoneroTxSetInputAck*)0)->vini.bytes) >= VINI_MAX_BYTES,
+_Static_assert(sizeof(((MoneroTxSetInputAck*)0)->vini.bytes) >=
+                   MONERO_TX_VINI_MAX_BYTES,
                "vini does not fit its field");
 _Static_assert(sizeof(((MoneroTxSetOutputAck*)0)->bp_plus.bytes) >=
                    XMR_BPP_SERIALIZED_MAX,
@@ -738,7 +737,8 @@ typedef struct {
   bignum256modm mask;   /* its commitment mask */
   uint64_t amount;
   uint8_t real_index;
-  uint8_t vini[VINI_MAX_BYTES]; /* 02 | 00 | count | offsets | key image */
+  /* 02 | 00 | count | offsets | key image */
+  uint8_t vini[MONERO_TX_VINI_MAX_BYTES];
   size_t vini_size;
 } TxInput;
 
@@ -936,9 +936,11 @@ MoneroTxResult monero_tx_input_vini(const MoneroTxInputViniRequest* request) {
   result = MONERO_TX_ERR_STEP;
   if (s->vini_pos >= s->n_inputs) goto fail;
   result = MONERO_TX_ERR_REQUEST;
-  if (!request || !request->has_vini || request->vini.size < VINI_MIN_BYTES ||
-      request->vini.size > VINI_MAX_BYTES || !request->has_vini_hmac ||
-      request->vini_hmac.size != 32 || !request->has_orig_idx)
+  if (!request || !request->has_vini ||
+      request->vini.size < MONERO_TX_VINI_MIN_BYTES ||
+      request->vini.size > MONERO_TX_VINI_MAX_BYTES ||
+      !request->has_vini_hmac || request->vini_hmac.size != 32 ||
+      !request->has_orig_idx)
     goto fail;
   if (request->orig_idx < s->n_inputs) result = MONERO_TX_ERR_ORDER;
   if (request->orig_idx >= s->n_inputs ||
@@ -1215,12 +1217,12 @@ MoneroTxResult monero_tx_sign_input(const MoneroTxSignInputRequest* request,
   if (s->sign_pos >= s->n_inputs) goto fail;
   result = MONERO_TX_ERR_REQUEST;
   if (!request || !ack || !request->has_src || !request->has_vini ||
-      request->vini.size < VINI_MIN_BYTES ||
-      request->vini.size > VINI_MAX_BYTES || !request->has_vini_hmac ||
-      request->vini_hmac.size != 32 || !request->has_pseudo_out ||
-      request->pseudo_out.size != 32 || !request->has_pseudo_out_hmac ||
-      request->pseudo_out_hmac.size != 32 || !request->has_orig_idx ||
-      request->orig_idx >= s->n_inputs)
+      request->vini.size < MONERO_TX_VINI_MIN_BYTES ||
+      request->vini.size > MONERO_TX_VINI_MAX_BYTES ||
+      !request->has_vini_hmac || request->vini_hmac.size != 32 ||
+      !request->has_pseudo_out || request->pseudo_out.size != 32 ||
+      !request->has_pseudo_out_hmac || request->pseudo_out_hmac.size != 32 ||
+      !request->has_orig_idx || request->orig_idx >= s->n_inputs)
     goto fail;
   result = MONERO_TX_ERR_INTERNAL;
   if (!scratch || scratch_size < MONERO_TX_CLSAG_SCRATCH_BYTES ||

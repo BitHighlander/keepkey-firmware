@@ -270,6 +270,10 @@ class DeviceControls(unittest.TestCase):
             "NearSwap.", "ContactBookSigning.NearSwap", "ReviewHandlers.ZcashNear"))}
         self.assertGreaterEqual(sum(k.startswith("ContactBookSigning.") for k in orders), 24)
         self.assertIn("NearSwap.AuthenticatedCorpus", orders)
+        for key in ("NearSwap.VerifyClearsAReusedOutput",
+                    "ContactBookSigning.NearSwapLostSuccessClearsTheOrder",
+                    "ContactBookSigning.NearSwapCheckedTransferWithOwnerHint"):
+            self.assertIn(key, orders)
         self.assertIn("ReviewHandlers.ZcashNearDepositReplacesTheOutputPage", orders)
         # Its signed-TEX case refuses a payment that is not the 1Click order.
         tex = "ReviewHandlers.ZcashTexStep1PaysTheOwnOneTimeAddress"

@@ -121,7 +121,8 @@ def timestamp(value):
 
 
 def verify_quote(reply, order):
-    """The exact flat subset of SDK 0.1.26 accepted by the firmware."""
+    """The flat subset of SDK 0.1.26 this runner supports. Stricter than the
+    firmware, which also accepts a referral and a nonzero quote waiting time."""
     require(set(reply) - {"correlationId"} == {"quoteRequest", "quote", "timestamp", "signature"},
             "Unexpected provider envelope")
     request = dict(reply["quoteRequest"])
@@ -193,9 +194,21 @@ def check_pending(order, reply, proof, started):
 
 
 # The terminal reply of each single-step signer: its type and signature size
-# (None: a DER signature of at most 72 bytes).
+# (None: a DER signature, which XRP returns with its serialized transaction).
 SIGNED = {"sol": ("SolanaSignedTx", 64), "ton": ("TonSignedTx", 64),
           "trx": ("TronSignedTx", 65), "xrp": ("RippleSignedTx", None)}
+
+
+def is_der(sig):
+    """A whole DER ECDSA signature: a SEQUENCE of exactly two INTEGERs."""
+    if not 8 <= len(sig) <= 72 or sig[0] != 0x30 or sig[1] != len(sig) - 2:
+        return False
+    at = 2
+    for _ in range(2):
+        if at + 2 > len(sig) or sig[at] != 0x02 or not 1 <= sig[at + 1] <= 33:
+            return False
+        at += 2 + sig[at + 1]
+    return at == len(sig)
 
 
 def check_signature(source, result):
@@ -208,8 +221,8 @@ def check_signature(source, result):
         return
     name, size = SIGNED[ALIAS.get(source, source)]
     require(type(result).__name__ == name and
-            (len(result.signature) == size if size else 0 < len(result.signature) <= 72) and
-            (name not in ("TronSignedTx", "RippleSignedTx") or result.serialized_tx),
+            (len(result.signature) == size if size else is_der(result.signature)) and
+            (name != "RippleSignedTx" or result.serialized_tx),
             "Missing signature")
 
 

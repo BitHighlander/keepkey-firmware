@@ -67,7 +67,9 @@ def merge(parts, count, output):
             if len(set(expected)) != len(nodes):
                 raise ValueError("duplicate pytest identity")
             ordered = [None] * len(nodes)
-        if data != dict(manifest(nodes, index, count), exitstatus=0):
+        # JSON true and 2.0 compare equal to 1 and 2: require real integers.
+        if (any(type(data.get(k)) is not int for k in ("index", "count", "exitstatus")) or
+                data != dict(manifest(nodes, index, count), exitstatus=0)):
             raise ValueError("failed shard or inconsistent collection/assignment in %s" % worker)
 
         root = ET.parse(path).getroot()

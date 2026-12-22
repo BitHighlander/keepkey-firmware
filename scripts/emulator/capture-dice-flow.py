@@ -37,10 +37,13 @@ def check(ok, reply):
 
 
 def snap(name, private=False):
-    """Only a ceremony screen may withhold its layout."""
+    """A ceremony screen withholds its layout. Nothing of it is written."""
     time.sleep(0.3)
     layout = client.debug.read_layout()
-    if not layout and private:
+    if private:
+        if layout:
+            sys.exit("%s: a private screen returned a %d-byte layout"
+                     % (name, len(layout)))
         print(name, "skipped (private layout)")
         return
     if len(layout) != 2048:
@@ -61,9 +64,19 @@ def snap(name, private=False):
     print(path)
 
 
+def is_request(msg, code):
+    # An omitted code reads as the enum's default, ButtonRequest_Other.
+    return (isinstance(msg, proto.ButtonRequest) and msg.HasField("code") and
+            msg.code == code)
+
+
 def expect_dice_request(msg):
-    check(isinstance(msg, proto.ButtonRequest) and
-          msg.code == types.ButtonRequest_DiceRoll, msg)
+    check(is_request(msg, types.ButtonRequest_DiceRoll), msg)
+
+
+# The backup of a 256-bit seed: 24 words, one request per page. A page holds
+# at most four (three lines, a line break after every second word).
+MIN_WORD_PAGES, MAX_WORD_PAGES = 6, 24
 
 
 if not client.features.supports_dice_modes:
@@ -117,16 +130,16 @@ while isinstance(ret, proto.ButtonRequest):
 check(isinstance(ret, proto.EntropyRequest), ret)
 ret = client.call_raw(proto.EntropyAck(entropy=b'E' * 32))
 
-check(isinstance(ret, proto.ButtonRequest) and
-      ret.code == types.ButtonRequest_Other, ret)
+check(is_request(ret, types.ButtonRequest_Other), ret)
 snap("05-backup-explainer.png", private=True)
 client.debug.press_yes()
 ret = client.call_raw(proto.ButtonAck())
-check(isinstance(ret, proto.ButtonRequest), ret)
-while isinstance(ret, proto.ButtonRequest):
-    check(ret.code == types.ButtonRequest_ConfirmWord, ret)
+word_pages = 0
+while isinstance(ret, proto.ButtonRequest) and word_pages < MAX_WORD_PAGES:
+    check(is_request(ret, types.ButtonRequest_ConfirmWord), ret)
     client.debug.press_yes()
     ret = client.call_raw(proto.ButtonAck())
-check(isinstance(ret, proto.Success), ret)
+    word_pages += 1
+check(isinstance(ret, proto.Success) and word_pages >= MIN_WORD_PAGES, ret)
 snap("06-setup-complete.png")
 print("flow complete:", ret.message)

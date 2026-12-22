@@ -17,7 +17,6 @@ extern "C" {
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <map>
 #include <set>
 #include <string>

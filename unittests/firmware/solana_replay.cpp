@@ -1,14 +1,15 @@
 // Opt-in review diagnostic, SolanaReplay.DISABLED_DumpCertifiedReviews. Set
 // KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT and run, as one command:
-// ./firmware-unit --gtest_also_run_disabled_tests --gtest_filter=*ED_Dump*
+// ./bin/firmware-unit --gtest_also_run_disabled_tests --gtest_filter=*ED_Dump*
 // This exercises the review builders without checking the schema signature.
 // The issuer "Solana TEST ONLY" and fingerprint "00000000" are synthetic.
 //
 // Input, one case per line, tab separated:
 //   C name msg_hex signer_index payload_hex cert_hex root_pub_hex
 //   T name mint_hex symbol decimals sig_hex           (token definitions)
-// Case names are unique and not empty; every T row names a case. A field may
-// be empty, the last one included.
+// Case names are unique and not empty; every T row names a case. Only
+// payload_hex, cert_hex, symbol and sig_hex may be empty, so a T row may end
+// in a tab; every other field is required.
 // Output has four tab-separated columns per row, the first being the case
 // name. The other three columns, in emission order, are
 //   ix       index   type=<n> external=<0|1> data_len=<n>  (per instruction)

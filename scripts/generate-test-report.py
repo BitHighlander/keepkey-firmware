@@ -476,7 +476,8 @@ def release_missing_capabilities(cases):
 # What each release must report, per product. Defined here, reviewed with the
 # release, and NOT read from the firmware: a build that drops a capability
 # from its own list must not also drop it from what the release requires.
-# Capabilities of later releases (e.g. 7.16's permit2-review) are absent.
+# The 7.15.0 baseline lacks later capabilities such as permit2-review, which
+# the 7.17.0 contract below adds.
 RELEASE_CAPABILITIES = {
     "7.15.0": {
         "bitcoin-only": frozenset((
@@ -542,9 +543,9 @@ SUPPORTS_FLAG_CAPABILITY = {
 _DEVICE_SUITES = {
     "ctap2.cpp": {"CTAP2": 8},
     "ctap2_cbor.cpp": {"CTAP2CBOR": 6},
-    "fsm.cpp": {"AutoLockProgress": 37, "PinFailureLimit": 8},
+    "fsm.cpp": {"AutoLockProgress": 37, "PinFailureLimit": 9},
     "storage.cpp": {"Storage": 56},
-    "u2f.cpp": {"U2F": 5, "U2FWait": 29},
+    "u2f.cpp": {"U2F": 5, "U2FWait": 33},
 }
 _FULL_AUTO_LOCK = (
     "AbortedStreamProgressDoesNotDeferTheNextWorkflow",
@@ -591,8 +592,8 @@ def device_controls(product, fw_version):
     native = _DEVICE_SUITES.copy()
     if product == "full":
         # A suffix after the suite name limits collection to a method prefix.
-        native["fsm.cpp"] = {**native["fsm.cpp"], "NearSwap": 6,
-                             "ContactBookSigning.NearSwap": 32}
+        native["fsm.cpp"] = {**native["fsm.cpp"], "NearSwap": 7,
+                             "ContactBookSigning.NearSwap": 34}
         # The TEX step-1 test also carries the signed-TEX order refusal.
         native["review_handlers.cpp"] = {
             "ReviewHandlers.ZcashNear": 2,

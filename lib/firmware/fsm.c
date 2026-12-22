@@ -185,8 +185,8 @@ const char* fsm_test_lastFailureMessage(void) {
 }
 #endif
 
-/* The checks below expand in about a hundred handlers, so each refusal is one
- * out-of-line call. */
+/* CHECK_INITIALIZED and CHECK_PIN expand at 126 call sites across the
+ * message handlers, so each refusal is one out-of-line call. */
 static __attribute__((noinline)) bool fsm_checkInitialized(void) {
   if (storage_isInitialized()) return true;
   fsm_sendFailure(FailureType_Failure_NotInitialized, "Device not initialized");

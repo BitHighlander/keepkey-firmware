@@ -4,6 +4,9 @@
 #include <set>
 #include <string>
 
+/* The Monero Core release every record is checked with. */
+#define MONERO_TX_CORE_VERSION "v0.18.5.4"
+
 /* Independent of the generated header so a missing fixture cannot lower
  * the requirements for the next generation. Each name is consumed once. */
 class MoneroTxCorpus {
@@ -14,7 +17,7 @@ class MoneroTxCorpus {
   }
 
   bool complete(const std::string& core) const {
-    return core == "v0.18.5.4" && transactions.empty() && addresses.empty() &&
+    return core == MONERO_TX_CORE_VERSION && transactions.empty() && addresses.empty() &&
            rejections.empty();
   }
 

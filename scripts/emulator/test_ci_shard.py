@@ -115,7 +115,8 @@ class Shards(unittest.TestCase):
     def test_bad_manifests(self):
         good = json.loads(self.manifest.read_text())
         for change in (dict(index=0), dict(count=1), dict(exitstatus=1), dict(assigned=[]),
-                       dict(assigned=self.nodes[:1]), dict(collected=self.nodes[::-1])):
+                       dict(assigned=self.nodes[:1]), dict(collected=self.nodes[::-1]),
+                       dict(index=True), dict(count=2.0), dict(exitstatus=False)):
             with self.subTest(change=change):
                 self.manifest.write_text(json.dumps(dict(good, **change)))
                 self.reject()

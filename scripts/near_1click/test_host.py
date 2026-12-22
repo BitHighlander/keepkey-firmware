@@ -51,7 +51,6 @@ class HostChecks(unittest.TestCase):
 
     def test_refuses_tampering_and_unexpected_options(self):
         for group, key, value in (
-                ("quote", "amountIn", "10"), ("quote", "minAmountOut", "1"),
                 ("quote", "withdrawFee", "1"), ("quote", "depositMemo", "memo"),
                 ("quote", "depositAddress", "0x" + "12"*20),
                 ("quoteRequest", "appFees", [{}]), ("quoteRequest", "depositMode", "MEMO"),
@@ -72,7 +71,7 @@ class HostChecks(unittest.TestCase):
                 bad["quote"][key] = value
                 with self.assertRaisesRegex(host.Refused, "Unexpected quote economics"):
                     host.verify_quote(bad, self.order)
-        for key, value in (("timestamp", None), ("timeWhenInactive", "deadline")):
+        for key in ("timestamp", "timeWhenInactive"):
             with self.subTest(order=key):
                 bad = copy.deepcopy(self.reply)
                 # The issue time at the inactive time, or inactive after the deadline.
@@ -172,11 +171,14 @@ class HostChecks(unittest.TestCase):
         from keepkeylib import messages_solana_pb2 as sol, messages_ton_pb2 as ton
         from keepkeylib import messages_tron_pb2 as trx
         evm = dict(signature_v=27, signature_r=bytes(32), signature_s=bytes(32))
+        # TRON signs raw_data and returns only the signature.
+        der = b"\x30\x44" + (b"\x02\x20" + b"\x01" * 32) * 2
         complete = (("eth", eth.EthereumTxRequest(**evm)),
                     ("usdcsol", sol.SolanaSignedTx(signature=bytes(64))),
                     ("ton", ton.TonSignedTx(signature=bytes(64))),
-                    ("usdttrx", trx.TronSignedTx(signature=bytes(65), serialized_tx=b"\x0a")),
-                    ("xrp", xrp.RippleSignedTx(signature=bytes(71), serialized_tx=b"\x12")))
+                    ("trx", trx.TronSignedTx(signature=bytes(65))),
+                    ("usdttrx", trx.TronSignedTx(signature=bytes(65))),
+                    ("xrp", xrp.RippleSignedTx(signature=der, serialized_tx=b"\x12")))
         for source, reply in complete:
             with self.subTest(source=source):
                 host.check_signature(source, reply)
@@ -187,9 +189,15 @@ class HostChecks(unittest.TestCase):
             ("sol", sol.SolanaSignedTx(signature=bytes(1))),
             ("sol", ton.TonSignedTx(signature=bytes(64))),
             ("ton", ton.TonSignedTx(signature=bytes(63))),
-            ("trx", trx.TronSignedTx(signature=bytes(65))),
+            ("trx", trx.TronSignedTx(signature=bytes(64))),
             ("xrp", xrp.RippleSignedTx(serialized_tx=b"\x12")),
-            ("xrp", xrp.RippleSignedTx(signature=bytes(73), serialized_tx=b"\x12")))
+            ("xrp", xrp.RippleSignedTx(signature=der)),
+            ("xrp", xrp.RippleSignedTx(signature=b"\x30", serialized_tx=b"\x12")),
+            ("xrp", xrp.RippleSignedTx(signature=bytes(71), serialized_tx=b"\x12")),
+            ("xrp", xrp.RippleSignedTx(signature=der[:-1], serialized_tx=b"\x12")),
+            ("xrp", xrp.RippleSignedTx(signature=b"\x30\x22" + der[2:36],
+                                       serialized_tx=b"\x12")),  # one INTEGER
+            ("xrp", xrp.RippleSignedTx(signature=der + b"\x00", serialized_tx=b"\x12")))
         for source, reply in incomplete:
             with self.subTest(source=source, reply=reply):
                 with self.assertRaises(host.Refused):

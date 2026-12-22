@@ -85,7 +85,9 @@ uint32_t serialize_script_multisig(const CoinInfo* coin,
 int compile_output(const CoinInfo* coin, const HDNode* root, TxOutputType* in,
                    TxOutputBinType* out, bool needs_confirm);
 /* The duplicate-payment check of a reviewed payment: TXOUT_CANCEL if the
- * same payment was just made from other inputs, else the script size. */
+ * same payment was just made from other inputs, else the script size.
+ * coin == NULL means a DigiDollar payment, keyed apart from every coin's;
+ * out->amount is then its cents, not satoshis. */
 int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out,
                      bool internal);
 

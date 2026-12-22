@@ -2497,7 +2497,9 @@ TEST_F(ReviewHandlers, ZcashNearShieldedValueAndRepeat) {
       ASSERT_GT(run.screens.size(), plain.screens.size());
       auto rest = run.screens;
       const auto at = rest.begin() + (first - run.screens.begin());
-      rest.erase(at, at + (run.screens.size() - plain.screens.size()));
+      const auto added = run.screens.size() - plain.screens.size();
+      ASSERT_LE(added, static_cast<size_t>(rest.end() - at));
+      rest.erase(at, at + added);
       EXPECT_EQ(plain.screens, rest);
     } else {
       EXPECT_STREQ("Refused: not the signed 1Click payment",

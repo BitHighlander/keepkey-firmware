@@ -2,7 +2,7 @@
 """Run Safe incident regressions against an owned emulator with a test root.
 
 No hardware autodetection, production issuer keys, or persistent wallet state.
-The normal alpha-root suite remains on its own emulator.
+The normal suite, without the test root, keeps its own emulator.
 """
 import argparse
 import os

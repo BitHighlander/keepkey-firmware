@@ -706,7 +706,8 @@ TEST(Erc7730AbiStream, ABlobProgramMustBeOneTupleOfLeafWords) {
   nodes[8] = {ERC7730_ABI_ARRAY, 0, 9, 1, 3};
   const Erc7730AbiProgram array{nodes, 10, 0};
   EXPECT_EQ(erc7730_abi_validate_program(&array), ERC7730_ABI_BAD_PROGRAM);
-  /* Controls: the same graphs with a tuple child validate. */
+  /* Controls: the same children under a plain tuple in the blob's place
+   * validate, so the refusals above are the blob's own rules. */
   nodes[7] = {ERC7730_ABI_TUPLE, 0, 8, 1, 0};
   EXPECT_EQ(erc7730_abi_validate_program(&array), ERC7730_ABI_OK);
   memcpy(nodes, kBlobNodes, sizeof(nodes));

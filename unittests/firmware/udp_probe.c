@@ -22,9 +22,12 @@ int kkconfirm_receive_socket(void) { return usb_main.fd; }
 
 void send_req_finished(void);
 /* The first packet of the reply leaves and a later one is lost, so the
- * client may hold the signature. */
-void fail_final_signature_write(void) {
+ * client may hold the signature. False if the reply fit in one packet and
+ * nothing was lost. */
+bool fail_final_signature_write(void) {
   kk_test_fail_write(1);
   send_req_finished();
+  const bool lost = !fail_write_in;
   fail_write_in = 0;
+  return lost;
 }

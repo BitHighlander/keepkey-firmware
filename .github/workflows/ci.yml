@@ -498,8 +498,9 @@ jobs:
         run: |
           # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
           # pulled, else the same digest from Docker Hub. Every consumer below
-          # (docker build, docker run, compose build) is handed RESOLVED_BASE
-          # rather than re-tagging, which would need an invalid digest-form tag.
+          # gets RESOLVED_BASE itself, as a build argument or as the image it
+          # runs, rather than re-tagging, which would need an invalid
+          # digest-form tag.
           #
           # stderr is deliberately not suppressed: the fallback stops a mirror
           # problem being fatal, but hiding the error makes auth vs missing tag
@@ -635,8 +636,9 @@ jobs:
         run: |
           # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
           # pulled, else the same digest from Docker Hub. Every consumer below
-          # (docker build, docker run, compose build) is handed RESOLVED_BASE
-          # rather than re-tagging, which would need an invalid digest-form tag.
+          # gets RESOLVED_BASE itself, as a build argument or as the image it
+          # runs, rather than re-tagging, which would need an invalid
+          # digest-form tag.
           #
           # stderr is deliberately not suppressed: the fallback stops a mirror
           # problem being fatal, but hiding the error makes auth vs missing tag
@@ -915,8 +917,9 @@ jobs:
         run: |
           # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
           # pulled, else the same digest from Docker Hub. Every consumer below
-          # (docker build, docker run, compose build) is handed RESOLVED_BASE
-          # rather than re-tagging, which would need an invalid digest-form tag.
+          # gets RESOLVED_BASE itself, as a build argument or as the image it
+          # runs, rather than re-tagging, which would need an invalid
+          # digest-form tag.
           #
           # stderr is deliberately not suppressed: the fallback stops a mirror
           # problem being fatal, but hiding the error makes auth vs missing tag
@@ -1741,7 +1744,8 @@ jobs:
   # macOS dylib and Windows DLL ship together, always. They are
   # one deliverable on two platforms; a release carrying only
   # one is a broken release, not a partial success, so every
-  # check here is fatal.
+  # asset and promotion check here is fatal. Once the new set
+  # is live, a failed tag move or draft cleanup only warns.
   # ═══════════════════════════════════════════════════════════
   publish-emulator-libs:
     concurrency: emulator-dylib-latest

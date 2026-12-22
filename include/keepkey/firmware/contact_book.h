@@ -89,9 +89,10 @@ bool contact_book_is_sol_order(void);
 /* The payment to the recipient of the next confirm call: its token (contract
  * or mint, NULL for the coin) and big-endian base units, at most 32 bytes.
  * When the order's amount is known, that call refuses another asset or amount
- * to the deposit, or a second payment of it. Without it (a token the device
- * cannot name), the coin or a second payment is refused; a token payment
- * shows the deposit page and keeps the ordinary review.
+ * to the deposit, or a second payment of it. Without it (a token whose
+ * payment key the device does not know), the coin or a second payment is
+ * refused; a token payment shows the deposit page and keeps the ordinary
+ * review.
  * False for oversized buffers or a missing pointer with nonzero length. */
 bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
                       size_t size);

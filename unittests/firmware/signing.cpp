@@ -103,7 +103,7 @@ TEST(Signing, RejectsInvalidMultisigQuorumOnExternalAndChangeOutputs) {
   }
 }
 
-extern "C" void fail_final_signature_write(void);
+extern "C" bool fail_final_signature_write(void);
 extern "C" void send_req_finished(void);
 extern "C" void kk_test_fail_next_write(void);
 extern "C" void kk_test_fail_write(int skip);
@@ -153,7 +153,7 @@ TEST(Signing, RejectedFinalReplyDoesNotRecordHistory) {
   EXPECT_STRNE(prev, cur);
 
   // An actual transport attempt can still complete the pair of signatures.
-  fail_final_signature_write();
+  EXPECT_TRUE(fail_final_signature_write());
   txin_dgst_getstrs(prev, cur, sizeof(prev));
   EXPECT_STREQ(prev, cur);
   signing_abort();
@@ -170,7 +170,8 @@ TEST(Signing, FailedFinalWriteStillRecordsHistory) {
   uint8_t key[32] = {1};
   txin_dgst_save(key, false);
   signing_test_reply(false, true, false, false);  // First of two signatures.
-  fail_final_signature_write();  // Send the signature-bearing response again.
+  // Send the signature-bearing response again, losing its second packet.
+  EXPECT_TRUE(fail_final_signature_write());
   char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
   txin_dgst_getstrs(prev, cur, sizeof(prev));
   EXPECT_STREQ(prev, cur);

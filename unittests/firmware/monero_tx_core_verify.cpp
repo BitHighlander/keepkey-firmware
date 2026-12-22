@@ -2,13 +2,15 @@
 // assemble from the device's replies, with unmodified Monero Core v0.18.5.4.
 // Built and run by monero_tx_vectors_gen.sh; never part of firmware.
 //
-// Each record (written by monero_tx.cpp when KK_XMR_TX_RECORDS is set):
+// Each record (written by monero_tx.cpp when KK_XMR_TX_RECORDS is set).
+// Strings are a one-byte length, then their bytes:
 //   'T', expect, name, le32 size, transaction, prefix hash and CLSAG message
-//   as the device reported them, le64 fee, inputs in transaction order (ring
-//   of 16 x {le64 global index, key, commitment}, then the spend secret x of
-//   the real member), 2 outputs (le64 amount, recipient view secret, address
-//   spend key), payment ID and the view secret of who decrypts it (all zero
-//   when distinct paid recipients mean Core omits the dummy payment ID).
+//   as the device reported them, le64 fee, one-byte input count, inputs in
+//   transaction order (ring of 16 x {le64 global index, key, commitment},
+//   then the spend secret x of the real member), 2 outputs (le64 amount,
+//   recipient view secret, address spend key), payment ID and the view
+//   secret of who decrypts it (all zero when distinct paid recipients mean
+//   Core omits the dummy payment ID).
 //
 //   'A', expect, name, network, address string, spend and view keys,
 //   is_subaddress, is_integrated, payment ID: an address the device showed.
@@ -32,6 +34,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 #include "crypto/crypto.h"
@@ -125,6 +128,12 @@ static bool verify(const std::string &blob, const rct::key &prefix_hash,
   rv.mixRing.resize(inputs.size());
   for (size_t i = 0; i < inputs.size(); i++) {
     const auto &in = boost::get<cryptonote::txin_to_key>(tx.vin[i]);
+    // The rings Core verifies below come from the record: they must be the
+    // ones the transaction names.
+    std::vector<uint64_t> absolute(inputs[i].index, inputs[i].index + 16);
+    CONSISTENT(in.key_offsets ==
+                   cryptonote::absolute_output_offsets_to_relative(absolute),
+               "ring offsets");
     rv.mixRing[i] = inputs[i].ring;
     rv.p.CLSAGs[i].I = rct::ki2rct(in.k_image);
   }
@@ -142,10 +151,6 @@ static bool verify(const std::string &blob, const rct::key &prefix_hash,
   for (size_t i = 0; i < inputs.size(); i++) {
     const auto &in = boost::get<cryptonote::txin_to_key>(tx.vin[i]);
     REQUIRE(in.amount == 0, "input amount");
-    std::vector<uint64_t> absolute(inputs[i].index, inputs[i].index + 16);
-    REQUIRE(in.key_offsets ==
-                cryptonote::absolute_output_offsets_to_relative(absolute),
-            "ring offsets");
     // Consensus: key images strictly decreasing.
     if (i > 0) {
       const auto &prev = boost::get<cryptonote::txin_to_key>(tx.vin[i - 1]);
@@ -171,6 +176,16 @@ static bool verify(const std::string &blob, const rct::key &prefix_hash,
   REQUIRE(cryptonote::parse_tx_extra(tx.extra, fields), "parse extra");
   REQUIRE(cryptonote::sort_tx_extra(tx.extra, sorted) && sorted == tx.extra,
           "extra is in Core's order");
+  // Core's readers take the first field of a type: count every one.
+  size_t main_keys = 0, additional_fields = 0, nonces = 0;
+  for (const auto &field : fields) {
+    main_keys += field.type() == typeid(cryptonote::tx_extra_pub_key);
+    additional_fields +=
+        field.type() == typeid(cryptonote::tx_extra_additional_pub_keys);
+    nonces += field.type() == typeid(cryptonote::tx_extra_nonce);
+  }
+  REQUIRE(main_keys == 1 && additional_fields <= 1 && nonces <= 1,
+          "extra field multiplicity");
   const crypto::public_key R = cryptonote::get_tx_pub_key_from_extra(tx);
   REQUIRE(R != crypto::null_pkey, "tx public key");
   const auto additional = cryptonote::get_additional_tx_pub_keys_from_extra(tx);
@@ -354,6 +369,10 @@ int main(int argc, char **argv) {
       "disagreements=%d\n",
       core.c_str(), records, accepted, accepted_addresses, rejected, disagree);
   if (disagree) return 1;
+  if (core != MONERO_TX_CORE_VERSION) {
+    std::cerr << "Unexpected Core version: " << core << std::endl;
+    return 1;
+  }
   if (!generate) return accepted == 1 ? 0 : 1;
   if (!corpus.complete(core)) {
     std::cerr << "Incomplete corpus or unexpected Core version: " << core

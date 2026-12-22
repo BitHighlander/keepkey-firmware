@@ -126,7 +126,7 @@ class DigiDollar : public ::testing::Test {
   static GetAddress request(
       std::vector<uint32_t> path, const char* coin = "DigiByte",
       InputScriptType script = InputScriptType_SPENDTAPROOT,
-      bool digidollar = true) {
+      bool digidollar = true, bool explicit_false = false) {
     GetAddress msg = {};
     msg.has_coin_name = true;
     std::strcpy(msg.coin_name, coin);
@@ -134,7 +134,7 @@ class DigiDollar : public ::testing::Test {
     std::copy(path.begin(), path.end(), msg.address_n);
     msg.has_script_type = true;
     msg.script_type = script;
-    msg.has_digidollar = digidollar;
+    msg.has_digidollar = digidollar || explicit_false;
     msg.digidollar = digidollar;
     return msg;
   }
@@ -144,7 +144,8 @@ class DigiDollar : public ::testing::Test {
   }
 
   std::vector<MessageType> signTx(const char* coin, uint32_t version,
-                                  bool overwintered = false) {
+                                  bool overwintered = false,
+                                  bool explicit_false = false) {
     SignTx msg = {};
     msg.has_coin_name = true;
     std::strcpy(msg.coin_name, coin);
@@ -152,7 +153,7 @@ class DigiDollar : public ::testing::Test {
     msg.outputs_count = 1;
     msg.has_version = true;
     msg.version = version;
-    msg.has_overwintered = overwintered;
+    msg.has_overwintered = overwintered || explicit_false;
     msg.overwintered = overwintered;
     return send(MessageType_MessageType_SignTx, SignTx_fields, msg);
   }
@@ -234,6 +235,11 @@ TEST_F(DigiDollar, GetAddressReturnsTheDigiDollarEncoding) {
   EXPECT_EQ(kAddressReply,
             getAddress(request(path, "DigiByte", InputScriptType_SPENDTAPROOT,
                                /*digidollar=*/false)));
+  EXPECT_EQ(kTaprootAddress, address);
+  // So is the request with the flag sent as false.
+  EXPECT_EQ(kAddressReply,
+            getAddress(request(path, "DigiByte", InputScriptType_SPENDTAPROOT,
+                               /*digidollar=*/false, /*explicit_false=*/true)));
   EXPECT_EQ(kTaprootAddress, address);
 
   // Change chain and a later account are DigiDollar addresses too.
@@ -339,6 +345,7 @@ TEST_F(DigiDollar, SignTxRefusesDigiDollarVersions) {
   // A transfer is never Zcash-serialized: overwintered would give it a
   // header its signatures do not commit to.
   EXPECT_EQ(kFailure, signTx("DigiByte", 0x02000770u, /*overwintered=*/true));
+  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
   EXPECT_STREQ("DigiDollar transactions are not supported",
                fsm_test_lastFailureMessage());
   EXPECT_FALSE(signing_is_active());
@@ -353,6 +360,11 @@ TEST_F(DigiDollar, SignTxRefusesDigiDollarVersions) {
     signing_abort();
     EXPECT_FALSE(dd_sign_active());
   }
+  // Control: overwintered sent as false is a transfer like its absence.
+  EXPECT_EQ(kTxRequest, signTx("DigiByte", 0x02000770u, /*overwintered=*/false,
+                               /*explicit_false=*/true));
+  EXPECT_TRUE(dd_sign_active());
+  signing_abort();
 }
 
 // Spending a zero-value taproot output in a plain transaction burns any
@@ -460,6 +472,8 @@ class DigiDollarTransfer : public DigiDollar {
   const CoinInfo* dgb = coinByName("DigiByte");
   HDNode root = {};
   TxOutputBinType bin = {};
+  // The output prove() was refused at, or -1 if not at an output.
+  int refused_at = -1;
 
   void SetUp() override {
     DigiDollar::SetUp();
@@ -474,6 +488,7 @@ class DigiDollarTransfer : public DigiDollar {
   bool prove(uint32_t version, const std::vector<PrevOut>& outs, uint32_t spent,
              uint64_t input_amount = 0) {
     fsm_test_clearLastFailure();
+    refused_at = -1;
     TxInputType in = {};
     in.has_amount = true;
     in.amount = input_amount;
@@ -484,7 +499,10 @@ class DigiDollarTransfer : public DigiDollar {
       const auto script = unhex(outs[i].script);
       out.script_pubkey.size = script.size();
       std::copy(script.begin(), script.end(), out.script_pubkey.bytes);
-      if (!dd_prev_output(i, spent, &out)) return false;
+      if (!dd_prev_output(i, spent, &out)) {
+        refused_at = i;
+        return false;
+      }
     }
     return dd_prev_done();
   }
@@ -568,7 +586,7 @@ class DigiDollarTransfer : public DigiDollar {
 // Core v9.26.5's ExtractDDAmountFromTxRef reads from the same record
 // (src/digidollar/validation.cpp:312-413, read by hand). The parser refuses
 // some records Core reads, never reads one differently.
-TEST(DigiDollarRecord, TableMatchesTheCoreModel) {
+TEST(DigiDollarRecord, MatchesFrozenFirmwareVectors) {
   struct Case {
     const char* name;
     const char* script;
@@ -715,6 +733,16 @@ TEST_F(DigiDollarTransfer, RefusesUnprovenCarriers) {
     EXPECT_FALSE(prove(c.version, c.outs, c.spent));
     expectRefused("DigiDollar input not proven");
   }
+  // A spent output that is not a carrier is refused at that output, not
+  // later for want of a carrier before the record.
+  for (const auto& c : std::vector<std::pair<std::vector<PrevOut>, uint32_t>>{
+           {kT1, 2}, {kDgbFirst, 1}}) {
+    SCOPED_TRACE(c.second);
+    dd_sign_init(dgb, 0x02000770);
+    EXPECT_FALSE(prove(0x02000770, c.first, c.second));
+    EXPECT_EQ((int)c.second, refused_at);
+    expectRefused("DigiDollar input not proven");
+  }
 }
 
 // The proven total cannot wrap: two carriers of INT64_MAX cents fit in the
@@ -804,6 +832,11 @@ TEST_F(DigiDollarTransfer, RefusesOtherOutputs) {
     return record(recordBody(cents));
   };
   const auto p = payee(kAddress);
+  // Own change that DigiDollar accepts but compile_output does not: a spend
+  // needs a literal address.
+  TxOutputType spend_change = change(0, 0);
+  spend_change.has_address_type = true;
+  spend_change.address_type = OutputAddressType_SPEND;
   const std::vector<Case> cases = {
       {"record not last", {{rec({300}), false}, {p, false}}, 0},
       {"last is not a record", {{p, false}, {change(1, 1000), true}}, 1},
@@ -828,6 +861,9 @@ TEST_F(DigiDollarTransfer, RefusesOtherOutputs) {
         {change(2, 0), true},
         {rec({300, 300, 300}), false}},
        2},
+      {"change that does not compile",
+       {{p, false}, {spend_change, true}, {rec({300, 300}), false}},
+       1},
       {"DD change not taproot",
        {{p, false},
         {change(0, 0, OutputScriptType_PAYTOWITNESS), true},
@@ -919,7 +955,7 @@ TEST_F(DigiDollarTransfer, DecliningAnyScreenCancels) {
                                         "DigiByte change", "DigiDollar"};
   for (int declined = 0; declined < 4; declined++) {
     SCOPED_TRACE(all[declined] + " " + std::to_string(declined));
-    ready();
+    ASSERT_NO_FATAL_FAILURE(ready());
     ASSERT_TRUE(kkconfirm_preload(declined, 1));
     fsm_test_clearLastFailure();
     kkconfirm_capture_start();
@@ -939,7 +975,7 @@ TEST_F(DigiDollarTransfer, DecliningAnyScreenCancels) {
               titles);
   }
   // Retry: every screen approved.
-  ready();
+  ASSERT_NO_FATAL_FAILURE(ready());
   ASSERT_TRUE(kkconfirm_preload(4, 0));
   EXPECT_TRUE(dd_sign_review(dgb, &bin));
   EXPECT_TRUE(dd_sign_confirm("0.1 DGB"));
@@ -950,6 +986,10 @@ TEST_F(DigiDollarTransfer, DecliningAnyScreenCancels) {
 // ones: the same number and script from other inputs warns only in the same
 // currency.
 TEST(DigiDollarDuplicate, KeyedByCurrency) {
+  // Initialize the FSM before seeding its transaction-history state: the
+  // first preload runs fsm_init(), which clears it.
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
   const CoinInfo* dgb = coinByName("DigiByte");
   TxOutputBinType out = {};
   out.amount = 300;
@@ -1009,18 +1049,21 @@ TEST_F(DigiDollar, TransferInputs) {
   in.script_type = InputScriptType_SPENDWITNESS;
   in.has_amount = true;
   in.amount = 1000;
-  const uint32_t path[] = {H | 84, H | 20, H, 0, 0};
+  // A taproot path, so only the script type is wrong (the 84' purpose is a
+  // path case below).
+  const uint32_t path[] = {H | 86, H | 20, H, 0, 0};
   in.address_n_count = 5;
   std::copy(path, path + 5, in.address_n);
   EXPECT_EQ(kFailure, send(MessageType_MessageType_TxAck, TxAck_fields, ack));
+  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
   EXPECT_STREQ("Invalid DigiDollar transfer", fsm_test_lastFailureMessage());
   expectNotSigning();
 
   ASSERT_EQ(kTxRequest, signTx("DigiByte", 0x02000770));
   in.script_type = InputScriptType_SPENDTAPROOT;
-  in.address_n[0] = H | 86;
   in.has_amount = false;
   EXPECT_EQ(kFailure, send(MessageType_MessageType_TxAck, TxAck_fields, ack));
+  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
   EXPECT_STREQ("Invalid DigiDollar transfer", fsm_test_lastFailureMessage());
   expectNotSigning();
 
@@ -1040,6 +1083,7 @@ TEST_F(DigiDollar, TransferInputs) {
                    " amount " + std::to_string(amount));
       ASSERT_EQ(kTxRequest, signTx("DigiByte", 0x02000770));
       EXPECT_EQ(kFailure, taprootInput(path, amount));
+      EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
       EXPECT_STREQ("Invalid DigiDollar transfer",
                    fsm_test_lastFailureMessage());
       expectNotSigning();

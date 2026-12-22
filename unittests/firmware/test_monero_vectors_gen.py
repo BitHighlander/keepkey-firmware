@@ -44,6 +44,14 @@ class WalletVectors(unittest.TestCase):
                     self.assertNotEqual(0, result.returncode)
                     self.assertIn(field, result.stderr)
                     self.assertEqual(previous, header.read_bytes())
+            source.write_text(json.dumps({"case_count": 2, "cases": [valid, dict(valid)]}))
+            result = subprocess.run(
+                [sys.executable, HERE / "monero_vectors_gen.py",
+                 "--input", source, "--output", header],
+                capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("duplicate Monero fixture field: label", result.stderr)
+            self.assertEqual(previous, header.read_bytes())
 
 
 class TransactionVectors(unittest.TestCase):
@@ -59,6 +67,18 @@ class TransactionVectors(unittest.TestCase):
         self.header.write_text("previous")
         self.out = self.root / "out"
         self.out.mkdir()
+        # A Core checkout at the pinned tag and a build tree configured from it.
+        self.core = self.root / "core"
+        self.core.mkdir()
+        config = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false",
+                  "-c", "tag.gpgSign=false"]
+        for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "core"],
+                     ["tag", "v0.18.5.4"]):
+            subprocess.run(["git", "-C", str(self.core)] + config + args, check=True)
+        self.build = self.root / "build"
+        self.build.mkdir()
+        (self.build / "CMakeCache.txt").write_text(
+            "CMAKE_HOME_DIRECTORY:INTERNAL=%s\n" % self.core)
         # Model a compiler and a verifier that can fail after writing output.
         for name, body in {
             "unit": 'echo record > "$KK_XMR_TX_RECORDS"',
@@ -74,7 +94,8 @@ class TransactionVectors(unittest.TestCase):
         return subprocess.run(
             ["sh", self.script, "./unit", self.out], cwd=self.root,
             env=dict(os.environ, CDPATH=cdpath, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
-                     MONERO_CORE_SRC=".", MONERO_CORE_BUILD=".", VERIFY_STATUS=str(status)),
+                     MONERO_CORE_SRC=str(self.core), MONERO_CORE_BUILD=str(self.build),
+                     VERIFY_STATUS=str(status)),
             capture_output=True, text=True)
 
     def test_refuses_source_directory_alias(self):
@@ -92,6 +113,24 @@ class TransactionVectors(unittest.TestCase):
         self.assertIn("header NOT updated", result.stderr)
         self.assertEqual("previous", self.header.read_text())
         self.assertEqual([self.out / self.header.name], list(self.out.iterdir()))
+
+    def test_refuses_unpinned_core(self):
+        for case in ("other tag", "modified", "foreign build"):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == "other tag":
+                    subprocess.run(["git", "-C", str(self.core), "tag", "-d", "v0.18.5.4"],
+                                   check=True, capture_output=True)
+                elif case == "modified":
+                    (self.core / "f").write_text("x")
+                    subprocess.run(["git", "-C", str(self.core), "add", "f"], check=True)
+                else:
+                    (self.build / "CMakeCache.txt").write_text(
+                        "CMAKE_HOME_DIRECTORY:INTERNAL=%s\n" % self.root)
+                result = self.generate(0)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("MONERO_CORE_", result.stderr)
+                self.assertEqual("previous", self.header.read_text())
 
     def test_cdpath_cannot_change_header_destination(self):
         result = self.generate(0, str(self.root))

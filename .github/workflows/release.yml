@@ -654,9 +654,10 @@ jobs:
           - [ ] Storage upgrade tested on production device
           - [ ] **Signatures VERIFIED on every signed variant, BEFORE upload:**
                 \`scripts/release/verify-signatures.py <image>\`
-                The real 3-of-5 ECDSA check -- the same one the device does --
-                parsing the keys from include/keepkey/board/pubkeys.h so a
-                rotation cannot leave it checking a stale set.
+                The real 3-of-5 ECDSA check the device does, parsing the keys
+                from include/keepkey/board/pubkeys.h so a rotation cannot
+                leave it checking a stale set. It assumes all five keys are
+                enabled; the bootloader also applies its valid_pubkey flags.
                 The \`--require-signed\` manifest step below is STRUCTURAL ONLY:
                 a signature region holding a single non-zero byte passes it, so
                 it cannot tell a signed image from an unsigned one. Run both,
