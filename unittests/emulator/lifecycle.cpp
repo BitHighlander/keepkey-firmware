@@ -179,19 +179,61 @@ TEST_F(EmulatorLifecycle, HostDrivenDelaysAdvanceWithoutSignals) {
 // every-millisecond callback only; a slower callback (the PIN backoff's
 // progress bar) must not spin on a packet it never reads.
 TEST_F(EmulatorLifecycle, QueuedHostPacketWakesOnlyTheMainLoop) {
-  static int calls;
-  timer_set_host_packet_wait([](int) { return 1; });
-  calls = 0;
+  static int calls, waits;
+  timer_set_host_packet_wait([](int) {
+    waits++;
+    return 1;
+  });
+  calls = waits = 0;
   uint32_t before = getSysTime();
   delay_ms_with_callback(10, [] { calls++; }, 2);
+  timer_set_host_packet_wait(nullptr);
+  EXPECT_EQ(0, waits);
   EXPECT_EQ(5, calls);
   EXPECT_EQ(10u, getSysTime() - before);
-  calls = 0;
-  before = getSysTime();
-  delay_ms_with_callback(10, [] { calls++; }, 1);
-  EXPECT_GT(calls, 10);
-  EXPECT_EQ(10u, getSysTime() - before);
+}
+
+namespace {
+enum class Arrival { MidTick, AtDeadline, None };
+uint64_t scripted_now;
+std::vector<Arrival> arrivals;
+size_t next_arrival;
+std::vector<uint32_t> callback_ticks;
+
+uint64_t scriptedClock(void) { return scripted_now; }
+
+// Each wait either sees a packet before the tick is due, or lasts until the
+// tick is due and then sees a packet (AtDeadline) or nothing (None).
+int scriptedPacketWait(int ms) {
+  Arrival arrival =
+      next_arrival < arrivals.size() ? arrivals[next_arrival++] : Arrival::None;
+  if (arrival == Arrival::MidTick) return 1;
+  scripted_now += ms;
+  return arrival == Arrival::AtDeadline;
+}
+}  // namespace
+
+// On a scripted clock: a packet that lands before the tick is due runs the
+// main loop's callback again on the same tick; a packet that lands exactly on
+// the deadline waits for the tick, so no callback sees a stale tick.
+TEST_F(EmulatorLifecycle, QueuedHostPacketRerunsTheCallbackUntilTheTick) {
+  scripted_now = 1000;
+  arrivals = {Arrival::MidTick, Arrival::MidTick, Arrival::None,
+              Arrival::AtDeadline};
+  next_arrival = 0;
+  callback_ticks.clear();
+  timer_set_monotonic_clock(scriptedClock);
+  timer_set_host_packet_wait(scriptedPacketWait);
+  uint32_t before = getSysTime();
+  delay_ms_with_callback(5, [] { callback_ticks.push_back(getSysTime()); }, 1);
   timer_set_host_packet_wait(nullptr);
+  timer_set_monotonic_clock(nullptr);
+  std::vector<uint32_t> expected = {0, 0, 0, 1, 2, 3, 4};
+  for (uint32_t& tick : expected) tick += before;
+  EXPECT_EQ(expected, callback_ticks);
+  EXPECT_EQ(arrivals.size(), next_arrival);
+  EXPECT_EQ(5u, getSysTime() - before);
+  EXPECT_EQ(1005u, scripted_now);
 }
 
 TEST_F(EmulatorLifecycle, ThreePinFailuresStillReachPinPrompt) {

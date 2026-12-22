@@ -63,6 +63,8 @@ void kk_timer_init(void);
 void timer_set_poll_driven(bool enabled);
 /* The standalone emulator's socket wait, for its main loop's delay. */
 void timer_set_host_packet_wait(int (*wait)(int ms));
+/* Tests only: replace the monotonic millisecond clock (NULL restores it). */
+void timer_set_monotonic_clock(uint64_t (*clock)(void));
 /* Poll-driven clock only. The outer poll loop ticks a fixed period per pass;
  * a nested wait for the host (PIN, confirm, passphrase, dice) never returns
  * to it, so it ticks by wall time instead. Both share one baseline, so no

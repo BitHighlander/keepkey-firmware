@@ -334,8 +334,14 @@ void delay_us(uint32_t us) {
  */
 #ifdef EMULATOR
 static uint64_t tick_due_ms;
+static uint64_t (*monotonic_clock)(void);
+
+void timer_set_monotonic_clock(uint64_t (*clock)(void)) {
+  monotonic_clock = clock;
+}
 
 static uint64_t monotonic_ms(void) {
+  if (monotonic_clock) return monotonic_clock();
 #ifdef _WIN32
   return GetTickCount64();
 #else
