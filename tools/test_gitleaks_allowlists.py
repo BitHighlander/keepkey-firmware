@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -29,6 +28,36 @@ def slip10(mnemonic, account):
         digest = hmac.new(chain, b"\0" + key + (index | 0x80000000).to_bytes(4, "big"), "sha512").digest()
         key, chain = digest[:32], digest[32:]
     return key
+
+
+def monero_reference():
+    root = Path(__file__).resolve().parents[1]
+    return json.loads((root / REFERENCE).read_text())["reference"]
+
+
+class MoneroReference(unittest.TestCase):
+    def test_monero_reference_is_derived_from_published_disposable_roots(self):
+        reference = monero_reference()
+        self.assertEqual(reference["fixture_mnemonics_public"], FIXTURES)
+        self.assertEqual(reference["bip39_passphrase"], "")
+        expected = {
+            f"{name}-account{account}-sub{major}-{minor}-output{index}":
+            (name, account, major, minor, index)
+            for name in FIXTURES for account in (0, 1)
+            for major, minor in ((0, 0), (0, 1), (1, 0), (100, 100))
+            for index in (0, 1, 127, 128, 65537, 0xFFFFFFFF)
+        }
+        self.assertEqual(reference["case_count"], len(expected))
+        self.assertCountEqual([case["label"] for case in reference["cases"]], expected)
+        keys = {(name, account): slip10(mnemonic, account).hex()
+                for name, mnemonic in FIXTURES.items() for account in (0, 1)}
+        for case in reference["cases"]:
+            name, account, major, minor, index = expected[case["label"]]
+            self.assertEqual((case["major"], case["minor"], case["output_index"]),
+                             (major, minor, index))
+            self.assertEqual(case["key_seed"], keys[name, account])
+            self.assertEqual(int.from_bytes(bytes.fromhex(case["spend_secret"]), "little"),
+                             int.from_bytes(bytes.fromhex(case["key_seed"]), "little") % L)
 
 
 @unittest.skipUnless(shutil.which("gitleaks"), "gitleaks is required")
@@ -106,27 +135,43 @@ class GitleaksAllowlists(unittest.TestCase):
             ("unittests/firmware/erc7730_embedded_vectors.h", 2, "generic-api-key"),
         ])
 
-    def monero_reference(self):
-        root = Path(__file__).resolve().parents[1]
-        return json.loads((root / REFERENCE).read_text())["reference"]
+    def test_aes_vectors_are_limited_to_published_keys_and_paths(self):
+        vector = ("2b7e151628aed2a6abf7158809cf4f3c"
+                  "762e7160f38b4da56a784d9045190cfe")
+        published = "".join("// key     = " + vector[:n] + "\n" for n in (32, 48, 64))
+        unrelated = "// key     = " + hashlib.sha256(b"unrelated test value").hexdigest() + "\n"
+        paths = ("deps/crypto/trezor-crypto/aes/aestst.c",
+                 "deps/crypto/trezor-firmware/crypto/aes/aestst.c")
+        fixtures = {path: published + unrelated for path in paths}
+        fixtures["outside.c"] = published
+        self.assertEqual(self.scan(fixtures),
+                         [(path, 4, "generic-api-key") for path in paths] +
+                         [("outside.c", n, "generic-api-key") for n in (1, 2, 3)])
 
-    def test_monero_reference_is_derived_from_published_disposable_roots(self):
-        reference = self.monero_reference()
-        self.assertEqual(reference["fixture_mnemonics_public"], FIXTURES)
-        self.assertEqual(reference["bip39_passphrase"], "")
-        self.assertEqual(len(reference["cases"]), 96)
-        keys = {(name, account): slip10(mnemonic, account).hex()
-                for name, mnemonic in FIXTURES.items() for account in [0, 1]}
-        for case in reference["cases"]:
-            label = re.fullmatch(r"(abandon|trezor)-account([01])-sub[0-9]+-[0-9]+-output[0-9]+", case["label"])
-            self.assertIsNotNone(label)
-            self.assertEqual(case["key_seed"], keys[(label[1], int(label[2]))])
-            self.assertEqual(int.from_bytes(bytes.fromhex(case["spend_secret"]), "little"),
-                             int.from_bytes(bytes.fromhex(case["key_seed"]), "little") % L)
+    def test_cow_and_base_values_are_limited_to_their_own_fixtures(self):
+        # Both files are gone from the tree but remain in scanned history:
+        # their flagged lines, as committed.
+        orders = "scripts/emulator/typed_data_coverage/fixtures/real-data.json"
+        routers = "scripts/emulator/gen_evm_routers_fixture.py"
+        token = '    "sellToken": "0xdac17f958d2ee523a2206206994597c13d831ec7",'
+        router = 'NAMED = {"ur-aerodrome-8453": BASE_TOKENS, "ur-uniswap-v212-8453": BASE_TOKENS}'
+        other = 'api_key = "synthetic_' + '39oG97AmQf6SvR8kT2uZhP0cE5jW4xBn"'
+        actual = self.scan({orders: "\n".join([token, router, other]),
+                            routers: "\n".join([router, token, other]),
+                            "outside.txt": "\n".join([token, router])})
+        self.assertEqual(actual, sorted(
+            [(path, n, "generic-api-key") for path in (orders, routers) for n in (2, 3)] +
+            [("outside.txt", n, "generic-api-key") for n in (1, 2)]))
+
+    def test_monero_generator_paths_have_no_vector_exemption(self):
+        paths = ["unittests/firmware/monero_vectors_gen." + ext for ext in ("c", "py", "sh")]
+        line = json.dumps({"key_seed": monero_reference()["cases"][0]["key_seed"]})
+        self.assertEqual(self.scan(dict.fromkeys(paths, line)),
+                         [(path, 1, "generic-api-key") for path in paths])
 
     def test_monero_public_vectors_do_not_exempt_a_credential_on_the_same_line(self):
         credential = "synthetic_" + "39oG97AmQf6SvR8kT2uZhP0cE5jW4xBn"
-        reference = self.monero_reference()
+        reference = monero_reference()
         reference["cases"][0]["api_key"] = credential
         path = REFERENCE
         actual = self.scan({path: json.dumps(reference, separators=(",", ":")),
@@ -137,7 +182,7 @@ class GitleaksAllowlists(unittest.TestCase):
     def test_monero_fixture_view_key_does_not_exempt_same_line_credentials(self):
         credential = "synthetic_" + "39oG97AmQf6SvR8kT2uZhP0cE5jW4xBn"
         path = REFERENCE
-        fixture = {"view_key": self.monero_reference()["cases"][0]["view_secret"]}
+        fixture = {"view_key": monero_reference()["cases"][0]["view_secret"]}
         fixture["api_key"] = credential
         actual = self.scan({path: json.dumps(fixture, separators=(",", ":")),
                             "outside.json": json.dumps({"view_key": fixture["view_key"]})})

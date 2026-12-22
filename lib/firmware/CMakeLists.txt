@@ -90,8 +90,9 @@ if(KK_MONERO)
       monero/crypto_rng.c)
 endif()
 
-# The CONFIDENTIAL arena that Zcash and Monero share.
-if(${KK_ZCASH_PRIVACY} OR ${KK_MONERO})
+# The CONFIDENTIAL signing arena (signing_session.h). Zcash is its only user
+# while MONERO_SIGNING is 0.
+if(${KK_ZCASH_PRIVACY})
   list(APPEND sources signing_session.c)
 endif()
 

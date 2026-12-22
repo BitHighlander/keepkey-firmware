@@ -45,7 +45,7 @@ def extended_order(taker, *, reverse=False, maker=MAKER, spend=None, receive=Non
                    add_setup=False, omit_setup=False, extra_accounts=(),
                    swap_budget=False, price_meta=(), limit_meta=(), transfer=False,
                    lookup=False, taker_pays=False, writable_order=None,
-                   existing=False):
+                   existing=False, load_destination=False):
     """Build the complete unsigned message. Alter one component per control."""
     own = associated_account(taker, token, mint)
     other = associated_account(maker, token, mint)
@@ -68,41 +68,51 @@ def extended_order(taker, *, reverse=False, maker=MAKER, spend=None, receive=Non
         assert not reverse
         del keys[10]
         accounts[8] = 10
+    # Map each original key slot to its final position in every instruction.
+    position = list(range(len(keys)))
     if writable_order is not None:
         # Permute the static writable keys and keep each instruction role
         # attached to the same public key. Do not change account privileges.
         end = 6 if reverse else 5
         assert sorted(writable_order) == list(range(2, end))
         keys[2:end] = [keys[i] for i in writable_order]
-        remap = {old: new for new, old in enumerate(writable_order, 2)}
-        accounts = [remap.get(idx, idx) for idx in accounts]
+        for new, old in enumerate(writable_order, 2):
+            position[old] = new
     if taker_pays:
         keys[0], keys[1] = keys[1], keys[0]
-        accounts[:2] = [0, 1]
+        position[0], position[1] = 1, 0
+    if load_destination:
+        assert not reverse and not existing and not lookup
+        dest = position[2]
+        del keys[dest]
+        # The first writable loaded address follows all remaining static keys.
+        position = [len(keys) if i == dest else i - (i > dest) for i in position]
+    accounts = [position[i] for i in accounts]
     for i, key in (replace or {}).items():
         keys[i] = key
     for i, slot in (slots or {}).items():
         accounts[i] = slot
-    ixs = [instruction(budget, price_meta, struct.pack("<BQ", 3, price)),
-           instruction(budget, limit_meta, struct.pack("<BI", 2, limit))]
+    ixs = [instruction(position[budget], price_meta, struct.pack("<BQ", 3, price)),
+           instruction(position[budget], limit_meta, struct.pack("<BI", 2, limit))]
     if swap_budget:
         ixs.reverse()
     if not reverse and not existing and not omit_setup:
-        own_index = 2 if writable_order is None else remap[2]
-        create = [1, own_index, 1, 11, 5, 8]
+        create = [position[i] for i in (1, 2, 1, 11, 5, 8)]
         for i, slot in (setup_slots or {}).items():
             create[i] = slot
-        ixs.append(instruction(10, create, setup_data))
+        ixs.append(instruction(position[10], create, setup_data))
         if add_setup:
             ixs.append(ixs[-1])
     fill = discriminator + struct.pack("<QQq", pay if spend is None else spend,
                                        get if receive is None else receive, expiry)
-    ixs.append(instruction(engine, accounts + list(extra_accounts), fill + suffix))
+    ixs.append(instruction(position[engine], accounts + list(extra_accounts), fill + suffix))
     if transfer:
-        ixs.append(instruction(system, [1, 0], struct.pack("<IQ", 2, 1)))
+        ixs.append(instruction(position[system], [position[1], position[0]], struct.pack("<IQ", 2, 1)))
     readonly = 6 if reverse or existing else 7
     raw = bytes([0x80, *(header or (2, 0, readonly)), len(keys)]) + b"".join(keys)
     raw += INITIAL + bytes([len(ixs)]) + b"".join(ixs)
+    if load_destination:
+        return raw + b"\x01" + OTHER_KEY + b"\x01\x00\x00"
     # A single readonly lookup, even unused, changes the scope of the review.
     return raw + (b"\x01" + OTHER_KEY + b"\x00\x01\x00" if lookup else b"\x00")
 
@@ -275,7 +285,10 @@ class TestJupiterRfq(SwapReview):
         self._unrecognized(tx)
 
     def test_taker_fee_payer(self):
-        self._invalid(taker_pays=True)
+        tx = request(self.signer, taker_pays=True)
+        self.assertEqual(tx.raw_tx[5:69], self.signer + MAKER)
+        self.assertIn(instruction(10, [0, 2, 0, 11, 5, 8], b"\x01"), tx.raw_tx)
+        self._unrecognized(tx)
 
     def test_readonly_taker(self):
         self._invalid(header=(2, 1, 7))
@@ -355,8 +368,17 @@ class TestJupiterRfq(SwapReview):
     def test_temporary_wsol_alias(self):
         self._invalid(reverse=True, slots={11: 4})
 
-    def test_wrapped_output_instead_of_native(self):
+    def test_output_aliases_usdc_input(self):
         self._invalid(reverse=True, slots={4: 3})
+
+    def test_wrapped_output_instead_of_native(self):
+        # Replace the temporary unwrap account with the taker's WSOL ATA.
+        # The engine ID is the absent-account sentinel for the temporary slot.
+        wrapped = associated_account(self.signer, TOKEN, WSOL)
+        tx = request(self.signer, reverse=True, replace={2: wrapped}, slots={4: 2, 11: 10})
+        self.assertEqual(tx.raw_tx[69:101], wrapped)
+        self.assertIn(bytes([10, 12, 1, 0, 3, 5, 2, 4, 11, 9, 8, 9, 6, 10]), tx.raw_tx)
+        self._unrecognized(tx)
 
     def test_wrong_taker_slot(self):
         self._invalid(slots={0: 0})
@@ -564,7 +586,16 @@ class TestJupiterRfq(SwapReview):
         self._invalid(writable_order=(4, 3, 2), header=(2, 0, 8))
 
     def test_reordered_unsigned_destination_lookup(self):
-        self._invalid(writable_order=(2, 4, 3), lookup=True)
+        tx = request(self.signer, writable_order=(2, 4, 3), load_destination=True)
+        destination = associated_account(self.signer, TOKEN, USDC)
+        tx.lut_account.append(destination)
+        self.assertNotIn(destination, tx.raw_tx)
+        self.assertEqual(tx.raw_tx[4], 11)
+        self.assertTrue(tx.raw_tx.endswith(b"\x01" + OTHER_KEY + b"\x01\x00\x00"))
+        # Both idempotent setup and Fill reference loaded writable key 11.
+        self.assertIn(instruction(9, [1, 11, 1, 10, 4, 7], b"\x01"), tx.raw_tx)
+        self.assertIn(bytes([8, 11, 1, 0, 8, 2, 11, 3, 6, 7, 10, 7, 4]), tx.raw_tx)
+        self._unrecognized(tx)
 
     def test_existing_wrong_destination(self):
         self._invalid(existing=True, replace={2: OTHER_KEY})

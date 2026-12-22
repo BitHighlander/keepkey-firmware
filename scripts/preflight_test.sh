@@ -10,7 +10,14 @@ mkdir "$d/unittests"
 touch "$d/unittests/orphan.cpp"
 echo 'add_executable(orphan EXCLUDE_FROM_ALL orphan.cpp)' > "$d/unittests/CMakeLists.txt"
 git -C "$d" add .
-python3 -B -c 'from scripts.preflight_checks import unbuilt_tests; import sys; assert unbuilt_tests(sys.argv[1]) == ["unittests/orphan.cpp"]' "$d"
+python3 -B - "$d" <<'PY'
+import sys
+from scripts.preflight_checks import unbuilt_tests
+
+missing = unbuilt_tests(sys.argv[1])
+if missing != ["unittests/orphan.cpp"]:
+    sys.exit(f"expected the excluded test to be unbuilt, got {missing!r}")
+PY
 step() { :; }
 fail() { failed=1; }
 failed=0

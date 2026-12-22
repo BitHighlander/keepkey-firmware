@@ -136,7 +136,7 @@ endif()
 # Monero signing crypto. monero_test_rng.c replaces the module's RNG entry
 # point in this binary only (see lib/firmware/monero/crypto_rng.c).
 if(${KK_MONERO})
-  list(APPEND sources monero_crypto.cpp monero_test_rng.c)
+  list(APPEND sources monero_crypto.cpp monero_test_rng.c monero_clsag_probe.c)
 endif()
 
 # zcash.cpp exercises the Orchard engine (lib/firmware/zcash.c), which is only
