@@ -106,7 +106,7 @@ TEST(Authenticator, RejectedOtpReviewReturnsNoOtp) {
   char otp[9];
   memset(otp, 0xA5, sizeof(otp));
   ASSERT_TRUE(kkconfirm_preload(0, 1));
-  EXPECT_EQ(CANCELED, generateOTP(request, otp));
+  EXPECT_EQ(AUTH_CANCELLED, generateOTP(request, otp));
   EXPECT_EQ(0, kkconfirm_drain());
   const char zeros[9] = {0};
   EXPECT_EQ(0, memcmp(otp, zeros, sizeof(otp)));
@@ -204,7 +204,7 @@ TEST(Authenticator, EitherAddRejectionWipesInputAndLeavesStorageUnchanged) {
   reset_auth_accounts();
   for (int accepted : {0, 1}) {
     SCOPED_TRACE(accepted);
-    EXPECT_EQ(CANCELED,
+    EXPECT_EQ(AUTH_CANCELLED,
               add_credential(std::string("example:alice:") + strong_secret,
                              accepted, 1));
     EXPECT_TRUE(authenticator_cache_is_empty());
@@ -240,7 +240,7 @@ TEST(Authenticator, LegacyDuplicatesAreDeletedTogetherOnlyAfterConsent) {
   EXPECT_STREQ("356917", legacy_otp);  // HMAC-SHA1: ten 0x01 bytes, counter 1
   char refused[] = "example:alice";
   ASSERT_TRUE(kkconfirm_preload(0, 1));
-  EXPECT_EQ(CANCELED, removeAuthAccount(refused));
+  EXPECT_EQ(AUTH_CANCELLED, removeAuthAccount(refused));
   EXPECT_EQ(0, kkconfirm_drain());
   EXPECT_TRUE(authenticator_cache_is_empty());
   authType after[AUTHDATA_SIZE] = {};
@@ -319,7 +319,7 @@ TEST(Authenticator, OtpTimeFieldsRejectJunkOverflowAndExcessiveCountdown) {
   char boundary[] = "example:alice:4294967295:30";
   char otp[9] = {};
   ASSERT_TRUE(kkconfirm_preload(0, 1));
-  EXPECT_EQ(CANCELED, generateOTP(boundary, otp));
+  EXPECT_EQ(AUTH_CANCELLED, generateOTP(boundary, otp));
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
@@ -339,6 +339,164 @@ TEST(Authenticator, AccountSlotRejectsNumericAliasesBeforeLookup) {
   EXPECT_EQ(NOACC, getAuthAccount("9", account));
   EXPECT_EQ(NOERR, getAuthAccount("0", account));
   EXPECT_STREQ("example:alice", account);
+}
+
+// ---- Tests carried from the 7.16 track (alpha) ----
+
+TEST(Authenticator, WipeCancellationFailsClosed) {
+  ensure_auth_storage_initialized();
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_EQ(AUTH_CANCELLED, wipeAuthData());
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
+TEST(Authenticator, AddAndRemoveCancellationFailsClosed) {
+  ensure_auth_storage_initialized();
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_EQ(NOERR, wipeAuthData());
+  EXPECT_EQ(0, kkconfirm_drain());
+
+  char cancelled_add[] = "example:alice:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_EQ(AUTH_CANCELLED, addAuthAccount(cancelled_add));
+  EXPECT_EQ(0, kkconfirm_drain());
+
+  char account[DOMAIN_SIZE + ACCOUNT_SIZE + 2] = {0};
+  EXPECT_EQ(NOACC, getAuthAccount("0", account));
+
+  char accepted_add[] = "example:alice:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  EXPECT_EQ(NOERR, addAuthAccount(accepted_add));
+  EXPECT_EQ(0, kkconfirm_drain());
+
+  char cancelled_remove[] = "example:alice";
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_EQ(AUTH_CANCELLED, removeAuthAccount(cancelled_remove));
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_EQ(NOERR, getAuthAccount("0", account));
+  EXPECT_STREQ("example:alice", account);
+
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_EQ(NOERR, wipeAuthData());
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
+TEST(Authenticator, RejectsAmbiguousDisplayFieldsBeforeMutation) {
+  char long_domain[] = "domain-is-too-long:alice:JBSWY3DPEHPK3PXP";
+  EXPECT_EQ(TOKERR, addAuthAccount(long_domain));
+
+  char control_domain[] = "bad\ndomain:alice:JBSWY3DPEHPK3PXP";
+  EXPECT_EQ(TOKERR, addAuthAccount(control_domain));
+
+  char long_account[] = "example:account-is-too-long:JBSWY3DPEHPK3PXP";
+  EXPECT_EQ(TOKERR, addAuthAccount(long_account));
+
+  char remove_long[] = "example:account-is-too-long";
+  EXPECT_EQ(TOKERR, removeAuthAccount(remove_long));
+
+  char remove_control[] = "example:bad\naccount";
+  EXPECT_EQ(TOKERR, removeAuthAccount(remove_control));
+}
+
+TEST(Authenticator, RejectsWeakAndDuplicateSecrets) {
+  ensure_auth_storage_initialized();
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_EQ(NOERR, wipeAuthData());
+  EXPECT_EQ(0, kkconfirm_drain());
+
+  char weak[] = "example:weak:MY";
+  EXPECT_EQ(BADSECRET, addAuthAccount(weak));
+
+  // The final invalid block fails after earlier blocks have decoded; the
+  // implementation must still take its cleanup path.
+  char partially_decoded[] = "example:invalid:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PX!";
+  EXPECT_EQ(BADSECRET, addAuthAccount(partially_decoded));
+
+  char first[] = "example:alice:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  EXPECT_EQ(NOERR, addAuthAccount(first));
+  EXPECT_EQ(0, kkconfirm_drain());
+
+  char duplicate[] = "example:alice:KRSXG5DSNFXGOIDBKRSXG5DSNFXGOIDB";
+  EXPECT_EQ(DUPLICATE, addAuthAccount(duplicate));
+
+  char account[DOMAIN_SIZE + ACCOUNT_SIZE + 2] = {0};
+  EXPECT_EQ(NOACC, getAuthAccount("1", account));
+
+  char remove[] = "example:alice";
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_EQ(NOERR, removeAuthAccount(remove));
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_EQ(NOACC, getAuthAccount("0", account));
+}
+
+/* A refusal inside an authenticator flow never reaches fsm_msgCancel(), so the
+ * refusing function is the only thing that can revoke the decrypted account
+ * table. If it does not, authData[] keeps every account's plaintext TOTP
+ * secret resident in SRAM and localAuthdataUpdate stays false, so the NEXT
+ * authenticator request short-circuits getAuthData() and serves those secrets
+ * without re-running the storage fingerprint/passphrase check. */
+TEST(Authenticator, CancellationRevokesDecryptedCache) {
+  ensure_auth_storage_initialized();
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_EQ(NOERR, wipeAuthData());
+  EXPECT_EQ(0, kkconfirm_drain());
+
+  char accepted_add[] = "example:alice:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  EXPECT_EQ(NOERR, addAuthAccount(accepted_add));
+  EXPECT_EQ(0, kkconfirm_drain());
+  // Control: the accepted path really does leave the table decrypted, so the
+  // assertions below are testing revocation and not an already-empty cache.
+  ASSERT_FALSE(authenticator_cache_is_empty());
+
+  char cancelled_add[] = "example:bob:KRSXG5DSNFXGOIDBKRSXG5DSNFXGOIDB";
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_EQ(AUTH_CANCELLED, addAuthAccount(cancelled_add));
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_TRUE(authenticator_cache_is_empty());
+
+  // removeAuthAccount() decrypts the table to find the account, then asks.
+  char cancelled_remove[] = "example:alice";
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_EQ(AUTH_CANCELLED, removeAuthAccount(cancelled_remove));
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_TRUE(authenticator_cache_is_empty());
+
+  // wipeAuthData() asks before it touches the table, so populate it first.
+  char account[DOMAIN_SIZE + ACCOUNT_SIZE + 2] = {0};
+  EXPECT_EQ(NOERR, getAuthAccount("0", account));
+  ASSERT_FALSE(authenticator_cache_is_empty());
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_EQ(AUTH_CANCELLED, wipeAuthData());
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_TRUE(authenticator_cache_is_empty());
+
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_EQ(NOERR, wipeAuthData());
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
+TEST(Authenticator, CacheClearReloadsPersistentAccounts) {
+  ensure_auth_storage_initialized();
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  ASSERT_EQ(NOERR, wipeAuthData());
+  ASSERT_EQ(0, kkconfirm_drain());
+
+  char account_seed[] = "example:alice:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  ASSERT_EQ(NOERR, addAuthAccount(account_seed));
+  ASSERT_EQ(0, kkconfirm_drain());
+
+  authenticator_clear_cache();
+
+  char account[DOMAIN_SIZE + ACCOUNT_SIZE + 2] = {0};
+  EXPECT_EQ(NOERR, getAuthAccount("0", account));
+  EXPECT_STREQ("example:alice", account);
+
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_EQ(NOERR, wipeAuthData());
+  EXPECT_EQ(0, kkconfirm_drain());
 }
 
 // The one screen that releases a code names the stored account and the UTC
@@ -361,7 +519,7 @@ TEST(Authenticator, OtpReleaseScreenNamesAccountAndWindow) {
     char otp[9] = {};
     kkconfirm_capture_start();
     ASSERT_TRUE(kkconfirm_preload(0, 1));
-    EXPECT_EQ(CANCELED, generateOTP(request, otp));
+    EXPECT_EQ(AUTH_CANCELLED, generateOTP(request, otp));
     EXPECT_EQ(0, kkconfirm_drain());
     const std::vector<std::string> screens = kkconfirm_capture_finish();
     ASSERT_EQ(1u, screens.size());

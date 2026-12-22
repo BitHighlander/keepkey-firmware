@@ -42,6 +42,7 @@ extern "C" bool emulator_flash_write_completed(Allocation group,
   return true;
 }
 
+
 namespace {
 const char kMnemonic[] = "all all all all all all all all all all all all";
 const char kHidden[] = "hidden wallet";
@@ -54,6 +55,7 @@ class PassphraseTransition : public ::testing::Test {
       setup();
       kk_test_board_init();
       storage_init();
+      fsm_init();
       initialized = true;
     }
     LoadDevice load = {};
