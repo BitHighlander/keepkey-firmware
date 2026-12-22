@@ -444,7 +444,8 @@ TEST(Ethereum, TokenCallsStateEveryArgument) {
     EXPECT_FALSE(
         ethereumFormatTokenCallReview(&msg, out, t.body.size(), &title));
 
-    /* Controls: wrong length, dirty address word, native value, no `to`. */
+    /* Controls: wrong length, dirty address word, native value, an empty
+     * `to`, and no `to` at all (has_to clear, the address left intact). */
     auto refused = [&](const EthereumSignTx& bad) {
       return !ethereumFormatTokenCallReview(&bad, out, sizeof(out), &title);
     };
@@ -469,6 +470,10 @@ TEST(Ethereum, TokenCallsStateEveryArgument) {
     EXPECT_TRUE(refused(bad)) << t.title;
     bad = msg;
     bad.to.size = 0;
+    EXPECT_TRUE(refused(bad)) << t.title;
+    bad = msg;
+    bad.has_to = false;
+    ASSERT_EQ(20u, bad.to.size);
     EXPECT_TRUE(refused(bad)) << t.title;
   }
 }
