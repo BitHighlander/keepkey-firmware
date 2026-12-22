@@ -103,6 +103,9 @@ static struct SHA3_CTX data_keccak_ctx;
 /* A certified Uniswap call past the first chunk is reviewed at its last byte.
  * The fee screen is the final confirm, so it waits here until then. */
 static bool fee_confirm_deferred = false;
+/* AdvancedMode, a Safe exec whose `operation` word was not in the first
+ * chunk: read as the rest streams in, warned of before signing. */
+static bool safe_op_pending = false, safe_op_nonzero = false;
 static char deferred_fee_title[24];
 static char deferred_fee_body[ETHEREUM_CONFIRM_BODY_SIZE];
 static EthereumTxRequest msg_tx_request;
@@ -127,12 +130,14 @@ static bool ethereum_valueIsZero(const EthereumSignTx* msg) {
   return true;
 }
 
+/* transfer(address,uint256) selector followed by the address padding. */
+static const uint8_t transfer_prefix[16] = {0xa9, 0x05, 0x9c, 0xbb};
+
 bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg) {
   if (msg->has_to && msg->to.size == 20 && ethereum_valueIsZero(msg) &&
       msg->data_initial_chunk.size == 68 &&
-      memcmp(msg->data_initial_chunk.bytes,
-             "\xa9\x05\x9c\xbb\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-             16) == 0) {
+      memcmp(msg->data_initial_chunk.bytes, transfer_prefix,
+             sizeof(transfer_prefix)) == 0) {
     return true;
   }
   return false;
@@ -177,8 +182,9 @@ static bool ethereum_isERC20ApproveCall(const EthereumSignTx* msg) {
 /* approve(spender, amount), increaseAllowance(spender, amount) and
  * d73dd623 increaseApproval(spender, amount) share a layout and each can grant
  * everything, so the allowance policy covers all three. len < 4 matches a
- * selector prefix. */
+ * selector prefix; only the first 4 bytes are ever compared. */
 bool ethereum_isAllowanceSelector(const uint8_t* data, size_t len) {
+  if (len > 4) len = 4;
   return memcmp(data, "\x09\x5e\xa7\xb3", len) == 0 ||
          memcmp(data, "\x39\x50\x93\x51", len) == 0 ||
          memcmp(data, "\xd7\x3d\xd6\x23", len) == 0;
@@ -340,6 +346,7 @@ bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
 bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
                                    size_t buflen, const char** title) {
   static const uint8_t zero[31] = {0};
+  if (!msg || !buf || !title) return false;
   const uint8_t* data = msg->data_initial_chunk.bytes;
   const size_t len = msg->data_initial_chunk.size;
   if (!msg->has_to || msg->to.size != 20 || !ethereum_valueIsZero(msg) ||
@@ -352,7 +359,7 @@ bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
   const bool from_to = memcmp(data, "\x23\xb8\x72\xdd", 4) == 0;
   const bool safe_nft = memcmp(data, "\x42\x84\x2e\x0e", 4) == 0;
   if (len == 68 ? !(operator_call || increase || decrease)
-                : !(from_to || safe_nft) || memcmp(data + 36, zero, 12) != 0)
+                : (!(from_to || safe_nft) || memcmp(data + 36, zero, 12) != 0))
     return false;
 
   char contract[43] = "0x";
@@ -1061,19 +1068,33 @@ static void confirm_deferred_fee_and_sign(void) {
   finalize_eip1559_and_send_signature();
 }
 
-/* What the device can truthfully say about calldata it cannot decode. */
+/* Calldata the first chunk must carry when the device cannot decode it: the
+ * selector and four words, through a Safe exec's `operation`. */
+#define ETHEREUM_UNVERIFIED_PREFIX 132u
+
 /* execTransaction and the module and Roles execs: `operation` is argument 3.
- * Nonzero runs the callee's code as the Safe (the Bybit drain). */
-static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
-  static const uint8_t zero[32] = {0};
-  const uint8_t* data = msg->data_initial_chunk.bytes;
-  if (!erc7730_safe_exec_selector(data) || !memcmp(data + 100, zero, 32))
-    return true;
+ * Nonzero runs the callee's code as the Safe (the Bybit drain). Asked whether
+ * AdvancedMode is on or off. */
+static bool confirm_delegatecall(void) {
   return confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
                  "Runs other code as your Safe. It can take everything the "
                  "Safe holds.");
 }
 
+static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
+  static const uint8_t zero[32] = {0};
+  const uint8_t* data = msg->data_initial_chunk.bytes;
+  if (msg->to.size != 20 || msg->data_initial_chunk.size < 4 ||
+      !erc7730_safe_exec_selector(data))
+    return true;
+  if (msg->data_initial_chunk.size < ETHEREUM_UNVERIFIED_PREFIX) {
+    safe_op_pending = data_total >= ETHEREUM_UNVERIFIED_PREFIX;
+    return true;
+  }
+  return !memcmp(data + 100, zero, 32) || confirm_delegatecall();
+}
+
+/* What the device can truthfully say about calldata it cannot decode. */
 static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
   char to[43] = "New contract";
   char selector[11] = "unknown";
@@ -1098,9 +1119,7 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
                  "%s%s\nData %lu bytes\nValue %s",
                  msg->to.size ? "Selector " : "Init code",
                  msg->to.size ? selector : "", (unsigned long)data_total,
-                 value) &&
-         (msg->to.size != 20 || msg->data_initial_chunk.size < 132 ||
-          ethereum_confirmDelegatecall(msg));
+                 value);
 }
 
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
@@ -1110,6 +1129,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   ethereum_signing = true;
   data_hash_pending = false;
   fee_confirm_deferred = false;
+  safe_op_pending = safe_op_nonzero = false;
   memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
   sha3_256_Init(&keccak_ctx);
 
@@ -1293,6 +1313,16 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       erc7730_workflow_allowance_checked(erc7730_workflow_state());
   const size_t selector_bytes =
       msg->data_initial_chunk.size < 4 ? msg->data_initial_chunk.size : 4;
+  /* The order compares both transfer words before requesting more data.
+   * Even a split selector must not send a payment down the raw-call path. */
+  if (data_total == 68 && msg->data_initial_chunk.size < data_total &&
+      msg->to.size == 20 && contact_book_is_order() &&
+      !memcmp(msg->data_initial_chunk.bytes, transfer_prefix, selector_bytes)) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Data arrived in a shape the device will not sign"));
+    ethereum_signing_abort();
+    return;
+  }
   if (msg->has_to && msg->to.size == 20 && data_total >= 4 &&
       !allowance_checked && msg->data_initial_chunk.size < 68 &&
       ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes,
@@ -1565,24 +1595,30 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   // An unknown token's transfer() or approve() (token == UnknownToken) was
   // reviewed above in full: contract, counterparty and base units.
   if (token == NULL && data_total > 0 && data_needs_confirm) {
+    /* A host may not keep the selector or a Safe's operation off the review
+     * by sending a tiny first chunk. AdvancedMode needs only the selector
+     * (ERC-7730 streams start with it alone); a Safe exec's `operation` is
+     * then read as it streams. A refusal, not a decline. */
+    const uint32_t prefix = storage_isPolicyEnabled("AdvancedMode")
+                                ? 4u
+                                : ETHEREUM_UNVERIFIED_PREFIX;
+    if (msg->data_initial_chunk.size <
+        (data_total < prefix ? data_total : prefix)) {
+      fsm_sendFailure(FailureType_Failure_SyntaxError,
+                      _("Data arrived in a shape the device will not sign"));
+      ethereum_signing_abort();
+      return;
+    }
     /* Unrecognised contract data. With AdvancedMode off it takes a one-off
-     * warning; the answer must be honoured (GH #433). */
-    if (!storage_isPolicyEnabled("AdvancedMode")) {
-      /* A host may not keep the selector or a Safe's operation off the warning
-       * by sending a tiny first chunk. That is a refusal, not a decline. */
-      if (msg->data_initial_chunk.size <
-          (data_total < 132 ? data_total : 132)) {
-        fsm_sendFailure(FailureType_Failure_SyntaxError,
-                        _("Data arrived in a shape the device will not sign"));
-        ethereum_signing_abort();
-        return;
-      }
-      if (!ethereum_confirmUnverified(msg)) {
-        fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                        "Signing cancelled by user");
-        ethereum_signing_abort();
-        return;
-      }
+     * warning; a Safe DELEGATECALL is warned of in either mode. The answer
+     * must be honoured (GH #433). */
+    if (!(storage_isPolicyEnabled("AdvancedMode") ||
+          ethereum_confirmUnverified(msg)) ||
+        !ethereum_confirmDelegatecall(msg)) {
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      "Signing cancelled by user");
+      ethereum_signing_abort();
+      return;
     }
 
     /* The initial protobuf carries at most 1024 bytes, while data_total may be
@@ -1783,6 +1819,10 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
   }
   hash_data(tx->data_chunk.bytes, tx->data_chunk.size);
 
+  for (uint32_t i = 0, at = data_total - data_left;
+       safe_op_pending && i < tx->data_chunk.size; i++, at++)
+    if (at >= 100 && at < ETHEREUM_UNVERIFIED_PREFIX && tx->data_chunk.bytes[i])
+      safe_op_nonzero = true;
   data_left -= tx->data_chunk.size;
 
   /* A certified Uniswap call held since init: decoded at its last byte and
@@ -1810,7 +1850,9 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
     return;
   }
 
-  if (data_left == 0 && data_hash_pending && !confirm_ethereum_data_hash()) {
+  if (data_left == 0 &&
+      ((safe_op_pending && safe_op_nonzero && !confirm_delegatecall()) ||
+       (data_hash_pending && !confirm_ethereum_data_hash()))) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled,
                     "Signing cancelled by user");
     ethereum_signing_abort();
@@ -1985,6 +2027,16 @@ static int eip712_sign(const uint8_t* ds_hash, const uint8_t* msg_hash,
 void ethereum_typed_hash_sign(const EthereumSignTypedHash* msg,
                               const HDNode* node,
                               EthereumTypedDataSignature* resp) {
+  /* Populate response-only fields after every confirmation. Emulator debug
+   * requests (including screenshot capture) share msg_resp and can clear data
+   * prepared before the confirmation callbacks complete. The address is
+   * derived before signing, so a failure leaves no signature behind. */
+  uint8_t pubkeyhash[20] = {0};
+  if (!hdnode_get_ethereum_pubkeyhash(node, pubkeyhash)) {
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _("Ethereum address derivation failed"));
+    return;
+  }
   uint8_t v = 0;
   if (0 != eip712_sign(msg->domain_separator_hash.bytes,
                        msg->message_hash.bytes, msg->has_message_hash, node, &v,
@@ -1996,15 +2048,6 @@ void ethereum_typed_hash_sign(const EthereumSignTypedHash* msg,
 
   resp->signature.bytes[64] = 27 + v;
   resp->signature.size = 65;
-  /* Populate response-only fields after every confirmation. Emulator debug
-   * requests (including screenshot capture) share msg_resp and can clear data
-   * prepared before the confirmation callbacks complete. */
-  uint8_t pubkeyhash[20] = {0};
-  if (!hdnode_get_ethereum_pubkeyhash(node, pubkeyhash)) {
-    fsm_sendFailure(FailureType_Failure_Other,
-                    _("Ethereum address derivation failed"));
-    return;
-  }
   resp->address[0] = '0';
   resp->address[1] = 'x';
   ethereum_address_checksum(pubkeyhash, resp->address + 2, false, 0);
@@ -2164,6 +2207,8 @@ void e712_types_values(Ethereum712TypesValues* msg,
                        "EIP-712 Primary Type", (const uint8_t*)primeType,
                        strlen(primeType))) {
       failMessage(USER_CANCELLED);
+      memzero(domainSeparatorHash, 32);
+      have_ds = false;
       return;
     }
     if (!ethereum_eip712_is_domain_primary_type(
@@ -2201,6 +2246,9 @@ void e712_types_values(Ethereum712TypesValues* msg,
     if (!hdnode_get_ethereum_pubkeyhash(node, signer_pubkeyhash)) {
       fsm_sendFailure(FailureType_Failure_Other,
                       _("Ethereum address derivation failed"));
+      memzero(domainSeparatorHash, 32);
+      memzero(messageHash, 32);
+      have_ds = false;
       return;
     }
     ethereum_address_checksum(signer_pubkeyhash, signer_address + 2, false, 0);

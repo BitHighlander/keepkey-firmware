@@ -33,9 +33,9 @@ if(NOT ${KK_BITCOIN_ONLY})
       ethereum_contracts.c
       erc7730_abi.c
       erc7730_abi_stream.c
+      erc7730_capabilities.c
       erc7730_catalog.c
       erc7730_condition.c
-      erc7730_capabilities.c
       erc7730_field.c
       erc7730_format.c
       erc7730_program.c
@@ -96,7 +96,7 @@ endif()
 if(${KK_MONERO})
   list(APPEND sources monero.c monero_key_image.c monero_tx.c)
   set_source_files_properties(monero.c monero_key_image.c monero_tx.c
-      PROPERTIES COMPILE_OPTIONS "-UUSE_MONERO;-DUSE_MONERO=1;-U__SSE__;-U__MMX__")
+      PROPERTIES COMPILE_OPTIONS "-U__SSE__;-U__MMX__")
 endif()
 
 # The CONFIDENTIAL arena that Zcash and Monero share.

@@ -109,8 +109,8 @@ static void ge_cmov(ge25519 *r, const ge25519 *p, uint32_t flag) {
     dst[i] ^= (uint8_t)mask & (dst[i] ^ src[i]);
 }
 
-/* Gi (is_h = 0) or Hi (is_h = 1): hash_to_ec(H || "bulletproof_plus" ||
- * varint(2i + !is_h)), as Core's get_exponent. */
+/* Gi (is_h = 0) or Hi (is_h = 1) uses xmr_hash_to_ec(Keccak256(H ||
+ * "bulletproof_plus" || varint(2i + !is_h))), as in Core's get_exponent. */
 static void generator(ge25519 *P, int is_h, size_t i) {
   uint8_t buf[32 + 16 + 10], h[32];
   memcpy(buf, H_PACKED, 32);
@@ -470,8 +470,9 @@ static bpp_rc __attribute__((noinline)) bpp_final(bpp_ctx *c,
   return rc;
 }
 
-/* Hedge key: secret = gamma[0..m) || le64 amount[0..m), transcript = T after
- * V. Every BP+ nonce is xmr_sc_nonce(nk, tag, round, current T). */
+/* For each output j in order, append gamma[j] || le64(amount[j]) to the
+ * hedge secret. The transcript is T after V. Every BP+ nonce is
+ * xmr_sc_nonce(nk, tag, round, current T). */
 static bool bpp_hedge(bpp_ctx *c, const uint8_t (*gamma)[32],
                       const uint8_t T[32]) {
   uint8_t secret[XMR_BPP_MAX_OUTPUTS * 40];
@@ -628,8 +629,9 @@ done:
 bool xmr_bpp_serialize(const xmr_bpp_proof *proof, uint8_t *out, size_t out_len,
                        size_t *written) {
   const xmr_bpp_proof *p = proof;
-  if (p == NULL || out == NULL || written == NULL) return false;
+  if (written == NULL) return false;
   *written = 0;
+  if (p == NULL || out == NULL) return false;
   if (p->n_outputs < 1 || p->n_outputs > XMR_BPP_MAX_OUTPUTS ||
       p->n_rounds != (p->n_outputs == 1 ? 6 : 7)) {
     return false;

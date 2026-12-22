@@ -1,6 +1,6 @@
 #!/bin/sh
-# Mirror CI Stage-1 locally before any push. A red Stage-1 job skips the whole
-# CI build graph, so every check here costs a full hosted round when missed.
+# Run a subset of CI Stage-1 locally. CI also checks secrets, scanner
+# allowlists, branch ancestry and RNG sources.
 # Exit status is non-zero if any check fails; each check says what to fix.
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -u
@@ -112,4 +112,4 @@ if [ "$failed" -ne 0 ]; then
   printf '\npreflight: FAILED. Fix before pushing.\n'
   exit 1
 fi
-printf '\npreflight: all Stage-1 mirrors passed.\n'
+printf '\npreflight: local Stage-1 checks passed.\n'

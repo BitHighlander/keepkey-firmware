@@ -53,6 +53,9 @@ void monero_tx_probe_owned(const uint8_t spend[32], const uint8_t view[32],
 bool monero_tx_probe_key_public(const uint8_t key[32], const uint8_t* base,
                                 uint8_t out[32]);
 
+/* The 16 responses, c1 and D, followed on the wire by a 16-byte tag. */
+#define MONERO_PROBE_CLSAG_BYTES (18u * 32u)
+
 /* Opens a sealed CLSAG with the key TxFinal released. */
 bool monero_tx_probe_open(const uint8_t key[32], uint32_t position,
                           const uint8_t* sealed, size_t size, uint8_t* plain);

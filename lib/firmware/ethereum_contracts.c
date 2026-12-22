@@ -68,7 +68,7 @@ bool ethereum_contractHandled(uint32_t data_total, const EthereumSignTx* msg,
    * disclosure path. This gate runs BEFORE any decoder, including 0x
    * transformERC20, so a transformERC20 whose transformations[] tail exceeds
    * one 1024-byte chunk is NOT clear-signed blind: it falls through to the
-   * NOT VERIFIED review with the calldata hash. */
+   * generic review with the calldata hash (NOT VERIFIED, AdvancedMode off). */
   if (data_total != msg->data_initial_chunk.size) return false;
 
   /* Every predicate compares msg->to.bytes. A `to` sent twice, the second

@@ -31,16 +31,20 @@ TEST(Erc7730Condition, EvaluatesAlwaysNeverAndEmptiness) {
 
   Erc7730AbiCapture capture{};
   capture.node = 2;
-  condition = {4, 0, UINT16_MAX, 0};
-  EXPECT_TRUE(erc7730_condition_evaluate_basic(&condition, &kProgram, &capture,
-                                               &visible));
-  EXPECT_TRUE(visible);
-  capture.length = 1;
   capture.data[0] = 1;
-  condition.opcode = 5;
-  EXPECT_TRUE(erc7730_condition_evaluate_basic(&condition, &kProgram, &capture,
-                                               &visible));
-  EXPECT_TRUE(visible);
+  constexpr uint8_t is_empty = 4, is_not_empty = 5;
+  for (unsigned length : {0u, 1u}) {
+    capture.length = length;
+    for (auto opcode : {is_empty, is_not_empty}) {
+      condition = {opcode, 0, UINT16_MAX, 0};
+      const bool expected = opcode == is_empty ? length == 0 : length != 0;
+      visible = !expected;
+      ASSERT_TRUE(erc7730_condition_evaluate_basic(&condition, &kProgram,
+                                                   &capture, &visible));
+      EXPECT_EQ(expected, visible)
+          << "opcode " << unsigned(opcode) << " length " << length;
+    }
+  }
 }
 
 TEST(Erc7730Condition, ComparesCapturedValuesToTypedLiterals) {
@@ -65,7 +69,7 @@ TEST(Erc7730Condition, ComparesCapturedValuesToTypedLiterals) {
   EXPECT_TRUE(erc7730_capture_equals_literal(&kProgram, &capture, &literal));
 }
 
-TEST(Erc7730Condition, EveryEncodingOfUnsignedZeroCompareEqual) {
+TEST(Erc7730Condition, EveryEncodingOfUnsignedZeroComparesEqual) {
   Erc7730AbiCapture capture{};
   capture.node = 1;
   capture.length = 32;  // uint256 zero word

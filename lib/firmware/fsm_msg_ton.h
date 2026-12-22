@@ -141,9 +141,11 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
   }
 
   if (claims_transfer) {
-    /* Verified above. The full friendly address is shown as sent: its
-     * workchain and account hash are what was hashed, and its CRC and
-     * mainnet tag were checked. Bounce is shown on its own screen. */
+    /* The ordinary review shows the full friendly address as sent. A matched
+     * order shows the signed quote's spelling after comparing workchain and
+     * account hash. Both encodings require a valid CRC and mainnet tag. The
+     * final wallet screen shows bounce alongside the sequence number and
+     * expiry. */
     char amount[40];
     char contact[70];
     ton_formatAmount(amount, sizeof(amount), msg->amount);

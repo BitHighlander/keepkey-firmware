@@ -4,6 +4,7 @@ extern "C" {
 }
 
 #include "gtest/gtest.h"
+#include "gtest/gtest-spi.h"
 
 #include <cstdio>
 #include <cstring>
@@ -69,7 +70,9 @@ TEST(EIP712, IntegerWidthsCannotWrapIntoValidTypes) {
   ASSERT_NE(nullptr, values);
 
   uint8_t hash[32] = {};
-  EXPECT_NE(SUCCESS, encode(types, values, "Test", hash));
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  EXPECT_EQ(TYPE_NOT_ENCODABLE, encode(types, values, "Test", hash));
+  EXPECT_EQ(2, kkconfirm_drain());  // Both frames of the rejection remain.
 }
 
 TEST(EIP712, FixedStructArraysRequireExactCardinality) {
@@ -78,22 +81,33 @@ TEST(EIP712, FixedStructArraysRequireExactCardinality) {
       "\"Person\":[{\"name\":\"name\",\"type\":\"string\"}],"
       "\"Group\":[{\"name\":\"members\",\"type\":\"Person[2]\"}]}}";
   char too_few_json[] = "{\"message\":{\"members\":[{\"name\":\"Alice\"}]}}";
+  char two_json[] =
+      "{\"message\":{\"members\":[{\"name\":\"Alice\"},{\"name\":\"Bob\"}]}}";
   char too_many_json[] =
       "{\"message\":{\"members\":[{\"name\":\"Alice\"},"
       "{\"name\":\"Bob\"},{\"name\":\"Carol\"}]}}";
   json_t type_nodes[24] = {};
   json_t too_few_nodes[12] = {};
+  json_t two_nodes[16] = {};
   json_t too_many_nodes[20] = {};
   const json_t* types = json_create(types_json, type_nodes, 24);
   const json_t* too_few = json_create(too_few_json, too_few_nodes, 12);
+  const json_t* two = json_create(two_json, two_nodes, 16);
   const json_t* too_many = json_create(too_many_json, too_many_nodes, 20);
   ASSERT_NE(nullptr, types);
   ASSERT_NE(nullptr, too_few);
+  ASSERT_NE(nullptr, two);
   ASSERT_NE(nullptr, too_many);
 
   uint8_t hash[32] = {};
-  EXPECT_NE(SUCCESS, encode(types, too_few, "Group", hash));
-  EXPECT_NE(SUCCESS, encode(types, too_many, "Group", hash));
+  for (const auto* invalid : {too_few, too_many}) {
+    ASSERT_TRUE(kkconfirm_preload(0, 1));
+    EXPECT_EQ(GENERAL_ERROR, encode(types, invalid, "Group", hash));
+    EXPECT_EQ(2, kkconfirm_drain());
+  }
+  ASSERT_TRUE(kkconfirm_preload(5, 0));  // members, then two name/value pairs.
+  EXPECT_EQ(SUCCESS, encode(types, two, "Group", hash));
+  EXPECT_EQ(0, kkconfirm_drain());
 }
 
 TEST(EIP712, MissingTypedValueFailsWithoutDereferencingNull) {
@@ -122,6 +136,8 @@ TEST(EIP712, ShortByteStringsFailClosed) {
   }
 }
 
+static constexpr int kHarnessError = -1;
+
 static int encodeDomainField(const char* field, const char* value) {
   std::string types = "{\"types\":{\"EIP712Domain\":[{\"name\":\"";
   types += field;
@@ -134,7 +150,10 @@ static int encodeDomainField(const char* field, const char* value) {
   json_t type_nodes[16] = {}, value_nodes[8] = {};
   const json_t* t = json_create(&types[0], type_nodes, 16);
   const json_t* v = json_create(&values[0], value_nodes, 8);
-  if (!t || !v) return GENERAL_ERROR;
+  if (!t || !v) {
+    ADD_FAILURE() << "Invalid domain fixture JSON";
+    return kHarnessError;
+  }
   uint8_t hash[32] = {};
   return encode(t, v, "EIP712Domain", hash);
 }
@@ -148,15 +167,14 @@ TEST(EIP712, DomainContractValidatesEvenWhenDeclaredString) {
   }
 }
 
-/* The canonical-decimal shape is enforced: parseVals() hashes the value with a
- * base-10 parse, so a string the screen would print differently from what was
- * hashed ("0x1" encodes as 0) fails closed. The refusal comes from dsConfirm(),
- * after the field-name and value screens. */
+/* The fixture declares chainId as a string, so encString() hashes its text.
+ * After the field and value screens, dsConfirm() requires canonical decimal
+ * digits even for a string-typed chain ID. */
 TEST(EIP712, DomainChainIdRejectsNoncanonicalValues) {
-  for (const char* value : {"", "01", "007", "+1", "-1", "1x"}) {
+  for (const char* value : {"", "01", "007", "+1", "-1", "1x", "0x1"}) {
     ASSERT_TRUE(kkconfirm_preload(2, 0));
     EXPECT_EQ(GENERAL_ERROR, encodeDomainField("chainId", value));
-    kkconfirm_drain();
+    EXPECT_EQ(0, kkconfirm_drain());
   }
   ASSERT_TRUE(kkconfirm_preload(3, 0));
   EXPECT_EQ(SUCCESS, encodeDomainField("chainId", "4294967295"));
@@ -168,7 +186,7 @@ TEST(EIP712, DomainChainIdRejectsNoncanonicalValues) {
  * host's string and nothing consumes a numeric value -- so a uint32 parse must
  * not be what decides whether the domain can be signed at all. It used to fail
  * with GENERAL_ERROR, making EIP-712 signing impossible on those chains. The
- * only bound is the width chainStr can show unclipped. */
+ * only bound is DS_CHAINID_MAX_DIGITS, the 20 digits of a 64-bit value. */
 TEST(EIP712, DomainAcceptsChainIdAboveThirtyTwoBits) {
   for (const char* value :
        {"4294967296", "11297108109", "18446744073709551615"}) {
@@ -176,7 +194,7 @@ TEST(EIP712, DomainAcceptsChainIdAboveThirtyTwoBits) {
     EXPECT_EQ(SUCCESS, encodeDomainField("chainId", value));
     EXPECT_EQ(0, kkconfirm_drain());
   }
-  // 21 digits do not fit the summary line unclipped: refuse, never clip.
+  // 21 digits are more than any 64-bit chain id: refuse.
   ASSERT_TRUE(kkconfirm_preload(2, 0));
   EXPECT_EQ(GENERAL_ERROR,
             encodeDomainField("chainId", "184467440737095516150"));
@@ -229,9 +247,17 @@ TEST(EIP712, IntegerValuesRejectNoncanonicalDecimal) {
   }
 }
 
-TEST(EIP712, PublicTinyJsonErrorStatusRemainsLinkable) {
-  const volatile int* parser_status = &json_errno;
-  EXPECT_NE(nullptr, parser_status);
+TEST(EIP712, PublicTinyJsonErrorStatusDistinguishesInvalidInput) {
+  const int previous = json_errno;
+  json_t nodes[4] = {};
+  char invalid_root[] = "!";
+  char incomplete[] = "{";
+  json_errno = 0;
+  EXPECT_EQ(nullptr, json_create(invalid_root, nodes, 4));
+  EXPECT_EQ(-1, json_errno);
+  EXPECT_EQ(nullptr, json_create(incomplete, nodes, 4));
+  EXPECT_EQ(-2, json_errno);
+  json_errno = previous;
 }
 
 TEST(EIP712, CanonicalIntegerWidthsMatchIndependentAbiWords) {
@@ -239,13 +265,14 @@ TEST(EIP712, CanonicalIntegerWidthsMatchIndependentAbiWords) {
     const char* type;
     const char* text;
     bool valid;
-    uint8_t first;
+    uint8_t high;
     uint8_t last;
     uint8_t fill;
     size_t fill_start;
+    size_t high_index = 0;
   };
   const Case cases[] = {
-      {"uint64", "9223372036854775808", true, 0, 0, 0, 32},
+      {"uint64", "9223372036854775808", true, 0x80, 0, 0, 32, 24},
       {"uint64", "18446744073709551615", true, 0, 0xff, 0xff, 24},
       {"uint64", "18446744073709551616", false, 0, 0, 0, 32},
       {"uint128", "340282366920938463463374607431768211455", true, 0, 0xff,
@@ -305,14 +332,9 @@ TEST(EIP712, CanonicalIntegerWidthsMatchIndependentAbiWords) {
     if (!c.valid || status != SUCCESS) continue;
 
     std::array<uint8_t, 32> word = {};
-    word.fill(0);
     for (size_t i = c.fill_start; i < word.size(); ++i) word[i] = c.fill;
-    word[0] = c.first;
+    word[c.high_index] = c.high;
     word[31] = c.last;
-    if (strcmp(c.type, "uint64") == 0 && c.text[0] == '9') word[24] = 0x80;
-    if (strcmp(c.type, "int8") == 0 && c.text[0] == '-') {
-      for (size_t i = 0; i < 31; ++i) word[i] = 0xff;
-    }
     const std::string type_string = std::string("Test(") + c.type + " value)";
     uint8_t type_hash[32], expected[32];
     keccak_256(reinterpret_cast<const uint8_t*>(type_string.data()),
@@ -344,11 +366,28 @@ static int eip712_hash_int256(const char* value, uint8_t out[32]) {
   json_t value_nodes[8] = {};
   const json_t* types = json_create(types_json, type_nodes, 16);
   const json_t* values = json_create(values_json, value_nodes, 8);
-  if (!types || !values) return GENERAL_ERROR;
-  if (!kkconfirm_preload(2, 0)) return GENERAL_ERROR;
+  if (!types || !values) {
+    ADD_FAILURE() << "Invalid int256 fixture JSON";
+    return kHarnessError;
+  }
+  if (!kkconfirm_preload(2, 0)) {
+    ADD_FAILURE() << "Could not preload int256 confirmations";
+    return kHarnessError;
+  }
   const int rc = encode(types, values, "Test", out);
   kkconfirm_drain();
   return rc;
+}
+
+TEST(EIP712, InvalidFixtureJsonCannotCountAsAnEncoderRefusal) {
+  uint8_t hash[32] = {};
+  int status = 0;
+  EXPECT_NONFATAL_FAILURE(status = encodeDomainField("chainId", "\""),
+                          "Invalid domain fixture JSON");
+  EXPECT_EQ(kHarnessError, status);
+  EXPECT_NONFATAL_FAILURE(status = eip712_hash_int256("\"", hash),
+                          "Invalid int256 fixture JSON");
+  EXPECT_EQ(kHarnessError, status);
 }
 
 TEST(EIP712, NegativeZeroIsRefusedNotMisencoded) {

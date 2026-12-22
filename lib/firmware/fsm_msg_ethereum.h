@@ -369,9 +369,11 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
     return ERC7730_UI_INVALID;
   const bool inner = workflow->depth != 0;
   if (!workflow->identity_confirmed) {
-    /* Root-certified, and for an inner call its outer definition was too.
-     * Shown on every tier: it names who vouches for the screens that follow
-     * (D-007: certified needs no AdvancedMode, so this is what it rests on). */
+    /* Every tier names who vouches for the screens that follow (D-007:
+     * certified needs no AdvancedMode, so this is what it rests on). Only a
+     * root-certified definition for a named contract (for an inner call, its
+     * outer definition was too) reads "Verified by KeepKey"; any other, and
+     * one for any address, shows its signer and says it is not verified. */
     static const uint8_t any_address[20] = {0};
     const bool any =
         !workflow->typed_data &&
@@ -1284,6 +1286,9 @@ static bool erc7730_enum_key_word(const Erc7730Literal* key, uint8_t word[32]) {
 
 /* The amount and spender come from signed ABI words, independently of any
  * field labels or display coverage the definition provides. */
+/* False when declined: these fixed-size values always fit their buffers.
+ * A catalog chain id is bounded to 32 bits by validate_header(), so the
+ * (uint32_t) casts at the call sites truncate nothing. */
 static bool confirm_erc7730_approval(uint32_t chain_id, const uint8_t token[20],
                                      const uint8_t spender[20],
                                      const uint8_t amount[32],
@@ -1361,8 +1366,9 @@ static void show_erc7730_token_call(Erc7730Workflow* workflow) {
   send_erc7730_definition_request();
 }
 
-/* An approve() or increaseAllowance(): the top-level allowance policy, on the
- * words the first pass fixed, before any screen (ethereum.c). */
+/* An allowance call (approve(), increaseAllowance() or increaseApproval()):
+ * the top-level allowance policy, on the words the first pass fixed, before
+ * any screen (ethereum.c). */
 static bool erc7730_allowance_policy(Erc7730Workflow* workflow,
                                      const EthereumSignTx* tx) {
   if ((workflow->allowance & ERC7730_ALLOWANCE_CALL) == 0) return true;

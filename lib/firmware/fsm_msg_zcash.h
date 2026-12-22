@@ -378,11 +378,11 @@ static bool zcash_verify_and_confirm_orchard_output(
   char amount_str[32];
   zcash_format_amount(msg->value, amount_str, sizeof(amount_str));
 
-  /* Two screens: a 106-char UA fills the 3-row body and draw_string silently
-   * truncates, which would drop the amount -- the only place the user verifies
-   * the Orchard output value. Amount first, then the address via confirm(),
-   * which paginates. */
-  if (!contact_book_confirm_address("bip122:00040fe8ec8471911baa1db1266ea15d",
+  /* Compare the value bound by cmx. Keep the shielded-send review in full:
+   * a 106-char UA fills the 3-row body, so show the amount first, then the
+   * address via confirm(), which paginates. */
+  if (!contact_book_pay_u64(NULL, 0, msg->value) ||
+      !contact_book_confirm_address("bip122:00040fe8ec8471911baa1db1266ea15d",
                                     shown) ||
       !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Zcash Output",
                "Send shielded ZEC?\nAmount: %s", amount_str)) {
@@ -1736,33 +1736,48 @@ void fsm_msgZcashTransparentOutput(const ZcashTransparentOutput* msg) {
     return;
   }
 
-  /* is_tex is a host hint the chain cannot show: a TEX address (ZIP 320) is
-   * the same P2PKH key hash, so the destination shown is the same either
-   * way. */
+  /* ZIP 320 encodes the same P2PKH key hash two ways. For an order, try
+   * both spellings derived from the script. Leave the host's display hint
+   * until last so an unrelated output still gets its ordinary review. */
   char address[64];
-  const bool show_tex = tex && zcash_script_is_p2pkh(msg->script_pubkey.bytes,
-                                                     msg->script_pubkey.size);
-  if (!(show_tex ? zcash_tex_address(msg->script_pubkey.bytes + 3, address,
+  const bool p2pkh =
+      zcash_script_is_p2pkh(msg->script_pubkey.bytes, msg->script_pubkey.size);
+  const bool show_tex = tex && p2pkh;
+  bool alternate = !own && p2pkh && contact_book_is_order();
+  bool covered;
+  for (;;) {
+    const bool as_tex = alternate ? !show_tex : show_tex;
+    if (!(as_tex ? zcash_tex_address(msg->script_pubkey.bytes + 3, address,
                                      sizeof(address))
                  : zcash_transparent_script_to_address(
                        msg->script_pubkey.bytes, msg->script_pubkey.size,
                        address, sizeof(address)))) {
-    zcash_fail(FailureType_Failure_SyntaxError,
-               _("Unsupported transparent output script"));
-    return;
+      zcash_fail(FailureType_Failure_SyntaxError,
+                 _("Unsupported transparent output script"));
+      return;
+    }
+    /* Omitting is_tex cannot authorize a shielded transaction to a signed
+     * TEX deposit. The refusal applies only if that address matches. */
+    if (!own && (!(as_tex && signing_session_arena.zcash.n_actions
+                       ? contact_book_refuse()
+                       : contact_book_pay_u64(NULL, 0, msg->amount)) ||
+                 !contact_book_confirm_coin("Zcash", address))) {
+      zcash_fail(FailureType_Failure_ActionCancelled, _("Signing cancelled"));
+      return;
+    }
+    covered = !own && contact_book_covered();
+    if (covered || !alternate) break;
+    alternate = false;
   }
 
   char amount_str[32];
   zcash_format_amount(msg->amount, amount_str, sizeof(amount_str));
-  if ((!own && !(contact_book_pay_u64(NULL, 0, msg->amount) &&
-                 contact_book_confirm_address(
-                     "bip122:00040fe8ec8471911baa1db1266ea15d", address))) ||
-      (!(!own && contact_book_covered()) &&
-       !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Zcash Output",
-                own        ? "To your one-time address:\n%s\nAmount: %s"
-                : show_tex ? "Send to TEX address?\n%s\nAmount: %s"
-                           : "Send transparent ZEC?\n%s\nAmount: %s",
-                address, amount_str))) {
+  if (!covered &&
+      !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Zcash Output",
+               own        ? "To your one-time address:\n%s\nAmount: %s"
+               : show_tex ? "Send to TEX address?\n%s\nAmount: %s"
+                          : "Send transparent ZEC?\n%s\nAmount: %s",
+               address, amount_str)) {
     zcash_fail(FailureType_Failure_ActionCancelled, _("Signing cancelled"));
     return;
   }

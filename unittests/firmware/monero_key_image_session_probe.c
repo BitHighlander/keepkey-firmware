@@ -6,6 +6,8 @@ static bool interrupt_random(uint8_t* out, size_t size) {
   return random_buffer_checked(out, size);
 }
 #define random_buffer_checked interrupt_random
+#define monero_session_interrupted probe_monero_session_interrupted
+#define monero_session_invalidate probe_monero_session_invalidate
 #define monero_session_expire probe_monero_session_expire
 #define monero_session_abort probe_monero_session_abort
 #define monero_key_image_active probe_monero_key_image_active

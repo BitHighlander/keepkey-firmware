@@ -55,11 +55,13 @@ void setup(void);
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
+void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_captured_titles(void);
@@ -2669,10 +2671,11 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   std::vector<uint8_t> payload;
   payload.insert(payload.end(), {'K', 'K', 'S', 'O', 'L', 'S', 'C', '1', 1});
   payload.insert(payload.end(), program, program + 32);
-  payload.insert(payload.end(), {1, 0x0d, 5, 'R', 'e', 'l', 'a', 'y', 7, 'd',
-                                 'e', 'p', 'o', 's', 'i', 't', 1,
-                                 SOL_SCHEMA_ARG_U8, 5, 'U', 'n', 'i', 't', 's',
-                                 1, 0, 5, 'V', 'a', 'u', 'l', 't'});
+  payload.insert(payload.end(),
+                 {1,   0x0d, 5,   'R', 'e', 'l', 'a', 'y', 7,
+                  'd', 'e',  'p', 'o', 's', 'i', 't', 1,   SOL_SCHEMA_ARG_U8,
+                  5,   'U',  'n', 'i', 't', 's', 1,   0,   5,
+                  'V', 'a',  'u', 'l', 't'});
   uint8_t digest[32];
   sha256_Raw(payload.data(), payload.size(), digest);
   uint8_t sig[64];
@@ -2714,7 +2717,8 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
                 ") describes this tx. NOT verified by KeepKey.",
             bodies[0]);
   EXPECT_EQ((std::vector<std::string>{"Identity", "Relay", "Units", "Vault",
-                                      "Solana Memo", "Blind Sign", "Solana"}), titles);
+                                      "Solana Memo", "Blind Sign", "Solana"}),
+            titles);
   EXPECT_EQ("deposit", bodies.at(1));
   EXPECT_EQ("42", bodies.at(2));
   EXPECT_EQ("6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G", bodies.at(3));
@@ -2976,16 +2980,19 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   EXPECT_EQ(std::string::npos, all.find(kLutMark + wsol_acct)) << shown;
   EXPECT_EQ(std::string::npos, all.find(kLutMark + me)) << shown;
   ASSERT_EQ(22u, titles.size()) << shown;
-  EXPECT_NE(std::string::npos,
-            shown.find("Instr 4/8|Send 0.039272743 SOL to " + wsol_acct + "?\n"))
+  EXPECT_NE(std::string::npos, shown.find("Instr 4/8|Send 0.039272743 SOL to " +
+                                          wsol_acct + "?\n"))
+      << shown;
+  EXPECT_NE(std::string::npos, shown.find("Unknown instruction to program "
+                                          "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5Q"
+                                          "NyVTaV4. Cannot verify contents.\n"))
       << shown;
   EXPECT_NE(std::string::npos,
-            shown.find("Unknown instruction to program "
-                       "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4. Cannot verify contents.\n"))
+            shown.find("Instr 8/8|send balance to\n" + me + "\n"))
       << shown;
-  EXPECT_NE(std::string::npos, shown.find("Instr 8/8|send balance to\n" + me + "\n")) << shown;
 
-  EXPECT_EQ("Token mint\n" + std::string(kLutMark) + usdc, bodies[13] + bodies[14]);
+  EXPECT_EQ("Token mint\n" + std::string(kLutMark) + usdc,
+            bodies[13] + bodies[14]);
   EXPECT_EQ("Fee", titles[18]);
   EXPECT_EQ("Fee payer\n" + me, bodies[18]);
   EXPECT_EQ("Fee", titles[19]);
@@ -3082,16 +3089,20 @@ TEST_F(SolanaSchemaSignTest, HostLookupAccountsAreRefusedNotTrusted) {
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&good);
   const auto review = kkconfirm_capture_finish();
-  EXPECT_EQ((std::vector<std::string>{"NOT VERIFIED", "Unverified Program",
-             "Unverified Program", "Unverified Program", "Unverified Program",
-             "Unverified Program", "Unverified Data"}), kkconfirm_captured_titles());
   EXPECT_EQ((std::vector<std::string>{
-      "Nobody has checked what this transaction does. It can take your funds.",
-      "ComputeBudget111111111111111111111111111111",
-      "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
-      "11111111111111111111111111111111",
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-      "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "963 bytes"}), review);
+                "NOT VERIFIED", "Unverified Program", "Unverified Program",
+                "Unverified Program", "Unverified Program",
+                "Unverified Program", "Unverified Data"}),
+            kkconfirm_captured_titles());
+  EXPECT_EQ((std::vector<std::string>{
+                "Nobody has checked what this transaction does. It can take "
+                "your funds.",
+                "ComputeBudget111111111111111111111111111111",
+                "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+                "11111111111111111111111111111111",
+                "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "963 bytes"}),
+            review);
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   EXPECT_EQ(0, kkconfirm_drain());
 }
@@ -3210,8 +3221,7 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   EXPECT_EQ(std::string::npos, shown.find("Token account derived for wallet"))
       << shown;
   EXPECT_EQ(std::string::npos, shown.find(sol_b58(owner))) << shown;
-  EXPECT_NE(std::string::npos,
-            shown.find("Recipient owner not verified."))
+  EXPECT_NE(std::string::npos, shown.find("Recipient owner not verified."))
       << shown;
   expect_marked_first(bodies, sol_b58(ata));
   EXPECT_EQ("Blind Sign", titles[titles.size() - 2]);
@@ -3464,10 +3474,11 @@ TEST_F(SignedMetadataTest, PortalsMinimumIsNeverAnAllowance) {
   md.version = METADATA_VERSION_SCHEMA_INTENT;  // exercise shared formatter
   strcpy(md.intent, "{1}");
   std::vector<Shown> got;
-  ASSERT_TRUE(signed_metadata_build_intent_review(
-      &md, true, "", "", collect_shown, &got));
-  EXPECT_EQ(got.at(0).body, "578960446186580977117854925043439539266349923328202"
-                            "82019728792003956564819968 units");
+  ASSERT_TRUE(signed_metadata_build_intent_review(&md, true, "", "",
+                                                  collect_shown, &got));
+  EXPECT_EQ(got.at(0).body,
+            "578960446186580977117854925043439539266349923328202"
+            "82019728792003956564819968 units");
 }
 
 /* Uniswap's first step on any chain: an unlimited approve to Permit2. The
@@ -3640,8 +3651,8 @@ TEST_F(SignedMetadataTest, IntentSchemaRelayDepositReviewsWhoWhatWhyLimits) {
     memset(wide.args[i].value, 0x11 * (i + 1), 20);
     if (i < 6) page += "0x" + std::string(40, '1' + i);
   }
-  ASSERT_TRUE(signed_metadata_build_intent_review(
-      &wide, true, "", "", collect_shown, &got));
+  ASSERT_TRUE(signed_metadata_build_intent_review(&wide, true, "", "",
+                                                  collect_shown, &got));
   EXPECT_EQ(got.at(0).body, page);
   EXPECT_EQ(got.at(1).body, "0x" + std::string(40, '7'));
 }
@@ -4071,8 +4082,9 @@ TEST_F(CertifiedMetadataTest,
   EXPECT_EQ(got[4].title, "Token allowed");
   EXPECT_EQ(got[4].body, got[3].body);
   EXPECT_EQ(got[5].title, "Allowance");
-  EXPECT_EQ(got[5].body, "This router may spend up to UNLIMITED units of "
-                         "unverified token until 2026-11-02 UTC");
+  EXPECT_EQ(got[5].body,
+            "This router may spend up to UNLIMITED units of "
+            "unverified token until 2026-11-02 UTC");
   EXPECT_EQ(got[3].title, "Token you spend");
   EXPECT_EQ(
       got[3].body,
@@ -4102,7 +4114,9 @@ TEST_F(CertifiedMetadataTest,
             "Swap 366279323182464682886 units of unverified token for at "
             "least 17411440 units of unverified token");
   EXPECT_EQ(got[4].title, "Token you receive");
-  EXPECT_EQ(got[4].body, "Not identified by KeepKey\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
+  EXPECT_EQ(
+      got[4].body,
+      "Not identified by KeepKey\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
 }
 
 /* The widest amount there is, 78 digits, with the longest unit text. */
@@ -4444,8 +4458,10 @@ TEST_F(CertifiedMetadataTest, UniswapV4HookIsShown) {
   review_v4_call(true, &got);
   size_t hooks = 0;
   for (const auto& s : got)
-    hooks += s.title == "Pool hook" &&
-             s.body == "Pool hook contract\n0x985C14BAa2a18316ffdA0aeFB3a632fAdfcA2AcC";
+    hooks +=
+        s.title == "Pool hook" &&
+        s.body ==
+            "Pool hook contract\n0x985C14BAa2a18316ffdA0aeFB3a632fAdfcA2AcC";
   EXPECT_EQ(hooks, 1u);
 }
 
@@ -4610,8 +4626,9 @@ TEST_F(CertifiedMetadataTest,
         got.clear();
         ASSERT_TRUE(signed_metadata_build_ur_review(
             &zero, "Test Delegate", "A9531B9D", collect_shown, &got));
-        EXPECT_EQ(got.at(4).body, "This router may spend up to UNLIMITED TOKA "
-                                  "until the execution block ends");
+        EXPECT_EQ(got.at(4).body,
+                  "This router may spend up to UNLIMITED TOKA "
+                  "until the execution block ends");
       }
     }
     done.insert(x.router);
@@ -4906,7 +4923,8 @@ TEST_F(TokenIdentityTest, TokenIdentityRefusesWhatCouldMisnameAToken) {
   kk_test_board_init();
   fsm_init();
   uint8_t frame[64] = {'?', '#', '#', 0, MessageType_MessageType_SignTx,
-                       0, 0, 0, 4, 8, 0, 16, 0};  // zero outputs and inputs
+                       0,   0,   0,   4, 8,
+                       0,   16,  0};  // zero outputs and inputs
   usb_test_receive(frame, sizeof(frame));
   EXPECT_EQ(METADATA_VERIFIED,
             add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
@@ -4976,8 +4994,10 @@ TEST_F(TokenIdentityTest, TokenIdentityNamesPathAndUniswapTokens) {
   md.ur.maximum_in = md.ur.minimum_out = false;
   md.ur.exact_in = false;
   got.clear();
-  ASSERT_TRUE(signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
-  EXPECT_EQ(got.at(0).body, "Swap at most 0.000000000000000001 ETH for 1.5 USDC");
+  ASSERT_TRUE(
+      signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(0).body,
+            "Swap at most 0.000000000000000001 ETH for 1.5 USDC");
   EXPECT_EQ(got.at(2).body, "You receive\n1.5 USDC");
   md.ur.minimum_out = true;
   md.chain_id = 10;
@@ -5024,7 +5044,8 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
   ASSERT_TRUE(signed_metadata_build_ur_review(
       signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
   const std::vector<std::pair<std::string, std::string>> want = {
-      {"Uniswap", "Swap at most 0.591976099483018075 ETH for at least 1500 USDT"},
+      {"Uniswap",
+       "Swap at most 0.591976099483018075 ETH for at least 1500 USDT"},
       {"Limits", "You spend at most\n0.591976099483018075 ETH"},
       {"Limits", "You receive at least\n1500 USDT"},
       {"Fee", "3.75 USDT to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c"},
@@ -5040,10 +5061,12 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
   auto md = *signed_metadata_get();
   memset(md.ur.fee_amount, 0xff, 32);
   got.clear();
-  ASSERT_TRUE(signed_metadata_build_ur_review(
-      &md, "Test Delegate", "A9531B9D", collect_shown, &got));
-  EXPECT_EQ(got.at(3).body, "115792089237316195423570985008687907853269984665640564"
-                            "039457584007913129.639935 USDT to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c");
+  ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
+                                              collect_shown, &got));
+  EXPECT_EQ(got.at(3).body,
+            "115792089237316195423570985008687907853269984665640564"
+            "039457584007913129.639935 USDT "
+            "to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c");
 }
 
 /* The 2026-10-03 root ceremony (Base, Arbitrum): the device's own verifier,
@@ -5137,7 +5160,8 @@ EthereumSignTx usdcTx(const std::string& data_hex) {
   msg.has_data_length = msg.has_data_initial_chunk = true;
   msg.data_length = (uint32_t)data.size();
   msg.data_initial_chunk.size = (pb_size_t)data.size();
-  memcpy(msg.data_initial_chunk.bytes, data.data(), data.size());
+  if (!data.empty())
+    memcpy(msg.data_initial_chunk.bytes, data.data(), data.size());
   return msg;
 }
 
@@ -5167,32 +5191,29 @@ NamedRun signWithRecord(const std::vector<uint8_t>* record,
   HDNode node = {};
   const uint8_t seed[32] = {1};
   EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  // A later failure must not hide an earlier signature.
+  kk_test_set_message_hook([&](MessageType id, const void* message) {
+    if (id != MessageType_MessageType_EthereumTxRequest) return;
+    const auto& r = *static_cast<const EthereumTxRequest*>(message);
+    if (!r.has_signature_r && !r.has_signature_s && !r.has_signature_v) return;
+    ASSERT_TRUE(r.has_signature_r && r.has_signature_s && r.has_signature_v);
+    ASSERT_EQ(32u, r.signature_r.size);
+    ASSERT_EQ(32u, r.signature_s.size);
+    ASSERT_TRUE(run.signature.empty());
+    run.signature = std::to_string(r.signature_v) + ":" +
+                    hex_of(r.signature_r.bytes, 32) +
+                    hex_of(r.signature_s.bytes, 32);
+  });
   kkconfirm_capture_start();
   ethereum_signing_init(&msg, &node, /*needs_confirm=*/true);
+  kk_test_set_message_hook({});
   run.bodies = kkconfirm_capture_finish();
   run.titles = kkconfirm_captured_titles();
   run.code = (int)fsm_test_lastFailureCode();
   run.message = fsm_test_lastFailureMessage();
-  if (run.code == 0) {
-    EthereumTxRequest response{};
-    if (kkconfirm_readResponse(MessageType_MessageType_EthereumTxRequest,
-                               EthereumTxRequest_fields, &response) &&
-        response.has_signature_r && response.has_signature_s) {
-      run.signature = std::to_string(response.signature_v) + ":" +
-                      hex_of(response.signature_r.bytes, 32) +
-                      hex_of(response.signature_s.bytes, 32);
-    }
-  }
   kkconfirm_drain();
   ethereum_signing_abort();
   return run;
-}
-
-std::string joined(const NamedRun& run, const std::string& title_prefix) {
-  std::string out;
-  for (size_t i = 0; i < run.titles.size() && i < run.bodies.size(); i++)
-    if (run.titles[i].rfind(title_prefix, 0) == 0) out += run.bodies[i];
-  return out;
 }
 
 /* Removes the one "KeepKey ClearSign" screen from `run` and returns its body;
@@ -5333,6 +5354,7 @@ TEST_F(ApproveNameTest, UnlimitedWarningIsFollowedByTheName) {
   EXPECT_EQ(plain.titles, named.titles);
   EXPECT_EQ(plain.bodies, named.bodies);
   ASSERT_FALSE(named.titles.empty());
+  ASSERT_FALSE(named.bodies.empty());
   EXPECT_EQ("UNLIMITED approval", named.titles[0]);
   EXPECT_EQ(std::string("Allow ") + kCowRelayerText + " to spend ALL your USDC",
             named.bodies[0]);
@@ -5348,6 +5370,7 @@ TEST_F(ApproveNameTest, UnlimitedWarningIsFollowedByTheName) {
   EXPECT_EQ(
       (std::vector<std::string>{"UNLIMITED approval", "KeepKey ClearSign"}),
       declined.titles);
+  ASSERT_EQ(2u, declined.bodies.size());
   EXPECT_EQ(named.bodies[0], declined.bodies[0]);
   EXPECT_EQ(vouch, declined.bodies[1]);
   EXPECT_TRUE(declined.signature.empty());
@@ -5387,6 +5410,16 @@ TEST_F(ApproveNameTest, FiniteUnknownTokenCallsNameTheCounterparty) {
                       .find(selector == "a9059cbb" ? "Recipient: CoW Protocol"
                                                    : "Spender: CoW Protocol"));
   }
+}
+
+TEST_F(ApproveNameTest, DecliningNativeSendNameSignsNothing) {
+  const auto record = Record(1, kCowRelayer, "CoW Protocol");
+  const NamedRun declined =
+      signWithRecord(&record, METADATA_VERIFIED, ethSendTx(kCowRelayer), 1);
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, declined.code);
+  EXPECT_EQ((std::vector<std::string>{"Send", "KeepKey ClearSign"}),
+            declined.titles);
+  EXPECT_TRUE(declined.signature.empty());
 }
 
 /* A plain ETH send (no calldata) names its recipient the same way, and a

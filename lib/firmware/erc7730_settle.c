@@ -549,11 +549,11 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   /* What the device can tell from the order, one line each. */
   if (settle->coin_as_nft) {
     /* The table's tickers start with a space. */
-    ok = snprintf(line, sizeof(line),
-                  "An NFT item names the token%s: only ERC-721 uses ID as an "
-                  "amount of%s.",
-                  settle->coin_as_nft,
-                  settle->coin_as_nft) < (int)sizeof(line) &&
+    ok = (unsigned)snprintf(line, sizeof(line),
+                            "An NFT item names the token%s: only ERC-721 uses "
+                            "ID as an amount of%s.",
+                            settle->coin_as_nft,
+                            settle->coin_as_nft) < sizeof(line) &&
          append(body, body_size, &used, line);
   }
   if (ok && settle->nft_placeholder)
@@ -583,8 +583,8 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
   if (ok && base == ERC7730_SETTLE_DUST) {
     char floor[100];
     ok = format_item(&dust, chain_id, floor, sizeof(floor)) &&
-         snprintf(line, sizeof(line), "This wallet gets under %s.", floor) <
-             (int)sizeof(line) &&
+         (unsigned)snprintf(line, sizeof(line), "This wallet gets under %s.",
+                            floor) < sizeof(line) &&
          append(body, body_size, &used, line);
     memzero(floor, sizeof(floor));
   }
@@ -595,9 +595,10 @@ bool erc7730_settle_review(const Erc7730Settle* settle, uint64_t chain_id,
     ok = format_item(&settle->given_nft[i], chain_id, line, sizeof(line)) &&
          append(body, body_size, &used, line);
   if (ok && settle->given_nft_more)
-    ok = snprintf(line, sizeof(line), "+ %u more NFT item%s",
-                  (unsigned)settle->given_nft_more,
-                  settle->given_nft_more == 1 ? "" : "s") < (int)sizeof(line) &&
+    ok = (unsigned)snprintf(line, sizeof(line), "+ %u more NFT item%s",
+                            (unsigned)settle->given_nft_more,
+                            settle->given_nft_more == 1 ? "" : "s") <
+             sizeof(line) &&
          append(body, body_size, &used, line);
   for (size_t i = 0; ok && i < settle->given_count; i++)
     ok = format_item(&settle->given[i], chain_id, line, sizeof(line)) &&

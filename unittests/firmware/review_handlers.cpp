@@ -29,10 +29,8 @@ extern "C" {
 #include "trezor/crypto/bip32.h"
 #include "trezor/crypto/bip39.h"
 #include "trezor/crypto/curves.h"
-#include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/memzero.h"
 #include "trezor/crypto/redpallas.h"
-#include "trezor/crypto/secp256k1.h"
 #include "zcash_fabricated_vectors.h"
 #include "zcash_migration_vectors.h"
 #include "zcash_note_vectors.h"
@@ -43,7 +41,9 @@ extern "C" {
 #include "storage.h"
 }
 #include "gtest/gtest.h"
+#include "gtest/gtest-spi.h"
 #include "test_board.h"
+#include <cctype>
 #include <cstring>
 #include <algorithm>
 #include <functional>
@@ -56,6 +56,8 @@ extern "C" {
 }
 
 extern "C" bool keepkey_before_message_dispatch(MessageType msg_id);
+extern "C" void kk_test_fail_next_write(void);
+void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
 bool kkconfirm_preload(int, int);
 bool kkconfirm_preload_no_sentinel(int, int);
 bool kkconfirm_sendCancel(void);
@@ -130,12 +132,12 @@ TEST_F(ReviewHandlers, NewerWalletRefusesEveryMutationBeforeConsent) {
   ApplySettings settings = {};
   ApplyPolicies policies = {};
   RecoveryDevice recovery = {};
-#define REFUSED(call)                                               \
-  fsm_test_clearLastFailure();                                      \
-  call;                                                             \
-  EXPECT_EQ(FailureType_Failure_UnexpectedMessage,                  \
-            fsm_test_lastFailureCode());                            \
-  EXPECT_EQ(unchanged, flash);                                      \
+#define REFUSED(call)                              \
+  fsm_test_clearLastFailure();                     \
+  call;                                            \
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, \
+            fsm_test_lastFailureCode());           \
+  EXPECT_EQ(unchanged, flash);                     \
   EXPECT_FALSE(setup_isArmed())
   ASSERT_TRUE(kkconfirm_preload(0, 1));
   REFUSED(fsm_msgChangePin(&pin));
@@ -226,7 +228,8 @@ TEST_F(ReviewHandlers, ResetWithoutBackupCommitsAndClearsScratch) {
   std::string warning;
   for (const auto& page : kkconfirm_capture_finish()) warning += page;
   EXPECT_NE(std::string::npos, warning.find("recovery will be IMPOSSIBLE"));
-  EXPECT_NE(std::string::npos, warning.find("I understand, and accept the risks"));
+  EXPECT_NE(std::string::npos,
+            warning.find("I understand, and accept the risks"));
   ASSERT_TRUE(setup_isArmedAs(SETUP_RESET));
   reset_entropy(entropy, sizeof(entropy));
   EXPECT_FALSE(setup_isArmed());
@@ -295,12 +298,22 @@ static const uint32_t message_path[] = {0x8000002c, 0x8000003c, 0x80000000, 0,
 
 static std::vector<uint8_t> from_hex(const char* hex) {
   std::vector<uint8_t> out;
-  for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) {
-    unsigned byte;
-    sscanf(hex + i, "%2x", &byte);
+  for (size_t i = 0; hex[i]; i += 2) {
+    unsigned byte = 0;
+    if (!std::isxdigit(static_cast<unsigned char>(hex[i])) ||
+        !std::isxdigit(static_cast<unsigned char>(hex[i + 1])) ||
+        sscanf(hex + i, "%2x", &byte) != 1) {
+      ADD_FAILURE() << "Invalid fixture hex at offset " << i;
+      return {};
+    }
     out.push_back((uint8_t)byte);
   }
   return out;
+}
+
+TEST(EthereumMessageFixture, RejectsInvalidAndIncompleteHexPairs) {
+  EXPECT_NONFATAL_FAILURE(from_hex("a1fg"), "Invalid fixture hex at offset 2");
+  EXPECT_NONFATAL_FAILURE(from_hex("b"), "Invalid fixture hex at offset 0");
 }
 
 static std::string to_hex(const std::vector<uint8_t>& bytes) {
@@ -344,12 +357,14 @@ static SignedMessage sign_ethereum_message(const std::vector<uint8_t>& message,
 static void expect_personal_sign(const std::vector<uint8_t>& message,
                                  const EthereumMessageSignature& response) {
   ASSERT_EQ(65u, response.signature.size);
-  std::string preimage = "\x19" "Ethereum Signed Message:\n" +
-                         std::to_string(message.size());
+  std::string preimage =
+      "\x19"
+      "Ethereum Signed Message:\n" +
+      std::to_string(message.size());
   preimage.append(message.begin(), message.end());
   uint8_t digest[32];
-  keccak_256(reinterpret_cast<const uint8_t*>(preimage.data()),
-             preimage.size(), digest);
+  keccak_256(reinterpret_cast<const uint8_t*>(preimage.data()), preimage.size(),
+             digest);
   HDNode expected = {};
   ASSERT_TRUE(storage_getRootNode("secp256k1", true, &expected));
   for (uint32_t index : message_path)
@@ -364,6 +379,7 @@ TEST_F(ReviewHandlers, EthereumMessageSafeTxHashIsShownAsTheSafeAppPrintsIt) {
   ASSERT_EQ(32u, hash.size());
   const SignedMessage signed_ = sign_ethereum_message(hash, 1);
   ASSERT_EQ(1u, signed_.bodies.size());
+  ASSERT_EQ(1u, signed_.titles.size());
   EXPECT_EQ("Sign Binary Message", signed_.titles[0]);
   EXPECT_EQ(std::string("0x") + kSafeTxHash, signed_.bodies[0]);
   expect_personal_sign(hash, signed_.response);
@@ -393,7 +409,9 @@ TEST_F(ReviewHandlers, EthereumMessageLongBinaryIsPagedHexWithOnePrefix) {
     ASSERT_EQ(0, kkconfirm_drain());
     EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
     fsm_test_clearLastFailure();
-    const std::string first = kkconfirm_captured_titles()[0];
+    const auto titles = kkconfirm_captured_titles();
+    ASSERT_EQ(1u, titles.size());
+    const std::string& first = titles.front();
     const size_t slash = first.rfind('/');
     ASSERT_NE(std::string::npos, slash) << first;
     pages = atoi(first.c_str() + slash + 1);
@@ -401,6 +419,7 @@ TEST_F(ReviewHandlers, EthereumMessageLongBinaryIsPagedHexWithOnePrefix) {
   ASSERT_GT(pages, 1);
   const SignedMessage signed_ = sign_ethereum_message(message, pages);
   ASSERT_EQ((size_t)pages, signed_.bodies.size());
+  ASSERT_EQ((size_t)pages, signed_.titles.size());
   std::string joined;
   for (int i = 0; i < pages; ++i) {
     EXPECT_EQ("Sign Binary Message " + std::to_string(i + 1) + "/" +
@@ -417,6 +436,7 @@ TEST_F(ReviewHandlers, EthereumMessageTextKeepsItsTitleAndText) {
   const std::vector<uint8_t> message(text.begin(), text.end());
   const SignedMessage signed_ = sign_ethereum_message(message, 1);
   ASSERT_EQ(1u, signed_.bodies.size());
+  ASSERT_EQ(1u, signed_.titles.size());
   EXPECT_EQ("Sign Ethereum Message", signed_.titles[0]);
   EXPECT_EQ("Hello,\\x20world!", signed_.bodies[0]);
   expect_personal_sign(message, signed_.response);
@@ -824,8 +844,8 @@ namespace {
 std::vector<uint8_t> zcashHex(const char* hex) {
   std::vector<uint8_t> out;
   for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) {
-    out.push_back(static_cast<uint8_t>(std::stoul(std::string(hex + i, 2),
-                                                  nullptr, 16)));
+    out.push_back(
+        static_cast<uint8_t>(std::stoul(std::string(hex + i, 2), nullptr, 16)));
   }
   return out;
 }
@@ -1146,8 +1166,8 @@ TEST_F(ReviewHandlers, ZcashUserAddressIsCheckedThenShown) {
     ZcashPCZTAction action = zcashNoteAction(0, kZcashOrchardNoteVectors[0]);
     action.is_spend = true;
     std::vector<uint8_t> rk(32);
-    ASSERT_EQ(0, redpallas_derive_rk_from_ak(keys.ak, action.alpha.bytes,
-                                             rk.data()));
+    ASSERT_EQ(
+        0, redpallas_derive_rk_from_ak(keys.ak, action.alpha.bytes, rk.data()));
     zcashSet(action.rk, rk);
     if (c != kAbsent) {
       action.has_user_address = true;
@@ -1187,8 +1207,8 @@ TEST_F(ReviewHandlers, ZcashUserAddressIsCheckedThenShown) {
         c == kAbsent ? "Orchard address" : "Shielded recipient";
     const std::string expected =
         c != kAbsent ? kMatching
-                    : "u17j4lvw84jd238ev9ukr0lvqhv4z32v98pxcglctaj3aqfqj7rr2w"
-                      "wvh73247ekczw4smyrvm2wf2v5nfxvn3sl0ycc6w4455yg49yf2m";
+                     : "u17j4lvw84jd238ev9ukr0lvqhv4z32v98pxcglctaj3aqfqj7rr2w"
+                       "wvh73247ekczw4smyrvm2wf2v5nfxvn3sl0ycc6w4455yg49yf2m";
     std::string shown;
     for (size_t i = 0; i < titles.size(); i++) {
       if (titles[i].find(title) != 0) continue;
@@ -1599,9 +1619,8 @@ std::vector<uint8_t> zcashTransparentPubkey(uint32_t index, uint32_t change = 0,
                    NULL);
   HDNode node;
   hdnode_from_seed(seed, sizeof(seed), SECP256K1_NAME, &node);
-  for (uint32_t child :
-       {0x80000000u | 44, 0x80000000u | 133, 0x80000000u | account, change,
-        index})
+  for (uint32_t child : {0x80000000u | 44, 0x80000000u | 133,
+                         0x80000000u | account, change, index})
     hdnode_private_ckd(&node, child);
   hdnode_fill_public_key(&node);
   std::vector<uint8_t> pubkey(node.public_key, node.public_key + 33);
@@ -2123,8 +2142,9 @@ TEST_F(ReviewHandlers, ZcashMigrationTransferSignsBothPools) {
     EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
         << fsm_test_lastFailureMessage();
     ASSERT_EQ(3u, run.screens.size());
-    EXPECT_NE(std::string::npos,
-              run.screens[1].find("Change back to your wallet:\n0.01000000 ZEC"))
+    EXPECT_NE(
+        std::string::npos,
+        run.screens[1].find("Change back to your wallet:\n0.01000000 ZEC"))
         << run.screens[1];
     EXPECT_NE(std::string::npos, run.screens[2].find("0.00015000 ZEC"));
     const auto sighash = zcashHex(kZcashMigrationTransferSighash);
@@ -2173,8 +2193,8 @@ std::string zcashT1(const std::vector<uint8_t>& script) {
   uint8_t raw[22] = {0x1c, 0xb8};
   std::memcpy(raw + 2, script.data() + 3, 20);
   char out[64];
-  EXPECT_NE(0, base58_encode_check(raw, sizeof(raw), HASHER_SHA2D, out,
-                                   sizeof(out)));
+  EXPECT_NE(
+      0, base58_encode_check(raw, sizeof(raw), HASHER_SHA2D, out, sizeof(out)));
   return out;
 }
 
@@ -2241,9 +2261,9 @@ ZcashTexRun zcashRunTex(const ZcashSignPCZT& msg,
         kkconfirm_readResponse(MessageType_MessageType_ZcashSignedPCZT,
                                ZcashSignedPCZT_fields, &signed_pczt);
     for (pb_size_t i = 0; i < signed_pczt.signatures_count; i++)
-      run.orchard.emplace_back(signed_pczt.signatures[i].bytes,
-                               signed_pczt.signatures[i].bytes +
-                                   signed_pczt.signatures[i].size);
+      run.orchard.emplace_back(
+          signed_pczt.signatures[i].bytes,
+          signed_pczt.signatures[i].bytes + signed_pczt.signatures[i].size);
   } else {
     EXPECT_FALSE(zcashSignatureEmitted(kkconfirm_readResponseIds()));
   }
@@ -2252,12 +2272,24 @@ ZcashTexRun zcashRunTex(const ZcashSignPCZT& msg,
 }
 
 bool zcashShown(const ZcashTexRun& run, const std::string& text) {
-  return std::any_of(run.screens.begin(), run.screens.end(),
-                     [&](const std::string& s) {
-                       return s.find(text) != std::string::npos;
-                     });
+  return std::any_of(
+      run.screens.begin(), run.screens.end(),
+      [&](const std::string& s) { return s.find(text) != std::string::npos; });
 }
 }  // namespace
+
+NearDeposit nearTestDeposit(const char* pair);
+
+static NearDeposit zcashOrder(uint64_t amount) {
+  NearDeposit deposit = nearTestDeposit("zec-eth");
+  snprintf(deposit.send, sizeof(deposit.send), "%llu.%08llu ZEC",
+           (unsigned long long)(amount / 100000000),
+           (unsigned long long)(amount % 100000000));
+  memset(deposit.amount, 0, sizeof(deposit.amount));
+  for (size_t i = 0; i < sizeof(amount); ++i)
+    deposit.amount[sizeof(deposit.amount) - 1 - i] = amount >> (8 * i);
+  return deposit;
+}
 
 // ZIP 320 TEX step 1, built by librustzcash: a v6 NU6.3 transaction spending
 // an Orchard note to the account's own one-time address m/44'/133'/0'/2/0.
@@ -2279,8 +2311,7 @@ TEST_F(ReviewHandlers, ZcashTexStep1PaysTheOwnOneTimeAddress) {
   for (const auto& v : kZcashTexStep1Orchard)
     actions.push_back(zcashMigrationAction(actions.size(), v));
   uint8_t digest[32];
-  zcashV6BundleDigest(actions, false, 0x03, kZcashTexStep1ValueBalance,
-                      digest);
+  zcashV6BundleDigest(actions, false, 0x03, kZcashTexStep1ValueBalance, digest);
   ZcashTransparentOutputDigestInfo info = {};
   info.value = kZcashTexStep1OutputValue;
   info.script_pubkey = script.data();
@@ -2293,25 +2324,31 @@ TEST_F(ReviewHandlers, ZcashTexStep1PaysTheOwnOneTimeAddress) {
     kExternal,
     kOtherAccount,
     kTex,
-    kTexNoPath
+    kTexNoPath,
+    kSignedTexNoHint
   };
   for (Case c : {kOwn, kNoPath, kOtherIndex, kExternal, kOtherAccount, kTex,
-                 kTexNoPath}) {
+                 kTexNoPath, kSignedTexNoHint}) {
     SCOPED_TRACE(c);
-    ZcashSignPCZT msg = zcashV6Request(2, digest, 0x03,
-                                       kZcashTexStep1ValueBalance,
-                                       kZcashTexStep1Fee);
+    ZcashSignPCZT msg = zcashV6Request(
+        2, digest, 0x03, kZcashTexStep1ValueBalance, kZcashTexStep1Fee);
     msg.has_n_transparent_outputs = msg.has_transparent_digest = true;
     msg.n_transparent_outputs = 1;
     msg.transparent_digest.size = 32;
     ASSERT_TRUE(zcash_compute_orchard_transparent_sig_digest(
         NULL, 0, &info, 1, msg.transparent_digest.bytes));
     ZcashTransparentOutput out = zcashOutput(script, kZcashTexStep1OutputValue);
-    if (c != kNoPath && c != kTexNoPath)
+    if (c != kNoPath && c != kTexNoPath && c != kSignedTexNoHint)
       zcashSetPath(out.address_n, &out.address_n_count,
                    c == kOtherAccount ? 1 : 0, c == kExternal ? 0 : 2,
                    c == kOtherIndex ? 1 : 0);
     if (c == kTex || c == kTexNoPath) out.has_is_tex = out.is_tex = true;
+    if (c == kSignedTexNoHint) {
+      auto order = zcashOrder(out.amount);
+      ASSERT_TRUE(zcash_tex_address(script.data() + 3, order.address,
+                                    sizeof(order.address)));
+      contact_book_store_order(&order);
+    }
 
     const auto run = zcashRunTex(msg, {out}, {}, actions);
     if (c == kOwn || c == kNoPath) {
@@ -2328,15 +2365,15 @@ TEST_F(ReviewHandlers, ZcashTexStep1PaysTheOwnOneTimeAddress) {
                                            run.orchard[0].data()));
       continue;
     }
-    EXPECT_STREQ(c == kOtherIndex
-                     ? "Transparent output script does not match path"
-                 : c == kExternal ? "Output path must be a one-time address"
-                 : c == kOtherAccount
-                     ? "Account does not match approved session"
-                 : c == kTex
-                     ? "A one-time address is not a TEX"
-                     : "A TEX output needs a transparent-only transaction",
-                 fsm_test_lastFailureMessage());
+    EXPECT_STREQ(
+        c == kOtherIndex     ? "Transparent output script does not match path"
+        : c == kExternal     ? "Output path must be a one-time address"
+        : c == kOtherAccount ? "Account does not match approved session"
+        : c == kTex          ? "A one-time address is not a TEX"
+        : c == kSignedTexNoHint
+            ? "Refused: not the signed 1Click payment"
+            : "A TEX output needs a transparent-only transaction",
+        fsm_test_lastFailureMessage());
     EXPECT_FALSE(zcashShown(run, t1));
     EXPECT_FALSE(zcashShown(run, "TEX"));
     EXPECT_TRUE(run.orchard.empty());
@@ -2357,8 +2394,8 @@ struct ZcashTexStep2 {
 
 ZcashTexStep2 zcashTexStep2(bool v6) {
   ZcashTexStep2 t = {};
-  t.txid = zcashHex(v6 ? kZcashTexStep2V6PrevoutTxid
-                       : kZcashTexStep2V5PrevoutTxid);
+  t.txid =
+      zcashHex(v6 ? kZcashTexStep2V6PrevoutTxid : kZcashTexStep2V5PrevoutTxid);
   t.input_script = zcashHex(kZcashTexStep1OutputScript);
   t.output_script = zcashHex(kZcashTexStep2OutputScript);
   uint8_t empty_orchard[32];
@@ -2380,8 +2417,8 @@ ZcashTexStep2 zcashTexStep2(bool v6) {
 
   ZcashTransparentInput& in = t.input;
   zcashSetPath(in.address_n, &in.address_n_count, 0, 2, 0);
-  in.has_amount = in.has_prevout_txid = in.has_prevout_index =
-      in.has_sequence = in.has_script_pubkey = true;
+  in.has_amount = in.has_prevout_txid = in.has_prevout_index = in.has_sequence =
+      in.has_script_pubkey = true;
   in.amount = kZcashTexStep2InputValue;
   zcashSet(in.prevout_txid, t.txid);
   in.prevout_index = 0;
@@ -2410,8 +2447,42 @@ void zcashTexClaimDigest(ZcashTexStep2& t) {
 }
 }  // namespace
 
-#if !BITCOIN_ONLY
-NearDeposit nearTestDeposit(const char* pair);
+TEST_F(ReviewHandlers, ZcashNearShieldedValueAndRepeat) {
+  enum Case { kMatch, kMismatch, kRepeat };
+  for (Case c : {kMatch, kMismatch, kRepeat}) {
+    SCOPED_TRACE(c);
+    std::vector<ZcashPCZTAction> actions;
+    for (const auto& v : kZcashMemoBundle)
+      actions.push_back(zcashFabricatedAction(actions.size(), v));
+    if (c == kRepeat)
+      actions[1] = zcashFabricatedAction(1, kZcashMemoBundle[0]);
+    for (size_t i = 1; i < actions.size(); ++i) actions[i].is_spend = false;
+    uint8_t digest[32];
+    zcashBundleDigest(actions, 10000, digest);
+    auto msg = zcashSignRequest(actions.size(), digest, 10000, 10000);
+
+    auto deposit = zcashOrder(actions[0].value + (c == kMismatch));
+    ASSERT_TRUE(zcash_orchard_receiver_to_unified_address(
+        actions[0].recipient.bytes, "u", deposit.address,
+        sizeof(deposit.address)));
+    contact_book_store_order(&deposit);
+    const auto run = zcashRunTex(msg, {}, {}, actions);
+    EXPECT_EQ(c != kMismatch, zcashShown(run, "~ Verified deposit"));
+    EXPECT_EQ(c == kMatch, run.signed_pczt);
+    if (c == kMatch) {
+      ASSERT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+      EXPECT_EQ(1u, run.orchard.size());
+      EXPECT_TRUE(zcashShown(run, deposit.address));
+      EXPECT_TRUE(zcashShown(run, "Not text. SHA-256:"));
+    } else {
+      EXPECT_STREQ("Refused: not the signed 1Click payment",
+                   fsm_test_lastFailureMessage());
+      EXPECT_TRUE(run.orchard.empty());
+      EXPECT_FALSE(contact_book_is_order());
+    }
+    contact_book_clear();
+  }
+}
 
 // A transparent-only ZEC payment to the signed 1Click deposit (0.05 ZEC):
 // the matched amount shows the NEAR 1CLICK page in place of the "Zcash
@@ -2428,19 +2499,45 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
   const std::string page =
       std::string("Send transparent ZEC?\n") + deposit.address;
 
-  enum Case { kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice };
+  enum Case {
+    kBaseline,
+    kMatched,
+    kMore,
+    kLess,
+    kOneTime,
+    kOther,
+    kTwice,
+    kMarkedTex,
+    kMarkedMore,
+    kMixedTwice,
+    kUnmarkedTex,
+    kUnmarkedMore,
+    kOtherTex
+  };
   std::vector<std::string> baseline;
-  for (Case c : {kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice}) {
+  for (Case c :
+       {kBaseline, kMatched, kMore, kLess, kOneTime, kOther, kTwice, kMarkedTex,
+        kMarkedMore, kMixedTwice, kUnmarkedTex, kUnmarkedMore, kOtherTex}) {
     SCOPED_TRACE(c);
     auto t = zcashTexStep2(false);
-    const uint64_t amount = 5000000 + (c == kMore) - (c == kLess);
+    auto order = deposit;
+    if (c == kUnmarkedTex || c == kUnmarkedMore)
+      ASSERT_TRUE(
+          zcash_tex_address(raw + 2, order.address, sizeof(order.address)));
+    const bool more = c == kMore || c == kMarkedMore || c == kUnmarkedMore;
+    const bool other = c == kOther || c == kOtherTex;
+    const bool twice = c == kTwice || c == kMixedTwice;
+    const uint64_t amount = 5000000 + more - (c == kLess);
     std::vector<ZcashTransparentOutput> outputs = {
-        zcashOutput(c == kOther ? t.output_script : script, amount)};
+        zcashOutput(other ? t.output_script : script, amount)};
     if (c == kOneTime) {
       outputs.push_back(zcashOutput(t.input_script, 20000));
       zcashSetPath(outputs[1].address_n, &outputs[1].address_n_count, 0, 2, 0);
     }
-    if (c == kTwice) outputs.push_back(outputs[0]);
+    if (twice) outputs.push_back(outputs[0]);
+    if (c == kMarkedTex || c == kMarkedMore || c == kMixedTwice ||
+        c == kOtherTex)
+      outputs.back().has_is_tex = outputs.back().is_tex = true;
     t.msg.n_transparent_outputs = outputs.size();
     t.input.amount = kZcashTexStep2Fee;
     std::vector<ZcashTransparentOutputDigestInfo> info;
@@ -2458,16 +2555,18 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
         &in, 1, info.data(), info.size(), t.msg.transparent_digest.bytes));
     zcashSet(t.msg.sapling_digest, std::vector<uint8_t>(32));
     zcashPersonal("ZTxIdSaplingHash", {}, t.msg.sapling_digest.bytes);
-    if (c != kBaseline) contact_book_store_order(&deposit);
+    if (c != kBaseline) contact_book_store_order(&order);
 
     const auto run = zcashRunTex(t.msg, outputs, {t.input}, {});
     const bool shown = zcashShown(run, "~ Verified deposit\nSend 0.05 ZEC");
-    if (c == kMore || c == kLess || c == kTwice) {
+    if (more || c == kLess || twice) {
       EXPECT_EQ(FailureType_Failure_ActionCancelled,
                 fsm_test_lastFailureCode());
+      EXPECT_STREQ("Refused: not the signed 1Click payment",
+                   fsm_test_lastFailureMessage());
       EXPECT_FALSE(run.signed_pczt);
       EXPECT_TRUE(run.transparent.empty());
-      EXPECT_EQ(c == kTwice, shown);
+      EXPECT_EQ(twice, shown);
       EXPECT_FALSE(contact_book_is_order());
       continue;
     }
@@ -2475,8 +2574,10 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
         << fsm_test_lastFailureMessage();
     EXPECT_TRUE(run.signed_pczt);
     EXPECT_EQ(1u, run.transparent.size());
-    EXPECT_EQ(c == kMatched || c == kOneTime, shown);
+    EXPECT_EQ(c != kBaseline && !other, shown);
+    if (shown) EXPECT_TRUE(zcashShown(run, order.address));
     EXPECT_EQ(c == kBaseline, zcashShown(run, page));
+    EXPECT_EQ(c == kOtherTex, zcashShown(run, "Send to TEX address?\ntex1"));
     EXPECT_EQ(c == kOther, zcashShown(run, "Send transparent ZEC?\nt1VmmGiy"));
     EXPECT_EQ(c == kOneTime, zcashShown(run, "To your one-time address:\n"));
     if (c == kBaseline) baseline = run.screens;
@@ -2495,7 +2596,6 @@ TEST_F(ReviewHandlers, ZcashNearDepositReplacesTheOutputPage) {
     contact_book_clear();
   }
 }
-#endif
 
 TEST_F(OfflineHandlers, ZcashFailedReplyReleasesArena) {
   auto t = zcashTexStep2(false);
@@ -2505,6 +2605,34 @@ TEST_F(OfflineHandlers, ZcashFailedReplyReleasesArena) {
   fsm_msgZcashTransparentInput(&t.input);
   EXPECT_TRUE(msg_take_tiny_rejection());
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()));
+  EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  EXPECT_TRUE(signing_session_is_zero());
+}
+
+TEST_F(ReviewHandlers, ZcashFailedFinalTransparentWriteStopsPCZT) {
+  auto t = zcashTexStep2(false);
+  zcashTexClaimDigest(t);
+  ASSERT_TRUE(kkconfirm_preload(10, 0));
+  bool attempted = false, replied = false;
+  kk_test_set_message_hook([&](MessageType id, const void* msg) {
+    if (id == MessageType_MessageType_ZcashTransparentSigned) {
+      EXPECT_FALSE(attempted);
+      attempted = true;
+      EXPECT_EQ(
+          1u,
+          static_cast<const ZcashTransparentSigned*>(msg)->signatures_count);
+      kk_test_fail_next_write();
+    }
+    replied |= id == MessageType_MessageType_ZcashSignedPCZT;
+  });
+  fsm_msgZcashSignPCZT(&t.msg);
+  fsm_msgZcashTransparentOutput(&t.output);
+  fsm_msgZcashTransparentInput(&t.input);
+  kk_test_set_message_hook({});
+  EXPECT_EQ(0, fsm_test_lastFailureCode()) << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(attempted);
+  EXPECT_FALSE(replied);
+  EXPECT_FALSE(zcashSignatureEmitted(kkconfirm_readResponseIds()));
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_TRUE(signing_session_is_zero());
 }
@@ -2531,10 +2659,12 @@ TEST_F(ReviewHandlers, ZcashTexStep2SignsATransparentOnlyTransaction) {
       const auto run = zcashRunTex(t.msg, {t.output}, {t.input}, {});
       ASSERT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
           << fsm_test_lastFailureMessage();
-      EXPECT_TRUE(zcashShown(run, "Send transparent ZEC?\nFee: 0.00010000 ZEC"));
+      EXPECT_TRUE(
+          zcashShown(run, "Send transparent ZEC?\nFee: 0.00010000 ZEC"));
       EXPECT_TRUE(zcashShown(
-          run, tex ? std::string("Send to TEX address?\n") + kZcashTexAddress
-                   : "Send transparent ZEC?\nt1VmmGiyjVNeCjxDZzg7vZmd99WyzVby9yC"));
+          run,
+          tex ? std::string("Send to TEX address?\n") + kZcashTexAddress
+              : "Send transparent ZEC?\nt1VmmGiyjVNeCjxDZzg7vZmd99WyzVby9yC"));
       EXPECT_EQ(tex, zcashShown(run, "tex1"));
       EXPECT_TRUE(zcashShown(run, "Amount: 0.01000000 ZEC"));
       EXPECT_TRUE(zcashShown(run, "Confirm transaction fee?\n0.00010000 ZEC"));
@@ -2645,15 +2775,15 @@ void zcashCheckTransparentBranch(uint32_t branch) {
   out.script_pubkey = t.output.script_pubkey.bytes;
   out.script_pubkey_size = t.output.script_pubkey.size;
   uint8_t input_digest[32];
-  ASSERT_TRUE(zcash_compute_transparent_sighash_digest(&in, 1, &out, 1, 0,
-                                                       0x01, input_digest));
+  ASSERT_TRUE(zcash_compute_transparent_sighash_digest(&in, 1, &out, 1, 0, 0x01,
+                                                       input_digest));
 
   uint8_t nu63[32], requested[32], other[32];
   zcashSpecV6Sighash(t.msg, input_digest, nu63);
   ASSERT_EQ(zcashHex(kZcashTexStep2V6Sighash),
             std::vector<uint8_t>(nu63, nu63 + 32));
-  zcashSetBranch(t.msg, branch == kZcashBranchNu7 ? kZcashBranchNu8
-                                                 : kZcashBranchNu7);
+  zcashSetBranch(t.msg,
+                 branch == kZcashBranchNu7 ? kZcashBranchNu8 : kZcashBranchNu7);
   zcashSpecV6Sighash(t.msg, input_digest, other);
   zcashSetBranch(t.msg, branch);
   zcashSpecV6Sighash(t.msg, input_digest, requested);
@@ -2800,22 +2930,23 @@ TEST_F(ReviewHandlers, ZcashRefusesBundlesConsensusRejects) {
        "Too many Orchard actions"},
   };
   for (uint32_t branch : {kZcashBranchNu63, kZcashBranchNu7, kZcashBranchNu8})
-  for (const auto& tc : cases) {
-    SCOPED_TRACE(branch);
-    SCOPED_TRACE(tc.name);
-    ZcashSignPCZT msg = zcashV6Request(2, orchard_digest, 0x03, 1015000, 15000);
-    zcashSetBranch(msg, branch);
-    zcashAddIronwood(msg, 1, ironwood_digest, 0x07, -1000000);
-    tc.mutate(msg);
-    ASSERT_TRUE(kkconfirm_preload(1, 0));
-    fsm_test_clearLastFailure();
-    kkconfirm_capture_start();
-    fsm_msgZcashSignPCZT(&msg);
-    EXPECT_TRUE(kkconfirm_capture_finish().empty());
-    EXPECT_STREQ(tc.failure, fsm_test_lastFailureMessage());
-    EXPECT_FALSE(zcash_signing_is_active());
-    (void)kkconfirm_drain();
-  }
+    for (const auto& tc : cases) {
+      SCOPED_TRACE(branch);
+      SCOPED_TRACE(tc.name);
+      ZcashSignPCZT msg =
+          zcashV6Request(2, orchard_digest, 0x03, 1015000, 15000);
+      zcashSetBranch(msg, branch);
+      zcashAddIronwood(msg, 1, ironwood_digest, 0x07, -1000000);
+      tc.mutate(msg);
+      ASSERT_TRUE(kkconfirm_preload(1, 0));
+      fsm_test_clearLastFailure();
+      kkconfirm_capture_start();
+      fsm_msgZcashSignPCZT(&msg);
+      EXPECT_TRUE(kkconfirm_capture_finish().empty());
+      EXPECT_STREQ(tc.failure, fsm_test_lastFailureMessage());
+      EXPECT_FALSE(zcash_signing_is_active());
+      (void)kkconfirm_drain();
+    }
 }
 
 // NU7 and NU8 (ZIP 280) keep the Ironwood pool, so the ZIP 318
@@ -2887,12 +3018,9 @@ TEST_F(ReviewHandlers, ZcashIronwoodSessionNeedsAnIronwoodBranch) {
   const struct {
     uint32_t branch;
     bool admitted;
-  } cases[] = {{kZcashBranchNu63, true},
-               {kZcashBranchNu7, true},
-               {kZcashBranchNu8, true},
-               {0x9230E142, false},
-               {kZcashBranchNu62, false},
-               {0, false},
+  } cases[] = {{kZcashBranchNu63, true},  {kZcashBranchNu7, true},
+               {kZcashBranchNu8, true},   {0x9230E142, false},
+               {kZcashBranchNu62, false}, {0, false},
                {0x77190AD8, false}};
   for (const auto& tc : cases) {
     SCOPED_TRACE(tc.branch);
@@ -3307,24 +3435,29 @@ static bool maya_memo_session(bool deposit, const char* memo,
     snprintf(message, sizeof(message),
              "{\"type\":\"mayachain/MsgDeposit\",\"value\":{\"coins\":[{"
              "\"amount\":\"10000\",\"asset\":\"MAYA.CACAO\"}],\"memo\":\"%s\","
-             "\"signer\":\"%s\"}}", memo, signer);
+             "\"signer\":\"%s\"}}",
+             memo, signer);
   } else {
     ack->has_send = true;
     auto& s = ack->send;
     s.has_to_address = s.has_amount = true;
     s.amount = 10000;
     strcpy(s.to_address, signer);
-    snprintf(message, sizeof(message),
-             "{\"type\":\"mayachain/MsgSend\",\"value\":{\"amount\":[{"
-             "\"amount\":\"10000\",\"denom\":\"cacao\"}],\"from_address\":\"%s\","
-             "\"to_address\":\"%s\"}}", signer, signer);
+    snprintf(
+        message, sizeof(message),
+        "{\"type\":\"mayachain/MsgSend\",\"value\":{\"amount\":[{"
+        "\"amount\":\"10000\",\"denom\":\"cacao\"}],\"from_address\":\"%s\","
+        "\"to_address\":\"%s\"}}",
+        signer, signer);
   }
   char doc[1280];
-  const int n = snprintf(doc, sizeof(doc),
-      "{\"account_number\":\"92\",\"chain_id\":\"mayachain\",\"fee\":{"
-      "\"amount\":[{\"amount\":\"3000\",\"denom\":\"cacao\"}],\"gas\":\"200000\"},"
-      "\"memo\":\"%s\",\"msgs\":[%s],\"sequence\":\"3\"}",
-      deposit ? "" : memo, message);
+  const int n =
+      snprintf(doc, sizeof(doc),
+               "{\"account_number\":\"92\",\"chain_id\":\"mayachain\",\"fee\":{"
+               "\"amount\":[{\"amount\":\"3000\",\"denom\":\"cacao\"}],\"gas\":"
+               "\"200000\"},"
+               "\"memo\":\"%s\",\"msgs\":[%s],\"sequence\":\"3\"}",
+               deposit ? "" : memo, message);
   if (n <= 0 || static_cast<size_t>(n) >= sizeof(doc)) return false;
   sha256_Raw(reinterpret_cast<const uint8_t*>(doc), n, digest);
   return mayachain_signTxInit(&node, &tx);
@@ -3336,9 +3469,9 @@ TEST_F(ReviewHandlers, MayaSwapOmissionsAndLiteralsHaveDistinctSignedReviews) {
     std::vector<std::vector<uint8_t>> digests;
     // Literal "none" is rejected by the chain, but the firmware can sign it:
     // it still must not impersonate an omitted field on the device.
-    for (const char* memo : {"=:ETH.ETH", "=:ETH.ETH:self",
-                             "=:ETH.ETH:self:none",
-                             "=:ETH.ETH:0xe6a30f4f3bad978910e2cbb4d97581f5b5a0ade0:10000000"}) {
+    for (const char* memo :
+         {"=:ETH.ETH", "=:ETH.ETH:self", "=:ETH.ETH:self:none",
+          "=:ETH.ETH:0xe6a30f4f3bad978910e2cbb4d97581f5b5a0ade0:10000000"}) {
       MayachainMsgAck ack;
       uint8_t digest[32];
       ASSERT_TRUE(maya_memo_session(deposit, memo, &ack, digest));
@@ -3352,12 +3485,13 @@ TEST_F(ReviewHandlers, MayaSwapOmissionsAndLiteralsHaveDistinctSignedReviews) {
       EXPECT_EQ(0, fsm_test_lastFailureCode());
       EXPECT_FALSE(mayachain_signingIsInited());
       MayachainSignedTx response = {};
-      ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_MayachainSignedTx,
-                                        MayachainSignedTx_fields, &response));
+      ASSERT_TRUE(
+          kkconfirm_readResponse(MessageType_MessageType_MayachainSignedTx,
+                                 MayachainSignedTx_fields, &response));
       ASSERT_TRUE(response.has_signature && response.has_public_key);
       ASSERT_EQ(64u, response.signature.size);
       EXPECT_EQ(0, ecdsa_verify_digest(&secp256k1, response.public_key.bytes,
-                                      response.signature.bytes, digest));
+                                       response.signature.bytes, digest));
       digests.emplace_back(digest, digest + sizeof(digest));
       EXPECT_EQ(0, kkconfirm_drain());
     }
@@ -3381,12 +3515,15 @@ TEST_F(ReviewHandlers, MayaSwapCancellationAtEveryMemoPageSignsNothing) {
         kkconfirm_capture_start();
         fsm_msgMayachainMsgAck(&ack);
         const auto screens = kkconfirm_capture_finish();
-        EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+        EXPECT_EQ(FailureType_Failure_ActionCancelled,
+                  fsm_test_lastFailureCode());
         EXPECT_FALSE(mayachain_signingIsInited());
-        EXPECT_EQ(static_cast<size_t>((deposit ? 1 : 2) + page + 1), screens.size());
+        EXPECT_EQ(static_cast<size_t>((deposit ? 1 : 2) + page + 1),
+                  screens.size());
         MayachainSignedTx response = {};
-        EXPECT_FALSE(kkconfirm_readResponse(MessageType_MessageType_MayachainSignedTx,
-                                           MayachainSignedTx_fields, &response));
+        EXPECT_FALSE(
+            kkconfirm_readResponse(MessageType_MessageType_MayachainSignedTx,
+                                   MayachainSignedTx_fields, &response));
         EXPECT_EQ(0, kkconfirm_drain());
       }
     }

@@ -20,8 +20,9 @@
 /* Monero streamed transaction signing. See keepkey/firmware/monero_tx.h for
  * the protocol and the key schedule. The transaction is built as Monero Core
  * v0.18.5.4 builds it (construct_tx_with_tx_key, genRctSimple,
- * get_pre_mlsag_hash, device_default); the unit tests check the assembled
- * transactions with Core itself. */
+ * get_pre_mlsag_hash, device_default). Offline fixture generation runs Core
+ * via unittests/firmware/monero_tx_vectors_gen.sh. Ordinary unit tests
+ * compare the assembled transaction sizes and digests to those fixtures. */
 
 #include "keepkey/firmware/monero_tx.h"
 
@@ -75,6 +76,7 @@ typedef struct {
   uint8_t extra[EXTRA_BYTES];
   uint8_t extra_size;
   bool additional_keys;
+  uint8_t network;
   SHA3_CTX prefix;
   /* AllInputsSet consumes the input plan and initializes outputs.
    * AllOutSet consumes outputs before writing the signing state. */
@@ -297,7 +299,8 @@ static TxSession* session(void) {
 
 bool monero_tx_active(void) {
   const TxSession* s = session();
-  return s && (uint32_t)(getSysTime() - s->started) <= MONERO_TX_SESSION_MS;
+  return s && !monero_session_interrupted() &&
+         (uint32_t)(getSysTime() - s->started) <= MONERO_TX_SESSION_MS;
 }
 
 /* The session if it is live and in `step`; otherwise NULL and the reason. */
@@ -314,6 +317,11 @@ static TxSession* session_in(uint8_t step, MoneroTxResult* why) {
     return NULL;
   }
   return s;
+}
+
+uint32_t monero_tx_network(void) {
+  const TxSession* s = session();
+  return s ? s->network : 0;
 }
 
 bool monero_tx_progress(uint32_t* inputs, uint32_t* signed_inputs) {
@@ -431,9 +439,10 @@ static MoneroTxResult plan_build(const bignum256modm spend,
     /* The device knows what kind of address its own one is. */
     if (own && (d->has_is_subaddress && d->is_subaddress) != (account != 0))
       return MONERO_TX_ERR_REQUEST;
-    if (change < 0 && plan->self[j] && !integrated &&
-        d->amount == t->change_dts.amount)
+    if (plan->self[j] && !integrated && d->amount == t->change_dts.amount) {
+      if (change >= 0) return MONERO_TX_ERR_CHANGE;
       change = (int)j;
+    }
   }
   if (t->has_change_dts && change < 0) return MONERO_TX_ERR_CHANGE;
   plan->change_index = change < 0 ? MONERO_TX_OUTPUTS : (uint8_t)change;
@@ -674,6 +683,7 @@ MoneroTxResult monero_tx_begin(const uint8_t node_key[32],
   memcpy(s->spend, spend, sizeof(bignum256modm));
   memcpy(s->view, view, sizeof(bignum256modm));
   s->account = t->has_account ? t->account : 0u;
+  s->network = request->has_network_type ? request->network_type : 0;
   s->n_inputs = (uint8_t)t->num_inputs;
   s->fee = t->fee;
   for (unsigned j = 0; j < MONERO_TX_OUTPUTS; ++j)

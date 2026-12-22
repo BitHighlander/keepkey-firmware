@@ -17,8 +17,8 @@
  * along with this library.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Key-image sync (Trezor's wire protocol), ported from the emulator research
- * (tools/monero-feasibility/commands/key-image.c). The wallet sends the
+/* Key-image sync (Trezor's wire protocol). unittests/firmware/monero.cpp
+ * checks the transcript and Core key images. The wallet sends the
  * outputs it believes it owns; for each the device proves ownership, computes
  * the key image and a one-member ring signature over it, and returns both
  * encrypted. Only the final, correctly bound transcript releases the key.
@@ -59,14 +59,29 @@ static KeyImageSession* session(void) {
       SIGNING_SESSION_MONERO_KEY_IMAGE);
 }
 
+static bool interrupted;
+
+bool monero_session_interrupted(void) { return interrupted; }
+
+bool monero_session_invalidate(void) {
+  const SigningSessionOwner owner = signing_session_owner();
+  if (owner != SIGNING_SESSION_MONERO_KEY_IMAGE &&
+      owner != SIGNING_SESSION_MONERO_TX)
+    return false;
+  interrupted = true;
+  return true;
+}
+
 void monero_session_abort(void) {
   signing_session_release(SIGNING_SESSION_MONERO_KEY_IMAGE);
   signing_session_release(SIGNING_SESSION_MONERO_TX);
+  interrupted = false;
 }
 
 bool monero_key_image_active(void) {
   const KeyImageSession* s = session();
-  return s && (uint32_t)(getSysTime() - s->started) <= KEY_IMAGE_SESSION_MS;
+  return s && !interrupted &&
+         (uint32_t)(getSysTime() - s->started) <= KEY_IMAGE_SESSION_MS;
 }
 
 /* Handler/dispatch safe point. Activity predicates never revoke a handler's

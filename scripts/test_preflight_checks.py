@@ -130,6 +130,8 @@ git() {
         whitespace(self.root, 'HEAD')
 
     def test_missing_upstream_fails_without_explicit_base(self):
+        self.git('commit', '--allow-empty', '-qm', 'base')
+        whitespace(self.root, 'HEAD')
         with self.assertRaises(subprocess.CalledProcessError):
             whitespace(self.root)
 

@@ -119,9 +119,10 @@ bool zx_isZxTransformERC20(const EthereumSignTx* msg) {
     return false;
 
   /* Claim the transaction only if the screen can name both assets. Refusing
-     here is what makes it fall through to the NOT VERIFIED review with the
-     calldata hash; refusing in the confirm would be read as a user cancel
-     (see ethereum.c, ethereum_contractConfirmed). */
+     here is what makes it fall through to the generic review with the
+     calldata hash (NOT VERIFIED, AdvancedMode off); refusing in the confirm
+     would be read as a user cancel (see ethereum.c,
+     ethereum_contractConfirmed). */
   return resolveBothTokens(msg, NULL, NULL);
 }
 

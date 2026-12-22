@@ -18,6 +18,17 @@ else:
     from owned_emulator import owned_emulator
 
 
+SAFE_MODULE = "test_msg_ethereum_erc7730_safe"
+
+
+def check_cases(cases):
+    ids = {(c.get("classname", ""), c.get("name", "")) for c in cases}
+    if (len(ids) != len(cases) or len(ids) < 15 or
+            any(not name or SAFE_MODULE not in cls.split(".") for cls, name in ids) or
+            any(c.find(tag) is not None for c in cases for tag in ("skipped", "failure", "error"))):
+        raise RuntimeError("Expected at least 15 distinct passing Safe regression cases")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emulator", required=True, type=Path)
@@ -42,12 +53,10 @@ def main():
             with owned_emulator(emulator, state, env, log, 11964):
                 subprocess.run([
                     sys.executable, "-m", "pytest", "-q", "--tb=short",
-                    "test_msg_ethereum_erc7730_safe.py",
+                    SAFE_MODULE + ".py",
                     "--junitxml=" + str(report)], cwd=pyk / "tests", env=env,
                     check=True, timeout=300)
-                cases = list(ET.parse(report).iter("testcase"))
-                if len(cases) < 15 or any(c.find("skipped") is not None for c in cases):
-                    raise RuntimeError("Safe regression evidence is missing or skipped")
+                check_cases(list(ET.parse(report).iter("testcase")))
 
 
 if __name__ == "__main__":

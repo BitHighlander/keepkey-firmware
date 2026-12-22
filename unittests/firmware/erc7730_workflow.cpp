@@ -882,10 +882,21 @@ TEST(Erc7730Workflow, FirstPassRecordsTheAllowanceFacts) {
 // matched the reviewed digest, up to ERC7730_SUFFIX_SHOWN_MAX; a longer one
 // is refused before any signing pass. Chunks of 5 split words and the suffix.
 TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
-  for (size_t n :
-       {size_t{1}, size_t{24}, size_t{33}, size_t{127},
-        size_t{ERC7730_SUFFIX_SHOWN_MAX}, size_t{129}, size_t{300}}) {
+  const struct {
+    size_t length;
+    bool change;
+  } cases[] = {{1, false},
+               {24, false},
+               {33, false},
+               {127, false},
+               {ERC7730_SUFFIX_SHOWN_MAX, false},
+               {129, false},
+               {300, false},
+               {33, true}};
+  for (const auto& c : cases) {
+    const size_t n = c.length;
     SCOPED_TRACE(n);
+    SCOPED_TRACE(c.change);
     Erc7730Workflow workflow{};
     prepareTypedUintWorkflow(&workflow);
     workflow.typed_data = false;
@@ -901,6 +912,7 @@ TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
     data[31] = 42;
     for (size_t i = 0; i < n; i++) data[32 + i] = (uint8_t)(7 * i + 1);
     for (int pass = 0; pass < 2; pass++) {
+      if (pass == 1 && c.change) data.back() ^= 1;  // only the suffix
       if (workflow.phase == ERC7730_WORKFLOW_COMPLETE)
         ASSERT_TRUE(erc7730_workflow_resume_field(&workflow));
       ASSERT_TRUE(erc7730_workflow_restore_and_start_calldata(&workflow, &tx));
@@ -910,6 +922,12 @@ TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
             erc7730_workflow_calldata_feed(&workflow, data.data() + at, len),
             ERC7730_ABI_OK);
       }
+      if (pass == 1 && c.change) {
+        EXPECT_EQ(ERC7730_ABI_NON_CANONICAL,
+                  erc7730_workflow_calldata_finish(&workflow));
+        EXPECT_EQ(ERC7730_WORKFLOW_FAILED, workflow.phase);
+        break;
+      }
       if (n > ERC7730_SUFFIX_SHOWN_MAX) {
         EXPECT_EQ(erc7730_workflow_calldata_finish(&workflow),
                   ERC7730_ABI_BOUNDS);
@@ -918,7 +936,7 @@ TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
       }
       ASSERT_EQ(erc7730_workflow_calldata_finish(&workflow), ERC7730_ABI_OK);
     }
-    if (n > ERC7730_SUFFIX_SHOWN_MAX) continue;
+    if (c.change || n > ERC7730_SUFFIX_SHOWN_MAX) continue;
     EXPECT_EQ(workflow.suffix_length, n);
     uint8_t shown[ERC7730_SUFFIX_SHOWN_MAX];
     const size_t length = erc7730_workflow_suffix(&workflow, shown);
@@ -929,4 +947,166 @@ TEST(Erc7730Workflow, ShowsTheSuffixTheLastPassCarried) {
   uint8_t shown[ERC7730_SUFFIX_SHOWN_MAX];
   EXPECT_EQ(erc7730_workflow_suffix(&none, shown), 0u);
   EXPECT_EQ(erc7730_workflow_suffix(nullptr, shown), 0u);
+}
+
+namespace {
+const uint8_t kExecTransaction[4] = {0x6a, 0x76, 0x12, 0x02};
+const uint8_t kOtherSelector[4] = {0xde, 0xad, 0xbe, 0xef};
+
+// A level whose embedded field names the call its own `data` carries.
+void boundSafeField(Erc7730Workflow* workflow, const uint8_t selector[4]) {
+  *workflow = Erc7730Workflow{};
+  memcpy(workflow->identity.selector_or_type_hash, selector, 4);
+  memset(workflow->safe_module_to, 0x42, 20);
+  workflow->safe_module_at = 64;  // offset of `data` within the arguments
+  Erc7730Field* f = &workflow->field;
+  f->kind = 13;
+  f->has_inner = f->has_address = true;
+  memset(f->address, 0x42, 20);
+  f->inner_offset = 64 + 32;
+}
+}  // namespace
+
+// Only a Safe exec or setup() level reviews the call it runs as the Safe.
+// Another level's field naming the same callee does not mark it reviewed.
+TEST(Erc7730Workflow, SafeReviewIsMarkedOnlyAtASafeLevel) {
+  static Erc7730Workflow workflow;
+  boundSafeField(&workflow, kOtherSelector);
+  EXPECT_TRUE(erc7730_workflow_safe_exec_field(&workflow));
+  EXPECT_FALSE(workflow.safe_reviewed);
+  EXPECT_FALSE(workflow.field.has_spender);
+
+  boundSafeField(&workflow, kExecTransaction);
+  memset(workflow.safe_module_call, 0x07, 32);
+  EXPECT_TRUE(erc7730_workflow_safe_exec_field(&workflow));
+  EXPECT_TRUE(workflow.safe_reviewed);
+  EXPECT_TRUE(workflow.field.has_value);
+  EXPECT_EQ(workflow.field.value[31], 0x07);
+
+  boundSafeField(&workflow, kExecTransaction);
+  workflow.field.address[19] ^= 1;  // a callee other than the signed `to`
+  EXPECT_FALSE(erc7730_workflow_safe_exec_field(&workflow));
+  EXPECT_FALSE(workflow.safe_reviewed);
+  EXPECT_FALSE(erc7730_workflow_safe_exec_field(nullptr));
+}
+
+// A level that runs a call as the Safe may not end before showing it.
+TEST(Erc7730Workflow, SafeUnshownUntilTheSafesCallIsReviewed) {
+  static Erc7730Workflow workflow;
+  EXPECT_FALSE(erc7730_workflow_safe_unshown(nullptr));
+  boundSafeField(&workflow, kOtherSelector);
+  EXPECT_FALSE(erc7730_workflow_safe_unshown(&workflow));
+  workflow.safe_pays = true;  // a refund or setup payment
+  EXPECT_TRUE(erc7730_workflow_safe_unshown(&workflow));
+  boundSafeField(&workflow, kExecTransaction);
+  EXPECT_TRUE(erc7730_workflow_safe_unshown(&workflow));
+  workflow.safe_reviewed = true;
+  EXPECT_FALSE(erc7730_workflow_safe_unshown(&workflow));
+  workflow.safe_pays = true;
+  EXPECT_TRUE(erc7730_workflow_safe_unshown(&workflow));
+  workflow.typed_data = true;  // SafeTx shows what its definition omits
+  EXPECT_FALSE(erc7730_workflow_safe_unshown(&workflow));
+}
+
+// An embedded call with no data that the device describes in full: to 0x0,
+// or any callee of a Safe exec CALL, with the value it moves shown.
+TEST(Erc7730Workflow, InnerEmptyCallIsOnlyAWholeValueTransfer) {
+  static Erc7730Workflow workflow;
+  EXPECT_FALSE(erc7730_workflow_inner_empty_call(nullptr));
+  boundSafeField(&workflow, kOtherSelector);
+  Erc7730Field* f = &workflow.field;
+  f->inner_length = 0;
+  f->has_value = true;
+  EXPECT_FALSE(erc7730_workflow_inner_empty_call(&workflow));  // a contract
+  memset(f->address, 0, 20);
+  EXPECT_TRUE(erc7730_workflow_inner_empty_call(&workflow));
+  f->has_value = false;  // the value it moves is not shown
+  EXPECT_FALSE(erc7730_workflow_inner_empty_call(&workflow));
+
+  boundSafeField(&workflow, kExecTransaction);
+  workflow.field.inner_length = 0;
+  workflow.field.has_value = true;
+  EXPECT_TRUE(erc7730_workflow_inner_empty_call(&workflow));
+  workflow.safe_delegatecall = true;
+  EXPECT_FALSE(erc7730_workflow_inner_empty_call(&workflow));
+  workflow.safe_delegatecall = false;
+  workflow.field.inner_length = 4;
+  EXPECT_FALSE(erc7730_workflow_inner_empty_call(&workflow));
+}
+
+// A field flagged as the transaction's native value must equal it: the top
+// level's from the signed transaction, an inner call's from its own value.
+TEST(Erc7730Workflow, TxValueFieldMustEqualTheSignedValue) {
+  static Erc7730Workflow workflow;
+  EXPECT_FALSE(erc7730_workflow_field_matches_tx_value(nullptr));
+  EXPECT_FALSE(erc7730_workflow_value_bound(nullptr));
+  for (bool inner : {false, true}) {
+    SCOPED_TRACE(inner);
+    workflow = Erc7730Workflow{};
+    EthereumSignTx tx{};
+    tx.has_value = true;
+    tx.value.size = 1;
+    tx.value.bytes[0] = 5;
+    tx.has_data_length = tx.has_data_initial_chunk = true;
+    tx.data_length = 36;
+    tx.data_initial_chunk.size = 4;
+    ASSERT_TRUE(erc7730_tx_continuation_capture(&workflow.continuation, &tx));
+    workflow.depth = inner ? 1 : 0;
+    workflow.inner_value[31] = 5;
+    Erc7730Field* f = &workflow.field;
+    f->kind = 2;
+    f->has_value = true;
+    f->value[31] = 5;
+    EXPECT_FALSE(erc7730_workflow_field_matches_tx_value(&workflow));  // flag
+    f->flags = ERC7730_FORMATTER_FLAG_TX_VALUE;
+    EXPECT_TRUE(erc7730_workflow_field_matches_tx_value(&workflow));
+    EXPECT_EQ(workflow.value_bound, !inner);
+    f->value[31] = 6;
+    EXPECT_FALSE(erc7730_workflow_field_matches_tx_value(&workflow));
+    f->value[31] = 5;
+    workflow.typed_data = true;
+    EXPECT_FALSE(erc7730_workflow_field_matches_tx_value(&workflow));
+    workflow.typed_data = false;
+
+    // Bound for signing only on a certified review's signing pass.
+    workflow.phase = ERC7730_WORKFLOW_CALLDATA;
+    workflow.review_tier = METADATA_TIER_KEEPKEY;
+    EXPECT_FALSE(erc7730_workflow_value_bound(&workflow));
+    workflow.signing_pass = true;
+    EXPECT_EQ(erc7730_workflow_value_bound(&workflow), !inner);
+    workflow.review_tier = METADATA_TIER_RUNTIME;
+    EXPECT_FALSE(erc7730_workflow_value_bound(&workflow));
+  }
+}
+
+// Under a typed root the union holds the settlement: an inner call's
+// calldata pass must not write the suffix tail over it.
+TEST(Erc7730Workflow, TypedRootCalldataKeepsTheSettlement) {
+  static Erc7730Workflow workflow;
+  workflow = Erc7730Workflow{};
+  workflow.phase = ERC7730_WORKFLOW_CALLDATA;
+  workflow.typed_root = true;
+  workflow.depth = 1;
+  workflow.inner_offset = 1000;
+  workflow.inner_length = 10;
+  workflow.outer_total = 2000;
+  memset(&workflow.settle, 0xab, sizeof(workflow.settle));
+  std::vector<uint8_t> before(sizeof(workflow.settle));
+  memcpy(before.data(), &workflow.settle, before.size());
+  const uint8_t bytes[4] = {1, 2, 3, 4};
+  ASSERT_EQ(erc7730_workflow_calldata_feed(&workflow, bytes, sizeof(bytes)),
+            ERC7730_ABI_OK);
+  EXPECT_EQ(workflow.outer_received, 4u);
+  EXPECT_EQ(0, memcmp(before.data(), &workflow.settle, before.size()));
+}
+
+TEST(Erc7730Workflow, SuffixNeedsSomewhereToGo) {
+  static Erc7730Workflow workflow;
+  workflow = Erc7730Workflow{};
+  workflow.outer_total = 8;
+  workflow.suffix_length = 4;
+  uint8_t out[ERC7730_SUFFIX_SHOWN_MAX];
+  EXPECT_EQ(erc7730_workflow_suffix(&workflow, out), 4u);
+  EXPECT_EQ(erc7730_workflow_suffix(&workflow, nullptr), 0u);
+  EXPECT_EQ(erc7730_workflow_suffix(nullptr, out), 0u);
 }

@@ -1006,30 +1006,22 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
     const uint8_t* selector = workflow->identity.selector_or_type_hash;
     const bool setup = safe_setup_selector(selector);
     if (setup || erc7730_safe_exec_selector(selector)) {
-      const uint32_t base =
-          (workflow->depth == 0 ? 0u : workflow->inner_offset + 4u) +
-          (setup ? 64u : 96u);
-      for (size_t i = 0; i < data_len; i++) {
-        const uint32_t at = workflow->outer_received + (uint32_t)i;
-        if (at >= base && at < base + 32u && data[i] != 0)
-          workflow->safe_delegatecall = true;
-      }
-    }
-    if (setup || erc7730_safe_exec_selector(selector)) {
+      static const uint8_t exec_tx[4] = {0x6a, 0x76, 0x12, 0x02};
       /* This level's own arguments: the whole call at the top level, else the
        * located payload after its selector. */
       const uint32_t args =
           workflow->depth == 0 ? 0u : workflow->inner_offset + 4u;
+      const uint32_t base = args + (setup ? 64u : 96u);
       const uint32_t end = workflow->depth == 0 ? workflow->outer_total
                                                 : workflow->inner_offset +
                                                       workflow->inner_length;
+      const bool pays = setup || memcmp(selector, exec_tx, 4) == 0;
       for (size_t i = 0; i < data_len; i++) {
         const uint32_t at = workflow->outer_received + (uint32_t)i;
+        if (at >= base && at < base + 32u && data[i] != 0)
+          workflow->safe_delegatecall = true;
         if (at < args || at >= end) continue;
-        static const uint8_t exec_tx[4] = {0x6a, 0x76, 0x12, 0x02};
-        if (data[i] && at - args >= 192 && at - args < 224 &&
-            (setup ||
-             memcmp(workflow->identity.selector_or_type_hash, exec_tx, 4) == 0))
+        if (data[i] && at - args >= 192 && at - args < 224 && pays)
           workflow->safe_pays = true;
         if (setup)
           safe_module_feed(workflow, at - args, data[i]);
@@ -1039,7 +1031,8 @@ Erc7730AbiResult erc7730_workflow_calldata_feed(Erc7730Workflow* workflow,
     }
     safe_batch_observe(workflow, data, data_len);
     sha256_Update(&workflow->calldata_hash, data, data_len);
-    for (size_t i = 0; i < data_len; i++)
+    /* Under a typed root the union holds the settlement, not the tail. */
+    for (size_t i = 0; i < data_len && !workflow->typed_root; i++)
       workflow->suffix_tail[(workflow->outer_received + i) &
                             (ERC7730_SUFFIX_SHOWN_MAX - 1u)] = data[i];
     workflow->outer_received += (uint32_t)data_len;
@@ -1128,7 +1121,7 @@ bool erc7730_workflow_allowance_checked(const Erc7730Workflow* workflow) {
 
 size_t erc7730_workflow_suffix(const Erc7730Workflow* workflow,
                                uint8_t out[ERC7730_SUFFIX_SHOWN_MAX]) {
-  const uint32_t length = workflow ? workflow->suffix_length : 0;
+  const uint32_t length = workflow && out ? workflow->suffix_length : 0;
   if (length == 0 || length > ERC7730_SUFFIX_SHOWN_MAX ||
       length > workflow->outer_total)
     return 0;
@@ -1334,9 +1327,11 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
   const bool bound = f->has_inner && f->has_address &&
                      memcmp(f->address, workflow->safe_module_to, 20) == 0 &&
                      (workflow->typed_data || safe_data_bound(workflow));
-  if (bound) workflow->safe_reviewed = true;
-  if (!workflow->typed_data &&
-      safe_setup_selector(workflow->identity.selector_or_type_hash)) {
+  const bool setup =
+      !workflow->typed_data &&
+      safe_setup_selector(workflow->identity.selector_or_type_hash);
+  if (bound && (exec || setup)) workflow->safe_reviewed = true;
+  if (setup) {
     static const uint8_t nobody[20] = {0};
     /* With `to` == 0 setup() calls nothing: only an empty field may say so. */
     if (!workflow->safe_delegatecall)
@@ -1359,7 +1354,7 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
 /* A level that runs a call as the Safe may not end without having shown it.
  * (SafeTx typed data shows what its definition omits.) */
 bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow) {
-  return !workflow->typed_data &&
+  return workflow && !workflow->typed_data &&
          (workflow->safe_pays ||
           (!workflow->safe_reviewed &&
            (workflow->safe_delegatecall ||
@@ -1593,10 +1588,10 @@ bool erc7730_workflow_fetch_complete(Erc7730Workflow* workflow) {
         memzero(workflow->inner_from, sizeof(workflow->inner_from));
         if (workflow->typed_data) {
           Eip712DomainFacts facts;
-          if (!eip712_stream_domain_facts(&facts) ||
-              !facts.has_verifying_contract)
-            return false;
-          memcpy(workflow->inner_to, facts.verifying_contract, 20);
+          bound = eip712_stream_domain_facts(&facts) &&
+                  facts.has_verifying_contract;
+          if (bound) memcpy(workflow->inner_to, facts.verifying_contract, 20);
+          memzero(&facts, sizeof(facts));
         }
       }
       workflow->calldata_validated = true;
@@ -1633,9 +1628,10 @@ bool erc7730_workflow_field_embedded(Erc7730Workflow* workflow) {
     return false;
   }
   Erc7730Field* field = &workflow->field;
-  /* An inner approve() or increaseAllowance() gets the top-level policy
-   * (ethereum.c): a dirty spender word is refused, and an amount of 2^255 or
-   * more signs only after the UNLIMITED warning. */
+  /* An inner allowance call (approve(), increaseAllowance() or
+   * increaseApproval()) gets the top-level policy (ethereum.c): a dirty
+   * spender word is refused, and an amount of 2^255 or more signs only after
+   * the UNLIMITED warning. */
   if (capture.length >= 4 && ethereum_isAllowanceSelector(capture.data, 4)) {
     if (capture.length < 68) {
       memzero(&capture, sizeof(capture));

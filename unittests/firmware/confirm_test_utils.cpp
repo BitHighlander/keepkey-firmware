@@ -3,10 +3,12 @@ extern "C" {
 #include "keepkey/board/usb.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/pin_sm.h"
+#include "keepkey/firmware/dice_input.h"
 #include "messages.pb.h"
 #include "pb_decode.h"
 
 int kkconfirm_receive_socket(void);
+void kk_test_fail_next_write(void);
 }
 
 #include "gtest/gtest.h"
@@ -168,12 +170,22 @@ static bool kkconfirm_pollTiny() {
   return id != MSG_TINY_TYPE_ERROR;
 }
 
+#define KKCONFIRM_DRAIN_GRACE_US 200000
 static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
   static bool initialized = false;
   if (!initialized) {
     kk_test_board_init();  // canvas + runnable queues for confirm's draw path
     fsm_init();            // registers the usb rx callback + message maps
     usbInit("");           // binds the emulator UDP ports
+    // Direct handler tests have no incoming request to set the reply peer.
+    // Wait for loopback delivery before the empty-queue poll consumes the
+    // handshake. Otherwise the first ButtonRequest can precede its peer.
+    static const char ping[] = "PINGPING";
+    if (!kkconfirm_send(ping, sizeof(ping) - 1)) return false;
+    pollfd ready = {kkconfirm_receive_socket(), POLLIN, 0};
+    if (poll(&ready, 1, KKCONFIRM_DRAIN_GRACE_US / 1000) <= 0 ||
+        !(ready.revents & POLLIN))
+      return false;
     initialized = true;
   }
 
@@ -213,7 +225,6 @@ bool kkconfirm_preload_no_sentinel(int nYes, int nNo) {
 // the same socket, then let the real tiny-message reader consume each earlier
 // frame. Only this driver reads the emulator socket while draining. Removing
 // the marker here keeps it out of the decoder and leaves host replies intact.
-#define KKCONFIRM_DRAIN_GRACE_US 200000
 int kkconfirm_drain(void) {
   // Some tests drain before the first preload has initialized USB.
   if (kkconfirm_fd < 0) return -KKCONFIRM_MSGS_PER_SCREEN;
@@ -336,6 +347,74 @@ std::vector<uint16_t> kkconfirm_readResponseIds(void) {
 
 extern "C" {
 #include "keepkey/board/confirm_sm.h"
+}
+
+TEST(Confirmation, FailedButtonRequestDoesNotWait) {
+  const auto type = ButtonRequestType_ButtonRequest_Other;
+  ButtonRequest request = {};
+  request.has_code = true;
+  request.code = type;
+  const std::function<bool()> prompts[] = {
+      [&] { return confirm(type, "Test", "Body"); },
+      [&] { return confirm_with_wide_title(type, "Test", "Body"); },
+      [&] { return confirm_constant_power(type, "Test", "Body"); },
+      [&] { return confirm_constant_power_paged(type, "Test", "Body"); },
+      [&] {
+        return confirm_with_custom_button_request(&request, "Test", "Body");
+      },
+      [&] {
+        return confirm_with_custom_layout(layout_standard_notification, type,
+                                          "Test", "Body");
+      },
+      [&] {
+        return confirm_address_with_custom_layout(layout_standard_notification,
+                                                  type, "Test", "Body");
+      },
+      [&] { return confirm_with_icon(type, NO_ICON, "Test", "Body"); },
+      [&] { return review(type, "Test", "Body"); },
+      [&] { return review_with_icon(type, NO_ICON, "Test", "Body"); },
+      [&] { return review_immediate(type, "Test", "Body"); }};
+  for (const auto& prompt : prompts) {
+    SCOPED_TRACE(&prompt - prompts);
+    ASSERT_TRUE(kkconfirm_preload(1, 0));
+    kkconfirm_capture_start();
+    kk_test_fail_next_write();
+    EXPECT_FALSE(prompt());
+    EXPECT_TRUE(kkconfirm_capture_finish().empty());
+    EXPECT_EQ(KKCONFIRM_MSGS_PER_SCREEN, kkconfirm_drain());
+  }
+}
+
+TEST(Confirmation, FailedPageRequestStopsBeforeDrawing) {
+  const char body[] = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
+  const auto type = ButtonRequestType_ButtonRequest_ConfirmWord;
+  const int approvals = 8;
+  for (bool backup : {false, true}) {
+    SCOPED_TRACE(backup);
+    ASSERT_TRUE(kkconfirm_preload(approvals, 0));
+    size_t requests = 0;
+    kk_test_set_message_hook([&](MessageType id, const void*) {
+      if (id == MessageType_MessageType_ButtonRequest && ++requests == 2)
+        kk_test_fail_next_write();
+    });
+    kkconfirm_capture_start();
+    const bool ok = backup ? confirm_constant_power_paged(type, "Test", body)
+                           : confirm(type, "Test", "%s", body);
+    kk_test_set_message_hook({});
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(2u, requests);
+    EXPECT_EQ(1u, kkconfirm_capture_finish().size());
+    EXPECT_EQ((approvals - 1) * KKCONFIRM_MSGS_PER_SCREEN, kkconfirm_drain());
+  }
+}
+
+TEST(Confirmation, FailedDiceRequestDoesNotPoll) {
+  ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
+  ASSERT_TRUE(kkconfirm_sendCancel());
+  char rolls[DICE_MAX_ROLLS] = {};
+  kk_test_fail_next_write();
+  EXPECT_FALSE(dice_input_collect(rolls, 1));
+  EXPECT_EQ(-1, kkconfirm_drain());  // The queued Cancel is still unread.
 }
 
 TEST(Confirmation, BackupSubpagesConsumeTheirOwnAcknowledgements) {
