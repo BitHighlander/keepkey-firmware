@@ -344,7 +344,7 @@ static void __attribute__((unused)) fsm_messageIdsAreUnique(uint32_t id) {
 #undef MSG_OUT
 #define MSG_OUT(ID, STRUCT_NAME, PROCESS_FUNC)          \
   uint8_t out_##STRUCT_NAME[_Generic(((STRUCT_NAME*)0), \
-                                CoinTable *: 1,         \
+                                CoinTable*: 1,          \
                                 default: sizeof(STRUCT_NAME))];
 
 #undef RAW_IN
