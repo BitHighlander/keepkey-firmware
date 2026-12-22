@@ -11,6 +11,7 @@ after its source, in fuzzer/corpus/<parser>/.
 
 import json
 import os
+from pathlib import Path
 import re
 import struct
 
@@ -28,13 +29,13 @@ def write(parser, name, data):
 
 def c_hex(path, name):
     """The hex string literal (possibly split over lines) named `name`."""
-    text = open(os.path.join(TESTS, path)).read()
+    text = Path(TESTS, path).read_text()
     m = re.search(re.escape(name) + r'(?:\[\])?\s*=\s*((?:\s*"[0-9a-fA-F]*")+)\s*;', text)
     return bytes.fromhex("".join(re.findall(r'"([0-9a-fA-F]*)"', m.group(1))))
 
 
 def c_hex_array(path, name):
-    text = open(os.path.join(TESTS, path)).read()
+    text = Path(TESTS, path).read_text()
     m = re.search(re.escape(name) + r"\[\]\s*=\s*\{(.*?)\};", text, re.S)
     return [bytes.fromhex(h) for h in re.findall(r'"([0-9a-fA-F]+)"', m.group(1))]
 
@@ -171,7 +172,7 @@ def tron_raw(contract_type, type_url, value, memo, fee_limit):
 
 
 def tron_seeds():
-    vectors = json.load(open(os.path.join(TESTS, "tron_vectors.json")))["vectors"]
+    vectors = json.loads(Path(TESTS, "tron_vectors.json").read_text())["vectors"]
     for v in vectors:
         write("tron_parseRawTx", v["name"], bytes.fromhex(v["raw_data_hex"]))
     owner, to = b"\x41" + b"\x11" * 20, b"\x41" + b"\x22" * 20
@@ -201,9 +202,10 @@ def v0_transfer(program, to, loaded):
 
 def solana_seeds():
     p = "solana_inspectTx"
-    jupiter = c_hex("solana_real_vectors.h", "kJupiterSolUsdcV0Hex")
-    write(p, "jupiter_sol_usdc_v0", jupiter)
-    write(p, "pyusd_token2022_transfer", c_hex("solana_real_vectors.h", "kPyusdTransferHex"))
+    # jupiter_sol_usdc_v0.bin and pyusd_token2022_transfer.bin are the captured
+    # mainnet messages themselves: CMake configures solana_real_vectors.h from
+    # them, so they are read here, never rewritten.
+    jupiter = Path(CORPUS, p, "jupiter_sol_usdc_v0.bin").read_bytes()
     write(p, "soltoshi_join", c_hex("solana.cpp", "kSoltoshiJoinMessageHex"))
     write(p, "pumpswap_sell_v0", c_hex("solana.cpp", "kPumpSellMessageHex"))
     write(p, "pumpswap_buy8_v0", c_hex("solana.cpp", "kPumpBuy8MessageHex"))
@@ -218,7 +220,7 @@ def solana_seeds():
     write(p, "v0_transfer_lookup_operand", v0_transfer(2, 3, 1))
 
     p = "solana_inspectTxWithHostLut"
-    loaded = c_hex_array("solana_real_vectors.h", "kJupiterSolUsdcLoaded")
+    loaded = c_hex_array("solana_real_vectors.h.in", "kJupiterSolUsdcLoaded")
     write(p, "jupiter_sol_usdc_v0", bytes([len(loaded)]) + b"".join(loaded) + jupiter)
     write(p, "v0_transfer_to_host_key", b"\x01" + b"\x66" * 32 + v0_transfer(2, 3, 1))
 

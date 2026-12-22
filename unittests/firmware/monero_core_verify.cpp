@@ -42,8 +42,16 @@ static int verify_records(std::istream &input) {
   };
 
   size_t records = 0, accepted = 0, rejected = 0, disagree = 0;
+  size_t expected_records = 0;
+  bool footer = false;
   while (input.peek() != std::char_traits<char>::eof()) {
-    unsigned tag = byte(), expect = byte();
+    unsigned tag = byte();
+    if (tag == 'E') {
+      for (int b = 0; b < 4; b++) expected_records |= (size_t)byte() << (8 * b);
+      footer = true;
+      break;
+    }
+    unsigned expect = byte();
     bool ok = false, extra = true;
     records++;
     if (tag == 'B') {
@@ -96,7 +104,7 @@ static int verify_records(std::istream &input) {
         crypto::key_image ki;
         memcpy((void *)&sec, p.bytes, 32);
         extra = crypto::secret_key_to_public_key(sec, pub);
-        crypto::generate_key_image(pub, sec, ki);
+        if (extra) crypto::generate_key_image(pub, sec, ki);
         extra = extra && memcmp(&ki, s.I.bytes, 32) == 0;
       }
       printf("CLSAG n=%u core=%s%s\n", n, ok ? "accept" : "reject",
@@ -111,8 +119,9 @@ static int verify_records(std::istream &input) {
       printf("  ^ expected %s\n", expect ? "accept" : "reject");
     }
   }
-  if (input.bad() || !input.eof() || records == 0)
-    throw std::runtime_error("empty or unreadable record stream");
+  if (!footer || input.peek() != std::char_traits<char>::eof() || input.bad() ||
+      records == 0 || records != expected_records)
+    throw std::runtime_error("incomplete or unreadable record stream");
   printf("records=%zu accepted=%zu rejected=%zu disagreements=%zu\n", records,
          accepted, rejected, disagree);
   return disagree ? 1 : 0;

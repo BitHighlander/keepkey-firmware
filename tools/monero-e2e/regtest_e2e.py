@@ -113,6 +113,38 @@ def absolute_path(value):
     return Path(value).resolve()
 
 
+def adapter_reply(done):
+    done.check_returncode()
+    reply = json.loads(done.stdout)
+    if reply.get('status') != 'pass':
+        raise RuntimeError('plan adapter: %s' % reply.get('error'))
+    return reply
+
+
+def check_mined(check, daemon, name, plan, signed):
+    mined = daemon.post('/get_transactions', {
+        'txs_hashes': [signed.tx_hash.hex()], 'decode_as_json': False})['txs']
+    block = mined[0].get('block_height') if len(mined) == 1 else None
+    check(name + ': exact signed bytes mined',
+          block is not None and not mined[0]['in_pool'] and
+          bytes.fromhex(mined[0]['as_hex']) == signed.blob,
+          block=block)
+    images = [k.hex() for k in signed.key_images]
+    check(name + ': one distinct key image per input',
+          0 < len(plan['inputs']) == len(images) == len(set(images)))
+    spent = daemon.post('/is_key_image_spent', {'key_images': images})
+    check(name + ': input key images spent on chain',
+          spent['spent_status'] == [1] * len(images))
+    return block
+
+
+def check_sweep_balances(check, available, fee, received, credited, remaining):
+    check('sweep: recipient credited the available balance less the fee',
+          0 < fee < available and credited - received == available - fee,
+          amount=credited - received, available=available, fee=fee)
+    check('sweep: account 1 emptied', remaining == 0, balance=remaining)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--bin-dir', type=absolute_path, required=True)
@@ -136,10 +168,10 @@ def main():
                      args.adapter)}
 
     def start(name, command, cwd=out, env=None):
-        log = open(out / (name + '.process.log'), 'w')
-        processes.append(subprocess.Popen(
-            [str(c) for c in command], cwd=cwd, env=env,
-            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT))
+        with open(out / (name + '.process.log'), 'w') as log:
+            processes.append(subprocess.Popen(
+                [str(c) for c in command], cwd=cwd, env=env,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT))
         return processes[-1]
 
     def ready(rpc, method, process):
@@ -260,10 +292,7 @@ def main():
             done = subprocess.run([str(args.adapter)],
                                   input=json.dumps(request).encode(),
                                   stdout=subprocess.PIPE, timeout=120)
-            reply = json.loads(done.stdout)
-            if reply.get('status') != 'pass':
-                raise RuntimeError('plan adapter: %s' % reply.get('error'))
-            return reply
+            return adapter_reply(done)
 
         def sync_key_images():
             """Device key-image sync (1804-1809) into the watch wallet, so
@@ -432,16 +461,7 @@ def main():
                   relay.get('status') == 'OK' and not relay.get('reason'),
                   reply=relay)
             mine(11)
-            mined = daemon.post('/get_transactions', {
-                'txs_hashes': [tx_hash], 'decode_as_json': False})['txs']
-            check(name + ': exact signed bytes mined',
-                  len(mined) == 1 and not mined[0]['in_pool'] and
-                  bytes.fromhex(mined[0]['as_hex']) == signed.blob,
-                  block=mined[0].get('block_height'))
-            spent = daemon.post('/is_key_image_spent', {
-                'key_images': [k.hex() for k in signed.key_images]})
-            check(name + ': input key images spent on chain',
-                  spent['spent_status'] == [1] * len(signed.key_images))
+            block = check_mined(check, daemon, name, plan, signed)
 
             received += amount
             credited = balance(recipient)['balance']
@@ -473,7 +493,7 @@ def main():
             report['transactions'].append({
                 'name': name, 'account': account, 'tx_hash': tx_hash,
                 'bytes': len(signed.blob),
-                'block_height': mined[0]['block_height'],
+                'block_height': block,
                 'inputs': len(plan['inputs']), 'fee': plan['fee'],
                 'recipient': destination, 'amount': amount,
                 'change': plan['change']['amount'],
@@ -497,6 +517,7 @@ def main():
         # A sweep sends the balance and reviews its zero-amount second output.
         print('send-max (sweep_all)', flush=True)
         exported = sync_key_images()
+        available = balance(watch, 1)['unlocked_balance']
         sweep = watch.call('sweep_all', {
             'address': recipient_address, 'account_index': 1,
             'ring_size': 16, 'priority': 1, 'do_not_relay': True})
@@ -510,11 +531,10 @@ def main():
         check('sweep: private daemon accepted the transaction', relay.get('status') == 'OK',
               reply=relay)
         mine(11)
-        mined = daemon.post('/get_transactions', {
-            'txs_hashes': [signed.tx_hash.hex()], 'decode_as_json': False})['txs']
-        check('sweep: exact signed bytes mined', len(mined) == 1 and
-              not mined[0]['in_pool'] and bytes.fromhex(mined[0]['as_hex']) == signed.blob)
+        check_mined(check, daemon, 'sweep', plan, signed)
         exported = sync_key_images()
+        check_sweep_balances(check, available, plan['fee'], received,
+                             balance(recipient)['balance'], balance(watch, 1)['balance'])
 
         # The firmware declines a nonzero unlock time before the first prompt.
         print('locked transfer (unlock_time set by the host)', flush=True)
@@ -548,6 +568,7 @@ def main():
                 process.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 process.kill()
+                process.wait()
         report['checks'] = checks
         (out / 'result.json').write_text(json.dumps(report, indent=1) + '\n')
     print(json.dumps({'status': report['status'], 'checks': len(checks),

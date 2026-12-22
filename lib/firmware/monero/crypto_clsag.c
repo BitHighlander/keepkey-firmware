@@ -207,6 +207,7 @@ bool xmr_clsag_sign(xmr_clsag_sig *sig, const uint8_t message[32],
   keccak_Update(&ws->round, alpha_G, 32);
   keccak_Update(&ws->round, Rb, 32);
   hash_final_scalar(&ws->round, c);
+  if (iszero256_modm(c)) goto done;
 
   size_t i = (l + 1) % n;
   if (i == 0) contract256_modm(sig->c1, c);
@@ -237,6 +238,7 @@ bool xmr_clsag_sign(xmr_clsag_sig *sig, const uint8_t message[32],
     keccak_Update(&ws->round, Lb, 32);
     keccak_Update(&ws->round, Rb, 32);
     hash_final_scalar(&ws->round, c);
+    if (iszero256_modm(c)) goto done;
     i = (i + 1) % n;
     if (i == 0) contract256_modm(sig->c1, c);
     if (progress && !progress(progress_ctx, (uint32_t)((i + n - l - 1) % n),

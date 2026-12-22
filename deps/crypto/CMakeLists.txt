@@ -69,7 +69,7 @@ set(sources
     trezor-firmware/crypto/aes/aestab.c)
 
 # Pallas/Orchard curve arithmetic (~2.4k LOC) -- only the Zcash shielded engine
-# uses it. Excluded from the default and bitcoin-only images.
+# uses it. Excluded from bitcoin-only images.
 if(${KK_ZCASH_PRIVACY})
   list(APPEND sources
       trezor-firmware/crypto/pallas.c
@@ -90,8 +90,8 @@ if(${KK_MONERO})
       trezor-firmware/crypto/monero/xmr.c)
 endif()
 
-# AEAD_CHACHA20_POLY1305: the Orchard note-ciphertext check, and Monero's
-# encrypted key images.
+# AEAD_CHACHA20_POLY1305: the Orchard note-ciphertext check. Monero builds
+# compile it too, for the encrypted key images of the Monero signer (block 9).
 if(${KK_ZCASH_PRIVACY} OR ${KK_MONERO})
   list(APPEND sources
       trezor-firmware/crypto/chacha20poly1305/chacha_merged.c
@@ -117,9 +117,3 @@ include_directories(
 
 
 add_library(trezorcrypto ${sources})
-
-# The Monero sources, and the ed25519-donna helper they call, are compiled
-# only with USE_MONERO=1.
-if(${KK_MONERO})
-  target_compile_options(trezorcrypto PRIVATE -UUSE_MONERO -DUSE_MONERO=1)
-endif()

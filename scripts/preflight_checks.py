@@ -45,10 +45,10 @@ def unbuilt_tests(root):
     expected = {str((root / p).resolve()) for p in tracked
                 if Path(p).suffix.lower() in {'.c', '.cc', '.cpp', '.cxx'}}
     # The dylib lifecycle target lives in top-level CMake. Monero generators
-    # and Core verifiers are standalone host programs.
+    # and Core checks (including the plan adapter test) are standalone host programs.
     expected.difference_update(str(root / 'unittests' / name) for name in (
         'emulator/lifecycle.cpp', 'firmware/monero_core_verify.cpp',
-        'firmware/monero_tx_core_verify.cpp', 'firmware/monero_vectors_gen.c'))
+        'firmware/monero_vectors_gen.c', 'firmware/monero_plan_adapter_test.cpp'))
     with tempfile.TemporaryDirectory(prefix='kk-preflight-cmake-') as tmp:
         project = Path(tmp)
         # Preserve repository-root paths used by the actual test definitions.

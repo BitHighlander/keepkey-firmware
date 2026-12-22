@@ -9,13 +9,14 @@ Why this exists
 `hash-manifest.sh --require-signed` is a STRUCTURAL gate: it proves the
 canonical unsigned draft was not published, and a signature region holding one
 non-zero byte passes it. It cannot detect a placeholder and it cannot detect a
-forgery. This does the real check -- the same one the device performs in
-`lib/board/signatures.c:signatures_ok()` -- so a release can be verified before
-it ships rather than by a user's bootloader afterwards.
+forgery. This verifies the signatures before publication. The bootloader also
+checks the device's valid_pubkey expiry flags in lib/board/signatures.c.
+This tool assumes the five keys in pubkeys.h are enabled.
 
-What is verified, mirroring signatures_ok() exactly:
+What is verified:
 
-  * magic is 'KPKY'
+  * magic is 'KPKY', code is nonempty and the exact image fits the upload limit
+  * the emulator test root is absent
   * the three key indices are each in 1..PUBKEYS and mutually distinct
   * digest = sha256(image[META_LEN : META_LEN + codelen])
   * each of the three 64-byte compact signatures verifies against the pubkey
@@ -45,6 +46,8 @@ except ImportError:
     sys.exit("error: needs `ecdsa` (pip install ecdsa) -- python-keepkey already depends on it")
 
 META_LEN = 256
+# keepkey.ld reserves the 38-byte upload prefix and one byte for the strict limit.
+MAX_IMAGE_LEN = 0xA0000 - 38 - 1
 OFF_MAGIC, OFF_CODELEN = 0x00, 0x04
 OFF_SIGINDEX = (0x08, 0x09, 0x0A)
 OFF_SIG = (0x40, 0x80, 0xC0)
@@ -57,10 +60,9 @@ PUBKEYS_H = REPO / "include" / "keepkey" / "board" / "pubkeys.h"
 # secp256k1 group order, for the low-S report.
 N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 
-# Every 7.16 build embeds a ClearSign root (there is no build flag). The ALPHA
-# root below is alpha-only: production gets its own root from a new ceremony
-# after the 7.15 re-release. release.yml refuses it, but a signer can build and
-# sign outside that workflow, so the signing-path tools refuse it too.
+# Full firmware embeds the production ClearSign root. Bitcoin-only omits it.
+# The debug emulator can load this test root at runtime. Neither release
+# variant may contain it, even when built outside release.yml.
 ALPHA_CLEARSIGN_ROOT = bytes.fromhex(
     "02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7")
 
@@ -90,7 +92,7 @@ def load_pubkeys(path=PUBKEYS_H):
 
 
 def verify_image(path, keys):
-    """Return (ok, [lines]). Mirrors signatures_ok()."""
+    """Return (ok, [lines]) using the supplied keys without device expiry flags."""
     out = []
     blob = path.read_bytes()
     if len(blob) < META_LEN:
@@ -100,14 +102,13 @@ def verify_image(path, keys):
         return False, [f"  bad magic {blob[OFF_MAGIC:OFF_MAGIC + 4]!r}, expected {MAGIC!r}"]
 
     if ALPHA_CLEARSIGN_ROOT in blob:
-        return False, [
-            "  alpha ClearSign root present: production needs its own root",
-            "  (new ceremony after the 7.15 re-release). Do not sign or publish this image.",
-        ]
+        return False, ["  emulator ClearSign test root present. Do not sign or publish this image."]
 
     codelen = int.from_bytes(blob[OFF_CODELEN:OFF_CODELEN + 4], "little")
     if codelen == 0 or META_LEN + codelen != len(blob):
         return False, [f"  codelen {codelen} does not fit a {len(blob)}-byte file"]
+    if len(blob) > MAX_IMAGE_LEN:
+        return False, [f"  image exceeds the {MAX_IMAGE_LEN}-byte upload limit"]
     out.append(f"  codelen   {codelen} bytes")
 
     indices = [blob[o] for o in OFF_SIGINDEX]
@@ -148,10 +149,9 @@ def self_test():
 
     sks = [SigningKey.generate(curve=SECP256k1) for _ in range(5)]
     keys = [b"\x04" + sk.get_verifying_key().to_string() for sk in sks]
-    code = b"\xa5" * 512
-    digest = hashlib.sha256(code).digest()
 
-    def build(indices, sign_with=None, corrupt=False):
+    def build(indices, sign_with=None, corrupt=False, code=b"\xa5" * 512):
+        digest = hashlib.sha256(code).digest()
         img = bytearray(META_LEN + len(code))
         img[0:4] = MAGIC
         img[OFF_CODELEN:OFF_CODELEN + 4] = len(code).to_bytes(4, "little")
@@ -173,6 +173,8 @@ def self_test():
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "f.bin"
         import unittest
+        if len(load_pubkeys()) != 5:
+            failures.append("expected all five signing keys from pubkeys.h")
         p.write_text(re.sub(r"0x(?=\w\w[,}])", "0X", PUBKEYS_H.read_text(), count=65))
         unittest.TestCase().assertRaises(ValueError, load_pubkeys, p)
         from unittest.mock import patch
@@ -180,13 +182,22 @@ def self_test():
             if main(["verify", "--self-test", str(p)]) == 0:
                 failures.append("self-test accepted an image argument")
 
-        def check(label, blob, expect):
+        def check(label, blob, expect, diagnostic=None):
             p.write_bytes(blob)
-            got, _ = verify_image(p, keys)
-            if got != expect:
-                failures.append(f"{label}: expected {expect}, got {got}")
+            got, lines = verify_image(p, keys)
+            if got != expect or (diagnostic and diagnostic not in "\n".join(lines)):
+                failures.append(f"{label}: expected {expect} ({diagnostic}), got {got}: {lines}")
 
-        check("a properly signed image verifies", build([1, 2, 3]), True)
+        valid = build([1, 2, 3])
+        check("a properly signed image verifies", valid, True)
+        check("short descriptor", valid[:META_LEN - 1], False, "shorter than")
+        check("wrong magic", b"NONE" + valid[4:], False, "bad magic")
+        check("empty payload", build([1, 2, 3], code=b""), False, "codelen 0 does not fit")
+        check("truncated payload", valid[:-1], False, "does not fit")
+        check("trailing byte", valid + b"x", False, "does not fit")
+        limit = b"x" * (MAX_IMAGE_LEN - META_LEN)
+        check("largest upload", build([1, 2, 3], code=limit), True)
+        check("oversized upload", build([1, 2, 3], code=limit + b"x"), False, "upload limit")
         check("a modified image fails", build([1, 2, 3], corrupt=True), False)
         check("duplicate indices fail", build([1, 1, 2]), False)
         check("index 0 fails", build([0, 2, 3]), False)
@@ -199,14 +210,8 @@ def self_test():
         check("a non-zero placeholder signature fails", bytes(blob), False)
         # A correctly signed image that still carries the alpha ClearSign root
         # is refused: the alpha root must never reach a production release.
-        blob = bytearray(build([1, 2, 3]))
-        blob[META_LEN:META_LEN + len(ALPHA_CLEARSIGN_ROOT)] = ALPHA_CLEARSIGN_ROOT
-        img = bytes(blob[:META_LEN]) + bytes(blob[META_LEN:])
-        d2 = hashlib.sha256(img[META_LEN:META_LEN + len(code)]).digest()
-        img = bytearray(img)
-        for off, idx in zip(OFF_SIG, [1, 2, 3]):
-            img[off:off + SIG_LEN] = sks[idx - 1].sign_digest(d2, sigencode=sigencode_string)
-        check("an image carrying the alpha ClearSign root is refused", bytes(img), False)
+        check("emulator test root", build([1, 2, 3], code=ALPHA_CLEARSIGN_ROOT), False,
+              "emulator ClearSign test root")
 
     for f in failures:
         print(f"  FAIL {f}")

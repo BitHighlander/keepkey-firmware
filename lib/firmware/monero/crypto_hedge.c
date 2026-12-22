@@ -41,7 +41,11 @@ bool xmr_hedge_key(uint8_t out[32], const char *domain, const uint8_t *secret,
   size_t dom_len;
   SHA3_CTX k;
 
+  if (out == NULL) return false;
   memzero(out, 32);
+#if SIZE_MAX > UINT32_MAX
+  if (secret_len > UINT32_MAX || transcript_len > UINT32_MAX) return false;
+#endif
   if (domain == NULL || (secret == NULL && secret_len) ||
       (transcript == NULL && transcript_len)) {
     return false;
@@ -150,7 +154,8 @@ bool xmr_eq32(const uint8_t a[32], const uint8_t b[32]) {
 
 bool xmr_point_load_canonical(ge25519 *point, const uint8_t encoded[32]) {
   uint8_t canonical[32];
-  bool ok = ge25519_unpack_vartime(point, encoded) != 0;
+  if (point == NULL) return false;
+  bool ok = encoded != NULL && ge25519_unpack_vartime(point, encoded) != 0;
   if (ok) {
     ge25519_pack(canonical, point);
     ok = xmr_eq32(canonical, encoded);
