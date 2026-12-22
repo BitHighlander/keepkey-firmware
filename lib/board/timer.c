@@ -338,6 +338,7 @@ static uint64_t (*monotonic_clock)(void);
 
 void timer_set_monotonic_clock(uint64_t (*clock)(void)) {
   monotonic_clock = clock;
+  tick_due_ms = 0; /* the old clock's deadline means nothing on the new one */
 }
 
 static uint64_t monotonic_ms(void) {
