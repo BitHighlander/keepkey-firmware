@@ -68,6 +68,8 @@ TEST(Eip712, DecimalInt64BoundaryMatchesIndependentEncoding) {
     json_t tp[16], vp[8];
     const json_t* t = json_create(types, tp, 16);
     const json_t* v = json_create(&values[0], vp, 8);
+    ASSERT_NE(nullptr, t);
+    ASSERT_NE(nullptr, v);
     SHA3_CTX actual, expected;
     sha3_256_Init(&actual);
     sha3_256_Init(&expected);
@@ -77,9 +79,10 @@ TEST(Eip712, DecimalInt64BoundaryMatchesIndependentEncoding) {
     memset(bytes + 25, value[0] == '-' ? 0 : 0xff, 7);
     sha3_Update(&expected, bytes, sizeof(bytes));
     ASSERT_TRUE(kkconfirm_preload(2, 0));
-    ASSERT_EQ(SUCCESS, parseVals(t, json_getProperty(t, "Review"),
-                                 json_getChild(v), &actual));
+    const int parsed =
+        parseVals(t, json_getProperty(t, "Review"), json_getChild(v), &actual);
     EXPECT_EQ(0, kkconfirm_drain());
+    ASSERT_EQ(SUCCESS, parsed);
     uint8_t a[32], e[32];
     keccak_Final(&actual, a);
     keccak_Final(&expected, e);
@@ -126,9 +129,10 @@ TEST(Eip712, DecimalSignPaddingMatchesParsedValue) {
     memset(bytes, value[0] == '-' ? 0xff : 0, sizeof(bytes));
     sha3_Update(&expected, bytes, sizeof(bytes));
     ASSERT_TRUE(kkconfirm_preload(2, 0));
-    ASSERT_EQ(SUCCESS, parseVals(t, json_getProperty(t, "Review"),
-                                 json_getChild(v), &actual));
+    const int parsed =
+        parseVals(t, json_getProperty(t, "Review"), json_getChild(v), &actual);
     EXPECT_EQ(0, kkconfirm_drain());
+    ASSERT_EQ(SUCCESS, parsed);
     uint8_t a[32], e[32];
     keccak_Final(&actual, a);
     keccak_Final(&expected, e);
@@ -216,9 +220,10 @@ TEST(Eip712, NarrowIntegerBoundaryMatchesIndependentEncoding) {
       }
       sha3_Update(&expected, bytes, sizeof(bytes));
       ASSERT_TRUE(kkconfirm_preload(2, 0));
-      ASSERT_EQ(SUCCESS, parseVals(t, json_getProperty(t, "Review"),
-                                   json_getChild(v), &actual));
+      const int parsed = parseVals(t, json_getProperty(t, "Review"),
+                                   json_getChild(v), &actual);
       EXPECT_EQ(0, kkconfirm_drain());
+      ASSERT_EQ(SUCCESS, parsed);
       uint8_t a[32], e[32];
       keccak_Final(&actual, a);
       keccak_Final(&expected, e);
@@ -239,13 +244,13 @@ TEST(Eip712, MalformedHexNeverPublishesEncodedOutput) {
        {"bytes", "bytes0", "bytes33", "bytes256", "bytes01", "bytes1x"}) {
     uint8_t out[32];
     memset(out, 0xa5, sizeof(out));
-    EXPECT_NE(SUCCESS, encodeBytesN(type, "0x01", out)) << type;
+    EXPECT_EQ(BYTESN_SIZE_ERROR, encodeBytesN(type, "0x01", out)) << type;
     for (uint8_t b : out) EXPECT_EQ(0xa5, b);
   }
   for (const char* value : {"", "0x", "0x1", "0x0102", "0xzz"}) {
     uint8_t out[32];
     memset(out, 0xa5, sizeof(out));
-    EXPECT_NE(SUCCESS, encodeBytesN("bytes1", value, out)) << value;
+    EXPECT_EQ(BYTESN_STRING_ERROR, encodeBytesN("bytes1", value, out)) << value;
     for (uint8_t b : out) EXPECT_EQ(0xa5, b);
   }
 }

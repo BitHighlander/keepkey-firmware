@@ -310,6 +310,7 @@ jobs:
           python3 -B tools/erc7730-validate/check_revocations.py
           sh scripts/preflight_test.sh
           python3 -B -m unittest scripts/test_preflight_cppcheck.py scripts/test_preflight_checks.py scripts/test_fixture_checks.py
+          python3 -B -m unittest scripts/test_safe_incident_gate.py
           python3 -B -m unittest discover -s unittests/firmware -p test_eip712_corpus_gen.py -v
           python3 -B -m unittest discover -s unittests/firmware -p test_monero_vectors_gen.py -v
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.

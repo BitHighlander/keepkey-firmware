@@ -693,11 +693,25 @@ TEST(Erc7730AbiStream, ABlobProgramMustBeOneTupleOfLeafWords) {
   /* a dynamic member would make the payload length unknown */
   nodes[10].kind = ERC7730_ABI_BYTES;
   EXPECT_EQ(erc7730_abi_validate_program(&shape), ERC7730_ABI_BAD_PROGRAM);
+  /* Each graph below is otherwise valid: every node has exactly one parent,
+   * so only the blob's own rules can refuse it. Two children: the tuple (8,
+   * now over 10 and 11) and a leaf (9). */
   memcpy(nodes, kBlobNodes, sizeof(nodes));
   nodes[7].child_count = 2;
+  nodes[8].first_child = 10;
+  nodes[8].child_count = 2;
   EXPECT_EQ(erc7730_abi_validate_program(&shape), ERC7730_ABI_BAD_PROGRAM);
+  /* One child, a fixed array of three addresses, not a tuple. */
   memcpy(nodes, kBlobNodes, sizeof(nodes));
-  nodes[8].kind = ERC7730_ABI_ADDRESS; /* the child is not a tuple */
-  nodes[8].child_count = 0;
-  EXPECT_NE(erc7730_abi_validate_program(&shape), ERC7730_ABI_OK);
+  nodes[8] = {ERC7730_ABI_ARRAY, 0, 9, 1, 3};
+  const Erc7730AbiProgram array{nodes, 10, 0};
+  EXPECT_EQ(erc7730_abi_validate_program(&array), ERC7730_ABI_BAD_PROGRAM);
+  /* Controls: the same graphs with a tuple child validate. */
+  nodes[7] = {ERC7730_ABI_TUPLE, 0, 8, 1, 0};
+  EXPECT_EQ(erc7730_abi_validate_program(&array), ERC7730_ABI_OK);
+  memcpy(nodes, kBlobNodes, sizeof(nodes));
+  nodes[7] = {ERC7730_ABI_TUPLE, 0, 8, 2, 0};
+  nodes[8].first_child = 10;
+  nodes[8].child_count = 2;
+  EXPECT_EQ(erc7730_abi_validate_program(&shape), ERC7730_ABI_OK);
 }

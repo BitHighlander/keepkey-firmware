@@ -987,6 +987,12 @@ TEST(Erc7730Workflow, SafeReviewIsMarkedOnlyAtASafeLevel) {
   workflow.field.address[19] ^= 1;  // a callee other than the signed `to`
   EXPECT_FALSE(erc7730_workflow_safe_exec_field(&workflow));
   EXPECT_FALSE(workflow.safe_reviewed);
+
+  // The signed callee, but the field's bytes are not the signed `data`.
+  boundSafeField(&workflow, kExecTransaction);
+  workflow.field.inner_offset++;
+  EXPECT_FALSE(erc7730_workflow_safe_exec_field(&workflow));
+  EXPECT_FALSE(workflow.safe_reviewed);
   EXPECT_FALSE(erc7730_workflow_safe_exec_field(nullptr));
 }
 
@@ -1052,18 +1058,22 @@ TEST(Erc7730Workflow, TxValueFieldMustEqualTheSignedValue) {
     tx.data_initial_chunk.size = 4;
     ASSERT_TRUE(erc7730_tx_continuation_capture(&workflow.continuation, &tx));
     workflow.depth = inner ? 1 : 0;
-    workflow.inner_value[31] = 5;
+    // Distinct values, so reading the other level's source fails.
+    workflow.inner_value[31] = 9;
+    const uint8_t own = inner ? 9 : 5, other = inner ? 5 : 9;
     Erc7730Field* f = &workflow.field;
     f->kind = 2;
     f->has_value = true;
-    f->value[31] = 5;
+    f->value[31] = own;
     EXPECT_FALSE(erc7730_workflow_field_matches_tx_value(&workflow));  // flag
     f->flags = ERC7730_FORMATTER_FLAG_TX_VALUE;
     EXPECT_TRUE(erc7730_workflow_field_matches_tx_value(&workflow));
     EXPECT_EQ(workflow.value_bound, !inner);
+    f->value[31] = other;
+    EXPECT_FALSE(erc7730_workflow_field_matches_tx_value(&workflow));
     f->value[31] = 6;
     EXPECT_FALSE(erc7730_workflow_field_matches_tx_value(&workflow));
-    f->value[31] = 5;
+    f->value[31] = own;
     workflow.typed_data = true;
     EXPECT_FALSE(erc7730_workflow_field_matches_tx_value(&workflow));
     workflow.typed_data = false;

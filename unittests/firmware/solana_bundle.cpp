@@ -1,5 +1,5 @@
 // KKSOLSC1 version 4 (U16, I8, OPAQUE_FIXED, STRING, OPAQUE_TAIL) and KKSOLSCM
-// (several schemas under one signature). Certified tier only.
+// (one through four schemas under one signature). Certified tier only.
 extern "C" {
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/solana.h"
@@ -272,7 +272,7 @@ TEST(SolanaV4, CertifiedReviewShowsEveryStringInFull) {
   EXPECT_EQ(all.find("..."), std::string::npos) << all;
 }
 
-// Audit 2026-12-09 T1 (fuzz/solana/targeted_solana.cpp): a STRING placed in
+// Audit 2026-12-09 T1 (a targeted Solana fuzz harness): a STRING placed in
 // the certified sentence let the transaction's own text read as KeepKey's
 // ("Create pool named X. You receive 1000 USDC. Network fee up to 0 SOL").
 // The parser refuses that template. Strings with spaces go through the byte
@@ -361,9 +361,12 @@ TEST(SolanaV4, SentenceAddressesAreWholeAndBudgeted) {
   auto b58 = [](uint8_t fill) {
     uint8_t k[32];
     memset(k, fill, sizeof(k));
-    char out[64];
+    char out[64] = {0};
     size_t n = sizeof(out);
-    EXPECT_TRUE(b58enc(out, &n, k, sizeof(k)));
+    if (!b58enc(out, &n, k, sizeof(k))) {
+      ADD_FAILURE() << "b58enc";
+      return std::string();
+    }
     return std::string(out);
   };
   ASSERT_FALSE(got.empty());
@@ -649,7 +652,8 @@ TEST(SolanaBundle, LimitsFollowInstructionOrder) {
 
 TEST(SolanaBundle, AnInstructionNoEntryDescribesRefusesTheWholeTransaction) {
   const auto payload = bundle({a_schema(), b_schema()});
-  // The second instruction carries an unknown discriminator.
+  // The final program instruction (after the compute-budget one) carries an
+  // unknown discriminator.
   const auto raw = two_ix_msg({0xC3});
   auto tx = inspect(raw);
   SolanaInstrSchema scratch;

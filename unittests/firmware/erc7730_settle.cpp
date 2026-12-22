@@ -5,6 +5,7 @@ extern "C" {
 
 #include "gtest/gtest.h"
 
+#include <cctype>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -31,9 +32,14 @@ std::vector<uint8_t> word(const char* decimal) {
   return out;
 }
 
+// Exactly 40 hex digits: a partial pair is a fixture error.
 std::vector<uint8_t> address(const char* hex) {
   std::vector<uint8_t> out;
+  EXPECT_EQ(40u, strlen(hex)) << hex;
   for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) {
+    EXPECT_TRUE(isxdigit((unsigned char)hex[i]) &&
+                isxdigit((unsigned char)hex[i + 1]))
+        << hex;
     unsigned value = 0;
     sscanf(hex + i, "%2x", &value);
     out.push_back((uint8_t)value);
@@ -58,9 +64,13 @@ struct Order {
 
   explicit Order(uint64_t chain_id = 1) : chain(chain_id) {}
 
-  // One item as the review shows it: type, identifier, then each amount
-  // (an NFT item's through erc7730_settle_format_nft_amount, which the
-  // device fails the review on), the recipient when there is one.
+  // One item as the aggregate records it: type, identifier, then each
+  // amount, the recipient when there is one. An NFT item's amounts also go
+  // through erc7730_settle_format_nft_amount (`refused` when it fails). A
+  // coin item's go straight to erc7730_settle_amount: the handler's
+  // erc7730_settle_placeholder_refused() check is not modelled, so an
+  // ERC-20 item naming 0x0 or 0xEeee...EEeE reaches the aggregate here,
+  // where the handler refuses its field first.
   Order& item(unsigned type, const char* token, const char* start,
               const char* end, const char* id, int to_signer) {
     const auto type_word = word(std::to_string(type).c_str());
@@ -292,7 +302,8 @@ TEST(Erc7730Settle, ItemTypeDecidesWhatIsReceived) {
                     kUnknown},
                    kSellerNft,
                    "NFT ID 1\n0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"));
-  // A native item with a token, an ERC-20 at 0x0: unread.
+  // A native item with a token, an ERC-20 at 0x0: unread by the aggregate.
+  // (The handler refuses the ERC-20 amount at 0x0 before it gets here.)
   for (const auto& c : {std::make_pair(0u, kWeth), std::make_pair(1u, kZero)}) {
     EXPECT_EQ(Order()
                   .give()
@@ -451,8 +462,9 @@ TEST(Erc7730Settle, FormatterKindsCarryTheirRoles) {
 
 namespace {
 
-// An item's amount as the review shows it (erc7730_settle_format_nft_amount
-// for an NFT item, else a token amount), after its type and identifier.
+// An NFT item's amount as the review shows it, after its type and
+// identifier (erc7730_settle_format_nft_amount); "<coin>" for a coin item,
+// whose amount is a token amount, and "<refused>" when it fails.
 std::string shown_amount(Erc7730Settle* settle, unsigned type, const char* id,
                          const char* amount, const char* token,
                          uint64_t chain = 1) {
@@ -534,7 +546,8 @@ TEST(Erc7730Settle, AnNftItemNamingACoinWarns) {
   // warning (the device cannot tell an NFT contract from a token it does
   // not list; the ID is under 2^64).
   Erc7730Settle s{};
-  shown_amount(&s, 2, "1", "1", kWeth, 8453);
+  EXPECT_EQ(shown_amount(&s, 2, "1", "1", kWeth, 8453),
+            "NFT ID 1\n0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2");
   EXPECT_EQ(s.coin_as_nft, nullptr);
   // A real NFT collection: no warning.
   EXPECT_EQ(Order()
@@ -813,7 +826,6 @@ TEST(Erc7730Settle, ReviewFlashLoanDrainViaTheNativeCoinWarns) {
 // shown before its type, an NFT with no identifier, or more distinct coins
 // than the device keeps, make the last screen a warning.
 TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
-  const char* unread = "Some outgoing items are not listed.";
   {
     // The finding's "give-only" layout: the offer's amount with no type.
     Order order;
@@ -823,7 +835,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
     EXPECT_TRUE(order.settle.given_unread);
     EXPECT_EQ(order.pay(1, kWeth, "2000000000000000000", true)
                   .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
-              screen({unread}, "+ items not listed here", "Net unknown"));
+              screen({kUnread}, kNotListed, "Net unknown"));
   }
   {
     // A type and no amount.
@@ -864,7 +876,7 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
                 .give(1, kWeth, "2000000000000000000")
                 .pay(1, kWeth, "2000000000000000000", true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
-            screen({unread}, "1 Wei\n1 USDC\n+ items not listed here",
+            screen({kUnread}, std::string("1 Wei\n1 USDC\n") + kNotListed,
                    "Net unknown"));
   // Control: a bundle of NFTs and one coin, all read and listed; the same
   // payment nets to nothing.
@@ -886,7 +898,8 @@ TEST(Erc7730Settle, AGivenItemTheDeviceCannotReadWarns) {
 }
 
 // 0xEeee...EEeE is the token table's mainnet "ETH" sentinel, not a contract:
-// an ERC-20 item naming it is not read, never valued as ETH.
+// an ERC-20 item naming it is not read by the aggregate, never valued as ETH.
+// (The handler refuses that amount field before the aggregate sees it.)
 TEST(Erc7730Settle, TheNativePlaceholderIsNoToken) {
   EXPECT_EQ(Order()
                 .give()
@@ -1472,8 +1485,9 @@ TEST(Erc7730Settle, ReviewB6NoItemGivenDescribedIsNeverNothing) {
 // Block 6 evm-decode.1 follow-up: an ERC-20 item naming 0x0 read "1 ETH" on
 // its amount page (0x0 is the definition's native alias) and no "Signer
 // native alias" line said so. 0x0 is the native coin only on an item whose
-// TYPE was shown as the native coin; 0xEeee...EEeE never is. The device
-// refuses the field otherwise.
+// TYPE was shown as the native coin; 0xEeee...EEeE never is. Otherwise a coin
+// item's amount field is refused; an NFT item's is shown as an NFT and the
+// review ends in a warning (erc7730_settle_format_nft_amount).
 TEST(Erc7730Settle, ReviewB6ANativePlaceholderOnlyNamesANativeItem) {
   const auto zero = address(kZero);
   const auto eeee = address(kEeee);

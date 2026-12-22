@@ -24,7 +24,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "deps", "python-keepkey"))
 
-from keepkeylib.erc7730_compiler import compile_calldata  # noqa: E402
+from keepkeylib.erc7730_compiler import (  # noqa: E402
+    EXTENDED_CAPABILITIES, compile_calldata)
 
 FACTORY = "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67"
 SAFE_L2 = "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
@@ -299,7 +300,8 @@ def main():
            "const char* to; const char* value; const char* data; };",
            "static const Program kPrograms[] = {"]
     for name, descriptor, signature, address in PROGRAMS:
-        program = compile_calldata(descriptor, signature, 1, address)
+        program = compile_calldata(descriptor, signature, 1, address,
+                                   capabilities=EXTENDED_CAPABILITIES)
         out.append('  {"%s", "%s",\n   "%s"},' % (
             name, address.lower()[2:], program.hex()))
     out.append("};")

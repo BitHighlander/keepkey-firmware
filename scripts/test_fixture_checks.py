@@ -12,7 +12,8 @@ from scripts.emulator import test_safe_clearsign as safe
 class FixtureChecks(unittest.TestCase):
     def test_safe_evidence(self):
         cls = "tests.test_msg_ethereum_erc7730_safe.TestBaseSafeIncident"
-        cases = [Element("testcase", classname=cls, name=str(i)) for i in range(15)]
+        names = sorted(safe.INCIDENT_TESTS) + [str(i) for i in range(11)]
+        cases = [Element("testcase", classname=cls, name=n) for n in names]
         safe.check_cases(cases)
         other = "tests.test_msg_ethereum_erc7730_safe_batch.TestBatch"
         unrelated = [Element("testcase", classname=other, name=str(i)) for i in range(15)]

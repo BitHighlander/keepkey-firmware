@@ -339,7 +339,10 @@ static SignedMessage sign_ethereum_message(const std::vector<uint8_t>& message,
   memcpy(msg.address_n, message_path, sizeof(message_path));
   msg.message.size = message.size();
   memcpy(msg.message.bytes, message.data(), message.size());
-  EXPECT_TRUE(kkconfirm_preload(screens, 0));
+  if (!kkconfirm_preload(screens, 0)) {
+    ADD_FAILURE() << "Confirmation preload failed";
+    return out;
+  }
   kkconfirm_capture_start();
   fsm_msgEthereumSignMessage(&msg);
   out.bodies = kkconfirm_capture_finish();
@@ -408,6 +411,13 @@ TEST_F(ReviewHandlers, EthereumMessageLongBinaryIsPagedHexWithOnePrefix) {
     kkconfirm_capture_finish();
     ASSERT_EQ(0, kkconfirm_drain());
     EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    // The decline is the last reply: nothing was signed before it.
+    const auto replies = kkconfirm_readResponseIds();
+    ASSERT_FALSE(replies.empty());
+    EXPECT_EQ(MessageType_MessageType_Failure, replies.back());
+    EXPECT_EQ(replies.end(),
+              std::find(replies.begin(), replies.end(),
+                        MessageType_MessageType_EthereumMessageSignature));
     fsm_test_clearLastFailure();
     const auto titles = kkconfirm_captured_titles();
     ASSERT_EQ(1u, titles.size());

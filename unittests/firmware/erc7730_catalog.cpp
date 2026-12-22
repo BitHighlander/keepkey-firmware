@@ -3421,9 +3421,20 @@ std::vector<std::string> kkconfirm_captured_titles(void);
 
 namespace {
 
+// Whole hex pairs only: a stray or partial digit is a fixture error.
 std::vector<uint8_t> unhex(const char* hex) {
   std::vector<uint8_t> out;
-  for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) {
+  const size_t length = strlen(hex);
+  if (length % 2) {
+    ADD_FAILURE() << "Odd-length hex fixture of " << length << " digits";
+    return out;
+  }
+  for (size_t i = 0; i < length; i += 2) {
+    if (!isxdigit((unsigned char)hex[i]) ||
+        !isxdigit((unsigned char)hex[i + 1])) {
+      ADD_FAILURE() << "Invalid hex pair at " << i;
+      return {};
+    }
     char byte[3] = {hex[i], hex[i + 1], 0};
     out.push_back((uint8_t)strtoul(byte, nullptr, 16));
   }
@@ -3458,18 +3469,21 @@ struct EmbeddedCatalog {
     ADD_FAILURE() << name;
   }
   void add(const std::vector<uint8_t>& program) {
-    {
-      EmbeddedEntry entry;
-      entry.envelope =
-          certified ? certifiedEnvelope(
-                          fixture, program,
-                          rootCert(fixture.root_key, fixture.delegate.pubkey))
-                    : signedEnvelope(fixture.delegate, program);
-      entry.id = digest(entry.envelope);
-      entry.contract.assign(program.begin() + 18, program.begin() + 38);
-      entry.selector.assign(program.begin() + 38, program.begin() + 42);
-      entries.push_back(entry);
+    // The contract (bytes 18..37) and selector (38..41) of the program header.
+    if (program.size() < 42) {
+      ADD_FAILURE() << "Program of " << program.size() << " bytes";
+      return;
     }
+    EmbeddedEntry entry;
+    entry.envelope =
+        certified ? certifiedEnvelope(
+                        fixture, program,
+                        rootCert(fixture.root_key, fixture.delegate.pubkey))
+                  : signedEnvelope(fixture.delegate, program);
+    entry.id = digest(entry.envelope);
+    entry.contract.assign(program.begin() + 18, program.begin() + 38);
+    entry.selector.assign(program.begin() + 38, program.begin() + 42);
+    entries.push_back(entry);
   }
   const EmbeddedEntry* byId(const uint8_t* id) const {
     for (const auto& e : entries)
@@ -3490,13 +3504,17 @@ struct EmbeddedRun {
   FailureType code = (FailureType)0;
   std::string message;
   bool signature = false;
-  std::vector<uint8_t> sig;  // r, s and a big-endian uint32 v
+  // A transaction's r, s and big-endian uint32 v, or a typed-data
+  // signature's 65 bytes (r, s, v) as the device sent them.
+  std::vector<uint8_t> sig;
   std::vector<std::string> titles;
   std::vector<std::string> bodies;
   std::vector<uint32_t> depths;  // recursion_depth of each inner lookup
 
   void captureSignature(const EthereumTxRequest& r) {
-    if (!r.has_signature_r && !r.has_signature_s && !r.has_signature_v) return;
+    if (!r.has_signature_r && !r.has_signature_s && !r.has_signature_v &&
+        !r.has_signature_der)
+      return;
     ASSERT_TRUE(r.has_signature_r && r.has_signature_s && r.has_signature_v);
     ASSERT_EQ(32u, r.signature_r.size);
     ASSERT_EQ(32u, r.signature_s.size);
@@ -3506,6 +3524,13 @@ struct EmbeddedRun {
     sig.insert(sig.end(), r.signature_s.bytes,
                r.signature_s.bytes + r.signature_s.size);
     append32(sig, r.signature_v);
+  }
+
+  void captureTypedSignature(const EthereumTypedDataSignature& r) {
+    ASSERT_FALSE(signature) << "A second signature";
+    ASSERT_EQ(65u, r.signature.size);
+    signature = true;
+    sig.assign(r.signature.bytes, r.signature.bytes + r.signature.size);
   }
 
   bool shows(const std::string& text) const {
@@ -3564,6 +3589,25 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
     return run;
   }
   const std::vector<uint8_t> args(calldata.begin() + 4, calldata.end());
+  const auto to = unhex(tx.to);
+  if (to.size() != 20) {
+    ADD_FAILURE() << "Callee of " << to.size() << " bytes";
+    return run;
+  }
+  std::string hex_value = value ? value : tx.value;
+  hex_value = hex_value.substr(2);
+  if (hex_value.size() % 2) hex_value = "0" + hex_value;
+  auto amount = unhex(hex_value.c_str());
+  while (!amount.empty() && amount[0] == 0) amount.erase(amount.begin());
+  if (amount.size() > sizeof(EthereumSignTx{}.value.bytes)) {
+    ADD_FAILURE() << "Value of " << amount.size() << " bytes";
+    return run;
+  }
+  fsm_test_clearLastFailure();
+  if (!kkconfirm_preload(accepted, 0)) {
+    ADD_FAILURE() << "Confirmation preload failed";
+    return run;
+  }
   bool pending = false;
   EthereumClearSignDefinitionRequest request{};
   kk_test_set_message_hook([&](MessageType id, const void* msg) {
@@ -3576,17 +3620,18 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
       run.captureSignature(*static_cast<const EthereumTxRequest*>(msg));
     }
   });
-  fsm_test_clearLastFailure();
-  EXPECT_TRUE(kkconfirm_preload(accepted, 0));
   kkconfirm_capture_start();
 
   const EmbeddedEntry* first = nullptr;
-  for (const auto& p : e7730v::kPrograms)
-    if (strcmp(p.name, outer) == 0)
-      first =
-          catalog.byLookup(unhex(p.contract).data(), unhex(p.hex).data() + 38);
+  for (const auto& p : e7730v::kPrograms) {
+    if (strcmp(p.name, outer) != 0) continue;
+    const auto program = unhex(p.hex);
+    const auto contract = unhex(p.contract);
+    if (program.size() >= 42 && contract.size() == 20)
+      first = catalog.byLookup(contract.data(), program.data() + 38);
+  }
   // A program outside the generated vectors: the one for this call.
-  if (!first) first = catalog.byLookup(unhex(tx.to).data(), calldata.data());
+  if (!first) first = catalog.byLookup(to.data(), calldata.data());
   EXPECT_NE(first, nullptr) << outer;
   for (uint32_t offset = 0; first && offset < first->envelope.size();) {
     EthereumClearSignDefinitionChunk part;
@@ -3617,12 +3662,7 @@ EmbeddedRun signEmbedded(const EmbeddedCatalog& catalog, const char* outer,
     sign.gas_limit.bytes[0] = 0x80;
     sign.has_to = true;
     sign.to.size = 20;
-    memcpy(sign.to.bytes, unhex(tx.to).data(), 20);
-    std::string hex_value = value ? value : tx.value;
-    hex_value = hex_value.substr(2);
-    if (hex_value.size() % 2) hex_value = "0" + hex_value;
-    auto amount = unhex(hex_value.c_str());
-    while (!amount.empty() && amount[0] == 0) amount.erase(amount.begin());
+    memcpy(sign.to.bytes, to.data(), 20);
     sign.has_value = true;
     sign.value.size = (pb_size_t)amount.size();
     if (!amount.empty()) memcpy(sign.value.bytes, amount.data(), amount.size());
@@ -3690,11 +3730,14 @@ std::string dump(const EmbeddedRun& run) {
 }
 
 // Each confirmation as (title, text): the pages the board pager split one
-// confirmation into ("Title 1/3" ...) are joined back.
+// confirmation into ("Title 1/3" ...) are joined back. Pages of one
+// confirmation share its title and total and come in order; anything else is
+// a failure, not a join.
 std::vector<std::pair<std::string, std::string>> screens(
     const EmbeddedRun& run) {
   std::vector<std::pair<std::string, std::string>> out;
-  bool joining = false;
+  EXPECT_EQ(run.titles.size(), run.bodies.size()) << "Titles and bodies";
+  unsigned next = 0, total = 0;  // the page expected next, of `total`
   for (size_t i = 0; i < run.bodies.size() && i < run.titles.size(); i++) {
     std::string title = run.titles[i];
     unsigned page = 0, pages = 0;
@@ -3706,12 +3749,22 @@ std::vector<std::pair<std::string, std::string>> screens(
     } else {
       page = pages = 0;
     }
-    if (joining && page > 1)
+    if (next != 0) {
+      EXPECT_TRUE(page == next && pages == total && title == out.back().first)
+          << "Expected page " << next << "/" << total << " of \""
+          << out.back().first << "\", got \"" << run.titles[i] << "\"";
+    } else {
+      EXPECT_LE(page, 1u) << "Page without its first: " << run.titles[i];
+    }
+    if (next != 0 && page == next && pages == total &&
+        title == out.back().first)
       out.back().second += run.bodies[i];
     else
       out.emplace_back(title, run.bodies[i]);
-    joining = page != 0 && page < pages;
+    next = page != 0 && page < pages ? page + 1 : 0;
+    total = pages;
   }
+  EXPECT_EQ(0u, next) << "Missing page " << next << "/" << total;
   return out;
 }
 
@@ -3769,18 +3822,101 @@ TEST(EmbeddedTransport, BoundsDefinitionAndCalldataReplays) {
   EXPECT_NONFATAL_FAILURE(
       chunkFrom(entry, 0, ERC7730_TRANSPORT_CHUNK_MAX + 1, &part),
       "Invalid definition request");
+  EmbeddedEntry short_id = entry;
+  short_id.id.resize(31);
+  EXPECT_NONFATAL_FAILURE(chunkFrom(short_id, 0, 1, &part),
+                          "Invalid definition request");
 
+  // More is asked for than one chunk holds: the chunk is full, and holds
+  // exactly the bytes from the requested offset.
   EthereumTxAck ack{};
-  const std::vector<uint8_t> args(sizeof(ack.data_chunk.bytes) + 1, 0xcc);
+  std::vector<uint8_t> args(sizeof(ack.data_chunk.bytes) + 2);
+  for (size_t i = 0; i < args.size(); i++) args[i] = (uint8_t)(i * 7 + 3);
   ASSERT_TRUE(calldataChunk(args, 1, args.size() - 1, &ack));
-  EXPECT_EQ(sizeof(ack.data_chunk.bytes), ack.data_chunk.size);
-  EXPECT_EQ(0xcc, ack.data_chunk.bytes[0]);
+  ASSERT_EQ(sizeof(ack.data_chunk.bytes), ack.data_chunk.size);
+  EXPECT_TRUE(std::equal(ack.data_chunk.bytes,
+                         ack.data_chunk.bytes + ack.data_chunk.size,
+                         args.begin() + 1));
   EXPECT_NONFATAL_FAILURE(calldataChunk(args, 1, args.size(), &ack),
                           "Invalid calldata request");
   EXPECT_NONFATAL_FAILURE(calldataChunk(args, SIZE_MAX, 1, &ack),
                           "Invalid calldata request");
   EXPECT_NONFATAL_FAILURE(calldataChunk(args, 0, 0, &ack),
                           "Invalid calldata request");
+}
+
+TEST(EmbeddedTransport, HexFixturesAreWholePairs) {
+  EXPECT_EQ(std::vector<uint8_t>({0x0a, 0xbc}), unhex("0aBC"));
+  EXPECT_TRUE(unhex("").empty());
+  std::vector<uint8_t> out;
+  EXPECT_NONFATAL_FAILURE(out = unhex("abc"), "Odd-length hex");
+  EXPECT_TRUE(out.empty());
+  EXPECT_NONFATAL_FAILURE(out = unhex("0g"), "Invalid hex pair at 0");
+  EXPECT_TRUE(out.empty());
+  EXPECT_NONFATAL_FAILURE(out = unhex("00 1"), "Invalid hex pair at 2");
+  EXPECT_TRUE(out.empty());
+  EmbeddedCatalog catalog;
+  EXPECT_NONFATAL_FAILURE(catalog.add(std::vector<uint8_t>(41)),
+                          "Program of 41 bytes");
+  EXPECT_TRUE(catalog.entries.empty());
+}
+
+// A reply carrying only a DER signature is a signature too.
+static void captureDerOnlyReply() {
+  EmbeddedRun run;
+  EthereumTxRequest r{};
+  r.has_signature_der = true;
+  r.signature_der.size = 70;
+  run.captureSignature(r);
+}
+
+// A typed-data signature is 65 bytes, and only one is sent.
+static void captureTypedSignature(pb_size_t size, int count) {
+  EmbeddedRun run;
+  EthereumTypedDataSignature r{};
+  r.signature.size = size;
+  for (int i = 0; i < count; i++) run.captureTypedSignature(r);
+}
+
+TEST(EmbeddedTransport, EverySignatureShapeIsObserved) {
+  EXPECT_FATAL_FAILURE(captureDerOnlyReply(), "has_signature_r");
+  EXPECT_FATAL_FAILURE(captureTypedSignature(0, 1), "r.signature.size");
+  EXPECT_FATAL_FAILURE(captureTypedSignature(64, 1), "r.signature.size");
+  EXPECT_FATAL_FAILURE(captureTypedSignature(65, 2), "A second signature");
+  EmbeddedRun run;
+  EthereumTypedDataSignature r{};
+  r.signature.size = 65;
+  r.signature.bytes[64] = 0x1b;
+  run.captureTypedSignature(r);
+  ASSERT_TRUE(run.signature);
+  ASSERT_EQ(65u, run.sig.size());
+  EXPECT_EQ(0x1b, run.sig[64]);
+}
+
+TEST(EmbeddedTransport, ScreensJoinOnlyTheOrderedPagesOfOneConfirmation) {
+  EmbeddedRun run;
+  run.titles = {"Send 1/2", "Send 2/2", "Transaction"};
+  run.bodies = {"a", "b", "c"};
+  EXPECT_EQ((std::vector<std::pair<std::string, std::string>>{
+                {"Send", "ab"}, {"Transaction", "c"}}),
+            screens(run));
+  const std::vector<std::vector<std::string>> broken = {
+      {"Send 1/2", "Different 2/2", "Transaction"},  // another title
+      {"Send 1/2", "Send 2/3", "Send 3/3"},          // another total
+      {"Send 1/3", "Send 3/3", "Transaction"},       // a page skipped
+      {"Send 2/2", "Transaction", "Other"},          // no first page
+      {"Send 1/2", "Different 3/3", "Transaction"},  // not a next page
+      {"Send 1/2", "Transaction", "Other"},          // interrupted
+      {"Send 1/2", "Send 2/2", "Send 2/2"},          // a page repeated
+      {"Transaction", "Other", "Send 1/2"},          // never finished
+  };
+  for (const auto& titles : broken) {
+    SCOPED_TRACE(titles[0] + ", " + titles[1] + ", " + titles[2]);
+    run.titles = titles;
+    EXPECT_NONFATAL_FAILURE(screens(run), "");
+  }
+  run.titles = {"Send 1/2", "Send 2/2"};
+  EXPECT_NONFATAL_FAILURE(screens(run), "Titles and bodies");
 }
 
 TEST(EmbeddedTransport, KeepsTheEntireRecoveryValue) {
@@ -3931,6 +4067,9 @@ TEST_F(EmbeddedTest, AnyOtherSetupModuleIsStillADelegatecall) {
       << dump(run);
   EXPECT_FALSE(run.signature);
   EXPECT_FALSE(run.shows("SafeToL2Setup:"));
+  EXPECT_FALSE(run.shows("full authority")) << dump(run);
+  for (const auto& title : run.titles)
+    EXPECT_EQ(std::string::npos, title.find("DELEGATECALL")) << dump(run);
 }
 
 // G13: a real Safe execTransaction (tx 0x1084535e...) of an ERC-20 transfer,
@@ -3973,26 +4112,20 @@ TEST_F(EmbeddedTest, SafeExecInnerUnlimitedApproveNamesTheSafesFunds) {
   TestRoot root(catalog.fixture.root_pubkey);
   ScopedWallet wallet;
   catalog.add("safe_exec_a");
+  const uint8_t approve[4] = {0x09, 0x5e, 0xa7, 0xb3};
   for (const auto& p : e7730v::kPrograms) {
     if (strcmp(p.name, "token_transfer") != 0) continue;
     auto program = unhex(p.hex);
-    const uint8_t approve[4] = {0x09, 0x5e, 0xa7, 0xb3};
+    ASSERT_GE(program.size(), 42u);
     memcpy(program.data() + 38, approve, 4);
-    EmbeddedEntry entry;
-    entry.envelope = certifiedEnvelope(
-        catalog.fixture, program,
-        rootCert(catalog.fixture.root_key, catalog.fixture.delegate.pubkey));
-    entry.id = digest(entry.envelope);
-    entry.contract.assign(program.begin() + 18, program.begin() + 38);
-    entry.selector.assign(program.begin() + 38, program.begin() + 42);
-    catalog.entries.push_back(entry);
+    catalog.add(program);
     break;
   }
+  ASSERT_EQ(2u, catalog.entries.size());
   const auto& tx = realTx("safe_exec_transfer");
   auto data = unhex(tx.data);
   // The inner call's selector, then its amount word: 2^256-1.
   ASSERT_EQ(data[356], 0xa9);
-  const uint8_t approve[4] = {0x09, 0x5e, 0xa7, 0xb3};
   memcpy(data.data() + 356, approve, 4);
   memset(data.data() + 356 + 36, 0xff, 32);
   const EmbeddedRun run = signEmbedded(catalog, "safe_exec_a", tx, &data);
@@ -4121,7 +4254,8 @@ TEST_F(EmbeddedTest, EveryMulticallStepIsClearSigned) {
       signEmbedded(catalog, "router02_multicall", realTx("router02_multicall"));
   ASSERT_EQ(run.code, (FailureType)0) << dump(run);
   EXPECT_TRUE(run.signature);
-  EXPECT_EQ(titlesOf(run),
+  const auto shown = screens(run);
+  ASSERT_EQ(titlesOf(run),
             (std::vector<std::string>{
                 "Verified by KeepKey", "Contract action", "Signer field",
                 "Signer field 1 of 2", "Verified by KeepKey", "Inner action",
@@ -4145,12 +4279,11 @@ TEST_F(EmbeddedTest, EveryMulticallStepIsClearSigned) {
                         "0x73d0385F4d8E00C5e6504C6030F47BF6212736A8"));
   EXPECT_TRUE(
       hasScreen(run, "Inner field", "Minimum:\n3.750489828061637096 ETH"));
-  EXPECT_EQ(screens(run).at(7).second,
+  EXPECT_EQ(shown[7].second,
             "Recipient:\n0x0000000000000000000000000000000000000002");
-  EXPECT_TRUE(
-      screens(run).at(14).second ==
-      std::string("Recipient:\n0xB3ddeC0cCC5C3ba733FCdf5a15f98c95Ec5a5FdB\n"
-                  "NOT this wallet"));
+  EXPECT_EQ(shown[14].second,
+            "Recipient:\n0xB3ddeC0cCC5C3ba733FCdf5a15f98c95Ec5a5FdB\n"
+            "NOT this wallet");
   EXPECT_EQ(run.depths, (std::vector<uint32_t>{1, 1}));
 }
 
@@ -4230,6 +4363,7 @@ TEST_F(EmbeddedTest, ZeroExSwapNamesWhatIsBoughtAndForWhom) {
   memcpy(mine.data() + 4 + 196 + 12, signer, 20);
   const EmbeddedRun own = signEmbedded(catalog, "zeroex_exec", tx, &mine);
   ASSERT_EQ(own.code, (FailureType)0) << dump(own);
+  ASSERT_TRUE(own.signature) << dump(own);
   EXPECT_TRUE(hasScreen(own, "Inner field",
                         "Recipient:\n0x73d0385F4d8E00C5e6504C6030F47BF6212736A8"
                         "\n(this wallet)"));
@@ -4434,6 +4568,14 @@ TEST_F(EmbeddedTest, AnInnerTokenCallIsReadOnlyAsAtTopLevel) {
   EXPECT_EQ(1, std::count(titles.begin(), titles.end(),
                           std::string("Token approval")))
       << dump(approved);
+  const EmbeddedRun all = signEmbedded(catalog, "safe_exec_a", tx, &unlimited);
+  ASSERT_EQ(all.code, (FailureType)0) << dump(all);
+  EXPECT_TRUE(all.signature);
+  EXPECT_TRUE(hasScreen(
+      all, "UNLIMITED approval",
+      "Allow 0xbd757963C857c884153d24B4589A94F45762e7D5 to spend ALL the "
+      "Safe's 0x8292Bb45bf1Ee4d140127049757C2E0fF06317eD"))
+      << dump(all);
 
   for (const auto& base : {transfer, approve, unlimited}) {
     auto placeholder = base;
@@ -4596,19 +4738,41 @@ EthereumTypedDataStructAck safeTxStruct(const char* name) {
   return ack;
 }
 
-struct TypedRun : EmbeddedRun {
-  std::vector<uint8_t> signature_bytes;
-};
+// The value of a SafeTx leaf the device asks for: the domain's chainId or
+// verifyingContract, or a message member. Any other request is refused
+// before anything is copied.
+bool safeTxLeaf(const SafeTx& tx, const Eip712Next* next,
+                EthereumTypedDataValueAck* ack) {
+  if (next->member_path_len != 2 || next->has_value_offset ||
+      next->member_path[0] > 1 ||
+      (next->member_path[0] == 0 && next->member_path[1] > 1) ||
+      (next->member_path[0] == 1 && next->member_path[1] >= tx.m.size())) {
+    ADD_FAILURE() << "Invalid SafeTx value request";
+    return false;
+  }
+  const std::vector<uint8_t> leaf =
+      next->member_path[0] == 1   ? tx.m[next->member_path[1]]
+      : next->member_path[1] == 0 ? word(1)
+                                  : std::vector<uint8_t>(20, 0x11);
+  if (leaf.size() > sizeof(ack->value.bytes)) {
+    ADD_FAILURE() << "SafeTx leaf of " << leaf.size() << " bytes";
+    return false;
+  }
+  *ack = {};
+  ack->value.size = (pb_size_t)leaf.size();
+  if (!leaf.empty()) memcpy(ack->value.bytes, leaf.data(), leaf.size());
+  return true;
+}
 
 // Signs `tx` as typed data: with `program` certified and preloaded, inner
 // definitions answered from `catalog` as signEmbedded() answers them, or with
 // no program streamed plainly. The first `accept` pages are approved and the
 // next one is declined. `inject`, when set, runs before each host answer and
 // returns true once it has sent something of its own.
-TypedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
-                    const SafeTx& tx, int accept = 200,
-                    std::function<bool()> inject = {}) {
-  TypedRun run;
+EmbeddedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
+                       const SafeTx& tx, int accept = 200,
+                       std::function<bool()> inject = {}) {
+  EmbeddedRun run;
   EmbeddedEntry outer;
   if (program) {
     const auto bytes = unhex(program);
@@ -4617,21 +4781,26 @@ TypedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
         rootCert(catalog.fixture.root_key, catalog.fixture.delegate.pubkey));
     outer.id = digest(outer.envelope);
   }
+  fsm_test_clearLastFailure();
+  if (!kkconfirm_preload(accept, 0)) {
+    ADD_FAILURE() << "Confirmation preload failed";
+    return run;
+  }
   bool pending = false;
   EthereumClearSignDefinitionRequest request{};
+  // Either kind of signature counts: a transaction signature must not
+  // escape a review that promises nothing is signed.
   kk_test_set_message_hook([&](MessageType id, const void* msg) {
     if (id == MessageType_MessageType_EthereumClearSignDefinitionRequest) {
       request = *(const EthereumClearSignDefinitionRequest*)msg;
       pending = true;
     } else if (id == MessageType_MessageType_EthereumTypedDataSignature) {
-      const auto* r = (const EthereumTypedDataSignature*)msg;
-      run.signature = true;
-      run.signature_bytes.assign(r->signature.bytes,
-                                 r->signature.bytes + r->signature.size);
+      run.captureTypedSignature(
+          *static_cast<const EthereumTypedDataSignature*>(msg));
+    } else if (id == MessageType_MessageType_EthereumTxRequest) {
+      run.captureSignature(*static_cast<const EthereumTxRequest*>(msg));
     }
   });
-  fsm_test_clearLastFailure();
-  EXPECT_TRUE(kkconfirm_preload(accept, 0));
   kkconfirm_capture_start();
   for (uint32_t offset = 0; program && offset < outer.envelope.size();) {
     EthereumClearSignDefinitionChunk part;
@@ -4698,18 +4867,8 @@ TypedRun signSafeTx(const EmbeddedCatalog& catalog, const char* program,
       const auto ack = safeTxStruct(eip712_stream_next()->struct_name);
       fsm_msgEthereumTypedDataStructAck(&ack);
     } else if (eip712_stream_waiting() == EIP712_WANT_VALUE) {
-      const Eip712Next* next = eip712_stream_next();
-      EXPECT_EQ(next->member_path_len, 2u);
-      EXPECT_FALSE(next->has_value_offset);
-      std::vector<uint8_t> leaf;
-      if (next->member_path[0] == 0)
-        leaf = next->member_path[1] == 0 ? word(1)
-                                         : std::vector<uint8_t>(20, 0x11);
-      else
-        leaf = tx.m.at(next->member_path[1]);
       EthereumTypedDataValueAck ack{};
-      ack.value.size = (pb_size_t)leaf.size();
-      if (!leaf.empty()) memcpy(ack.value.bytes, leaf.data(), leaf.size());
+      if (!safeTxLeaf(tx, eip712_stream_next(), &ack)) break;
       fsm_msgEthereumTypedDataValueAck(&ack);
     } else {
       break;
@@ -4732,6 +4891,51 @@ std::vector<uint8_t> filled(size_t length, uint8_t byte) {
 
 }  // namespace
 
+// The host side of signSafeTx answers only the leaves a SafeTx has, and
+// never copies more than one value holds.
+TEST(EmbeddedTransport, SafeTxValueRequestsAreBounded) {
+  SafeTx tx(std::vector<uint8_t>(20, 0x22), {});
+  Eip712Next next{};
+  next.member_path_len = 2;
+  next.member_path[0] = 1;
+  next.member_path[1] = kNonce;
+  EthereumTypedDataValueAck ack{};
+  ASSERT_TRUE(safeTxLeaf(tx, &next, &ack));
+  ASSERT_EQ(32u, ack.value.size);
+  EXPECT_EQ(12, ack.value.bytes[31]);
+
+  const auto refused = [&](const char* why, const Eip712Next& request,
+                           const SafeTx& from) {
+    EthereumTypedDataValueAck out{};
+    bool ok = true;
+    SCOPED_TRACE(why);
+    EXPECT_NONFATAL_FAILURE(ok = safeTxLeaf(from, &request, &out), "SafeTx");
+    EXPECT_FALSE(ok) << why;
+    EXPECT_EQ(0u, out.value.size) << why;
+  };
+  Eip712Next bad = next;
+  bad.member_path_len = 3;
+  refused("deeper path", bad, tx);
+  bad = next;
+  bad.has_value_offset = true;
+  refused("value offset", bad, tx);
+  bad = next;
+  bad.member_path[1] = 10;
+  refused("no such member", bad, tx);
+  bad = next;
+  bad.member_path[0] = 0;
+  bad.member_path[1] = 2;
+  refused("no such domain member", bad, tx);
+  bad = next;
+  bad.member_path[0] = 2;
+  refused("no such struct", bad, tx);
+  SafeTx large = tx;
+  large.m[kData].assign(sizeof(ack.value.bytes) + 1, 0x5a);
+  bad = next;
+  bad.member_path[1] = kData;
+  refused("oversized leaf", bad, large);
+}
+
 // A Safe call's value and authority are the device's own (the signed `value`
 // and the Safe), whatever leaves the definition names for them. So the leaves
 // it names are not shown by that field: they stay for the last walk, and a
@@ -4747,19 +4951,32 @@ TEST_F(EmbeddedTest, SafeTxLeavesTheDeviceReplacesStayInTheLastWalk) {
   memcpy(tx.m[kGasPrice].data() + 24, gas_price, 8);
   tx.m[kRefundReceiver] = filled(20, 0x66);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
-  const TypedRun plain = signSafeTx(catalog, nullptr, tx);
+  const EmbeddedRun plain = signSafeTx(catalog, nullptr, tx);
   ASSERT_TRUE(plain.signature) << dump(plain);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
 
   for (const char* program : {kSafeTxProgram, kSafeTxGasRolesProgram}) {
-    const TypedRun run = signSafeTx(catalog, program, tx);
+    const EmbeddedRun run = signSafeTx(catalog, program, tx);
     ASSERT_EQ(run.code, (FailureType)0) << dump(run);
     ASSERT_TRUE(run.signature) << dump(run);
-    EXPECT_EQ(run.signature_bytes, plain.signature_bytes);
+    EXPECT_EQ(run.sig, plain.sig);
     EXPECT_TRUE(run.shows("Value 7 Wei")) << dump(run);
-    EXPECT_TRUE(run.shows("123456789000000000")) << dump(run);
-    EXPECT_TRUE(run.shows("0x6666666666666666666666666666666666666666"))
-        << dump(run);
+    // Each leaf under its own name, in the last walk after the Safe call.
+    const auto shown = screens(run);
+    const auto call =
+        std::find_if(shown.begin(), shown.end(),
+                     [](const std::pair<std::string, std::string>& screen) {
+                       return screen.first == "Contract action";
+                     });
+    ASSERT_NE(call, shown.end()) << dump(run);
+    for (const char* leaf : {"gasPrice\nuint256: 123456789000000000",
+                             "refundReceiver\naddress: "
+                             "0x6666666666666666666666666666666666666666"})
+      EXPECT_EQ(1, std::count(call, shown.end(),
+                              std::make_pair(std::string("EIP-712 Message"),
+                                             std::string(leaf))))
+          << leaf << "\n"
+          << dump(run);
   }
 }
 
@@ -4805,18 +5022,26 @@ TEST_F(EmbeddedTest, DecliningASafeBatchCallSignsNothing) {
   SafeTx tx(unhex("a238cbeb142c10ef7ad8442c6d1f9e89e07e7761"), data);
   tx.m[kOperation] = {1};
 
-  const TypedRun all = signSafeTx(catalog, kSafeTxProgram, tx);
+  const EmbeddedRun all = signSafeTx(catalog, kSafeTxProgram, tx);
   ASSERT_EQ(all.code, (FailureType)0) << dump(all);
   ASSERT_TRUE(all.signature) << dump(all);
-  EXPECT_TRUE(hasScreen(all, "Safe batch", "Call 1 of 2")) << dump(all);
-  EXPECT_TRUE(hasScreen(all, "Safe batch", "Call 2 of 2")) << dump(all);
-  const int page = pageOf(all, "Safe batch");
-  ASSERT_GE(page, 0);
-  const TypedRun run = signSafeTx(catalog, kSafeTxProgram, tx, page);
-  EXPECT_EQ(run.code, FailureType_Failure_ActionCancelled) << dump(run);
-  EXPECT_FALSE(run.signature);
-  ASSERT_EQ(run.titles.size(), (size_t)page + 1u) << dump(run);
-  EXPECT_EQ(run.titles.back(), "Safe batch");
+  std::vector<size_t> pages;
+  for (size_t i = 0; i < all.titles.size(); i++)
+    if (all.titles[i] == "Safe batch") pages.push_back(i);
+  ASSERT_EQ(2u, pages.size()) << dump(all);
+  for (size_t call = 0; call < pages.size(); call++) {
+    const std::string body = "Call " + std::to_string(call + 1) + " of 2";
+    ASSERT_LT(pages[call], all.bodies.size());
+    EXPECT_EQ(body, all.bodies[pages[call]]) << dump(all);
+    const EmbeddedRun run =
+        signSafeTx(catalog, kSafeTxProgram, tx, (int)pages[call]);
+    EXPECT_EQ(run.code, FailureType_Failure_ActionCancelled) << dump(run);
+    EXPECT_FALSE(run.signature) << body;
+    ASSERT_EQ(run.titles.size(), pages[call] + 1u) << dump(run);
+    ASSERT_EQ(run.bodies.size(), pages[call] + 1u) << dump(run);
+    EXPECT_EQ(run.titles.back(), "Safe batch");
+    EXPECT_EQ(run.bodies.back(), body);
+  }
 }
 
 // While a SafeTx's inner call is replayed from its typed `data`, the device
@@ -4827,14 +5052,14 @@ TEST_F(EmbeddedTest, AnEthereumTxAckDuringATypedInnerReplayIsRefused) {
   ScopedWallet wallet;
   catalog.add("token_transfer");
   const SafeTx tx(kToken, tokenTransfer(5));
-  const TypedRun control = signSafeTx(catalog, kSafeTxProgram, tx);
+  const EmbeddedRun control = signSafeTx(catalog, kSafeTxProgram, tx);
   ASSERT_EQ(control.code, (FailureType)0) << dump(control);
   EXPECT_TRUE(control.signature);
   EXPECT_TRUE(hasScreen(control, "Inner action", "Send")) << dump(control);
 
   Erc7730Workflow* workflow = erc7730_workflow_state();
   bool injected = false;
-  const TypedRun run = signSafeTx(catalog, kSafeTxProgram, tx, 200, [&] {
+  const EmbeddedRun run = signSafeTx(catalog, kSafeTxProgram, tx, 200, [&] {
     if (!workflow->typed_root || workflow->depth == 0 ||
         workflow->phase != ERC7730_WORKFLOW_CALLDATA ||
         eip712_stream_waiting() != EIP712_WANT_VALUE)

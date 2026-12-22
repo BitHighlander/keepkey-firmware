@@ -330,7 +330,8 @@ TEST(Ethereum, TokenCallsStateEveryArgument) {
     EXPECT_FALSE(
         ethereumFormatTokenCallReview(&msg, out, t.body.size(), &title));
 
-    /* Controls: wrong length, dirty address word, native value, no `to`. */
+    /* Controls: wrong length, dirty address word, native value, an empty
+     * `to`, and no `to` at all (has_to clear, the address left intact). */
     auto refused = [&](const EthereumSignTx& bad) {
       return !ethereumFormatTokenCallReview(&bad, out, sizeof(out), &title);
     };
@@ -355,6 +356,10 @@ TEST(Ethereum, TokenCallsStateEveryArgument) {
     EXPECT_TRUE(refused(bad)) << t.title;
     bad = msg;
     bad.to.size = 0;
+    EXPECT_TRUE(refused(bad)) << t.title;
+    bad = msg;
+    bad.has_to = false;
+    ASSERT_EQ(20u, bad.to.size);
     EXPECT_TRUE(refused(bad)) << t.title;
   }
 }
@@ -391,13 +396,28 @@ TEST(Ethereum, TokenCallRevokeBoolAndUnlimitedIncrease) {
 /* approve, increaseAllowance and increaseApproval (d73dd623) get the
  * allowance policy. A len below 4 matches a selector prefix; a longer len,
  * such as a whole call's, compares the selector alone. */
-TEST(Ethereum, AllowanceSelectorsComparesTheSelectorOnly) {
+TEST(Ethereum, AllowanceSelectorsCompareTheSelectorOnly) {
   for (const char* selector :
        {"\x09\x5e\xa7\xb3", "\x39\x50\x93\x51", "\xd7\x3d\xd6\x23"}) {
     EthereumSignTx msg = tokenCall(selector, 2);
     const uint8_t* data = msg.data_initial_chunk.bytes;
     for (size_t len : {1u, 3u, 4u, 68u, 1024u})
       EXPECT_TRUE(ethereum_isAllowanceSelector(data, len)) << len;
+    /* A short prefix compares only its own bytes: those after it differ
+     * from the selector's, and a change inside it is refused. */
+    for (size_t len : {1u, 2u, 3u}) {
+      uint8_t prefix[4];
+      memcpy(prefix, selector, 4);
+      for (size_t i = len; i < 4; i++) prefix[i] ^= 0x5a;
+      EXPECT_TRUE(ethereum_isAllowanceSelector(prefix, len)) << len;
+      for (size_t i = 0; i < len; i++) {
+        uint8_t changed[4];
+        memcpy(changed, prefix, 4);
+        changed[i] ^= 0x01;
+        EXPECT_FALSE(ethereum_isAllowanceSelector(changed, len))
+            << len << " " << i;
+      }
+    }
   }
   for (const char* other : {"\xa9\x05\x9c\xbb", "\xa4\x57\xc2\xd7",
                             "\x09\x5e\xa7\xb4", "\xd7\x3d\xd6\x24"}) {
@@ -434,6 +454,8 @@ TEST(Ethereum, TypedHashSignLeavesNoSignatureWithoutAnAddress) {
   fsm_test_clearLastFailure();
   ethereum_typed_hash_sign(&msg, &node, &resp);
   EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Ethereum address derivation failed",
+               fsm_test_lastFailureMessage());
   EXPECT_EQ(resp.signature.size, 0u);
   const uint8_t none[sizeof(resp.signature.bytes)] = {0};
   EXPECT_EQ(0, memcmp(resp.signature.bytes, none, sizeof(none)));
