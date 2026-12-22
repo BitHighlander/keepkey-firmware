@@ -19,8 +19,22 @@ UNIT=$1
 OUT=$2
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 DEPS=${MONERO_DEPS:-/opt/homebrew/opt}
-S=$MONERO_CORE_SRC
-B=$MONERO_CORE_BUILD
+S=${MONERO_CORE_SRC:?set MONERO_CORE_SRC to a Monero Core checkout}
+B=${MONERO_CORE_BUILD:?set MONERO_CORE_BUILD to its CMake build tree}
+# The header names this Core release (monero_tx_core_verify.cpp), so refuse
+# any other source or a build tree configured from elsewhere.
+CORE_TAG=v0.18.5.4
+if [ "$(git -C "$S" describe --tags --exact-match HEAD 2>/dev/null)" != "$CORE_TAG" ] ||
+  ! git -C "$S" diff --quiet HEAD; then
+  echo "MONERO_CORE_SRC must be an unmodified checkout of $CORE_TAG" >&2
+  exit 1
+fi
+CORE_HOME=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$B/CMakeCache.txt" 2>/dev/null || true)
+if [ -z "$CORE_HOME" ] ||
+  [ "$(cd "$CORE_HOME" && pwd -P)" != "$(cd "$S" && pwd -P)" ]; then
+  echo "MONERO_CORE_BUILD must be configured from MONERO_CORE_SRC" >&2
+  exit 1
+fi
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd -P)
 if [ "$OUT" -ef "$HERE" ]; then

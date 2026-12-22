@@ -11,8 +11,6 @@ extern "C" {
 #include "monero_probe.h"
 #include "monero_session_probe.h"
 #include "keepkey/board/timer.h"
-
-bool keepkey_before_message_dispatch(MessageType msg_id);
 }
 
 #include "gtest/gtest.h"
@@ -181,6 +179,16 @@ TEST(Monero, WatchKeyIsTheCoreViewSecret) {
     ++exercised;
   }
   EXPECT_EQ(8u, exercised);
+  /* An unknown network clears both outputs. */
+  uint8_t view[32];
+  char address[MONERO_ADDRESS_CAPACITY];
+  std::memset(view, 0xa5, sizeof(view));
+  std::memset(address, 'x', sizeof(address));
+  EXPECT_FALSE(monero_get_watch_key(monero_core_cases[0].key_seed, 3, 0, view,
+                                    address));
+  const uint8_t zero[sizeof(view)] = {};
+  EXPECT_EQ(0, std::memcmp(view, zero, sizeof(view)));
+  EXPECT_EQ('\0', address[0]);
 }
 
 TEST_F(MoneroSession, KeyImagesMatchMoneroCore) {
@@ -220,6 +228,7 @@ TEST_F(MoneroSession, KeyImagesMatchMoneroCore) {
     EXPECT_TRUE(signing_session_is_zero());
 
     for (size_t i = 0; i < cases.size(); ++i) {
+      ASSERT_TRUE(exported[i].has_iv && exported[i].has_blob);
       ASSERT_EQ(12u, exported[i].iv.size);
       ASSERT_EQ(112u, exported[i].blob.size);
       uint8_t plain[96];
@@ -326,7 +335,9 @@ TEST_F(MoneroSession, ForeignOutputIsRefusedAndEndsTheSession) {
   step.tdis_count = 1;
   step.tdis[0] = tds[0];
   MoneroKeyImageSyncStepAck ack = {};
-  EXPECT_FALSE(monero_key_image_step(&step, &ack, nullptr));
+  uint32_t permil = 1;
+  EXPECT_FALSE(monero_key_image_step(&step, &ack, &permil));
+  EXPECT_EQ(0u, permil); /* not this wallet's output */
   EXPECT_FALSE(monero_key_image_active());
   EXPECT_TRUE(signing_session_is_zero());
 }
@@ -375,6 +386,8 @@ TEST_F(MoneroSession, AdditionalKeysBindOwnershipAndTranscript) {
         ASSERT_EQ(mode == 0, monero_key_image_finish(key));
         if (mode == 0) {
           ASSERT_EQ(1u, ack.kis_count);
+          ASSERT_TRUE(ack.kis[0].has_iv && ack.kis[0].iv.size == 12 &&
+                      ack.kis[0].has_blob && ack.kis[0].blob.size == 112);
           uint8_t plain[96];
           ASSERT_TRUE(monero_probe_decrypt(key, ack.kis[0].iv.bytes,
                                            ack.kis[0].blob.bytes, plain));
@@ -629,6 +642,15 @@ TEST_F(MoneroSession, ValidatedKeyImageStepDefersLockUntilProgressStalls) {
   fsm_msgMoneroKeyImageSyncStep(&step);
   rng_health_force_verdict(true);
   EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Cannot export key image", fsm_test_lastFailureMessage());
+  /* The engine names the same reason. */
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  rng_health_force_verdict(false);
+  MoneroKeyImageSyncStepAck failed = {};
+  uint32_t permil = 0;
+  EXPECT_FALSE(monero_key_image_step(&step, &failed, &permil));
+  rng_health_force_verdict(true);
+  EXPECT_EQ(MONERO_KEY_IMAGE_EXPORT_FAILED, permil);
   msg_reject_unexpected_tiny();
   EXPECT_TRUE(monero_key_image_begin(c.key_seed, &init));
   fsm_msgMoneroKeyImageSyncStep(&step);

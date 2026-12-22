@@ -33,10 +33,11 @@ class RollingRelease(unittest.TestCase):
         self.legacy = ("firmware_version=7.17.0\ncommit=" + "b" * 40 +
                        "\nbranch=develop\nbuilt_at=2026-12-01T01:00:00Z\n").encode()
         self.before["VERSION.txt"] = self.legacy + b"run_number=41\n"
-        self.after["VERSION.txt"] = b"branch=alpha\nrun_number=42\n"
+        self.after["VERSION.txt"] = self.version("alpha", 42)
         for name, data in self.after.items():
             (self.directory / name).write_bytes(data)
         self.releases = {}
+        self.next_id = 2
         self.data = {}
         self.verified = set()
         self.created = False
@@ -46,6 +47,11 @@ class RollingRelease(unittest.TestCase):
         self.killed = False
         self.env = dict(GITHUB_REPOSITORY="test/fw", GITHUB_SHA="a" * 40, GITHUB_RUN_ID="111",
                         GITHUB_RUN_ATTEMPT="2", GITHUB_REF_NAME="alpha", GITHUB_RUN_NUMBER="42")
+
+    @staticmethod
+    def version(branch, number, sha="a" * 40):
+        return ("firmware_version=7.17.0\ncommit=%s\nbranch=%s\nrun_number=%d\n"
+                "built_at=2026-12-02T01:00:00Z\n" % (sha, branch, number)).encode()
 
     def add(self, index, tag, draft, files):
         assets = []
@@ -68,9 +74,11 @@ class RollingRelease(unittest.TestCase):
             self.assertIn("--prerelease", args)
             self.assertNotEqual(TAG, args[2])
             paths = [Path(p) for p in args[3:6]]
-            self.add(2, args[2], True, {p.name: p.read_bytes() for p in paths})
+            index = self.next_id
+            self.next_id += 1
+            self.add(index, args[2], True, {p.name: p.read_bytes() for p in paths})
             if self.fault in ("upload", "missing"):
-                self.releases[2]["assets"].pop()
+                self.releases[index]["assets"].pop()
             if self.fault == "upload":
                 raise subprocess.CalledProcessError(1, args)
             return b""
@@ -96,7 +104,7 @@ class RollingRelease(unittest.TestCase):
         if "/assets/" in path:
             self.assertIn("Accept: application/octet-stream", args)
             if index >= 20:
-                name = NAMES[index - 20]
+                name = NAMES[index % 10]
                 if self.fault == name:
                     return b"corrupt"
                 self.verified.add(name)
@@ -110,17 +118,19 @@ class RollingRelease(unittest.TestCase):
         if "PATCH" in args:
             tag = args[args.index("-f") + 1].split("=", 1)[1]
             draft = args[args.index("-F") + 1] == "draft=true"
-            if draft or index == 2:
+            if draft or index >= 2:
                 self.assertEqual(set(NAMES), self.verified)
-            if (self.fault == "publish" and index == 2) or (self.fault == "park" and draft):
+            if (self.fault == "publish" and index >= 2) or (self.fault == "park" and draft):
                 raise subprocess.CalledProcessError(1, args)
             self.assertFalse(any(r["tag_name"] == tag and r["id"] != index for r in self.releases.values()))
             release.update(tag_name=tag, draft=draft)
             if self.fault == "kill" and draft:
                 self.killed = True
                 raise Killed()
-            if self.fault == "lost response" and index == 2:
+            if index >= 2 and self.fault == "lost response":
                 raise subprocess.CalledProcessError(1, args)
+            if index >= 2 and self.fault in ("empty response", "partial response"):
+                return b"" if self.fault == "empty response" else b"{}"
         return json.dumps(release)
 
     def assert_only(self, expected):
@@ -136,7 +146,8 @@ class RollingRelease(unittest.TestCase):
         self.assertNotIn("--clobber", step)
 
     def test_first_publication_and_update_verify_all_three_assets(self):
-        for previous, fault in ((False, None), (True, None), (True, "lost response")):
+        for previous, fault in ((False, None), (True, None), (True, "lost response"),
+                                (True, "empty response"), (True, "partial response")):
             with self.subTest(previous=previous, fault=fault):
                 self.releases.clear()
                 self.verified.clear()
@@ -183,9 +194,9 @@ class RollingRelease(unittest.TestCase):
                     self.releases.clear()
                     self.created = False
                     self.env.update(GITHUB_REF_NAME=branch, GITHUB_RUN_NUMBER=str(number))
-                    self.before["VERSION.txt"] = f"branch={prior}\nrun_number=41\n".encode()
+                    self.before["VERSION.txt"] = self.version(prior, 41, "c" * 40)
                     self.add(1, TAG, False, self.before)
-                    (self.directory / "VERSION.txt").write_text(f"branch={branch}\nrun_number={number}\n")
+                    (self.directory / "VERSION.txt").write_bytes(self.version(branch, number))
                     self.publish()
                     self.assertFalse(self.created)
                     self.assert_only(self.before)
@@ -214,9 +225,32 @@ class RollingRelease(unittest.TestCase):
                     self.publish()
                 self.assertFalse(self.created)
                 self.assert_only(self.before)
+        for case, staged in (("number", self.version("alpha", 40)),
+                             ("commit", self.version("alpha", 42, "c" * 40)),
+                             ("branch", self.version("develop", 42))):
+            with self.subTest(staged=case):
+                self.releases.clear()
+                (self.directory / "VERSION.txt").write_bytes(staged)
+                with self.assertRaisesRegex(RuntimeError, "identify this run"):
+                    self.publish()
+                self.assertFalse(self.created)
+
+    def test_numbered_version_needs_the_whole_build_identity(self):
+        complete = self.before["VERSION.txt"]
+        for case, text in (("no commit", b"branch=develop\nrun_number=43\n"),
+                           ("short commit", complete.replace(b"b" * 40, b"b" * 39)),
+                           ("other branch", complete.replace(b"=develop", b"=feature")),
+                           ("extra line", complete + b"note=x\n")):
+            with self.subTest(case=case):
+                self.releases.clear()
+                self.add(1, TAG, False, dict(self.before, **{"VERSION.txt": text}))
+                with self.assertRaisesRegex(RuntimeError, "published VERSION.txt identity"):
+                    self.publish()
+                self.assertFalse(self.created)
+                self.assert_only(dict(self.before, **{"VERSION.txt": text}))
+        (self.directory / "VERSION.txt").write_text("branch=alpha\nrun_number=42\n")
         self.releases.clear()
-        (self.directory / "VERSION.txt").write_text("run_number=40\n")
-        with self.assertRaisesRegex(RuntimeError, "identify this run"):
+        with self.assertRaisesRegex(RuntimeError, "rolling VERSION.txt identity"):
             self.publish()
         self.assertFalse(self.created)
 
@@ -239,19 +273,59 @@ class RollingRelease(unittest.TestCase):
         self.assert_only(self.after)
 
     def test_parked_backup_is_verified_before_it_is_published_again(self):
-        only_version = {"VERSION.txt": self.before["VERSION.txt"].replace(b"41", b"43")}
-        for case, files in (("version only", only_version),
-                            ("empty version", dict(self.before, **{"VERSION.txt": b""})),
-                            ("bad number", dict(self.before, **{"VERSION.txt": b"run_number=x\n"}))):
+        not_prerelease = lambda: self.releases[1].update(prerelease=False)
+        for case, files, change in (
+                ("bad number", dict(self.before, **{"VERSION.txt": b"run_number=x\n"}), None),
+                ("not a prerelease", self.before, not_prerelease)):
             with self.subTest(case=case):
                 self.releases.clear()
                 self.created = False
                 self.add(1, TAG + "-previous-1", True, files)
+                if change:
+                    change()
                 with self.assertRaises(RuntimeError):
                     self.publish()
                 self.assertFalse(self.created)
                 self.assertEqual(1, len(self.releases))
                 self.assertTrue(self.releases[1]["draft"])
+
+    def test_incomplete_parked_backup_is_replaced_by_a_verified_set(self):
+        only_version = {"VERSION.txt": self.before["VERSION.txt"].replace(b"41", b"43")}
+        for case, files in (("version only", only_version),
+                            ("empty version", dict(self.before, **{"VERSION.txt": b""}))):
+            with self.subTest(case=case):
+                self.releases.clear()
+                self.verified.clear()
+                self.add(1, TAG + "-previous-1", True, files)
+                self.publish()
+                self.assert_only(self.after)
+
+    def test_incomplete_live_release_never_blocks_publication(self):
+        # Interrupted right after parking an incomplete live set, then retried.
+        self.add(1, TAG, False, {"VERSION.txt": self.before["VERSION.txt"]})
+        self.fault = "kill"
+        with self.assertRaises(Killed):
+            self.publish()
+        self.killed = False
+        self.fault = None
+        self.verified.clear()
+        self.env.update(GITHUB_RUN_ATTEMPT="3")
+        self.publish()
+        self.assert_only(self.after)
+        # An incomplete set from this very run is not an earlier publication.
+        self.releases.clear()
+        self.verified.clear()
+        self.add(1, TAG, False, {"VERSION.txt": self.after["VERSION.txt"]})
+        self.publish()
+        self.assert_only(self.after)
+
+    def test_draft_under_the_rolling_tag_deletes_nothing(self):
+        self.add(0, TAG + "-previous-0", True, self.before)
+        self.add(1, TAG, True, self.before)
+        with self.assertRaisesRegex(RuntimeError, "not a mutable published release"):
+            self.publish()
+        self.assertEqual([0, 1], sorted(self.releases))
+        self.assertFalse(self.created)
 
     def test_stale_backup_is_removed_before_the_next_handover(self):
         # A failed cleanup left an old backup next to the live release. A
@@ -264,7 +338,6 @@ class RollingRelease(unittest.TestCase):
         self.assertEqual([TAG + "-previous-1"],
                          [r["tag_name"] for r in self.releases.values()
                           if r["tag_name"].startswith(TAG + "-previous-")])
-        del self.releases[2]  # the killed run's staging draft
         self.killed = False
         self.fault = None
         self.verified.clear()

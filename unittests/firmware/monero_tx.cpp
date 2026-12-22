@@ -15,8 +15,6 @@ extern "C" {
 #include "monero_test_rng.h"
 #include "monero_tx_probe.h"
 #include "monero_session_probe.h"
-
-bool keepkey_before_message_dispatch(MessageType msg_id);
 }
 
 #include "gtest/gtest.h"
@@ -337,12 +335,15 @@ struct Flow {
   }
 
   bool accept_input(const MoneroTxSetInputAck& ack) {
-    /* Three header bytes, a varint of at least one byte per ring offset and
-     * the trailing key image; then every field the later requests copy. */
-    if (!ack.has_vini || ack.vini.size < 3 + MONERO_TX_RING_SIZE + 32 ||
-        ack.vini.size > sizeof(ack.vini.bytes) ||
-        ack.vini.size > sizeof(MoneroTxInputViniRequest{}.vini.bytes) ||
-        ack.vini.size > sizeof(MoneroTxSignInputRequest{}.vini.bytes) ||
+    /* A vini the firmware can encode (it fits every request that copies
+     * it); then every field the later requests copy. */
+    static_assert(MONERO_TX_VINI_MAX_BYTES <=
+                          sizeof(MoneroTxInputViniRequest{}.vini.bytes) &&
+                      MONERO_TX_VINI_MAX_BYTES <=
+                          sizeof(MoneroTxSignInputRequest{}.vini.bytes),
+                  "requests carry every vini");
+    if (!ack.has_vini || ack.vini.size < MONERO_TX_VINI_MIN_BYTES ||
+        ack.vini.size > MONERO_TX_VINI_MAX_BYTES ||
         !ack.has_vini_hmac || ack.vini_hmac.size != 32 || !ack.has_pseudo_out ||
         ack.pseudo_out.size != 32 || !ack.has_pseudo_out_hmac ||
         ack.pseudo_out_hmac.size != 32)
@@ -404,6 +405,7 @@ struct Flow {
   /* Without its init ticket the request carries no MAC at all. */
   MoneroTxSetOutputRequest output_request(unsigned j) const {
     MoneroTxSetOutputRequest req = {};
+    if (j >= 2) return req;
     req.has_dst = true;
     req.dst = plan.init.tsx_data.outputs[j];
     if (!output_ticket(j)) return req;
@@ -415,6 +417,7 @@ struct Flow {
 
   MoneroTxResult output(unsigned j, xmr_progress_fn progress = nullptr,
                         void* ctx = nullptr) {
+    if (j >= 2) return MONERO_TX_ERR_INTERNAL;
     const MoneroTxSetOutputRequest req = output_request(j);
     return monero_tx_set_output(&req, &out_acks[j], scratch, sizeof(scratch),
                                 progress, ctx);
@@ -444,14 +447,23 @@ struct Flow {
     return req;
   }
 
+  /* The engine's reply to the last sign(), prefilled so a failure must
+   * clear it. */
+  MoneroTxSignInputAck last_sign = {};
+
   MoneroTxResult sign(uint32_t index, xmr_progress_fn progress = nullptr,
                       void* ctx = nullptr) {
     const MoneroTxSignInputRequest req = sign_request(index);
-    MoneroTxSignInputAck ack = {};
+    memset(&last_sign, 0xa5, sizeof(last_sign));
     const MoneroTxResult r = monero_tx_sign_input(
-        &req, &ack, scratch, sizeof(scratch), progress, ctx);
-    if (r == MONERO_TX_OK) sign_acks.push_back(ack);
+        &req, &last_sign, scratch, sizeof(scratch), progress, ctx);
+    if (r == MONERO_TX_OK) sign_acks.push_back(last_sign);
     return r;
+  }
+
+  bool last_sign_cleared() const {
+    const uint8_t zero[sizeof(last_sign)] = {};
+    return memcmp(&last_sign, zero, sizeof(last_sign)) == 0;
   }
 
   MoneroTxResult signs() {
@@ -478,8 +490,9 @@ struct Flow {
     return r;
   }
 
-  /* Every reply field prefix() and assemble() consume, present and at its
-   * exact or bounded length, before any of it is copied. */
+  /* Every reply field prefix(), assemble() and the Core records consume,
+   * present and at a length the firmware encodes, before any of it is
+   * copied. */
   bool outputs_complete() const {
     for (unsigned j = 0; j < 2; ++j) {
       const MoneroTxSetOutputAck& a = out_acks[j];
@@ -487,11 +500,17 @@ struct Flow {
           a.out_pk.size != 64 || !a.has_ecdh_info || a.ecdh_info.size != 8)
         return false;
     }
-    const auto& bp = out_acks[1].bp_plus;
-    return out_acks[1].has_bp_plus && bp.size && bp.size <= sizeof(bp.bytes) &&
+    /* extra: 01 R (33), optional 04 02 R0 R1 (66), optional nonce (11). */
+    const size_t extra = all_out.extra.size;
+    return out_acks[1].has_bp_plus &&
+           out_acks[1].bp_plus.size == XMR_BPP_SERIALIZED_MAX &&
            all_out.has_extra &&
-           all_out.extra.size <= sizeof(all_out.extra.bytes) &&
-           all_out.has_rct_type && all_out.has_fee;
+           (extra == 33 || extra == 44 || extra == 99 || extra == 110) &&
+           all_out.has_rct_type && all_out.rct_type == MONERO_TX_RCT_TYPE &&
+           all_out.has_fee && all_out.fee == plan.init.tsx_data.fee &&
+           all_out.has_tx_prefix_hash && all_out.tx_prefix_hash.size == 32 &&
+           all_out.has_full_message_hash &&
+           all_out.full_message_hash.size == 32;
   }
 
   Bytes prefix() const {
@@ -514,7 +533,10 @@ struct Flow {
   /* The complete transaction, as a host assembles it for relay. */
   Bytes assemble() const {
     Bytes tx = prefix();
-    if (tx.empty()) return {};
+    /* One signature per input, and the key that opens them. */
+    if (tx.empty() || sign_acks.size() != in_acks.size() ||
+        !final_ack.has_opening_key || final_ack.opening_key.size != 32)
+      return {};
     tx.push_back((uint8_t)all_out.rct_type);
     put_varint(tx, all_out.fee);
     for (unsigned j = 0; j < 2; ++j) append(tx, out_acks[j].ecdh_info.bytes, 8);
@@ -531,7 +553,10 @@ struct Flow {
         return {};
       append(tx, plain, sizeof(plain));
     }
-    for (const auto& ack : sign_acks) append(tx, ack.pseudo_out.bytes, 32);
+    for (const auto& ack : sign_acks) {
+      if (!ack.has_pseudo_out || ack.pseudo_out.size != 32) return {};
+      append(tx, ack.pseudo_out.bytes, 32);
+    }
     return tx;
   }
 };
@@ -542,6 +567,8 @@ void write_record(const Flow& f, const std::string& name, const Bytes& tx,
                   bool expect) {
   const char* path = getenv("KK_XMR_TX_RECORDS");
   if (!path) return;
+  /* Both hashes as the device reported them; never absent fields. */
+  ASSERT_TRUE(f.outputs_complete()) << name;
   Bytes r;
   r.push_back('T');
   r.push_back(expect ? 1 : 0);
@@ -612,6 +639,7 @@ void expect_core_address(const std::string& name, uint32_t network,
     r.push_back(shown.is_subaddress ? 1 : 0);
     r.push_back(shown.is_integrated ? 1 : 0);
     static const uint8_t none[8] = {0};
+    ASSERT_EQ(shown.is_integrated, payment_id != nullptr) << name;
     append(r, shown.is_integrated ? payment_id : none, 8);
     FILE* out = fopen(path, "ab");
     ASSERT_NE(nullptr, out);
@@ -904,11 +932,11 @@ TEST_F(MoneroTx, RejectInvalidInputAcknowledgmentsBeforeSorting) {
   MoneroTxSetInputAck complete{};
   complete.has_vini = complete.has_vini_hmac = true;
   complete.has_pseudo_out = complete.has_pseudo_out_hmac = true;
-  complete.vini.size = 3 + MONERO_TX_RING_SIZE + 32; /* shortest encoding */
+  complete.vini.size = MONERO_TX_VINI_MIN_BYTES; /* shortest encoding */
   complete.vini_hmac.size = complete.pseudo_out.size = 32;
   complete.pseudo_out_hmac.size = 32;
   for (size_t size : {size_t{0}, size_t{31}, size_t{35}, size_t{50},
-                      sizeof(complete.vini.bytes) + 1}) {
+                      size_t{181}, sizeof(complete.vini.bytes)}) {
     MoneroTxSetInputAck ack = complete;
     ack.vini.size = size;
     EXPECT_FALSE(f.accept_input(ack)) << size;
@@ -928,9 +956,13 @@ TEST_F(MoneroTx, RejectInvalidInputAcknowledgmentsBeforeSorting) {
   }
   EXPECT_TRUE(f.in_acks.empty());
   EXPECT_TRUE(f.accept_input(complete));
-  complete.vini.size = sizeof(complete.vini.bytes);
+  complete.vini.size = MONERO_TX_VINI_MAX_BYTES; /* longest encoding */
   EXPECT_TRUE(f.accept_input(complete));
 }
+
+/* 3 + 16 one-byte offsets + 32, and 3 + 10 + 15 x 9 + 32. */
+static_assert(MONERO_TX_VINI_MIN_BYTES == 51 && MONERO_TX_VINI_MAX_BYTES == 180,
+              "encoded vini bounds");
 
 TEST_F(MoneroTx, OutputRequestsNeedTheirInitTicket) {
   Flow f(simple_plan());
@@ -947,6 +979,9 @@ TEST_F(MoneroTx, OutputRequestsNeedTheirInitTicket) {
   const MoneroTxSetOutputRequest req = f.output_request(1);
   EXPECT_FALSE(req.has_dst_hmac);
   EXPECT_EQ(0u, req.dst_hmac.size);
+  /* No third output: nothing is read for it, nothing is written. */
+  EXPECT_FALSE(f.output_request(2).has_dst);
+  EXPECT_EQ(MONERO_TX_ERR_INTERNAL, f.output(2));
 }
 
 TEST_F(MoneroTx, MalformedOutputStopsAssembly) {
@@ -970,7 +1005,16 @@ TEST_F(MoneroTx, MalformedOutputStopsAssembly) {
       [](Flow& f) { f.all_out.has_extra = false; },
       [](Flow& f) { f.all_out.extra.size = sizeof(f.all_out.extra.bytes) + 1; },
       [](Flow& f) { f.all_out.has_rct_type = false; },
-      [](Flow& f) { f.all_out.has_fee = false; }};
+      [](Flow& f) { f.all_out.has_fee = false; },
+      [](Flow& f) { f.out_acks[1].bp_plus.size = 1; },
+      [](Flow& f) { f.all_out.extra.size = 0; },
+      [](Flow& f) { f.all_out.extra.size = 34; },
+      [](Flow& f) { f.all_out.rct_type = MONERO_TX_RCT_TYPE + 256; },
+      [](Flow& f) { f.all_out.fee += 1; },
+      [](Flow& f) { f.all_out.has_tx_prefix_hash = false; },
+      [](Flow& f) { f.all_out.tx_prefix_hash.size = 31; },
+      [](Flow& f) { f.all_out.has_full_message_hash = false; },
+      [](Flow& f) { f.all_out.full_message_hash.size = 31; }};
   for (size_t i = 0; i < malformed.size(); ++i) {
     Flow f = good;
     malformed[i](f);
@@ -990,6 +1034,19 @@ TEST_F(MoneroTx, MalformedSignatureStopsAssembly) {
   ++sealed.size;
   sealed.bytes[sealed.size - 1] ^= 1;
   EXPECT_TRUE(f.assemble().empty());
+  sealed.bytes[sealed.size - 1] ^= 1;
+  ASSERT_FALSE(f.assemble().empty());
+  const std::vector<std::function<void(Flow&)>> malformed = {
+      [](Flow& g) { g.sign_acks.clear(); },
+      [](Flow& g) { g.final_ack.has_opening_key = false; },
+      [](Flow& g) { g.final_ack.opening_key.size = 31; },
+      [](Flow& g) { g.sign_acks[0].has_pseudo_out = false; },
+      [](Flow& g) { g.sign_acks[0].pseudo_out.size = 31; }};
+  for (size_t i = 0; i < malformed.size(); ++i) {
+    Flow g = f;
+    malformed[i](g);
+    EXPECT_TRUE(g.assemble().empty()) << i;
+  }
 }
 
 TEST(MoneroFixtures, WrongSignatureLengthLeavesTheDestinationUntouched) {
@@ -1185,16 +1242,17 @@ TEST_F(MoneroTx, ZeroAmountIntegratedDestinationIsRejectedBeforeReview) {
                        999969000000ull, 31000000ull, 1 - recipient);
     add_input(p, owned_input(0, 0, 1000000000000ull, 5, 1));
     set_payment_id(p, recipient, 0x11);
-    MoneroTxReview review, zero_review = {};
-    MoneroTxInitAck ack, zero_ack = {};
+    MoneroTxReview review;
+    MoneroTxInitAck ack;
+    const uint8_t zero_review[sizeof(review)] = {}, zero_ack[sizeof(ack)] = {};
     memset(&review, 0xa5, sizeof(review));
     memset(&ack, 0xa5, sizeof(ack));
     replay_rng(p.name);
     EXPECT_EQ(MONERO_TX_ERR_REQUEST, monero_tx_review(key, &p.init, &review));
-    EXPECT_EQ(0, memcmp(&review, &zero_review, sizeof(review)));
+    EXPECT_EQ(0, memcmp(&review, zero_review, sizeof(review)));
     EXPECT_ENDED(MONERO_TX_ERR_REQUEST,
                  monero_tx_begin(key, &p.init, review.digest, &ack));
-    EXPECT_EQ(0, memcmp(&ack, &zero_ack, sizeof(ack)));
+    EXPECT_EQ(0, memcmp(&ack, zero_ack, sizeof(ack)));
     EXPECT_EQ(0u, xmr_test_rng_draws());
   }
 }
@@ -1261,16 +1319,17 @@ TEST_F(MoneroTx, SweepCannotDeclareForeignChangeOrAZeroIntegratedDummy) {
       }
       const MoneroTxResult expected =
           integrated ? MONERO_TX_ERR_REQUEST : MONERO_TX_ERR_CHANGE;
-      MoneroTxReview review, zero_review = {};
-      MoneroTxInitAck ack, zero_ack = {};
+      MoneroTxReview review;
+      MoneroTxInitAck ack;
+      const uint8_t zero_review[sizeof(review)] = {}, zero_ack[sizeof(ack)] = {};
       memset(&review, 0xa5, sizeof(review));
       memset(&ack, 0xa5, sizeof(ack));
       EXPECT_EQ(expected,
                 monero_tx_review(signer_wallet().key_seed, &p.init, &review));
-      EXPECT_EQ(0, memcmp(&review, &zero_review, sizeof(review)));
+      EXPECT_EQ(0, memcmp(&review, zero_review, sizeof(review)));
       EXPECT_ENDED(expected, monero_tx_begin(signer_wallet().key_seed, &p.init,
                                              review.digest, &ack));
-      EXPECT_EQ(0, memcmp(&ack, &zero_ack, sizeof(ack)));
+      EXPECT_EQ(0, memcmp(&ack, zero_ack, sizeof(ack)));
       EXPECT_EQ(0u, xmr_test_rng_draws());
     }
   }
@@ -1502,6 +1561,8 @@ TEST_F(MoneroTx, BeginOpensOnlyThePlanThatWasReviewed) {
         m.tsx_data.outputs[0].amount += 1;
         m.tsx_data.fee -= 1;
       },
+      [](MoneroTxInitRequest& m) { m.tsx_data.outputs[0].amount += 1; },
+      [](MoneroTxInitRequest& m) { m.tsx_data.fee += 1; },
       [](MoneroTxInitRequest& m) {
         m.tsx_data.outputs[0] =
             destination(other_address(0, 5), m.tsx_data.outputs[0].amount);
@@ -1520,12 +1581,28 @@ TEST_F(MoneroTx, BeginOpensOnlyThePlanThatWasReviewed) {
   for (size_t i = 0; i < changes.size(); ++i) {
     Plan changed = simple_plan();
     changes[i](changed.init);
-    EXPECT_ENDED(i == 2 ? MONERO_TX_ERR_UNLOCK_TIME : MONERO_TX_ERR_APPROVAL,
+    EXPECT_ENDED(i == 4 ? MONERO_TX_ERR_UNLOCK_TIME : MONERO_TX_ERR_APPROVAL,
                  monero_tx_begin(key, &changed.init, review.digest, &ack))
         << "change " << i;
   }
   EXPECT_EQ(MONERO_TX_OK, monero_tx_begin(key, &p.init, review.digest, &ack));
   EXPECT_TRUE(monero_tx_active());
+}
+
+TEST_F(MoneroTx, BeginBindsTheReviewedPaymentId) {
+  const uint8_t* key = signer_wallet().key_seed;
+  Plan p = make_plan("pid-binding", 0, other_address(0, 0), 250000000000ull,
+                     749950000000ull, 50000000ull, 1);
+  add_input(p, owned_input(0, 0, 1000000000000ull, 9, 4));
+  set_payment_id(p, 0, 0xa5);
+  MoneroTxReview review;
+  MoneroTxInitAck ack;
+  ASSERT_EQ(MONERO_TX_OK, monero_tx_review(key, &p.init, &review));
+  Plan changed = p;
+  changed.init.tsx_data.payment_id.bytes[7] ^= 1;
+  EXPECT_ENDED(MONERO_TX_ERR_APPROVAL,
+               monero_tx_begin(key, &changed.init, review.digest, &ack));
+  EXPECT_EQ(MONERO_TX_OK, monero_tx_begin(key, &p.init, review.digest, &ack));
 }
 
 TEST_F(MoneroTx, NoChangeApprovalIsBoundToTheReviewedWallet) {
@@ -1666,6 +1743,22 @@ TEST_F(MoneroTx, ViniMustComeBackUnchangedOnceAndInKeyImageOrder) {
        [](MoneroTxInputViniRequest& r) { r.vini_hmac.bytes[31] ^= 0x80; }},
       {MONERO_TX_ERR_MAC, /* truncated */
        [](MoneroTxInputViniRequest& r) { r.vini.size -= 1; }},
+      {MONERO_TX_ERR_MAC, /* shortest encodable length */
+       [](MoneroTxInputViniRequest& r) {
+         r.vini.size = MONERO_TX_VINI_MIN_BYTES;
+       }},
+      {MONERO_TX_ERR_MAC, /* longest encodable length */
+       [](MoneroTxInputViniRequest& r) {
+         r.vini.size = MONERO_TX_VINI_MAX_BYTES;
+       }},
+      {MONERO_TX_ERR_REQUEST,
+       [](MoneroTxInputViniRequest& r) {
+         r.vini.size = MONERO_TX_VINI_MIN_BYTES - 1;
+       }},
+      {MONERO_TX_ERR_REQUEST,
+       [](MoneroTxInputViniRequest& r) {
+         r.vini.size = MONERO_TX_VINI_MAX_BYTES + 1;
+       }},
       {MONERO_TX_ERR_MAC, /* another slot's index */
        [](MoneroTxInputViniRequest& r) { r.orig_idx ^= 1; }},
       {MONERO_TX_ERR_REQUEST,
@@ -1825,6 +1918,22 @@ TEST_F(MoneroTx, SignInputAcceptsOnlyTheStateItIssued) {
       {MONERO_TX_ERR_MAC,
        [](MoneroTxSignInputRequest& r) { r.vini.bytes[r.vini.size - 2] ^= 4; }},
       {MONERO_TX_ERR_MAC,
+       [](MoneroTxSignInputRequest& r) {
+         r.vini.size = MONERO_TX_VINI_MIN_BYTES;
+       }},
+      {MONERO_TX_ERR_MAC,
+       [](MoneroTxSignInputRequest& r) {
+         r.vini.size = MONERO_TX_VINI_MAX_BYTES;
+       }},
+      {MONERO_TX_ERR_REQUEST,
+       [](MoneroTxSignInputRequest& r) {
+         r.vini.size = MONERO_TX_VINI_MIN_BYTES - 1;
+       }},
+      {MONERO_TX_ERR_REQUEST,
+       [](MoneroTxSignInputRequest& r) {
+         r.vini.size = MONERO_TX_VINI_MAX_BYTES + 1;
+       }},
+      {MONERO_TX_ERR_MAC,
        [](MoneroTxSignInputRequest& r) { r.vini_hmac.bytes[3] ^= 1; }},
       {MONERO_TX_ERR_MAC,
        [](MoneroTxSignInputRequest& r) { r.pseudo_out.bytes[0] ^= 1; }},
@@ -1955,8 +2064,8 @@ TEST_F(MoneroTx, TransactionKeysAreWithheldUntilEveryInputIsSigned) {
     MoneroTxFinalAck ack;
     memset(&ack, 0xa5, sizeof(ack));
     EXPECT_ENDED(MONERO_TX_ERR_STEP, monero_tx_final(&ack));
-    const MoneroTxFinalAck zero = {};
-    EXPECT_EQ(0, memcmp(&ack, &zero, sizeof(ack)));
+    const uint8_t zero[sizeof(ack)] = {};
+    EXPECT_EQ(0, memcmp(&ack, zero, sizeof(ack)));
   }
 }
 
@@ -1968,8 +2077,8 @@ TEST_F(MoneroTx, AbortedSessionNeverReleasesTransactionKeys) {
   MoneroTxFinalAck ack;
   memset(&ack, 0xa5, sizeof(ack));
   EXPECT_ENDED(MONERO_TX_ERR_STEP, monero_tx_final(&ack));
-  const MoneroTxFinalAck zero = {};
-  EXPECT_EQ(0, memcmp(&ack, &zero, sizeof(ack)));
+  const uint8_t zero[sizeof(ack)] = {};
+  EXPECT_EQ(0, memcmp(&ack, zero, sizeof(ack)));
 }
 
 /* ------------------------------------------------- order and replay */
@@ -2130,7 +2239,7 @@ TEST_F(MoneroTx, FailedRandomnessProducesNothing) {
     ASSERT_EQ(MONERO_TX_OK, f.to_signing());
     xmr_test_rng_fail();
     EXPECT_ENDED(MONERO_TX_ERR_PROOF, f.sign(0));
-    EXPECT_TRUE(f.sign_acks.empty());
+    EXPECT_TRUE(f.last_sign_cleared());
   }
 }
 
@@ -2190,7 +2299,7 @@ TEST_F(MoneroTx, AbortedClsagEndsTheSessionAndLeavesTheArenaAlone) {
                    f.sign(f.order[1], interrupt_step, &in));
       EXPECT_EQ(after + 1, in.calls);
       EXPECT_TRUE(scratch_untouched()) << "after " << after;
-      EXPECT_EQ(1u, f.sign_acks.size());
+      EXPECT_TRUE(f.last_sign_cleared()) << "after " << after;
       /* The one CLSAG already returned stays sealed for ever. */
       MoneroTxFinalAck ack;
       EXPECT_ENDED(MONERO_TX_ERR_STEP, monero_tx_final(&ack));
@@ -2510,10 +2619,12 @@ class MoneroTxHandlers : public ::testing::Test {
   std::vector<MessageType> written;
 
   void SetUp() override {
-    ASSERT_TRUE(kkconfirm_preload(0, 0));
-    ASSERT_EQ(0, kkconfirm_drain());
+    /* Private flash first: TearDown() wipes storage even after a fatal
+     * failure below. */
     previous = emulator_flash_base;
     emulator_flash_base = flash.data();
+    ASSERT_TRUE(kkconfirm_preload(0, 0));
+    ASSERT_EQ(0, kkconfirm_drain());
     storage_init();
     LoadDevice load = {};
     load.has_mnemonic = true;
@@ -2558,8 +2669,12 @@ class MoneroTxHandlers : public ::testing::Test {
   /* The review as the user pages through it. */
   std::vector<std::string> titles, bodies;
   bool init(Flow& f, int accept, int reject = 0) {
-    EXPECT_TRUE(reject ? kkconfirm_preload(accept, reject)
-                       : kkconfirm_preload_no_sentinel(accept, 0));
+    /* Without its decisions the review would block, not fail. */
+    if (reject ? !kkconfirm_preload(accept, reject)
+               : accept <= 0 || !kkconfirm_preload_no_sentinel(accept, 0)) {
+      ADD_FAILURE() << "review decisions not queued";
+      return false;
+    }
     kkconfirm_capture_start();
     const bool ok = reply(MessageType_MessageType_MoneroTxInitAck, &f.init_ack,
                           [&] { fsm_msgMoneroTxInit(&f.plan.init); });
@@ -2574,13 +2689,17 @@ class MoneroTxHandlers : public ::testing::Test {
   /* How many screens the review of this plan has. */
   int review_screens(const Plan& plan) {
     Flow f(plan);
-    EXPECT_TRUE(kkconfirm_preload(40, 0));
+    if (!kkconfirm_preload(40, 0)) {
+      ADD_FAILURE() << "review decisions not queued";
+      return 0;
+    }
     kkconfirm_capture_start();
     fsm_msgMoneroTxInit(&f.plan.init);
     const int screens = (int)kkconfirm_capture_finish().size();
     fsm_abort_workflows();
     kkconfirm_drain();
     fsm_test_clearLastFailure();
+    EXPECT_GT(screens, 0) << plan.name; /* init() refuses zero */
     return screens;
   }
 
@@ -2615,6 +2734,7 @@ class MoneroTxHandlers : public ::testing::Test {
   }
 
   bool output(Flow& f, unsigned j) {
+    if (j >= 2) return false;
     const MoneroTxSetOutputRequest req = f.output_request(j);
     return reply(MessageType_MessageType_MoneroTxSetOutputAck, &f.out_acks[j],
                  [&] { fsm_msgMoneroTxSetOutput(&req); });
@@ -2853,10 +2973,10 @@ TEST_F(MoneroTxHandlers, DecliningAnyReviewScreenOpensNoSession) {
   for (int accepted = 0; accepted < screens; ++accepted) {
     Flow f(plan);
     fsm_test_clearLastFailure();
-    EXPECT_FALSE(init(f, accepted, 1)) << accepted;
+    EXPECT_FALSE(init(f, accepted, 1)) << accepted; /* no InitAck sent */
+    EXPECT_EQ(MessageType_MessageType_Failure, last) << accepted;
     EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode())
         << accepted;
-    EXPECT_EQ(0u, f.init_ack.dst_hmacs_count);
     EXPECT_FALSE(monero_tx_active());
     EXPECT_TRUE(signing_session_is_zero());
     kkconfirm_drain();
@@ -3104,10 +3224,9 @@ TEST_F(MoneroTxHandlers, CancelDuringTheRangeProofEndsTheSession) {
   /* The host cancels while the device proves. */
   ASSERT_TRUE(kkconfirm_sendTiny(MessageType_MessageType_Cancel, NULL, 0));
   fsm_test_clearLastFailure();
-  EXPECT_FALSE(output(f, 1));
+  EXPECT_FALSE(output(f, 1)); /* no SetOutputAck sent */
   EXPECT_EQ(MessageType_MessageType_Failure, last);
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
-  EXPECT_FALSE(f.out_acks[1].has_bp_plus);
   expect_wiped();
   /* Nothing half-done: the next step is stale. */
   EXPECT_FALSE(keepkey_before_message_dispatch(
@@ -3193,8 +3312,6 @@ TEST_F(MoneroTxHandlers, ExpiryDuringProvingReportsTheSessionDeadline) {
               fsm_test_lastFailureCode());
     EXPECT_STREQ("Monero signing session expired",
                  fsm_test_lastFailureMessage());
-    if (!clsag) EXPECT_FALSE(f.out_acks[1].has_bp_plus);
-    EXPECT_TRUE(f.sign_acks.empty());
     expect_wiped();
   }
 }

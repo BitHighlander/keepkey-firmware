@@ -89,6 +89,12 @@
 #include "messages-monero.pb.h"
 
 #define MONERO_TX_RING_SIZE 16u
+/* An encoded vini: 02 00 count, a varint per ring offset, the key image.
+ * Offsets are strictly increasing deltas that sum below 2^64, so at most
+ * one needs 10 bytes and the rest at most 9. */
+#define MONERO_TX_VINI_MIN_BYTES (3u + MONERO_TX_RING_SIZE + 32u)
+#define MONERO_TX_VINI_MAX_BYTES \
+  (3u + 10u + (MONERO_TX_RING_SIZE - 1u) * 9u + 32u)
 #define MONERO_TX_OUTPUTS 2u
 #define MONERO_TESTNET_ZERO "Monero TESTNET zero"
 #define MONERO_STAGENET_ZERO "Monero STAGENET zero"

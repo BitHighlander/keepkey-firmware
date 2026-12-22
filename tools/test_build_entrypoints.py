@@ -528,7 +528,7 @@ class BuildEntrypoints(unittest.TestCase):
         self.assertIn("test_cosmos_memos.py", (scripts / "python-keepkey-tests.sh").read_text())
         self.assertIn("cosmos-memos", (scripts / "validate-integration.sh").read_text())
 
-        import re, runpy
+        import runpy
         report = runpy.run_path(str(ROOT / "scripts/generate-test-report.py"))
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "junit-cosmos-memos.xml")

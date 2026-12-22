@@ -217,7 +217,8 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
     python3 /kkemu/scripts/emulator/test_contacts_clearsign.py \
       --emulator "$KK_EMULATOR_BIN" \
       --python-keepkey /kkemu/deps/python-keepkey \
-      --junit /kkemu/test-reports/python-keepkey/junit-native-contacts.xml || RC=1
+      --junit /kkemu/test-reports/python-keepkey/junit-native-contacts.xml \
+      --minimum-cases 29 || RC=1
     echo "=== Jupiter RFQ regressions (isolated test root) ==="
     python3 /kkemu/scripts/emulator/test_contacts_clearsign.py \
       --emulator "$KK_EMULATOR_BIN" \

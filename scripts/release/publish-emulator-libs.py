@@ -11,6 +11,8 @@ import sys
 
 TAG = "emulator-dylib-latest"
 FILES = ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll", "VERSION.txt")
+# Every line the CI workflow writes to a numbered VERSION.txt.
+IDENTITY = {"firmware_version", "commit", "branch", "run_number", "built_at"}
 
 
 def gh(*args):
@@ -44,6 +46,14 @@ def version_fields(text, kind):
         if not sep or key in fields:
             raise RuntimeError("malformed %s VERSION.txt" % kind)
         fields[key] = value
+    # A numbered VERSION.txt names the complete build identity. The older
+    # unnumbered format is resolved separately in published_number().
+    if "run_number" in fields and (
+            set(fields) != IDENTITY or not all(fields.values()) or
+            fields["branch"] not in ("alpha", "develop") or
+            not re.fullmatch(r"[0-9a-f]{40}", fields["commit"]) or
+            not re.fullmatch(r"[1-9][0-9]*", fields["run_number"])):
+        raise RuntimeError("incomplete or invalid %s VERSION.txt identity" % kind)
     return fields
 
 
@@ -60,8 +70,6 @@ def published_number(api, release):
         raise RuntimeError("missing or ambiguous published VERSION.txt")
     fields = version_fields(download(api, versions[0]).decode(), "published")
     if "run_number" in fields:
-        if not re.fullmatch(r"[1-9][0-9]*", fields["run_number"]):
-            raise RuntimeError("invalid published run number")
         return int(fields["run_number"])
 
     # The previous publisher recorded branch and commit but no run number.
@@ -83,8 +91,12 @@ def retag(api, release, tag, draft):
     try:
         updated = json.loads(gh("api", path, "-X", "PATCH", "-f", "tag_name=" + tag,
                                 "-F", "draft=" + str(draft).lower()))
-    except subprocess.CalledProcessError:
-        # The request may have succeeded even if its response was lost.
+        moved = updated["tag_name"] == tag and updated["draft"] == draft
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        moved = False
+    if not moved:
+        # The request may have succeeded even if its response was lost or
+        # malformed. Read the release back by ID before deciding.
         updated = json.loads(gh("api", path))
     if updated["tag_name"] != tag or updated["draft"] != draft:
         raise RuntimeError("failed to move rolling release to " + tag)
@@ -120,6 +132,15 @@ def publish(directory, notes):
     stage = TAG + "-stage-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
     index = releases(api)
     previous = index.get(TAG)
+    # Check the live release before deleting anything.
+    if previous and (previous["draft"] or previous.get("immutable")):
+        raise RuntimeError("the rolling release is not a mutable published release")
+    # The concurrency lock admits one publisher, so every staging draft was
+    # left by an interrupted run. Remove them before staging another.
+    for tag, release in list(index.items()):
+        if release["draft"] and tag.startswith(TAG + "-stage-"):
+            gh("api", f"{api}/{release['id']}", "-X", "DELETE")
+            del index[tag]
     parked = [r for tag, r in index.items()
               if r["draft"] and tag == f"{TAG}-previous-{r['id']}"]
     if previous:
@@ -128,20 +149,23 @@ def publish(directory, notes):
         # can ever leave two backups and no live release.
         for stale in parked:
             gh("api", f"{api}/{stale['id']}", "-X", "DELETE")
-    else:
+    elif len(parked) > 1:
+        raise RuntimeError("ambiguous previous rolling release")
+    elif parked and not complete(parked[0]):
+        # An incomplete set is no rollback target. Drop it and publish a
+        # verified set in its place.
+        gh("api", f"{api}/{parked[0]['id']}", "-X", "DELETE")
+    elif parked:
         # Recover a complete set parked by an interrupted handover. Check it
         # while it is still a draft: never publish an unverified backup.
-        if len(parked) > 1:
-            raise RuntimeError("ambiguous previous rolling release")
-        if parked:
-            if not complete(parked[0]):
-                raise RuntimeError("incomplete parked rolling release")
-            published_number(api, parked[0])
-            previous = retag(api, parked[0], TAG, False)
-    if previous and (previous["draft"] or previous.get("immutable")):
-        raise RuntimeError("the rolling release is not a mutable published release")
+        if not parked[0]["prerelease"]:
+            raise RuntimeError("parked rolling release is not a prerelease")
+        published_number(api, parked[0])
+        previous = retag(api, parked[0], TAG, False)
     number = int(os.environ["GITHUB_RUN_NUMBER"])
-    if previous and number <= published_number(api, previous):
+    # Only a complete set counts as published. Any verified set replaces an
+    # incomplete one, which is also parked and restored if this run fails.
+    if previous and complete(previous) and number <= published_number(api, previous):
         print(f"::notice::Skipping rolling run {number}, already published or superseded")
         return
     if stage in index:
@@ -150,7 +174,9 @@ def publish(directory, notes):
     if any(p.is_symlink() or not p.is_file() or not p.stat().st_size for p in paths):
         raise RuntimeError("missing or invalid rolling release assets")
     version = version_fields((directory / "VERSION.txt").read_text(), "rolling")
-    if version.get("run_number") != str(number):
+    if (version.get("run_number") != str(number) or
+            version.get("commit") != os.environ["GITHUB_SHA"] or
+            version.get("branch") != os.environ["GITHUB_REF_NAME"]):
         raise RuntimeError("rolling VERSION.txt does not identify this run")
     backup = None
     published = False
