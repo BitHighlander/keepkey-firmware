@@ -18,8 +18,7 @@ extern "C" {
 namespace {
 /* The text half of the screen; the QR code is left of x = 60. */
 std::vector<uint8_t> cosmosAddressText(const std::string& address) {
-  layout_cosmos_address_notification("Confirm validator address",
-                                     address.c_str(),
+  layout_cosmos_address_notification("Validator address", address.c_str(),
                                      NOTIFICATION_REQUEST_NO_ANIMATION);
   const Canvas* canvas = layout_get_canvas();
   std::vector<uint8_t> text;
@@ -114,7 +113,7 @@ TEST(Cosmos, ChainNameIsNotTheBech32Prefix) {
      recipients would be rejected and a "Cosmos1..." sender derived. The
      handlers use coin->bech32_prefix for both instead. */
   for (const char* spelling : {"Cosmos", "cosmos", "COSMOS"}) {
-    const CoinType* coin = coinByName(spelling);
+    const CoinInfo* coin = coinByName(spelling);
     ASSERT_NE(nullptr, coin) << spelling;
     /* NOTE: has_bech32_prefix is FALSE for the tendermint family even though
        the string is populated (coins.def has Cosmos as `false, "cosmos"`).

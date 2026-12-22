@@ -28,5 +28,9 @@ void emulatorRandom(void* buffer, size_t size);
 void emulatorSocketInit(void);
 size_t emulatorSocketRead(int* iface, void* buffer, size_t size);
 size_t emulatorSocketWrite(int iface, const void* buffer, size_t size);
+#ifndef KKEMU_DYLIB
+/* Up to ms for a host packet; nonzero once one is queued. */
+int emulatorSocketWait(int ms);
+#endif
 
 #endif

@@ -31,6 +31,7 @@
  * I/O goes through ring buffers (below), so skip the BSD socket headers and
  * helpers entirely — they don't exist on MinGW/Windows. */
 #include <arpa/inet.h>
+#include <poll.h>
 #include <sys/socket.h>
 
 struct usb_socket {
@@ -52,8 +53,8 @@ static int socket_setup(int port) {
   struct sockaddr_in addr;
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
-  addr.sin_addr.s_addr = htonl(INADDR_ANY);
-  // addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_addr.s_addr =
+      htonl(getenv("KEEPKEY_UDP_LOOPBACK") ? INADDR_LOOPBACK : INADDR_ANY);
 
   if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
     perror("Failed to bind socket");
@@ -131,12 +132,14 @@ void emulatorSocketInit(void) {
     int p = atoi(env_port);
     if (p > 0 && p < 65535) port = p;
   }
-  fprintf(stderr, "Emulator listening on UDP ports %d (main) and %d (debug)\n",
-          port, port + 1);
   usb_main.fd = socket_setup(port);
   usb_main.fromlen = 0;
   usb_debug.fd = socket_setup(port + 1);
   usb_debug.fromlen = 0;
+  fprintf(stderr,
+          "Emulator listening on UDP ports %d (main) and %d (debug); "
+          "both sockets bound\n",
+          port, port + 1);
 }
 
 size_t emulatorSocketRead(int* iface, void* buffer, size_t size) {
@@ -153,6 +156,11 @@ size_t emulatorSocketRead(int* iface, void* buffer, size_t size) {
   }
 
   return 0;
+}
+
+int emulatorSocketWait(int ms) {
+  struct pollfd fds[2] = {{usb_main.fd, POLLIN, 0}, {usb_debug.fd, POLLIN, 0}};
+  return poll(fds, 2, ms) > 0 && ((fds[0].revents | fds[1].revents) & POLLIN);
 }
 
 size_t emulatorSocketWrite(int iface, const void* buffer, size_t size) {

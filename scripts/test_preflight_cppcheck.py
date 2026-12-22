@@ -18,6 +18,13 @@ class CppcheckInvocation(unittest.TestCase):
         (self.root / 'scripts').mkdir()
         for name in ('cppcheck.sh', 'cppcheck-version'):
             shutil.copy2(ROOT / 'scripts' / name, self.root / 'scripts' / name)
+        self.headers = [
+            self.root / 'deps/crypto/trezor-firmware/crypto/ed25519-donna/modm-donna-32bit.h',
+            self.root / 'deps/device-protocol/messages.proto',
+        ]
+        for header in self.headers:
+            header.parent.mkdir(parents=True, exist_ok=True)
+            header.touch()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
@@ -53,6 +60,16 @@ else:
             '--cppcheck-build-dir=.cppcheck-build',
             '--enable=warning,style,performance,portability',
             '--std=c11', '--platform=unspecified', '--inconclusive', '--force', '--inline-suppr',
+            '--config-exclude=include/trezor/crypto/',
+            '--config-exclude=deps/crypto/trezor-firmware/crypto/bignum.h',
+            '--config-exclude=deps/crypto/trezor-firmware/crypto/bip32.h',
+            '--config-exclude=deps/crypto/trezor-firmware/crypto/bip39.h',
+            '--config-exclude=deps/crypto/trezor-firmware/crypto/chacha20poly1305/',
+            '--config-exclude=deps/crypto/trezor-firmware/crypto/ecdsa.h',
+            '--config-exclude=deps/crypto/trezor-firmware/crypto/ed25519-donna/',
+            '--config-exclude=deps/crypto/trezor-firmware/crypto/hasher.h',
+            '--config-exclude=include/pb',
+            '-U_MSC_VER',
             '--suppressions-list=.cppcheck-suppressions',
             '-I', 'include', '-I', 'deps/crypto/trezor-firmware/crypto', '-I', 'deps/device-protocol',
             '-DSTM32F2=1', '-DUSE_ETHEREUM=1', '-DUSE_KECCAK=1', '-DUSE_NANO=1',
@@ -80,6 +97,17 @@ else:
     def test_analyzer_failure_is_preserved(self):
         self.env['TEST_ANALYZER_EXIT'] = '7'
         self.assertEqual(7, self.run_analyzer('report.txt').returncode)
+
+    def test_uninitialized_dependencies_fail_before_analysis(self):
+        for header in self.headers:
+            with self.subTest(header=header.relative_to(self.root)):
+                header.unlink()
+                result = self.run_analyzer('report.txt')
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn('cppcheck input missing:', result.stderr)
+                self.assertIn(str(header.relative_to(self.root)), result.stderr)
+                self.assertFalse((self.root / 'argv.json').exists())
+                header.touch()
 
     def test_missing_or_extra_output_arguments_are_rejected(self):
         for args in ((), ('a', 'b')):

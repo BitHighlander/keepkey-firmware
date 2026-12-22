@@ -1,8 +1,11 @@
 extern "C" {
+// Select the firmware CTAPHID definitions before the board USB headers.
+#include "keepkey/firmware/u2f/u2f_hid.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/board/messages.h"
 #include "keepkey/board/usb.h"
+#include "keepkey/firmware/ctap2.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/recovery_cipher.h"
 #include "keepkey/firmware/reset.h"
@@ -319,6 +322,36 @@ TEST_F(U2FWait, DebugStateIsAnsweredWithoutChangingPromptOrPresence) {
 
 // Initialize and Cancel from a wallet host end the session and get their
 // usual answer. The tiny reader used to store them, and nothing read them.
+TEST_F(U2FWait, CancelledResetPreservesPasskeysAndAnswersBothHosts) {
+  ctap2_init();
+  PasskeyStorage before;
+  storage_getPasskeyData(&before);
+  before.pin_set = true;
+  before.credentials[0].occupied = 1;
+  before.credentials[0].credential_id[0] = 0x42;
+  before.credentials[0].rp_id_hash[0] = 0x18;
+  before.credentials[0].user_id_length = 1;
+  before.credentials[0].user_id[0] = 0x24;
+  storage_setPasskeyData(&before);
+  U2FHID_FRAME reset = {};
+  reset.cid = kCid;
+  reset.init.cmd = U2FHID_CBOR;
+  reset.init.bcntl = 1;
+  reset.init.data[0] = CTAP2_CMD_RESET;
+  button_up = true;
+  poll_script.push_back([] {
+    send_main(MessageType_MessageType_Cancel, nullptr, 0);
+    button_up = false;
+  });
+  fsm_test_clearLastFailure();
+  u2fhid_read(0, &reset);
+  EXPECT_EQ(1u, count(U2FHID_CBOR, CTAP2_ERR_KEEPALIVE_CANCEL));
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  PasskeyStorage after;
+  storage_getPasskeyData(&after);
+  EXPECT_EQ(0, memcmp(&before, &after, sizeof(after)));
+}
+
 TEST_F(U2FWait, InitializeAndCancelEndTheSessionAndAreAnswered) {
   size_t size = 0;
   auto* features = reinterpret_cast<Features*>(fsm_test_responseArena(&size));

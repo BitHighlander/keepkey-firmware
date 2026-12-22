@@ -28,6 +28,7 @@ extern "C" {
 #include "keepkey/board/timer.h"
 #include "keepkey/board/resources.h"
 #include "keepkey/board/keepkey_usart.h"
+#include "keepkey/emulator/emulator.h"
 #include "keepkey/emulator/setup.h"
 #include "keepkey/firmware/app_layout.h"
 #if DEBUG_LINK && !BITCOIN_ONLY
@@ -80,6 +81,7 @@ int main(void) {
    * clock would fire idle auto-lock, which the host test suites never expect
    * from the standalone emulator. */
   timer_set_poll_driven(true);
+  timer_set_host_packet_wait(emulatorSocketWait);
   drbg_init();
 
   led_func(SET_RED_LED);
