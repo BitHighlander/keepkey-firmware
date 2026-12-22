@@ -592,8 +592,8 @@ def device_controls(product, fw_version):
     native = _DEVICE_SUITES.copy()
     if product == "full":
         # A suffix after the suite name limits collection to a method prefix.
-        native["fsm.cpp"] = {**native["fsm.cpp"], "NearSwap": 6,
-                             "ContactBookSigning.NearSwap": 32}
+        native["fsm.cpp"] = {**native["fsm.cpp"], "NearSwap": 7,
+                             "ContactBookSigning.NearSwap": 34}
         # The TEX step-1 test also carries the signed-TEX order refusal.
         native["review_handlers.cpp"] = {
             "ReviewHandlers.ZcashNear": 2,

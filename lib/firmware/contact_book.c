@@ -26,7 +26,9 @@ static bool proof_available;
 static bool proof_consuming;
 static bool is_order;
 static bool covered;
-static bool matched; /* a payment of this request covered the deposit */
+/* a payment of this request went to the deposit, even one whose amount
+ * cannot be compared */
+static bool matched;
 static bool refused; /* the next Failure says the device refused */
 /* 1 the order's amount, -1 refused, 2 a payment not comparable, 0 none */
 static int8_t paid;
@@ -93,7 +95,7 @@ bool contact_book_refuse_request(void) {
   contact_book_clear();
   refused = true;
   review(ButtonRequestType_ButtonRequest_Other, "NEAR 1CLICK REFUSED",
-         "Not the signed order's coin or amount, or a second payment. "
+         "This request does not match the signed 1Click order. "
          "Nothing is signed.");
   return false;
 }
@@ -531,11 +533,15 @@ bool contact_book_confirm_address(const char* network, const char* address) {
         return memcmp(expected, actual, BCH_DEST_SIZE) || deposit(p);
     }
     /* Another spelling of the deposit (letter case, a destination tag) is
-     * refused, not compared as some other address. */
+     * refused, not compared as some other address. Solana keys have no
+     * checksum: another letter case there is another key. */
     const size_t n = strlen(signed_address);
-    if (strncasecmp(signed_address, address, n) ||
-        (address[n] && address[n] != '?'))
-      return true;
+    /* Two direct calls: a selected function pointer would be an indirect
+     * call, which the stack-depth gate cannot bound. */
+    const int spelled = proof.order.source->kind == NEAR_SOL
+                            ? strncmp(signed_address, address, n)
+                            : strncasecmp(signed_address, address, n);
+    if (spelled || (address[n] && address[n] != '?')) return true;
     return deposit(strcmp(signed_address, address) ? -1 : p);
   }
   if (!address || !contact_book_match(network, CONTACT_BOOK_DEST_ADDRESS_TEXT,

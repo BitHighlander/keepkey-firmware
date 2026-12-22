@@ -295,6 +295,8 @@ void signing_test_reply(bool segwit, bool signed_input, bool empty_witness,
   to.is_segwit = segwit;
   resp.has_serialized = true;
   resp.serialized.has_signature = signed_input;
+  /* A 64-byte signature, so the reply needs a second packet. */
+  resp.serialized.signature.size = signed_input ? 64 : 0;
   resp.request_type = finished ? RequestType_TXFINISHED : RequestType_TXINPUT;
   if (signed_input || empty_witness) signatures++;
   update_payment_history();
