@@ -2056,7 +2056,7 @@ void signing_txack(TransactionType* tx) {
        * one, after its 8-byte amount and length. */
       tx_weight +=
           dd_sign_active()
-              ? 4 * (8 + ser_length_size(bin_output.script_pubkey.size) +
+              ? 4u * (8 + ser_length_size(bin_output.script_pubkey.size) +
                      bin_output.script_pubkey.size)
               : tx_output_weight(coin, curve, &tx->outputs[0]);
       phase1_request_next_output();
