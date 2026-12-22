@@ -38,6 +38,7 @@ extern "C" {
 #include "keepkey/firmware/reset.h"
 #include "keepkey/firmware/txin_check.h"
 #include "keepkey/firmware/signing.h"
+#include "keepkey/firmware/signing_session.h"
 #include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
 #include "keepkey/firmware/solana_review.h"
@@ -2634,7 +2635,7 @@ TEST_F(AutoLockProgress, EthereumChunksRenewButFeaturePollingDoesNot) {
   start.to.size = 20;
   start.to.bytes[0] = 1;
   start.has_data_initial_chunk = start.has_data_length = true;
-  start.data_initial_chunk.size = 1;
+  start.data_initial_chunk.size = 4;  // AdvancedMode: the selector
   start.data_initial_chunk.bytes[0] = 1;
   start.data_length = 4096;
   HDNode node = {};
@@ -2710,7 +2711,9 @@ TEST(Fsm, TypedDataContinuationAndSessionBoundariesAreExplicit) {
     ASSERT_TRUE(eip712_stream_begin(&start, false));
     EXPECT_TRUE(keepkey_before_message_dispatch(
         MessageType_MessageType_EthereumTypedDataStructAck));
+    leave_home();
     EXPECT_TRUE(keepkey_before_message_dispatch(boundary));
+    EXPECT_EQ(AT_HOME, home_get_state());
     EXPECT_EQ(eip712_stream_waiting(), EIP712_IDLE);
   }
   auto* workflow = erc7730_workflow_state();
@@ -2720,7 +2723,9 @@ TEST(Fsm, TypedDataContinuationAndSessionBoundariesAreExplicit) {
   workflow->phase = ERC7730_WORKFLOW_CALLDATA;
   EXPECT_TRUE(
       keepkey_before_message_dispatch(MessageType_MessageType_EthereumTxAck));
-  fsm_abort_workflows();
+  leave_home();
+  ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  EXPECT_EQ(AT_HOME, home_get_state());
   EXPECT_FALSE(keepkey_before_message_dispatch(
       MessageType_MessageType_EthereumClearSignDefinitionChunk));
 }
@@ -2732,6 +2737,15 @@ TEST(Fsm, TypedDataStreamRefusesMetadataAndSignerLoads) {
   fsm_init();
   for (auto load : {MessageType_MessageType_EthereumTxMetadata,
                     MessageType_MessageType_LoadClearsignSigner}) {
+#if MONERO_SIGNING
+    for (auto owner : {SIGNING_SESSION_MONERO_TX, SIGNING_SESSION_MONERO_KEY_IMAGE}) {
+      ASSERT_NE(nullptr, signing_session_claim(owner));
+      ASSERT_TRUE(fsm_workflowInProgress());
+      EXPECT_FALSE(keepkey_before_message_dispatch(load));
+      EXPECT_EQ(FailureType_Failure_UnexpectedMessage, fsm_test_lastFailureCode());
+      EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+    }
+#endif
     EthereumSignTypedData start{};
     std::strcpy(start.primary_type, "Mail");
     ASSERT_TRUE(eip712_stream_begin(&start, false));
@@ -3870,10 +3884,26 @@ TEST(Fsm, Erc7730PreloadEndsAtEverySessionBoundary) {
     EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE) << boundary;
   }
 
+  for (auto type : {MessageType_MessageType_EthereumSignTx,
+                    MessageType_MessageType_EthereumSignTypedData}) {
+    const uint8_t claim[256] = {METADATA_VERSION_CERTIFIED};
+    signed_metadata_process(claim, sizeof(claim), METADATA_KEYID_DELEGATE);
+    ASSERT_TRUE(signed_metadata_certified_claimed());
+    ASSERT_EQ(preload_head(), ERC7730_CATALOG_MORE);
+    const uint8_t empty[] = {0x12, 0};  // empty nonce or primary_type
+    receiveEncodedMessage(type, empty, sizeof(empty));
+    EXPECT_FALSE(signed_metadata_certified_claimed());
+    EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE) << type;
+  }
   ASSERT_EQ(preload_head(), ERC7730_CATALOG_MORE);
   session_clear(/*clear_pin=*/true);  // autolock and PIN revocation
   EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE);
 
+  EthereumSignTypedData start{0, {}, "Mail", false, true};
+  ASSERT_EQ(preload_head(), ERC7730_CATALOG_MORE);
+  ASSERT_TRUE(eip712_stream_begin(&start, true));
+  EXPECT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_EthereumSignTx));
+  EXPECT_EQ(continued(), ERC7730_CATALOG_BAD_SEQUENCE);
   // A new definition ends any older certified workflow, and with it the
   // preload that workflow was using, before its own chunks begin.
   erc7730_workflow_state()->phase = ERC7730_WORKFLOW_REPLAY;
@@ -4052,6 +4082,142 @@ TEST(Fsm, UnlimitedApprovalSignsAfterTheWarning) {
   EXPECT_EQ("Transaction", shown.titles[2]);
 }
 
+namespace {
+
+// A call to a contract the token table does not list (0x4242...), zero value.
+EthereumSignTx unlistedCall(const char* selector, size_t length) {
+  EthereumSignTx msg = usdcApproval(0x00);
+  memset(msg.to.bytes, 0x42, 20);
+  msg.data_length = msg.data_initial_chunk.size = length;
+  memset(msg.data_initial_chunk.bytes, 0, sizeof(msg.data_initial_chunk.bytes));
+  memcpy(msg.data_initial_chunk.bytes, selector, 4);
+  memset(msg.data_initial_chunk.bytes + 16, 0x22, 20);
+  if (length == 100) memset(msg.data_initial_chunk.bytes + 48, 0x33, 20);
+  msg.data_initial_chunk.bytes[length - 1] = 7;
+  return msg;
+}
+
+}  // namespace
+
+// A NO on a token-call review ends signing there: nothing after it is shown.
+TEST(Fsm, TokenCallReviewsHonourADecline) {
+  storage_setPolicy("AdvancedMode", false);
+  ASSERT_FALSE(storage_isPolicyEnabled("AdvancedMode"));
+  const struct {
+    const char* selector;
+    size_t length;
+    uint8_t last;
+    const char* title;
+  } cases[] = {
+      {"\xa2\x2c\xb4\x65", 68, 1, "Approve ALL"},
+      {"\xa2\x2c\xb4\x65", 68, 0, "Revoke approval"},
+      {"\x39\x50\x93\x51", 68, 7, "Raise allowance"},
+      {"\xa4\x57\xc2\xd7", 68, 7, "Lower allowance"},
+      {"\x23\xb8\x72\xdd", 100, 7, "Token transfer"},
+      {"\x42\x84\x2e\x0e", 100, 7, "NFT transfer"},
+  };
+  for (const auto& c : cases) {
+    EthereumSignTx msg = unlistedCall(c.selector, c.length);
+    msg.data_initial_chunk.bytes[c.length - 1] = c.last;
+    Shown shown = signApproval(&msg, 0);
+    ASSERT_EQ(1u, shown.titles.size())
+        << c.title << ::testing::PrintToString(shown.titles);
+    EXPECT_EQ(0u, shown.titles[0].rfind(c.title, 0)) << shown.titles[0];
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode())
+        << c.title;
+    EXPECT_FALSE(ethereum_signing_isInProgress()) << c.title;
+  }
+}
+
+namespace {
+
+struct Streamed {
+  std::vector<std::string> titles;
+  bool signature = false;
+};
+
+// AdvancedMode, a Safe execTransaction to 0x4242... whose first chunk holds
+// `first` bytes and whose `operation` word (bytes 100..131) has `op_byte` set
+// to 1 (0: the word is zero, a CALL). `yes` screens are accepted, the next
+// declined; the rest of the calldata is sent in one EthereumTxAck.
+Streamed streamSafeExec(uint32_t first, uint32_t op_byte, int yes) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_test_clearLastFailure();
+  kkconfirm_drain();
+  ScopedFlash flash;  // a policy needs storage
+  EXPECT_TRUE(storage_setPolicy("AdvancedMode", true));
+  std::vector<uint8_t> data(4 + 10 * 32, 0);
+  memcpy(data.data(), "\x6a\x76\x12\x02", 4);
+  if (op_byte) data[op_byte] = 1;
+  EthereumSignTx msg = usdcApproval(0x00);
+  memset(msg.to.bytes, 0x42, 20);
+  msg.data_length = data.size();
+  msg.data_initial_chunk.size = first;
+  memcpy(msg.data_initial_chunk.bytes, data.data(), first);
+  Streamed out;
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id != MessageType_MessageType_EthereumTxRequest) return;
+    const auto& r = *static_cast<const EthereumTxRequest*>(reply);
+    if (r.has_signature_r || r.has_signature_s || r.has_signature_v)
+      out.signature = true;
+  });
+  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  HDNode node = {};
+  const uint8_t seed[32] = {1};
+  EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  kkconfirm_capture_start();
+  ethereum_signing_init(&msg, &node, true);
+  if (ethereum_signing_isInProgress()) {
+    EthereumTxAck ack = {};
+    ack.has_data_chunk = true;
+    ack.data_chunk.size = data.size() - first;
+    memcpy(ack.data_chunk.bytes, data.data() + first, ack.data_chunk.size);
+    ethereum_signing_txack(&ack);
+  }
+  kkconfirm_capture_finish();
+  out.titles = kkconfirm_captured_titles();
+  kk_test_set_message_hook({});
+  kkconfirm_drain();
+  return out;
+}
+
+}  // namespace
+
+// AdvancedMode streams undecodable calldata after its selector, so a Safe
+// exec's `operation` word may arrive after init. Its DELEGATECALL warning
+// comes before the hash and fee screens, wherever the word's nonzero byte
+// lies: past the first chunk, or inside a first chunk that stops short of the
+// whole word. Declining the warning signs nothing and shows nothing after it.
+TEST(Fsm, StreamedSafeDelegatecallIsWarnedOfBeforeTheFee) {
+  const struct {
+    uint32_t first, op_byte;
+  } cases[] = {{4, 131}, {100, 131}, {120, 131}, {120, 110}, {131, 100}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "first " << c.first << " op byte " << c.op_byte);
+    Streamed signed_ = streamSafeExec(c.first, c.op_byte, 4);
+    EXPECT_TRUE(signed_.signature);
+    EXPECT_EQ((std::vector<std::string>{"Send", "DELEGATECALL",
+                                        "Ethereum Data Hash", "Transaction"}),
+              signed_.titles);
+
+    // The recipient is accepted, the warning declined.
+    Streamed declined = streamSafeExec(c.first, c.op_byte, 1);
+    EXPECT_FALSE(declined.signature);
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_EQ((std::vector<std::string>{"Send", "DELEGATECALL"}),
+              declined.titles);
+    EXPECT_FALSE(ethereum_signing_isInProgress());
+  }
+  // A CALL is not warned of; its fee is still the last screen.
+  Streamed call = streamSafeExec(4, 0, 3);
+  EXPECT_TRUE(call.signature);
+  EXPECT_EQ(
+      (std::vector<std::string>{"Send", "Ethereum Data Hash", "Transaction"}),
+      call.titles);
+}
+
 TEST(Fsm, DecliningTheUnlimitedWarningSignsNothing) {
   EthereumSignTx msg = usdcApproval(0xff);
   Shown shown = signApproval(&msg, 0);
@@ -4209,12 +4375,22 @@ TEST(Fsm, UnlimitedApprovalOfAnUnknownTokenNamesItsContract) {
   EXPECT_EQ(std::string("Allow ") + kSpender +
                 " to spend ALL your 0x3333333333333333333333333333333333333333",
             shown.bodies[0] + shown.bodies[1]);
-  // The unknown-token review then shows UNLIMITED, not a 78-digit number.
+  // The unknown-token review then shows UNLIMITED and the whole number, which
+  // an ERC-721 reads as the token ID.
+  const std::string number =
+      "1157920892373161954235709850086879078532699846656405640"
+      "39457584007913129639935";
   std::string review;
-  for (size_t i = 2; i < shown.titles.size(); i++)
-    if (shown.titles[i].rfind("Approve", 0) == 0) review += shown.bodies[i];
-  EXPECT_NE(std::string::npos, review.find("withdraw up to UNLIMITED?"))
+  size_t holders = 0;
+  for (size_t i = 2; i < shown.titles.size(); i++) {
+    if (shown.titles[i].rfind("Approve", 0) != 0) continue;
+    review += shown.bodies[i];
+    if (shown.bodies[i].find(number) != std::string::npos) holders++;
+  }
+  EXPECT_NE(std::string::npos,
+            review.find("UNLIMITED amount or token ID: " + number + "?"))
       << review;
+  EXPECT_EQ(1u, holders) << "a page break landed inside the number";
 }
 
 // Native value or trailing calldata make it no standard approve, but the
@@ -5279,8 +5455,12 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_PERMIT2_REVIEW,
       Features_Capability_CAPABILITY_SOLANA_CERTIFIED_REVIEW,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS,
-      Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_CERTIFIED_CONTACTS_ALL_CHAINS,
+      Features_Capability_CAPABILITY_ERC7730_TYPED_ITERATION,
+      Features_Capability_CAPABILITY_ERC7730_TYPED_SETTLEMENT,
+      Features_Capability_CAPABILITY_SAFE_TYPED_CALLS,
+      Features_Capability_CAPABILITY_UNVERIFIED_TX_CONFIRM,
+      Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
 #endif
   };

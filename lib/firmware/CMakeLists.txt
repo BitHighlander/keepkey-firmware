@@ -33,11 +33,14 @@ if(NOT ${KK_BITCOIN_ONLY})
       erc7730_abi_stream.c
       erc7730_capabilities.c
       erc7730_catalog.c
+      erc7730_condition.c
       erc7730_field.c
       erc7730_format.c
       erc7730_program.c
+      erc7730_settle.c
       erc7730_tx.c
       erc7730_workflow.c
+      safe_batch.c
       ethereum_contracts/makerdao.c
       ethereum_contracts/saproxy.c
       ethereum_contracts/zxappliquid.c

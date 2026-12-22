@@ -38,8 +38,8 @@ typedef struct _CoinType CoinType;
 
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                            bool needs_confirm);
-void ethereum_signing_abort(void);
 bool ethereum_signing_isInProgress(void);
+void ethereum_signing_abort(void);
 /* Title of the last signing screen: names the chain unless it is mainnet. */
 void ethereum_transactionTitle(const EthereumSignTx* msg, char* title,
                                size_t title_len);
@@ -47,19 +47,20 @@ void ethereum_signing_txack(EthereumTxAck* tx);
 void format_ethereum_address(const uint8_t* to, char* destination_str,
                              uint32_t destination_str_len);
 bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg);
-/* ERC-7730's threshold, for every approve() and increaseAllowance() the
- * device reads, top-level or embedded: an amount word of 2^255 or more is
- * UNLIMITED. */
+/* approve(), increaseAllowance() or increaseApproval() (spender, amount); a
+ * len below 4 matches a selector prefix, and only 4 bytes are compared. */
+bool ethereum_isAllowanceSelector(const uint8_t* data, size_t len);
+/* ERC-7730's threshold, for every allowance call the device reads
+ * (ethereum_isAllowanceSelector()), top-level or embedded: an amount word of
+ * 2^255 or more is UNLIMITED. */
 bool ethereum_allowanceAmountIsUnlimited(const uint8_t amount[32]);
 bool ethereum_confirmUnlimitedApproval(uint32_t cid,
                                        const uint8_t* spender_address,
-                                       const uint8_t* token_address);
+                                       const uint8_t* token_address, bool safe);
 bool ethereum_chainIdIsValid(const EthereumSignTx* msg);
-bool ethereum_valueIsZero(const EthereumSignTx* msg);
 bool ethereumFormatTransferAmount(const EthereumSignTx* msg, char* buf,
                                   int buflen)
     __attribute__((warn_unused_result));
-bool ethereum_streamed_eip712_enabled(void);
 
 /// \pre requires that `ethereum_isStandardERC20Transfer(msg)`
 /// \returns true iff successful
@@ -67,6 +68,11 @@ bool ethereum_getStandardERC20Recipient(const EthereumSignTx* msg,
                                         char* address, size_t len);
 bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
                                       size_t buflen);
+
+/// Review of setApprovalForAll, increase/decreaseAllowance, transferFrom or
+/// the three-argument safeTransferFrom. False: not one of them, or malformed.
+bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
+                                   size_t buflen, const char** title);
 
 /// \pre requires that `ethereum_isStandardERC20Transfer(msg)`
 /// \returns true iff successful
@@ -98,7 +104,16 @@ void ethereum_typed_hash_sign(const EthereumSignTypedHash* msg,
                               const HDNode* node,
                               EthereumTypedDataSignature* resp);
 bool ethereum_typed_hash_policy_allows(bool advanced_mode);
-bool ethereum_structured_eip712_enabled(void);
+/* Canonical device-driven EIP-712 streaming is available without blind-sign
+   policy. The withdrawn whole-JSON parser remains separately disabled. */
+bool ethereum_streamed_eip712_enabled(void);
+/* The withdrawn whole-JSON parser (Ethereum712TypesValues) stays off. Inline
+   so the compiler sees the constant and the parser is left out of the
+   image (about 8 KB). */
+static inline bool ethereum_structured_eip712_enabled(void) { return false; }
+/* True only for the exact string "EIP712Domain" -- the primaryType whose
+   signature legitimately carries no message hash. Never a prefix match. */
+bool ethereum_eip712_is_domain_primary_type(const char* primary_type);
 bool ethereum_path_check(uint32_t address_n_count, const uint32_t* address_n,
                          bool pubkey_export, uint64_t chain);
 void e712_types_values(Ethereum712TypesValues* msg,

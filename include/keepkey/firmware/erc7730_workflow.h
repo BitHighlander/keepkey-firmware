@@ -9,7 +9,9 @@
 #include "keepkey/firmware/erc7730_capabilities.h"
 #include "keepkey/firmware/erc7730_format.h"
 #include "keepkey/firmware/erc7730_program.h"
+#include "keepkey/firmware/erc7730_settle.h"
 #include "keepkey/firmware/erc7730_tx.h"
+#include "keepkey/firmware/safe_batch.h"
 #include "trezor/crypto/sha2.h"
 
 typedef enum {
@@ -50,10 +52,27 @@ typedef enum {
   ERC7730_DISPLAY_ITERATION,    /* the array an iteration walks */
 } Erc7730DisplayStage;
 
-/* Max formatter arguments (tokenAmount). */
+/* An outer allowance call (approve(), increaseAllowance() or
+ * increaseApproval(), ethereum_isAllowanceSelector()): the facts the top-level
+ * allowance policy (ethereum.c) reads, taken from the arguments of the first
+ * calldata pass, which fixes the digest every later pass and the signature must
+ * match.
+ */
+#define ERC7730_ALLOWANCE_CALL 1u    /* the selector, with both words */
+#define ERC7730_ALLOWANCE_DIRTY 2u   /* the spender word has high bytes */
+#define ERC7730_ALLOWANCE_CHECKED 8u /* the policy ran, before any screen */
+
+/* The longest suffix the review shows byte for byte (a power of two); a
+ * longer one cannot be clear-signed. */
+#define ERC7730_SUFFIX_SHOWN_MAX 128u
+
+/* The most arguments an executable formatter carries (tokenAmount: value,
+ * token, threshold, message, aliases). */
 #define ERC7730_FIELD_MAX_ARGUMENTS 5u
 
-/* One field's formatter arguments, resolved one pass at a time. */
+/* One field's formatter arguments, resolved one at a time: each may need its
+ * own definition replay or calldata pass. Only what a later argument or the
+ * final screen needs is kept. */
 typedef struct {
   Erc7730FormatterArgument arguments[ERC7730_FIELD_MAX_ARGUMENTS];
   uint8_t kind;
@@ -67,20 +86,31 @@ typedef struct {
   /* tokenAmount token, nftName collection, embedded-call callee (role 15). */
   uint8_t address[20];
   union {
-    uint16_t aliases[ERC7730_CAP_ALIAS_SET_MAX];    /* tokenAmount */
-    uint16_t enum_entries[ERC7730_CAP_ENUM_MAX][2]; /* enum: key, label */
-  } list;
+    /* On the validating outer pass, or while resolving an embedded call,
+     * no enum list or alias list is live. */
+    uint8_t approval_amount[32];
+    union {
+      uint16_t aliases[ERC7730_CAP_ALIAS_SET_MAX];    /* tokenAmount */
+      uint16_t enum_entries[ERC7730_CAP_ENUM_MAX][2]; /* enum: key, label */
+    } list;
+  };
   uint16_t text; /* the one string an argument names, fetched last */
-  /* embedded calldata: located, never copied */
+  /* embedded calldata: the inner bytes as located (never copied), and whose
+   * authority the inner call runs with */
   uint32_t inner_length;
   uint32_t inner_offset; /* of the payload within the outer arguments */
   uint8_t inner_selector[4];
   uint8_t inner_selector_length;
   uint8_t spender[20];
-  uint8_t approve_spender[20]; /* of an inner approve(spender, 2^256-1) */
-  bool unlimited_approve;
+  /* of an inner approval; for an inner ERC-20 transfer() its recipient, with
+   * the amount in approval_amount */
+  uint8_t approve_spender[20];
+  /* The inner call is exactly an ERC-20 transfer() or approve() whose two
+   * words are approve_spender and approval_amount. */
+  bool token_words;
   bool has_inner;
   bool has_spender;
+  uint8_t flags; /* the formatter's ERC7730_FORMATTER_FLAG_* */
   uint8_t list_count;
   uint8_t list_next;
   uint8_t value_class;
@@ -92,11 +122,52 @@ typedef struct {
   bool threshold_reached;
 } Erc7730Field;
 
+/* An embedded call nests at most this many levels below the transaction
+ * (7.17): a Safe or a factory calling a contract that makes a call of its
+ * own. A field that embeds a call at the deepest level is refused. */
+#define ERC7730_EMBED_MAX_DEPTH 2u
+
+/* At most this many embedded calls, at every level together, are reviewed in
+ * one transaction or message (a Safe batch's calls count one each). One more
+ * is refused, as a call with no definition is: the review fails closed and the
+ * host may resend without definitions for the ordinary review of unverified
+ * data (NOT VERIFIED with AdvancedMode off). */
+#define ERC7730_EMBED_MAX_CALLS 64u
+
+/* What a level keeps while a deeper embedded call is reviewed, to resume
+ * after it: its definition (fetched again by id), the instruction that held
+ * the call and the iteration it was in. */
+typedef struct {
+  uint8_t definition_id[32];
+  uint16_t resume;
+  uint16_t iteration_begin;
+  uint16_t iteration_end;
+  uint8_t iteration_index;
+  uint8_t iteration_count;
+  uint8_t tier; /* the lowest tier of this level and every level above it */
+  bool iterating;
+  bool identity_confirmed;
+  bool intent_confirmed;
+  bool safe_delegatecall;
+  bool safe_reviewed;
+} Erc7730EmbedFrame;
+
+/* ... and a level below the transaction, its window into the outer
+ * arguments and its containers. */
+typedef struct {
+  uint32_t inner_offset;
+  uint32_t inner_length;
+  uint8_t to[20];
+  uint8_t value[32];
+  uint8_t from[20];
+} Erc7730EmbedContext;
+
 /* The workflow owns every pointer-bearing interpreter object. No pointer into
  * a protobuf transport buffer survives a handler return. */
 typedef struct {
   Erc7730CatalogIdentity identity;
   Erc7730TxContinuation continuation;
+  SafeBatch safe_batch; /* the MultiSend being reviewed, call by call */
   Erc7730ProgramLoader loader;
   union {
     Erc7730ProgramDisplay display;
@@ -105,7 +176,9 @@ typedef struct {
     Erc7730ProgramPath path;
     Erc7730ProgramLiteral literal;
   } selection;
-  /* Never live at the same time; overlaid to save SRAM. */
+  /* Display materialization precedes calldata streaming, so the two pieces of
+   * state never coexist. Overlay the two-byte formatter cursor with the much
+   * larger stream state instead of spending permanent SRAM on both. */
   union {
     Erc7730AbiStream calldata;
     uint16_t current_formatter;
@@ -116,43 +189,76 @@ typedef struct {
   uint8_t domain_field;
   uint8_t phase;
   Erc7730Field field;
-  /* Nonzero while showing an interpolated-intent part (no label). */
+  /* Nonzero while showing part intent_part of intent_parts of the
+   * interpolated intent; such a part has no label. */
   uint8_t intent_part;
   uint8_t intent_parts;
   bool intent_value; /* the part is a device-formatted value, not text */
-  /* Iteration (display opcodes 7..8) in progress. */
+  /* An iteration (display opcodes 7..8) in progress: its instructions, and
+   * the element its "every element" path steps are bound to. */
   uint16_t iteration_begin;
   uint16_t iteration_end;
   uint8_t iteration_index;
   uint8_t iteration_count;
   bool iterating;
-  /* Embedded call, one level. At depth 1 every pass still replays the whole
-   * outer calldata against the reviewed digest; only inner bytes are decoded.
-   */
-  uint32_t inner_offset; /* inner call payload within the outer arguments */
+  /* Embedded calls (Phase E2; 7.17: nested up to ERC7730_EMBED_MAX_DEPTH
+   * and inside iterations). While depth is d >= 1 the level-d definition
+   * occupies the preload slot and the loader, and every calldata pass still
+   * replays the whole outer calldata against the reviewed digest, feeding
+   * only the level-d call's bytes to the ABI stream. frames[d - 1] keeps the
+   * level above, restored afterwards from its definition id. */
+  uint32_t inner_offset; /* level-d call payload within the outer arguments */
   uint32_t inner_length;
   uint32_t outer_total;    /* outer argument bytes per pass */
   uint32_t outer_received; /* ... received so far in this pass */
   uint32_t fetch_offset;
   uint32_t fetch_total;
-  uint8_t outer_definition_id[32];
-  /* The inner call's own containers: @.to (callee), @.value, @.from. */
+  Erc7730EmbedFrame frames[ERC7730_EMBED_MAX_DEPTH];
+  Erc7730EmbedContext contexts[ERC7730_EMBED_MAX_DEPTH - 1u]; /* levels 1.. */
+  /* The signed transaction's `to`: the contract running a level 0 call. A
+   * blank-address definition's identity holds no address. */
+  uint8_t tx_to[20];
+  /* The level-d call's own containers: @.to (callee), @.value, @.from.
+   * At an EIP-712 root, inner_to instead holds the verifyingContract the
+   * definition is bound to. Nested calls use their own callee and authority. */
   uint8_t inner_to[20];
   uint8_t inner_value[32];
   uint8_t inner_from[20];
-  uint16_t outer_resume; /* the outer instruction that held the inner call */
   uint8_t depth;
-  uint8_t fetch_depth; /* 1 fetching the inner definition, 0 the outer */
-  uint8_t outer_tier;  /* the outer definition's tier while depth is 1 */
-  uint8_t review_tier; /* the lowest tier of every definition loaded */
-  bool outer_identity_confirmed;
-  bool outer_intent_confirmed;
-  bool resuming; /* the outer program restarts after its inner call */
+  uint8_t embedded_calls; /* reached so far, ERC7730_EMBED_MAX_CALLS at most */
+  uint8_t fetch_depth;    /* the level whose definition is being fetched */
+  uint8_t review_tier;    /* the lowest tier of every definition loaded */
+  bool resuming;          /* a level restarts after its inner call */
   /* Inner definition refused: the embedded field is refused. */
   bool inner_refused;
+  /* The level-d call is a Safe exec whose operation word is not 0 (CALL):
+   * its embedded call is a delegatecall, run as the Safe. */
+  bool safe_delegatecall;
+  bool safe_pays;     /* a signed refund or setup payment: refused */
+  bool safe_reviewed; /* this level showed the call it runs as the Safe */
+  /* A level-d setup()'s module call, as its calldata pass reads it: `to`,
+   * the offset of `data` within setup()'s arguments, data's length and first
+   * 36 bytes (UINT32_MAX: a word above 32 bits). An exec level keeps its
+   * `to`, the offset of its `data` and its value word here. */
+  uint8_t safe_module_to[20];
+  uint8_t safe_module_call[36];
+  uint32_t safe_module_at;
+  uint32_t safe_module_length;
+  /* A field whose value the definition states equals the transaction's
+   * native value (ERC7730_FORMATTER_FLAG_TX_VALUE) matched it and was shown,
+   * at the top level of a certified review. */
+  bool value_bound;
   uint8_t selection_kind : 4;
   uint8_t display_stage : 4;
   bool typed_data;
+  /* The signed request is EIP-712 even while a nested calldata definition
+   * is loaded. Inner ABI passes replay SafeTx.data through the typed-data
+   * walker; their full domain/message digest must match the outer review. */
+  bool typed_root;
+  uint32_t typed_length;
+  uint16_t batch_index;
+  bool batch_active;
+  uint8_t batch_depth;     /* the level whose field is that batch */
   bool calldata_validated; /* the first, validating calldata pass is done */
   bool intent_confirmed;
   bool identity_confirmed;
@@ -160,9 +266,24 @@ typedef struct {
   uint8_t reviewed_digest[32];
   bool reviewed_digest_set;
   bool signing_pass;
+  uint8_t allowance; /* ERC7730_ALLOWANCE_* */
+  uint8_t allowance_spender[20];
+  /* Bytes after the outer call's arguments, which its definition allows
+   * (identity.trailing_data); the same in every pass. */
+  uint32_t suffix_length;
+  union {
+    /* Calldata: the outer call's last bytes, which hold a suffix the review
+     * shows. */
+    uint8_t suffix_tail[ERC7730_SUFFIX_SHOWN_MAX];
+    /* Typed data under ERC7730_PROGRAM_FLAG_SETTLEMENT: what the order pays
+     * the signer, kept as its fields are shown. */
+    Erc7730Settle settle;
+  };
 } Erc7730Workflow;
 
-/* The single workflow shared by the FSM and ethereum.c. */
+/* One Ethereum workflow exists at a time. Keeping ownership here ensures FSM
+ * definition replies and ethereum.c calldata chunks operate on the same state.
+ */
 Erc7730Workflow* erc7730_workflow_state(void);
 
 bool erc7730_workflow_begin(Erc7730Workflow* workflow,
@@ -203,12 +324,23 @@ bool erc7730_workflow_restore_and_start_calldata(Erc7730Workflow* workflow,
 bool erc7730_workflow_restore_and_start_capture(Erc7730Workflow* workflow,
                                                 EthereumSignTx* tx,
                                                 const Erc7730Path* path);
-/* Capture the length of the array an iteration path walks. */
+/* Capture the element count of the array an iteration path walks (the path
+ * without its final "every element" step). */
 bool erc7730_workflow_restore_and_start_length(Erc7730Workflow* workflow,
                                                EthereumSignTx* tx,
                                                const Erc7730Path* path);
 bool erc7730_workflow_start_eip712_capture(Erc7730Workflow* workflow,
                                            const Erc7730Path* path);
+/* Typed data: capture the element count of the array an iteration path walks,
+ * as erc7730_workflow_restore_and_start_length does for calldata. */
+bool erc7730_workflow_start_eip712_length(Erc7730Workflow* workflow,
+                                          const Erc7730Path* path);
+bool erc7730_workflow_start_typed_inner(Erc7730Workflow* workflow,
+                                        const Erc7730Path* path, bool length);
+bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow);
+bool erc7730_safe_exec_selector(const uint8_t selector[4]);
+bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow);
+bool erc7730_workflow_safe_unshown(const Erc7730Workflow* workflow);
 /* One typed-data value ack. A value too long for one ack arrives in chunks
  * under the same member path: whole_len is the whole value's length, and
  * continuation marks every ack after the first. */
@@ -235,9 +367,23 @@ bool erc7730_workflow_calldata_waiting(const Erc7730Workflow* workflow,
                                        size_t* remaining);
 const Erc7730CatalogIdentity* erc7730_workflow_identity(
     const Erc7730Workflow* workflow);
+/* The signing pass of an allowance call (ethereum_isAllowanceSelector()) whose
+ * allowance policy already ran on the reviewed arguments:
+ * ethereum_signing_init(), which receives only the selector, need not refuse it
+ * for lacking them. */
+bool erc7730_workflow_allowance_checked(const Erc7730Workflow* workflow);
+/* The suffix of the pass just finished, which matched the reviewed digest,
+ * into `out`; 0 when there is none or it exceeds ERC7730_SUFFIX_SHOWN_MAX. */
+size_t erc7730_workflow_suffix(const Erc7730Workflow* workflow,
+                               uint8_t out[ERC7730_SUFFIX_SHOWN_MAX]);
 /* The tier the provenance screen shows. An inner definition is never shown
  * as more trusted than the outer definition that led to it. */
 uint8_t erc7730_workflow_tier(const Erc7730Workflow* workflow);
+/* An approve() whose definition shows the second word only as an ERC-721
+ * token id grants one token, not an UNLIMITED allowance. The device cannot
+ * tell an ERC-721 contract from an ERC-20 one, so only a KeepKey-certified
+ * definition may make that claim; a runtime one is annotation only. */
+bool erc7730_workflow_token_id_exempt(const Erc7730Workflow* workflow);
 /* Every definition this review loaded is KeepKey-certified (D-007). */
 bool erc7730_workflow_certified(const Erc7730Workflow* workflow);
 bool erc7730_workflow_preserve_selected_string(Erc7730Workflow* workflow,
@@ -248,22 +394,60 @@ bool erc7730_workflow_advance_display(Erc7730Workflow* workflow);
 /* Begin resolving the arguments of a selected, executable formatter. */
 bool erc7730_workflow_field_begin(Erc7730Workflow* workflow,
                                   const Erc7730Formatter* formatter);
-/* The class and bytes of the value just captured. */
+/* The class and bytes of the value just captured from calldata or typed data.
+ */
 bool erc7730_workflow_captured(const Erc7730Workflow* workflow,
                                Erc7730AbiCapture* capture, uint8_t* cls);
-/* Record the pending argument's value; a wrong class is refused. */
+/* Record the value of the pending argument of a multi-argument formatter.
+ * Values of the wrong class are refused, as the preload verifier already
+ * refused them. */
 bool erc7730_workflow_field_value(Erc7730Workflow* workflow, uint8_t cls,
                                   const uint8_t* value, size_t value_len);
-/* Fetch the inner definition (depth 1) or re-fetch the outer (depth 0). */
+/* Phase E2. Begin fetching the definition of the located embedded call
+ * (depth + 1), or the level above again after it (depth - 1). */
 bool erc7730_workflow_begin_fetch(Erc7730Workflow* workflow, uint8_t depth);
+/* Whether the field's located inner call may be fetched and clear-signed:
+ * a whole-word call with a selector, a callee, and a level left below. */
+bool erc7730_workflow_inner_fetchable(const Erc7730Workflow* workflow);
+/* Count one more embedded call of the review: false past
+ * ERC7730_EMBED_MAX_CALLS, which ends the review. */
+bool erc7730_workflow_count_embedded(Erc7730Workflow* workflow);
+/* The located inner call is a whole ERC-20 transfer(address,uint256) or
+ * approve(address,uint256) with a clean address word, that the device reads
+ * itself (native parsing) when no definition describes it. Never a Safe
+ * delegatecall. */
+bool erc7730_workflow_inner_token_call(const Erc7730Workflow* workflow);
+/* An embedded call with no data that the device describes completely
+ * without a definition: no callee at all (the zero address, as a Safe's
+ * setup() with no module), or a Safe exec that CALLs (operation 0) and so
+ * only sends the native value. The value is part of the description: the
+ * field must show it (amountPath), except for setup(), which moves none. */
+bool erc7730_workflow_inner_empty_call(const Erc7730Workflow* workflow);
+/* The level is a Safe setup() whose module call, read from its calldata, is
+ * Safe{Wallet}'s own: Safe's SafeToL2Setup with setupToL2(Safe's SafeL2),
+ * both pinned on the transaction's chain (eip712_safe_setup_to_l2). With
+ * `field`, also that the embedded call it holds is exactly that call. */
+bool erc7730_workflow_safe_setup_to_l2(const Erc7730Workflow* workflow,
+                                       const Erc7730Field* field);
+/* A TX_VALUE field: true when the value word equals this level's @.value.
+ * At the top level of a review this binds the transaction's value to the
+ * field (see erc7730_workflow_value_bound()). */
+bool erc7730_workflow_field_matches_tx_value(Erc7730Workflow* workflow);
+/* The signing pass of a KeepKey-certified calldata review that showed the
+ * transaction's native value as a field it matched: the amount screen may
+ * be skipped, the fee screen still states the value. */
+bool erc7730_workflow_value_bound(const Erc7730Workflow* workflow);
 /* Feed one fetched chunk. `none` is the host's "no such definition" reply. */
 Erc7730CatalogResult erc7730_workflow_fetch_feed(
     Erc7730Workflow* workflow, const EthereumClearSignDefinitionChunk* chunk,
     bool* complete, bool* none);
+/* The fetch completed: bind the inner definition to the embedded call and
+ * start its program, or restore the outer one. */
 bool erc7730_workflow_fetch_complete(Erc7730Workflow* workflow);
 /* Record the embedded calldata a completed locate pass found. */
 bool erc7730_workflow_field_embedded(Erc7730Workflow* workflow);
-/* Back to program selection within the field; drops the calldata stream. */
+/* Return from a completed capture pass to program selection within the same
+ * field, discarding the calldata stream. */
 bool erc7730_workflow_resume_field(Erc7730Workflow* workflow);
 /* Interpolated-intent parts counted by the last display selection. */
 uint16_t erc7730_workflow_intent_parts(const Erc7730Workflow* workflow);

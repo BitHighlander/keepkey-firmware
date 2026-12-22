@@ -131,6 +131,12 @@
     "encode_field": {"targets": ["pb_enc_*"]}
   },
 
+  "byte_tables": {
+    "_why": "Plain data the scan must skip. Four bytes of an AES table, or a font glyph's data pointer and width read at an odd offset, can spell a function address",
+    "sizes": {"sbox": 512, "t_shiftRows": 16, "t_shiftRows_D": 16},
+    "data_objects": ["*_font_0x*"]
+  },
+
   "not_called": {
     "vectors": {
       "_why": "vector table entries: exception handlers run in handler mode on the MSP; reset_handler is the entry",

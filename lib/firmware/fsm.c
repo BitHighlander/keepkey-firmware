@@ -551,8 +551,10 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       fsm_abort_signing_workflows();
       return true;
     case MessageType_MessageType_EthereumTxAck:
+      /* A typed root replays its inner calls from typed-data values only. */
       if (!ethereum_signing_isInProgress() &&
-          erc7730_workflow_state()->phase != ERC7730_WORKFLOW_CALLDATA)
+          (erc7730_workflow_state()->phase != ERC7730_WORKFLOW_CALLDATA ||
+           erc7730_workflow_state()->typed_root))
         return reject_stale_continuation("Signing not in progress");
       return true;
     case MessageType_MessageType_EthereumTypedDataStructAck:
@@ -692,7 +694,6 @@ static bool fsm_dispatchGate(MessageType msg_id) {
         case MessageType_MessageType_ZcashSignPCZT:
 #endif
           abort_signing_engines();
-          erc7730_catalog_clear_preload();
           signed_metadata_tokens_clear();
           contact_book_begin();
           break;
@@ -704,6 +705,15 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       return true;
   }
 }
+
+#if !BITCOIN_ONLY
+/* Only within one normal dispatch. The handler unwinds before the next
+ * chunk, so a definition with many display steps cannot grow the stack.
+ * Leave a host round trip after at most two complete local replays. */
+static uint8_t local_replays;
+static bool replay_pending;
+static void drain_local_replays(void);
+#endif
 
 /* An expired idle deadline must never serve a PIN-gated request. The main
  * loop checks it only once per pass, and a workflow defers it only while it
@@ -729,11 +739,16 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
   if (!fsm_dispatchGate(msg_id)) return false;
   if (signing && !fsm_workflowInProgress()) layoutHome();
   auto_lock_if_due();
+#if !BITCOIN_ONLY
+  local_replays = 2;
+#endif
   return true;
 }
 
 void keepkey_after_message_dispatch(void) {
 #if !BITCOIN_ONLY
+  drain_local_replays();
+  local_replays = 0;
   if (contact_book_consuming() && !fsm_workflowInProgress())
     contact_book_clear();
 #endif
@@ -832,16 +847,17 @@ static void abort_signing_engines(void) {
  * wipe code.
  *
  * A preloaded ERC-7730 definition is for the next signing request only, and
- * any message that reaches this abort discards it. Messages that return
- * earlier in keepkey_before_message_dispatch() keep it: the status requests
- * answered there (GetFeatures, GetCoinTable, unprotected Ping), an active
- * workflow's own acks, and the preload's own chunks and consumers. */
+ * any message that reaches this abort discards it
+ * (signed_metadata_tokens_clear() clears it with the certified metadata).
+ * Messages that return earlier in keepkey_before_message_dispatch() keep it:
+ * the status requests answered there (GetFeatures, GetCoinTable, unprotected
+ * Ping), an active workflow's own acks, and the preload's own chunks and
+ * consumers. */
 void fsm_abort_signing_workflows(void) {
   abort_signing_engines();
 #if !BITCOIN_ONLY
-  erc7730_catalog_clear_preload();
   contact_book_clear(); /* as the preload: next signing request only */
-  signed_metadata_tokens_clear(); /* likewise */
+  signed_metadata_tokens_clear(); /* likewise, and the preload with them */
 #endif
 }
 
@@ -869,13 +885,11 @@ void fsm_msgClearSession(ClearSession* msg) {
 #include "fsm_msg_crypto.h"
 #include "fsm_msg_debug.h"
 #if !BITCOIN_ONLY
-#if ZCASH_PRIVACY
 static void step_reply(MessageType id, const void* response) {
   if (msg_write(id, response)) return;
   fsm_abort_signing_workflows();
   layoutHome();
 }
-#endif
 
 #include "fsm_msg_ethereum.h"
 #include "fsm_msg_nano.h"

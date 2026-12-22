@@ -298,6 +298,7 @@ jobs:
         run: |
           python3 -B -m unittest tools/test_build_entrypoints.py
           python3 -B -m unittest scripts/test_preflight_cppcheck.py
+          python3 -B tools/erc7730-validate/check_revocations.py
           python3 -B -m unittest discover -s unittests/firmware -p test_eip712_corpus_gen.py -v
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.
           pip install --quiet --require-hashes -r tools/requirements-sram.txt
@@ -818,7 +819,8 @@ jobs:
 
       # Official ERC-7730 registry, pinned to an exact commit (never a moving
       # branch). 9f37816a is the registry revision whose bounded-include
-      # expansion yields 1,450 calldata formats. It lands in
+      # expansion yields the 1,450 calldata formats asserted by
+      # test_official_registry_all_calldata_formats_reach_firmware. It lands in
       # the build context, so the python-keepkey image carries it. Bitcoin-only
       # has no ERC-7730 engine and neither fetches nor needs it.
       - name: Fetch pinned ERC-7730 registry

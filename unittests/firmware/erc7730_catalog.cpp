@@ -4,16 +4,17 @@ extern "C" {
 #include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_program.h"
 #include "keepkey/board/memory.h"
+#include "keepkey/board/messages.h"
+#include "keepkey/firmware/eip712_stream.h"
+void keepkey_after_message_dispatch(void);
 #include "keepkey/firmware/erc7730_workflow.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/storage.h"
-#include "keepkey/firmware/fsm.h"
-#include "keepkey/firmware/erc7730_workflow.h"
-#include "keepkey/board/memory.h"
 #include "messages-ethereum.pb.h"
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/secp256k1.h"
 #include "trezor/crypto/sha2.h"
+#include "trezor/crypto/sha3.h"
 void setup(void);
 }
 
@@ -22,6 +23,7 @@ void setup(void);
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -479,36 +481,84 @@ class Erc7730SigningHandlers : public ::testing::Test {
   }
 };
 
-TEST_F(Erc7730SigningHandlers,
-       CertifiedAllowancesFailBeforeDefinitionReplayOrConsent) {
+TEST_F(Erc7730SigningHandlers, LegacyJsonIsDisabled) {
+  Ethereum712TypesValues request{};
+  fsm_msgEthereum712TypesValues(&request);
+  Failure response{};
+  ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_Failure,
+                                     Failure_fields, &response));
+  EXPECT_EQ(FailureType_Failure_Other, response.code);
+  EXPECT_STREQ("Structured EIP-712 disabled pending canonical display hardening",
+               response.message);
+}
+
+// Resuming a typed-data root after an inner call needs its domain's
+// verifyingContract (@.to). Without one the review ends there: the workflow
+// fails, and the preload and identity go with it.
+TEST_F(Erc7730SigningHandlers, TypedResumeWithoutDomainFactsFails) {
+  const uint8_t selector[4] = {0x12, 0x34, 0x56, 0x78};
+  EthereumSignTx tx;
+  prepare(selector, &tx);
+  Erc7730CatalogIdentity identity{};
+  ASSERT_TRUE(erc7730_catalog_preloaded(&identity));
+  eip712_stream_abort();  // no typed data: no domain facts
+  static Erc7730Workflow workflow;
+  workflow = Erc7730Workflow{};
+  workflow.phase = ERC7730_WORKFLOW_FETCH;
+  workflow.typed_root = true;
+  workflow.depth = 1;
+  workflow.fetch_depth = 0;
+  memcpy(workflow.frames[0].definition_id, identity.definition_id, 32);
+  memcpy(&workflow.identity, &identity, sizeof(identity));
+  EXPECT_FALSE(erc7730_workflow_fetch_complete(&workflow));
+  EXPECT_EQ(workflow.phase, ERC7730_WORKFLOW_FAILED);
+  EXPECT_FALSE(erc7730_catalog_preloaded(&identity));
+  const Erc7730CatalogIdentity none{};
+  EXPECT_EQ(0, memcmp(&workflow.identity, &none, sizeof(none)));
+}
+
+// 7.17: an approve() or increaseAllowance() definition starts its replay like
+// any other, with the allowance policy armed for the first calldata pass; a
+// short recognized allowance is refused before review begins.
+TEST_F(Erc7730SigningHandlers, CertifiedAllowancesStartDefinitionReplay) {
   const uint8_t selectors[][4] = {
       {0x09, 0x5e, 0xa7, 0xb3},   // approve
       {0x39, 0x50, 0x93, 0x51}};  // increaseAllowance
   for (const auto& selector : selectors) {
-    EthereumSignTx tx;
-    prepare(selector, &tx);
-    ASSERT_FALSE(HasFatalFailure());
-    ASSERT_TRUE(kkconfirm_preload(0, 0));
-    fsm_test_clearLastFailure();
-    kkconfirm_capture_start();
-    fsm_msgEthereumSignTx(&tx);
-    EXPECT_TRUE(kkconfirm_capture_finish().empty());
-    EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
-    EXPECT_STREQ("ERC-7730 approval not supported",
-                 fsm_test_lastFailureMessage());
-    EXPECT_FALSE(erc7730_workflow_active(erc7730_workflow_state()));
-    Erc7730CatalogIdentity identity = {};
-    EXPECT_FALSE(erc7730_catalog_preloaded(&identity));
-    Failure refusal = {};
-    ASSERT_TRUE(kkconfirm_readResponse(MessageType_MessageType_Failure,
-                                       Failure_fields, &refusal));
-    EXPECT_EQ(FailureType_Failure_SyntaxError, refusal.code);
-    EXPECT_STREQ("ERC-7730 approval not supported", refusal.message);
-    EthereumTxRequest signature = {};
-    EXPECT_FALSE(
-        kkconfirm_readResponse(MessageType_MessageType_EthereumTxRequest,
-                               EthereumTxRequest_fields, &signature));
-    EXPECT_EQ(0, kkconfirm_drain());
+    for (uint32_t length : {68u, 67u}) {
+      EthereumSignTx tx;
+      prepare(selector, &tx);
+      ASSERT_FALSE(HasFatalFailure());
+      tx.data_length = length;
+      ASSERT_TRUE(kkconfirm_preload(0, 0));
+      fsm_test_clearLastFailure();
+      kkconfirm_capture_start();
+      fsm_msgEthereumSignTx(&tx);
+      EXPECT_TRUE(kkconfirm_capture_finish().empty());
+      const Erc7730Workflow* workflow = erc7730_workflow_state();
+      if (length < 68) {
+        EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+        EXPECT_STREQ("Unable to start ERC-7730 verification",
+                     fsm_test_lastFailureMessage());
+        EXPECT_EQ(ERC7730_WORKFLOW_FAILED, workflow->phase);
+        Failure response = {};
+        EXPECT_TRUE(kkconfirm_readResponse(MessageType_MessageType_Failure,
+                                           Failure_fields, &response));
+        EXPECT_EQ(0, kkconfirm_drain());
+        fsm_abort_workflows();
+        continue;
+      }
+      EXPECT_EQ(0, fsm_test_lastFailureCode());
+      EXPECT_EQ(ERC7730_WORKFLOW_REPLAY, workflow->phase);
+      EXPECT_EQ(ERC7730_ALLOWANCE_CALL, (unsigned)workflow->allowance);
+      EXPECT_FALSE(erc7730_workflow_allowance_checked(workflow));
+      EthereumClearSignDefinitionRequest request = {};
+      EXPECT_TRUE(kkconfirm_readResponse(
+          MessageType_MessageType_EthereumClearSignDefinitionRequest,
+          EthereumClearSignDefinitionRequest_fields, &request));
+      EXPECT_EQ(0, kkconfirm_drain());
+      fsm_abort_workflows();
+    }
   }
 }
 
@@ -529,6 +579,39 @@ TEST_F(Erc7730SigningHandlers,
       MessageType_MessageType_EthereumClearSignDefinitionRequest,
       EthereumClearSignDefinitionRequest_fields, &request));
   EXPECT_EQ(0, kkconfirm_drain());
+}
+
+// Header byte 6 holds flags: TRAILING_DATA (bit 0), for calldata definitions
+// only, which the identity carries to the runtime; and SETTLEMENT (bit 1),
+// for typed data only.
+TEST(Erc7730Catalog, TrailingDataFlagIsCalldataOnly) {
+  SignedFixture fixture;
+  loadRuntimeSigner(&fixture, "Flag signer");
+  for (uint8_t flags : {0, 1, 2, 3, 0x80}) {
+    auto program = minimalProgram();
+    program[6] = flags;
+    Erc7730CatalogIdentity identity{};
+    const Erc7730CatalogResult result =
+        feedIdentity(signedEnvelope(fixture, program), &identity);
+    EXPECT_EQ(result, flags <= ERC7730_PROGRAM_FLAG_TRAILING_DATA
+                          ? ERC7730_CATALOG_COMPLETE
+                          : ERC7730_CATALOG_BAD_PROGRAM)
+        << (int)flags;
+    if (result == ERC7730_CATALOG_COMPLETE)
+      EXPECT_EQ(identity.trailing_data, flags != 0);
+  }
+  auto typed = minimalProgram();
+  typed[6] = ERC7730_PROGRAM_FLAG_TRAILING_DATA;
+  typed[7] = ERC7730_DEFINITION_EIP712;
+  for (size_t i = 42; i < 70; i++) typed[i] = 0x5a;  // a type hash
+  EXPECT_EQ(feedAll(envelope(typed), 9), ERC7730_CATALOG_BAD_PROGRAM);
+  typed[6] = 0;
+  EXPECT_EQ(feedAll(envelope(typed), 9), ERC7730_CATALOG_UNTRUSTED);
+  // 7.17: SETTLEMENT (bit 1) is typed data's only flag.
+  typed[6] = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+  EXPECT_EQ(feedAll(envelope(typed), 9), ERC7730_CATALOG_UNTRUSTED);
+  typed[6] |= ERC7730_PROGRAM_FLAG_TRAILING_DATA;
+  EXPECT_EQ(feedAll(envelope(typed), 9), ERC7730_CATALOG_BAD_PROGRAM);
 }
 
 TEST(Erc7730Catalog, SignatureAuthenticatesProgramUnderLoadedDelegateKey) {
@@ -920,10 +1003,9 @@ TEST(Erc7730Catalog, RejectsMalformedOrAliasedAbiGraphsWhileStreaming) {
   EXPECT_EQ(feedAll(envelope(p), 19), ERC7730_CATALOG_BAD_PROGRAM);
 
   // root -> tuple -> uint256, each child after its parent: accepted.
-  p = withAbi(minimalProgram(),
-              {8, 0, 0, 0, 1, 0, 1, 0, 0,   // root -> node 1
-               8, 0, 0, 0, 2, 0, 1, 0, 0,   // tuple -> node 2
-               1, 1, 0, 0, 0, 0, 0, 0, 0},  // uint256
+  p = withAbi(minimalProgram(), {8, 0, 0, 0, 1, 0, 1, 0, 0,   // root -> node 1
+                                 8, 0, 0, 0, 2, 0, 1, 0, 0,   // tuple -> node 2
+                                 1, 1, 0, 0, 0, 0, 0, 0, 0},  // uint256
               3);
   EXPECT_EQ(feedAll(envelope(p), 43), ERC7730_CATALOG_UNTRUSTED);
 
@@ -937,10 +1019,9 @@ TEST(Erc7730Catalog, RejectsMalformedOrAliasedAbiGraphsWhileStreaming) {
   EXPECT_EQ(feedAll(envelope(p), 43), ERC7730_CATALOG_BAD_PROGRAM);
 
   // A tuple that is its own only parent.
-  p = withAbi(minimalProgram(),
-              {8, 0, 0, 0, 1, 0, 1, 0, 0,   // root -> node 1
-               1, 1, 0, 0, 0, 0, 0, 0, 0,   // uint256
-               8, 0, 0, 0, 2, 0, 1, 0, 0},  // tuple -> itself
+  p = withAbi(minimalProgram(), {8, 0, 0, 0, 1, 0, 1, 0, 0,   // root -> node 1
+                                 1, 1, 0, 0, 0, 0, 0, 0, 0,   // uint256
+                                 8, 0, 0, 0, 2, 0, 1, 0, 0},  // tuple -> itself
               2);
   EXPECT_EQ(feedAll(envelope(p), 43), ERC7730_CATALOG_BAD_PROGRAM);
 
@@ -1170,6 +1251,228 @@ TEST(Erc7730Catalog, PreloadSlotFailsClosedAndCanRestartAtOffsetZero) {
   EXPECT_FALSE(erc7730_catalog_preloaded(&identity));
 }
 
+namespace {
+
+std::vector<uint8_t> unhex(const char* hex) {
+  std::vector<uint8_t> out;
+  for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) {
+    char byte[3] = {hex[i], hex[i + 1], 0};
+    out.push_back((uint8_t)strtoul(byte, nullptr, 16));
+  }
+  return out;
+}
+
+class Erc7730ReplayCache : public ::testing::Test {
+ protected:
+  CertifiedFixture signer{};
+  uint8_t id[32]{};
+  uint32_t total = 0;
+
+  void SetUp() override {
+    erc7730_catalog_clear_preload();
+    makeCertifiedFixture(&signer);
+    clearsign_root_set_test_root(signer.root_pubkey);
+  }
+
+  void TearDown() override {
+    erc7730_catalog_clear_preload();
+    clearsign_root_set_test_root(nullptr);
+    signed_metadata_clear_signers();
+    EXPECT_TRUE(storage_setPolicy("AdvancedMode", false));
+  }
+
+  std::vector<uint8_t> certify(const std::vector<uint8_t>& p) {
+    return certifiedEnvelope(signer, p,
+                             rootCert(signer.root_key, signer.delegate.pubkey));
+  }
+
+  // Pad with sorted, unused strings, leaving the signed intent unchanged.
+  std::vector<uint8_t> boundaryProgram(size_t target) {
+    std::vector<std::vector<uint8_t>> strings{{'T', 'e', 's', 't'}};
+    const size_t base = envelope(minimalProgram()).size();
+    if (target <= base + 2) return {};
+    size_t extra = target - base;
+    while (extra > ERC7730_PROGRAM_MAX_STRING_LENGTH + 2) {
+      strings.emplace_back(100, 'a' + strings.size());
+      extra -= 102;  // Each string has a two-byte length prefix.
+    }
+    strings.emplace_back(extra - 2, 'a' + strings.size());
+    return programWithStrings(strings);
+  }
+
+  void expectNoChunk(uint32_t offset, uint32_t length) {
+    size_t n = 99;
+    EXPECT_EQ(nullptr, erc7730_catalog_cached_chunk(offset, length, &n));
+    EXPECT_EQ(0u, n);
+  }
+
+  void preload(const std::vector<uint8_t>& e) {
+    const auto hash = digest(e);
+    uint32_t next = 0;
+    bool complete = false;
+    while (next < e.size()) {
+      const size_t n = std::min<size_t>(137, e.size() - next);
+      const uint32_t end = next + n;
+      ASSERT_EQ(
+          end == e.size() ? ERC7730_CATALOG_COMPLETE : ERC7730_CATALOG_MORE,
+          erc7730_catalog_preload_chunk(hash.data(), next, e.size(),
+                                        e.data() + next, n, &next, &complete));
+      ASSERT_EQ(end, next);
+      ASSERT_EQ(end == e.size(), complete);
+      expectNoChunk(0, e.size());
+      if (!complete)
+        EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+    }
+  }
+
+  void replay(const std::vector<uint8_t>& e, bool cached) {
+    ASSERT_TRUE(erc7730_catalog_preloaded_replay_begin(id, &total));
+    ASSERT_EQ(e.size(), total);
+    ASSERT_EQ(0, memcmp(id, digest(e).data(), sizeof(id)));
+    uint32_t next = 0;
+    bool complete = false;
+    while (next < total) {
+      expectNoChunk(next + 1, total);
+      expectNoChunk(next, total - 1);
+      if (next) expectNoChunk(0, total);
+      const size_t n =
+          std::min<size_t>(ERC7730_TRANSPORT_CHUNK_MAX, total - next);
+      const uint8_t* data = e.data() + next;
+      if (cached) {
+        size_t length = 0;
+        const auto* chunk = erc7730_catalog_cached_chunk(next, total, &length);
+        ASSERT_NE(nullptr, chunk);
+        ASSERT_EQ(n, length);
+        EXPECT_EQ(0, memcmp(chunk, data, n));
+        data = chunk;
+      } else {
+        expectNoChunk(next, total);
+      }
+      const uint32_t end = next + n;
+      uint32_t offset;
+      const uint8_t* program;
+      size_t length;
+      ASSERT_EQ(end == total ? ERC7730_CATALOG_COMPLETE : ERC7730_CATALOG_MORE,
+                erc7730_catalog_preloaded_replay_feed(id, next, total, data, n,
+                                                      &next, &complete, &offset,
+                                                      &program, &length));
+      ASSERT_EQ(end, next);
+      ASSERT_EQ(end == total, complete);
+    }
+    expectNoChunk(0, total);
+    Erc7730CatalogIdentity accepted{};
+    ASSERT_TRUE(erc7730_catalog_preloaded(&accepted));
+    EXPECT_EQ(0, memcmp(accepted.definition_id, id, sizeof(id)));
+  }
+};
+
+TEST_F(Erc7730ReplayCache, CertifiedBoundaryReplaysExactOrderedChunks) {
+  const auto e = certify(boundaryProgram(ERC7730_REPLAY_CACHE_BYTES));
+  ASSERT_EQ(ERC7730_REPLAY_CACHE_BYTES, e.size());
+  auto input = e;
+  ASSERT_NO_FATAL_FAILURE(preload(input));
+  std::fill(input.begin(), input.end(), 0);
+  ASSERT_NO_FATAL_FAILURE(replay(e, true));
+  ASSERT_NO_FATAL_FAILURE(replay(e, true));
+  erc7730_catalog_clear_preload();
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+}
+
+TEST_F(Erc7730ReplayCache, FailedReplacementCannotRestorePriorCache) {
+  auto e = certify(minimalProgram());
+  ASSERT_NO_FATAL_FAILURE(preload(e));
+  ASSERT_TRUE(erc7730_catalog_preloaded_replay_begin(id, &total));
+  size_t n = 0;
+  ASSERT_NE(nullptr, erc7730_catalog_cached_chunk(0, total, &n));
+
+  e[e.size() - 2] ^= 1;  // Corrupt the signature and recompute the envelope ID.
+  const auto hash = digest(e);
+  uint32_t next = 0;
+  bool complete = false;
+  ASSERT_EQ(ERC7730_CATALOG_MORE,
+            erc7730_catalog_preload_chunk(hash.data(), 0, total, e.data(),
+                                          total - 1, &next, &complete));
+  expectNoChunk(0, total);
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+  ASSERT_EQ(ERC7730_CATALOG_UNTRUSTED,
+            erc7730_catalog_preload_chunk(hash.data(), total - 1, total,
+                                          &e.back(), 1, &next, &complete));
+  EXPECT_FALSE(complete);
+  expectNoChunk(0, total);
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+}
+
+TEST_F(Erc7730ReplayCache, CorruptReplayClearsTheAuthenticatedSlot) {
+  const auto e = certify(minimalProgram());
+  ASSERT_NO_FATAL_FAILURE(preload(e));
+  ASSERT_TRUE(erc7730_catalog_preloaded_replay_begin(id, &total));
+  size_t n;
+  const auto* chunk = erc7730_catalog_cached_chunk(0, total, &n);
+  ASSERT_NE(nullptr, chunk);
+  ASSERT_EQ(e.size(), n);
+  std::vector<uint8_t> corrupted(chunk, chunk + n);
+  corrupted[n - 2] ^= 1;  // Delegate signature
+  uint32_t next, offset;
+  bool complete;
+  const uint8_t* program;
+  size_t length;
+  EXPECT_EQ(ERC7730_CATALOG_UNTRUSTED,
+            erc7730_catalog_preloaded_replay_feed(
+                id, 0, total, corrupted.data(), n, &next, &complete, &offset,
+                &program, &length));
+  EXPECT_FALSE(complete);
+  EXPECT_EQ(nullptr, program);
+  EXPECT_EQ(0u, length);
+  expectNoChunk(0, total);
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_waiting(id, &next, &total));
+  EXPECT_FALSE(erc7730_catalog_preloaded_replay_begin(id, &total));
+}
+
+TEST_F(Erc7730ReplayCache, OversizeAndRuntimeDefinitionsRequireHostReplay) {
+  const auto large = certify(boundaryProgram(ERC7730_REPLAY_CACHE_BYTES + 1));
+  ASSERT_EQ(ERC7730_REPLAY_CACHE_BYTES + 1, large.size());
+  ASSERT_NO_FATAL_FAILURE(preload(large));
+  ASSERT_NO_FATAL_FAILURE(replay(large, false));
+
+  ASSERT_NO_FATAL_FAILURE(preload(certify(minimalProgram())));
+  SignedFixture runtime;
+  loadRuntimeSigner(&runtime, "Runtime signer");
+  const auto small = signedEnvelope(runtime, minimalProgram());
+  ASSERT_LT(small.size(), ERC7730_REPLAY_CACHE_BYTES);
+  ASSERT_NO_FATAL_FAILURE(preload(small));
+  ASSERT_NO_FATAL_FAILURE(replay(small, false));
+}
+
+TEST_F(Erc7730ReplayCache, RevokedBodyRefusedUnderNewProofAndSigners) {
+  // Original withheld 1inch cancellation program on Ethereum mainnet.
+  auto p = unhex(
+      "433737330102000100000000000000000001111111125421ca6dc452d289314280a0f8"
+      "842a65c3cf804300000000000000000000000000000000000000000000000000000000"
+      "6626696469ffad9c74da99b76f5d5fb3b7bae72f9ca3d7e6f369a735c34b6630ad99f0"
+      "1f8f87d432c0e2f4ffe92e6c5611aa7ec3e5811e4721a8045a20cf0c98e3b0c44298fc"
+      "1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855000000010000000000"
+      "0000000701000000290002001743616e63656c20616c6c206c696d6974206f72646572"
+      "73000c4f7264657273206d616b65720200000014000208000000010001000001006000"
+      "000000000003000000060001020000010600000009000101000101010000070000001a"
+      "000301000000ffffffff040000010000ffff0a00ffffffffffff080000002100010100"
+      "1c0000000000000001111111125421ca6dc452d289314280a0f8842a65090000001600"
+      "020002000100000000000100030001020000000017");
+  EXPECT_EQ(ERC7730_CATALOG_BAD_PROGRAM, feedAll(certify(p), 1));
+  SignedFixture runtime;
+  loadRuntimeSigner(&runtime, "Runtime signer");
+  const std::vector<std::vector<uint8_t>> proof{std::vector<uint8_t>(32, 42)};
+  EXPECT_EQ(ERC7730_CATALOG_BAD_PROGRAM,
+            feedAll(signedEnvelope(runtime, p, proof), 37));
+
+  // A re-signed, distinct leaf for the same selector remains admissible.
+  p[70] ^= 1;  // Source hash
+  EXPECT_EQ(ERC7730_CATALOG_COMPLETE, feedAll(certify(p), 1));
+  EXPECT_EQ(ERC7730_CATALOG_COMPLETE,
+            feedAll(signedEnvelope(runtime, p, proof), 37));
+}
+
+}  // namespace
+
 TEST(Erc7730Catalog, CalldataIdentityMatchesExactLookupTuple) {
   Erc7730CatalogIdentity identity{};
   identity.kind = ERC7730_DEFINITION_CALLDATA;
@@ -1208,6 +1511,55 @@ TEST(Erc7730Catalog, CalldataIdentityMatchesExactLookupTuple) {
   memset(identity.contract_address, 0, sizeof(identity.contract_address));
   EXPECT_FALSE(erc7730_catalog_matches_calldata(
       &identity, 1, identity.contract_address, selector));
+}
+
+TEST(Erc7730Catalog, CertifiedWildcardRemainsAnAnnotation) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  TestRoot root(fixture.root_pubkey);
+  auto program = minimalProgram();
+  program[18] = 0;
+  memcpy(program.data() + 38, "\x6a\x76\x12\x02", 4);
+  auto e = certifiedEnvelope(
+      fixture, program, rootCert(fixture.root_key, fixture.delegate.pubkey));
+  Erc7730CatalogIdentity identity{};
+  ASSERT_EQ(feedIdentity(e, &identity), ERC7730_CATALOG_COMPLETE);
+  EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
+}
+
+/* A zero header contract describes a call at any address, but only for the
+ * Safe's own functions and the ERC-4626 four.
+ * setDomainVerifier(bytes32,address) is the extensible fallback handler's,
+ * reached through every Safe. */
+TEST(Erc7730Catalog, AnyAddressCoversSafeSettingsAndNothingElse) {
+  Erc7730CatalogIdentity identity{};
+  identity.kind = ERC7730_DEFINITION_CALLDATA;
+  identity.chain_id = 1;
+  uint8_t safe[20];
+  memset(safe, 0x5a, sizeof(safe));
+  const uint8_t covered[][4] = {{0x6a, 0x76, 0x12, 0x02},
+                                {0x0d, 0x58, 0x2f, 0x13},
+                                {0xf0, 0x8a, 0x03, 0x23},
+                                {0x33, 0x65, 0x58, 0x2c},
+                                {0x6e, 0x55, 0x3f, 0x65}};
+  for (const auto& selector : covered) {
+    memcpy(identity.selector_or_type_hash, selector, 4);
+    EXPECT_TRUE(erc7730_catalog_matches_calldata(&identity, 1, safe, selector));
+    EXPECT_FALSE(
+        erc7730_catalog_matches_calldata(&identity, 10, safe, selector));
+  }
+  /* Never any-address: transfer(address,uint256), which names its contract,
+   * and selectors outside the list, among them near misses (0x3365582d is
+   * one bit from setDomainVerifier, 0x95ea7b30 approve shifted a nibble). */
+  const uint8_t refused[][4] = {{0xa9, 0x05, 0x9c, 0xbb},
+                                {0x0d, 0x0d, 0x98, 0x00},
+                                {0x33, 0x65, 0x58, 0x2d},
+                                {0x95, 0xea, 0x7b, 0x30}};
+  for (const auto& selector : refused) {
+    memcpy(identity.selector_or_type_hash, selector, 4);
+    EXPECT_FALSE(
+        erc7730_catalog_matches_calldata(&identity, 1, safe, selector));
+  }
 }
 
 TEST(Erc7730Catalog, Eip712IdentityMatchesOnlyDeviceProvenFacts) {
@@ -1280,6 +1632,49 @@ TEST(Erc7730Catalog, ExtractsProgramOnlyFromEnvelopeReplayChunks) {
 
   EXPECT_FALSE(erc7730_catalog_program_chunk(
       &identity, UINT32_MAX, bytes.data(), 2, &offset, &data, &length));
+}
+
+TEST(Erc7730Catalog, ReplayIsContiguousAndFailsClosedBeforeAuthentication) {
+  const auto program = minimalProgram();
+  const auto signed_envelope = envelope(program);
+  const auto id = digest(signed_envelope);
+  Erc7730CatalogIdentity expected{};
+  memcpy(expected.definition_id, id.data(), id.size());
+  expected.program_length = (uint32_t)program.size();
+  expected.envelope_length = (uint32_t)signed_envelope.size();
+  Erc7730CatalogReplay replay;
+  erc7730_catalog_replay_begin(&replay, &expected);
+  EXPECT_LE(sizeof(replay), 1024u);
+
+  Erc7730CatalogIdentity accepted{};
+  uint32_t program_offset = 99;
+  const uint8_t* program_data = reinterpret_cast<const uint8_t*>(1);
+  size_t program_length = 99;
+  ASSERT_EQ(erc7730_catalog_replay_feed(
+                &replay, id.data(), 0, (uint32_t)signed_envelope.size(),
+                signed_envelope.data(), 11, &program_offset, &program_data,
+                &program_length, &accepted),
+            ERC7730_CATALOG_MORE);
+  EXPECT_EQ(program_offset, 0u);
+  ASSERT_EQ(program_length, 1u);
+  EXPECT_EQ(*program_data, program[0]);
+
+  EXPECT_EQ(erc7730_catalog_replay_feed(
+                &replay, id.data(), 12, (uint32_t)signed_envelope.size(),
+                signed_envelope.data() + 11, 1, &program_offset, &program_data,
+                &program_length, &accepted),
+            ERC7730_CATALOG_BAD_SEQUENCE);
+  EXPECT_EQ(program_length, 0u);
+  EXPECT_EQ(program_data, nullptr);
+
+  erc7730_catalog_replay_begin(&replay, &expected);
+  EXPECT_EQ(erc7730_catalog_replay_feed(
+                &replay, id.data(), 0, (uint32_t)signed_envelope.size(),
+                signed_envelope.data(), signed_envelope.size(), &program_offset,
+                &program_data, &program_length, &accepted),
+            ERC7730_CATALOG_UNTRUSTED);
+  EXPECT_EQ(program_length, 0u);
+  EXPECT_EQ(program_data, nullptr);
 }
 
 namespace {
@@ -1446,10 +1841,68 @@ TEST(Erc7730Catalog, VerifierRejectsDuplicateDomainFieldLikeLoader) {
   EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
 }
 
-// The preload verifier and the runtime consult one capability table, so
-// every shape the runtime cannot execute is refused before the first screen.
-// Each refusal below is paired with the runtime check that would have refused
-// it mid-review.
+// Typed data with no contract (verifyingContract 0x0: Hyperliquid's off-chain
+// exchange) may list the zero deployment, and only when the definition also
+// pins the domain name to a signed string. Calldata still can never name 0x0.
+TEST(Erc7730Catalog, ZeroDeploymentIsTypedDataBoundToItsDomainName) {
+  // Literal 0: a string literal naming string 0 ("Test").
+  auto typed = programWithTable(4, {4, 0, 2, 0, 0}, 1);
+  typed[7] = ERC7730_DEFINITION_EIP712;
+  for (size_t i = 38; i < 70; i++) typed[i] = 0x5a;  // a type hash
+  typed[18] = 0;  // zero ("domain-wide") header contract
+  const auto zero = deployment(1, 0x00);
+  auto with = [&](const std::vector<uint8_t>& program,
+                  const std::vector<uint8_t>& constraints, uint16_t count) {
+    std::vector<uint8_t> records = zero;
+    records.insert(records.end(), constraints.begin(), constraints.end());
+    return replaceTable(program, 8, records, (uint16_t)(count + 1u));
+  };
+  // name == literal 0, version absent: pinned, accepted.
+  auto p = with(typed, {2, 0, 4, 1, 1, 0, 0, 2, 0, 4, 2, 2, 0xff, 0xff}, 2);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
+  // The replay loader then requires the zero verifyingContract to be listed.
+  uint8_t none[20] = {0};
+  EXPECT_TRUE(loadProgram(p, 1, none));
+  none[19] = 1;
+  EXPECT_FALSE(loadProgram(p, 1, none));
+  // No domain constraint at all: refused.
+  p = replaceTable(typed, 8, zero, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // Version pinned but no name: refused.
+  p = with(typed, {2, 0, 4, 2, 1, 0, 0}, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // Name required to be absent (operation 2), not pinned: refused.
+  p = with(typed, {2, 0, 4, 1, 2, 0xff, 0xff}, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // A calldata definition can never list the zero deployment, even with a
+  // domain-shaped record beside it.
+  auto calldata = typed;
+  calldata[7] = ERC7730_DEFINITION_CALLDATA;
+  for (size_t i = 38; i < 70; i++) calldata[i] = i < 42 ? 0xaa : 0;
+  p = with(calldata, {2, 0, 4, 1, 1, 0, 0}, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // A listed nonzero deployment beside a zero one still needs the name pin.
+  std::vector<uint8_t> both = deployment(1, 0x00);
+  const auto listed = deployment(1, 0x11);
+  both.insert(both.end(), listed.begin(), listed.end());
+  p = replaceTable(typed, 8, both, 2);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // Block 6 evm-decode.5: the name bound to a literal that is no string (the
+  // integer 7) pins nothing: the runtime never matches a name to it, so the
+  // definition is refused here rather than at every signature.
+  auto integer = typed;
+  integer = replaceTable(integer, 4, {1, 0, 1, 7}, 1);
+  p = with(integer, {2, 0, 4, 1, 1, 0, 0, 2, 0, 4, 2, 2, 0xff, 0xff}, 2);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  // The same integer literal beside a listed nonzero deployment needs no pin.
+  p = replaceTable(integer, 8, listed, 1);
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
+}
+
+// Phase 0 of the ERC-7730 formatter plan: the preload verifier and the
+// runtime consult one capability table, so every shape the runtime cannot
+// execute is refused before the first screen. Each refusal below is paired
+// with the runtime check that would have refused it mid-review.
 TEST(Erc7730Catalog, PreloadRefusesDisplayInstructionsTheRuntimeCannotRun) {
   const std::vector<uint8_t> path = {1, 1, 0xff, 0xff, 1, 0, 0, 0, 0};
   EXPECT_EQ(feedAll(envelope(rawFieldProgram(path)), 7),
@@ -1547,7 +2000,7 @@ TEST(Erc7730Catalog, PreloadRefusesDisplayInstructionsTheRuntimeCannotRun) {
   const std::vector<std::vector<uint8_t>> unterminated = {
       {1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff},  // intent
       {1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff,   // intent
-       4, 0, 0, 0, 0,    0,    0xff, 0xff},  // field
+       4, 0, 0, 0, 0, 0, 0xff, 0xff},        // field
   };
   for (const auto& display : unterminated) {
     const uint16_t count = (uint16_t)(display.size() / 8u);
@@ -1582,10 +2035,11 @@ TEST(Erc7730Catalog, PreloadRefusesFormatterKindsTheRuntimeCannotRun) {
   formatter.arguments[0] = {1, 1, 0};
   formatter.kind = 1;
   EXPECT_TRUE(erc7730_cap_formatter(&formatter));
-  for (uint8_t kind = 2; kind <= 14; kind++) {
+  for (uint8_t kind = 2; kind <= 15; kind++) {
     // A lone uint256 value runs as amount, date (a timestamp) or duration.
     // tokenAmount, nftName, unit and enum lack a required argument,
-    // addressName needs an address, and kinds 9 and 11-14 never run.
+    // addressName needs an address, solanaAddress (15) needs a bytes32, and
+    // kinds 9 and 11-14 never run.
     const bool runs = kind == 2 || kind == 5 || kind == 6;
     auto p =
         replaceTable(rawFieldProgram(path), 6, {kind, 0, 1, 1, 1, 0, 0}, 1);
@@ -1593,7 +2047,8 @@ TEST(Erc7730Catalog, PreloadRefusesFormatterKindsTheRuntimeCannotRun) {
               runs ? ERC7730_CATALOG_UNTRUSTED : ERC7730_CATALOG_BAD_PROGRAM)
         << (int)kind;
     formatter.kind = kind;
-    EXPECT_EQ(erc7730_cap_formatter(&formatter), runs || kind == 10)
+    EXPECT_EQ(erc7730_cap_formatter(&formatter),
+              runs || kind == 10 || kind == 15)
         << (int)kind;
   }
   // raw with a second, signer-supplied operand is not raw.
@@ -1603,6 +2058,74 @@ TEST(Erc7730Catalog, PreloadRefusesFormatterKindsTheRuntimeCannotRun) {
   EXPECT_FALSE(erc7730_cap_formatter(&formatter));
   formatter.argument_count = 0;
   EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+}
+
+TEST(Erc7730Catalog, SolanaAddressFormatterAcceptsOnlyAFixedBytesValue) {
+  // Kind 15 shows a bytes32 as base58. The verifier knows a value's ABI leaf
+  // kind (the width is checked when the value arrives), so it must accept
+  // bytesN and nothing else, and no argument other than the value.
+  EXPECT_TRUE(erc7730_cap_value(15, 1, ERC7730_CLASS_FIXED_BYTES));
+  const uint8_t others[] = {ERC7730_CLASS_NONE,      ERC7730_CLASS_UINT,
+                            ERC7730_CLASS_INT,       ERC7730_CLASS_ADDRESS,
+                            ERC7730_CLASS_BOOL,      ERC7730_CLASS_BYTES,
+                            ERC7730_CLASS_STRING,    ERC7730_CLASS_STRING_REF,
+                            ERC7730_CLASS_UINT_SMALL};
+  for (uint8_t cls : others)
+    EXPECT_FALSE(erc7730_cap_value(15, 1, cls)) << (int)cls;
+  for (uint8_t role = 2; role <= 23; role++)
+    EXPECT_FALSE(erc7730_cap_value(15, role, ERC7730_CLASS_FIXED_BYTES))
+        << (int)role;
+  EXPECT_EQ(erc7730_cap_formatter_flags(15), 0u);
+  EXPECT_EQ(erc7730_cap_formatter_roles(15), 2u);  // role 1 only
+  // No other kind reads a fixed-bytes value as an address or an amount.
+  for (uint8_t kind : {2, 3, 4, 5, 6, 7, 8, 10, 13})
+    EXPECT_FALSE(erc7730_cap_value(kind, 1, ERC7730_CLASS_FIXED_BYTES))
+        << (int)kind;
+  EXPECT_TRUE(erc7730_cap_value(1, 1, ERC7730_CLASS_FIXED_BYTES));  // raw
+  // A signer constant never stands in for the value.
+  Erc7730Formatter formatter = {};
+  formatter.kind = 15;
+  formatter.argument_count = 1;
+  formatter.arguments[0] = {1, 1, 0};
+  EXPECT_TRUE(erc7730_cap_formatter(&formatter));
+  formatter.arguments[0] = {1, 3, 0};  // a program string, not a path
+  EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+  formatter.kind = 17;  // the next free kind does not exist
+  formatter.arguments[0] = {1, 1, 0};
+  EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+}
+
+/* Kind 16 (alpha): a packed Uniswap V3 path, shown token by token. Only a
+ * bytes value, only role 1, no flags. tokenAmount may name its token as an
+ * end of such a path (the last under V3_PATH_LAST). */
+TEST(Erc7730Catalog, UniswapV3PathFormatterAcceptsOnlyABytesValue) {
+  EXPECT_TRUE(erc7730_cap_value(16, 1, ERC7730_CLASS_BYTES));
+  for (uint8_t cls :
+       {ERC7730_CLASS_UINT, ERC7730_CLASS_INT, ERC7730_CLASS_ADDRESS,
+        ERC7730_CLASS_BOOL, ERC7730_CLASS_FIXED_BYTES, ERC7730_CLASS_STRING,
+        ERC7730_CLASS_STRING_REF, ERC7730_CLASS_UINT_SMALL})
+    EXPECT_FALSE(erc7730_cap_value(16, 1, cls)) << (int)cls;
+  for (uint8_t role = 2; role <= 23; role++)
+    EXPECT_FALSE(erc7730_cap_value(16, role, ERC7730_CLASS_BYTES)) << (int)role;
+  EXPECT_EQ(erc7730_cap_formatter_flags(16), 0u);
+  EXPECT_EQ(erc7730_cap_formatter_roles(16), 2u);  // role 1 only
+  Erc7730Formatter formatter = {};
+  formatter.kind = 16;
+  formatter.argument_count = 1;
+  formatter.arguments[0] = {1, 1, 0};
+  EXPECT_TRUE(erc7730_cap_formatter(&formatter));
+  formatter.arguments[0] = {1, 2, 0};  // a literal, not a path
+  EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+  formatter.arguments[0] = {1, 1, 0};
+  formatter.flags = ERC7730_FORMATTER_FLAG_V3_PATH_LAST;
+  EXPECT_FALSE(erc7730_cap_formatter(&formatter));
+  // tokenAmount: the token may be a bytes path; V3_PATH_LAST picks its end.
+  EXPECT_TRUE(erc7730_cap_value(3, 2, ERC7730_CLASS_BYTES));
+  EXPECT_EQ(
+      erc7730_cap_formatter_flags(3) & ERC7730_FORMATTER_FLAG_V3_PATH_LAST,
+      ERC7730_FORMATTER_FLAG_V3_PATH_LAST);
+  EXPECT_FALSE(erc7730_cap_value(3, 1, ERC7730_CLASS_BYTES));
+  EXPECT_FALSE(erc7730_cap_value(10, 1, ERC7730_CLASS_BYTES));
 }
 
 TEST(Erc7730Catalog, PreloadWalksEveryPathAgainstTheAbi) {
@@ -1700,8 +2223,44 @@ std::vector<uint8_t> tokenProgram(const std::vector<uint8_t>& formatter,
 
 }  // namespace
 
-// Arguments of tokenAmount and addressName, from container and literal
-// values. Every
+// 7.17: ERC-721 approve(to, tokenId) shares approve()'s selector. The identity
+// says when a definition shows argument 1 (after a one-word argument 0) only
+// as an nftName token id, so the allowance policy does not call it UNLIMITED.
+TEST(Erc7730Catalog, IdentityNotesASecondWordShownOnlyAsATokenId) {
+  SignedFixture fixture;
+  loadRuntimeSigner(&fixture, "NFT signer");
+  const struct {
+    std::vector<uint8_t> formatters;
+    uint16_t count;
+    bool token_id;
+  } cases[] = {
+      {{4, 0, 2, 1, 1, 0, 1, 3, 1, 0, 0}, 1, true},   // nftName([1], [0])
+      {{4, 0, 2, 1, 1, 0, 1, 3, 1, 0, 3}, 1, true},   // collection @.to
+      {{3, 0, 2, 1, 1, 0, 1, 2, 1, 0, 0}, 1, false},  // tokenAmount of [1]
+      {{1, 0, 1, 1, 1, 0, 1}, 1, false},              // raw [1]
+      {{1, 0, 1, 1, 1, 0, 0}, 1, false},              // [1] not shown at all
+      {{1, 0, 1, 1, 1, 0, 0,                          // displayed raw address
+        4, 0, 2, 1, 1, 0, 1, 3, 1, 0, 0},             // unused NFT formatter
+       2,
+       false},
+      {{4, 0, 2, 1, 1, 0, 1, 3, 1, 0, 0,  // nftName and raw [1]
+        1, 0, 1, 1, 1, 0, 1},
+       2,
+       false},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.formatters.size());
+    auto p = replaceTable(tokenProgram({1, 0, 1, 1, 1, 0, 0}), 6, c.formatters,
+                          c.count);
+    Erc7730CatalogIdentity identity{};
+    ASSERT_EQ(feedIdentity(signedEnvelope(fixture, p), &identity),
+              ERC7730_CATALOG_COMPLETE);
+    EXPECT_EQ(identity.second_word_token_id, c.token_id);
+  }
+}
+
+// Phase A: arguments of tokenAmount and addressName, from container and
+// literal values. Every
 // argument is type-checked at preload against the class the runtime needs, so
 // a mistyped program is refused before the first screen. Each refusal below
 // has an accepted neighbour differing only in the offending byte.
@@ -1781,26 +2340,31 @@ TEST(Erc7730Catalog, PreloadTypeChecksAddressNameAndRawLiterals) {
       ERC7730_CATALOG_BAD_PROGRAM);  // raw bytes literals are not executed
 }
 
-TEST(Erc7730Catalog, ContainersAreCalldataOnly) {
+// Calldata reads @.from, @.to and @.value; typed data only @.to, the domain's
+// verifyingContract (7.17).
+TEST(Erc7730Catalog, TypedDataHasOnlyTheToContainer) {
   const std::vector<uint8_t> two_paths = {
       1, 1, 0xff, 0xff, 1, 0, 0, 0, 0,  // token
       1, 1, 0xff, 0xff, 1, 0, 0, 0, 1,  // amount
   };
-  auto with_container = two_paths;
-  with_container.insert(with_container.end(), {2, 0, 0, 2});  // @.to
-  for (uint8_t kind : {(uint8_t)ERC7730_DEFINITION_CALLDATA,
-                       (uint8_t)ERC7730_DEFINITION_EIP712}) {
-    auto control =
-        replaceTable(tokenProgram({10, 0, 1, 1, 1, 0, 0}), 3, two_paths, 2);
-    auto p = replaceTable(tokenProgram({10, 0, 1, 1, 1, 0, 0}), 3,
-                          with_container, 3);
-    control[7] = p[7] = kind;
-    EXPECT_EQ(feedAll(envelope(control), 9), ERC7730_CATALOG_UNTRUSTED)
-        << (int)kind;
-    EXPECT_EQ(feedAll(envelope(p), 9), kind == ERC7730_DEFINITION_CALLDATA
-                                           ? ERC7730_CATALOG_UNTRUSTED
-                                           : ERC7730_CATALOG_BAD_PROGRAM)
-        << (int)kind;
+  for (uint8_t container : {1, 2, 3}) {
+    auto with_container = two_paths;
+    with_container.insert(with_container.end(), {2, 0, 0, container});
+    for (uint8_t kind : {(uint8_t)ERC7730_DEFINITION_CALLDATA,
+                         (uint8_t)ERC7730_DEFINITION_EIP712}) {
+      auto control =
+          replaceTable(tokenProgram({10, 0, 1, 1, 1, 0, 0}), 3, two_paths, 2);
+      auto p = replaceTable(tokenProgram({10, 0, 1, 1, 1, 0, 0}), 3,
+                            with_container, 3);
+      control[7] = p[7] = kind;
+      EXPECT_EQ(feedAll(envelope(control), 9), ERC7730_CATALOG_UNTRUSTED)
+          << (int)kind;
+      EXPECT_EQ(feedAll(envelope(p), 9),
+                kind == ERC7730_DEFINITION_CALLDATA || container == 2
+                    ? ERC7730_CATALOG_UNTRUSTED
+                    : ERC7730_CATALOG_BAD_PROGRAM)
+          << (int)kind << " " << (int)container;
+    }
   }
 }
 
@@ -1862,7 +2426,7 @@ Erc7730CatalogResult phaseC(const std::vector<uint8_t>& formatter,
 
 }  // namespace
 
-// Every argument of amount, nftName, date, duration, unit and enum
+// Phase C: every argument of amount, nftName, date, duration, unit and enum
 // is type-checked at preload, including the values the runtime interprets:
 // a date encoding must be "timestamp" or "blockheight", unit decimals must
 // fit a byte, and an enum map is bounded.
@@ -1945,33 +2509,162 @@ std::vector<uint8_t> displays(
   return out;
 }
 
-// Opening a frame (the second display instruction) must leave the path
-// classes in signature[] untouched.
-void expectFrameKeepsPathClasses(const std::vector<uint8_t>& program) {
-  const auto signed_envelope = envelope(program);
-  const auto id = digest(signed_envelope);
-  Erc7730CatalogVerifier verifier;
-  Erc7730CatalogIdentity identity = {};
-  erc7730_catalog_begin(&verifier, id.data(), signed_envelope.size());
-  const size_t before_begin = 10u + sectionOffset(program, 7) + 5u + 2u + 8u;
-  ASSERT_EQ(erc7730_catalog_feed(&verifier, 0, signed_envelope.data(),
-                                 before_begin, &identity),
-            ERC7730_CATALOG_MORE);
-  uint8_t classes[5];
-  memcpy(classes, verifier.signature, sizeof(classes));
-  ASSERT_EQ(
-      erc7730_catalog_feed(&verifier, before_begin,
-                           signed_envelope.data() + before_begin, 8, &identity),
-      ERC7730_CATALOG_MORE);
-  EXPECT_EQ(memcmp(classes, verifier.signature, sizeof(classes)), 0);
-  erc7730_catalog_abort(&verifier);
-}
-
 }  // namespace
 
-// An iteration walks one array, reached through tuples only, in a
-// calldata definition; every field inside reads that array, and a field that
-// iterates appears only inside an iteration.
+// 7.17: a typed-data definition opts in to the settlement review with header
+// flag SETTLEMENT; only then may its fields carry a SETTLE role, one each, on
+// a kind that holds the role's value. The identity carries the flag.
+TEST(Erc7730Catalog, SettlementRolesNeedTheTypedDataOptIn) {
+  const std::vector<uint8_t> begin_a = {7, 0, 0, 0, 0xff, 0xff, 0, 3};
+  const std::vector<uint8_t> field_a = {4, 0, 0, 0, 0, 0, 0xff, 0xff};
+  const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
+  const auto program = [&](uint8_t program_flags, uint8_t kind, uint8_t flags) {
+    auto p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
+    const uint8_t raw = ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
+                        ERC7730_FORMATTER_FLAG_SETTLE_ID;
+    const uint8_t formatter = flags & raw ? 1 : 10;
+    p = replaceTable(p, 6, {formatter, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    p[6] = program_flags;
+    p[7] = kind;
+    return p;
+  };
+  const uint8_t typed = ERC7730_DEFINITION_EIP712;
+  const uint8_t calldata = ERC7730_DEFINITION_CALLDATA;
+  const uint8_t on = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+  const uint8_t to = ERC7730_FORMATTER_FLAG_SETTLE_TO;
+  const struct {
+    uint8_t program_flags, kind, flags;
+    Erc7730CatalogResult result;
+  } cases[] = {
+      {on, typed, 0, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, to, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, to | ERC7730_FORMATTER_FLAG_RECIPIENT,
+       ERC7730_CATALOG_UNTRUSTED},
+      // A role without the opt-in, two roles, a role the kind cannot hold;
+      // 4 is no role (an item is given when it has no recipient).
+      {0, typed, to, ERC7730_CATALOG_BAD_PROGRAM},
+      {on, typed, 4, ERC7730_CATALOG_BAD_PROGRAM},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_ID, ERC7730_CATALOG_UNTRUSTED},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
+                      ERC7730_FORMATTER_FLAG_SETTLE_ID,
+       ERC7730_CATALOG_BAD_PROGRAM},
+      {on, typed, ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT,
+       ERC7730_CATALOG_BAD_PROGRAM},
+      {on, typed, 0x80, ERC7730_CATALOG_BAD_PROGRAM},
+      // Calldata never settles.
+      {on, calldata, 0, ERC7730_CATALOG_BAD_PROGRAM},
+      {0, calldata, to, ERC7730_CATALOG_BAD_PROGRAM},
+  };
+  for (const auto& c : cases) {
+    EXPECT_EQ(feedAll(envelope(program(c.program_flags, c.kind, c.flags)), 11),
+              c.result)
+        << (int)c.program_flags << " " << (int)c.kind << " " << (int)c.flags;
+  }
+  SignedFixture fixture;
+  loadRuntimeSigner(&fixture, "Settle signer");
+  for (uint8_t flags : {(uint8_t)0, on}) {
+    Erc7730CatalogIdentity identity{};
+    ASSERT_EQ(feedIdentity(signedEnvelope(fixture, program(flags, typed, 0)),
+                           &identity),
+              ERC7730_CATALOG_COMPLETE);
+    EXPECT_EQ(identity.settlement, flags != 0);
+  }
+}
+
+// 7.17: a certified definition of Seaport's OrderComponents must opt in to
+// the settlement review. Without it a drainer order (an NFT for 1 wei to a
+// stranger) reads as calm as a real listing under "Verified by KeepKey".
+TEST(Erc7730Catalog, CertifiedSeaportOrderNeedsTheSettlementReview) {
+  static const char type[] =
+      "OrderComponents(address offerer,address zone,OfferItem[] offer,"
+      "ConsiderationItem[] consideration,uint8 orderType,uint256 startTime,"
+      "uint256 endTime,bytes32 zoneHash,uint256 salt,bytes32 conduitKey,uint256 counter)"
+      "ConsiderationItem(uint8 itemType,address token,uint256 identifierOrCriteria,"
+      "uint256 startAmount,uint256 endAmount,address recipient)"
+      "OfferItem(uint8 itemType,address token,uint256 identifierOrCriteria,"
+      "uint256 startAmount,uint256 endAmount)";
+  uint8_t seaport[32];
+  keccak_256(reinterpret_cast<const uint8_t*>(type), sizeof(type) - 1, seaport);
+  const auto typed = [](const uint8_t* type_hash, uint8_t flags) {
+    auto p = minimalProgram();
+    p[6] = flags;
+    p[7] = ERC7730_DEFINITION_EIP712;
+    std::copy(type_hash, type_hash + 32, p.begin() + 38);
+    return p;
+  };
+  uint8_t other[32];
+  memcpy(other, seaport, 32);
+  other[31] ^= 1;
+  const uint8_t on = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+  {
+    CertifiedFixture fixture;
+    makeCertifiedFixture(&fixture);
+    TestRoot root(fixture.root_pubkey);
+    const auto cert = rootCert(fixture.root_key, fixture.delegate.pubkey);
+    const struct {
+      const uint8_t* type_hash;
+      uint8_t flags;
+      Erc7730CatalogResult result;
+    } cases[] = {
+        {seaport, 0, ERC7730_CATALOG_BAD_PROGRAM},
+        {seaport, on, ERC7730_CATALOG_COMPLETE},
+        {other, 0, ERC7730_CATALOG_COMPLETE},
+    };
+    for (const auto& c : cases) {
+      Erc7730CatalogIdentity identity{};
+      EXPECT_EQ(feedIdentity(certifiedEnvelope(
+                                 fixture, typed(c.type_hash, c.flags), cert),
+                             &identity),
+                c.result)
+          << (int)c.flags << " " << (c.type_hash == seaport);
+      if (c.result == ERC7730_CATALOG_COMPLETE)
+        EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_KEEPKEY);
+    }
+  }
+  // The runtime tier is the host's own signer, shown as not verified: not
+  // bound.
+  SignedFixture fixture;
+  loadRuntimeSigner(&fixture, "Seaport signer");
+  Erc7730CatalogIdentity identity{};
+  EXPECT_EQ(feedIdentity(signedEnvelope(fixture, typed(seaport, 0)), &identity),
+            ERC7730_CATALOG_COMPLETE);
+  EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
+}
+
+// Block 6 p1.2: a SETTLE role reads every element of an array. A definition
+// that marked Seaport's offer.[0] alone would list the first item given and
+// leave the others out of "You give:"; it is refused at preload.
+TEST(Erc7730Catalog, ReviewB6SettlementRolesReadEveryElement) {
+  const std::vector<uint8_t> field_a = {4, 0, 0, 0, 0, 0, 0xff, 0xff};
+  const std::vector<uint8_t> begin_a = {7, 0, 0, 0, 0xff, 0xff, 0, 3};
+  const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
+  const uint8_t to = ERC7730_FORMATTER_FLAG_SETTLE_TO;
+  for (uint8_t flags : {(uint8_t)0, to}) {
+    SCOPED_TRACE((int)flags);
+    // a.[0]: one element picked, shown outside any iteration.
+    auto p = iterationProgram(displays({field_a}), 3, 0);
+    p = replaceTable(p, 3,
+                     {1, 2, 0xff, 0xff, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,  // a.[0]
+                      1, 2, 0xff, 0xff, 1, 0, 0, 0, 1, 2},             // b.[]
+                     2);
+    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    p[6] = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+    p[7] = ERC7730_DEFINITION_EIP712;
+    EXPECT_EQ(feedAll(envelope(p), 11),
+              flags ? ERC7730_CATALOG_BAD_PROGRAM : ERC7730_CATALOG_UNTRUSTED);
+    // Control: a.[], every element, in an iteration.
+    p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
+    p = replaceTable(p, 6, {10, flags, 1, 1, 1, 0, 0, 10, 0, 1, 1, 1, 0, 1}, 2);
+    p[6] = ERC7730_PROGRAM_FLAG_SETTLEMENT;
+    p[7] = ERC7730_DEFINITION_EIP712;
+    EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
+  }
+}
+
+// Phase D: an iteration walks one array, reached through tuples only, in a
+// calldata or (7.17) typed-data definition; every field inside reads that
+// array, and a field that iterates appears only inside an iteration.
 TEST(Erc7730Catalog, PreloadChecksIterationAgainstTheArrayItWalks) {
   const std::vector<uint8_t> begin_a = {7, 0, 0, 0, 0xff, 0xff, 0, 3};
   const std::vector<uint8_t> field_a = {4, 0, 0, 0, 0, 0, 0xff, 0xff};
@@ -1979,7 +2672,14 @@ TEST(Erc7730Catalog, PreloadChecksIterationAgainstTheArrayItWalks) {
   const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
   auto p = iterationProgram(displays({begin_a, field_a, end}), 5, 1);
   EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
-  // Typed data never iterates.
+  // 7.17: typed data iterates too (Seaport's offer[] and consideration[]),
+  // under the same rules.
+  p[7] = ERC7730_DEFINITION_EIP712;
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_UNTRUSTED);
+  p = iterationProgram(displays({begin_a, field_b, end}), 5, 1);
+  p[7] = ERC7730_DEFINITION_EIP712;
+  EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
+  p = iterationProgram(displays({field_a}), 3, 0);
   p[7] = ERC7730_DEFINITION_EIP712;
   EXPECT_EQ(feedAll(envelope(p), 11), ERC7730_CATALOG_BAD_PROGRAM);
   // A field inside that reads another array.
@@ -2012,8 +2712,25 @@ TEST(Erc7730Catalog, DisplayFramesPreservePathClasses) {
   const std::vector<uint8_t> begin_a = {7, 0, 0, 0, 0xff, 0xff, 0, 3};
   const std::vector<uint8_t> field_a = {4, 0, 0, 0, 0, 0, 0xff, 0xff};
   const std::vector<uint8_t> end = {8, 0, 0, 1, 0xff, 0xff, 0xff, 0xff};
-  expectFrameKeepsPathClasses(
-      iterationProgram(displays({begin_a, field_a, end}), 5, 1));
+  const auto program =
+      iterationProgram(displays({begin_a, field_a, end}), 5, 1);
+  const auto signed_envelope = envelope(program);
+  const auto id = digest(signed_envelope);
+  Erc7730CatalogVerifier verifier;
+  Erc7730CatalogIdentity identity = {};
+  erc7730_catalog_begin(&verifier, id.data(), signed_envelope.size());
+  const size_t before_begin = 10u + sectionOffset(program, 7) + 5u + 2u + 8u;
+  ASSERT_EQ(erc7730_catalog_feed(&verifier, 0, signed_envelope.data(),
+                                 before_begin, &identity),
+            ERC7730_CATALOG_MORE);
+  uint8_t classes[5];
+  memcpy(classes, verifier.signature, sizeof(classes));
+  ASSERT_EQ(erc7730_catalog_feed(&verifier, before_begin,
+                                 signed_envelope.data() + before_begin,
+                                 begin_a.size(), &identity),
+            ERC7730_CATALOG_MORE);
+  EXPECT_EQ(memcmp(classes, verifier.signature, sizeof(classes)), 0);
+  erc7730_catalog_abort(&verifier);
 }
 
 TEST(Erc7730Catalog, IterationPathsReachTheirArrayThroughTuplesOnly) {
@@ -2037,8 +2754,9 @@ TEST(Erc7730Catalog, IterationPathsReachTheirArrayThroughTuplesOnly) {
   EXPECT_EQ(feedAll(envelope(outer), 11), ERC7730_CATALOG_UNTRUSTED);
 }
 
-// Shapes that would fail mid-review, or take a fact from the wrong source,
-// are decided at preload. Each refusal sits next to its accepted neighbour.
+// Audit remediation (Phases 0-E): shapes that preloaded and then failed
+// mid-review, or took a fact from the wrong source, are now decided at
+// preload. Each refusal sits next to its accepted neighbour.
 TEST(Erc7730Catalog, OnlyARawFieldShowsASignerConstant) {
   // A formatter shows a value the device decodes. amount(literal) of one or
   // two bytes is refused; amount(the uint256 argument) and raw(literal) run.
@@ -2232,7 +2950,44 @@ TEST(Erc7730Catalog, GroupFramesPreservePathClasses) {
   auto program = replaceTable(
       rawFieldProgram({1, 1, 0xff, 0xff, 1, 0, 0, 0, 0}), 7, group, 5);
   program[sectionOffset(program, 9) + 5 + 18] = 1;
-  expectFrameKeepsPathClasses(program);
+  const auto signed_envelope = envelope(program);
+  const auto id = digest(signed_envelope);
+  Erc7730CatalogVerifier verifier;
+  Erc7730CatalogIdentity identity = {};
+  erc7730_catalog_begin(&verifier, id.data(), signed_envelope.size());
+  const size_t before_begin = 10u + sectionOffset(program, 7) + 5u + 2u + 8u;
+  ASSERT_EQ(erc7730_catalog_feed(&verifier, 0, signed_envelope.data(),
+                                 before_begin, &identity),
+            ERC7730_CATALOG_MORE);
+  uint8_t classes[5];
+  memcpy(classes, verifier.signature, sizeof(classes));
+  ASSERT_EQ(
+      erc7730_catalog_feed(&verifier, before_begin,
+                           signed_envelope.data() + before_begin, 8, &identity),
+      ERC7730_CATALOG_MORE);
+  EXPECT_EQ(memcmp(classes, verifier.signature, sizeof(classes)), 0);
+  erc7730_catalog_abort(&verifier);
+}
+
+TEST(Erc7730Catalog, ValidatesNestedGroupControlFlowAndRejectsBadReturns) {
+  auto p = minimalProgram();
+  const std::vector<uint8_t> display = {
+      1,  0, 0,    0,    0xff, 0xff, 0xff, 0xff,  // intent
+      5,  0, 0xff, 0xff, 0xff, 0xff, 0,    4,     // outer begin -> pc 4
+      5,  0, 0xff, 0xff, 0xff, 0xff, 0,    3,     // inner begin -> pc 3
+      6,  0, 0,    2,    0xff, 0xff, 0xff, 0xff,  // inner end -> pc 2
+      6,  0, 0,    1,    0xff, 0xff, 0xff, 0xff,  // outer end -> pc 1
+      10, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,  // end
+  };
+  p = replaceTable(p, 7, display, 6);
+  p[sectionOffset(p, 9) + 5 + 18] = 2;
+  EXPECT_EQ(feedAll(envelope(p), 17), ERC7730_CATALOG_UNTRUSTED);
+
+  auto malformed = display;
+  malformed[3 * 8 + 3] = 1;  // inner end returns to the outer begin
+  p = replaceTable(minimalProgram(), 7, malformed, 6);
+  p[sectionOffset(p, 9) + 5 + 18] = 2;
+  EXPECT_EQ(feedAll(envelope(p), 17), ERC7730_CATALOG_BAD_PROGRAM);
 }
 
 // D-007 through the FSM: what a host sees for a definition on each tier, with
@@ -2254,6 +3009,10 @@ struct ScopedWallet {
   uint8_t* previous = emulator_flash_base;
   ScopedWallet() {
     emulator_flash_base = bytes.data();
+    // The first preload of the process initialises the board, fsm and USB,
+    // which resets storage: do it before the wallet is loaded, so a test
+    // passes alone as it does after another suite (as HiveScreens::SetUp).
+    EXPECT_TRUE(kkconfirm_preload(0, 0));
     storage_init();
     storage_setMnemonic("all all all all all all all all all all all all");
   }
@@ -2271,6 +3030,9 @@ struct SignRun {
   std::string message;
   int screens = 0;
   bool signature = false;
+  int wire_chunks = 0;
+  bool first_request = false;
+  std::vector<uint8_t> signed_hash;
   std::vector<std::string> bodies;
 };
 
@@ -2280,12 +3042,32 @@ std::vector<uint8_t> word(uint8_t low) {
   return w;
 }
 
+// The cache runs at dispatch cleanup, after the original handler unwinds.
+// Exercise that path with the normal decode buffer ownership and session gate.
+template <typename T, typename Handler>
+void signingMessage(bool dispatch, MessageType type, Handler handler,
+                    T* message) {
+  if (!dispatch) return handler(message);
+  auto* buffer = msg_acquire_decode_buffer();
+  ASSERT_NE(nullptr, buffer);
+  static_assert(sizeof(T) <= MAX_DECODE_SIZE, "oversized test message");
+  memcpy(buffer, message, sizeof(T));
+  const bool allowed = keepkey_before_message_dispatch(type);
+  if (allowed) handler(reinterpret_cast<T*>(buffer));
+  keepkey_after_message_dispatch();
+  msg_release_decode_buffer();
+  EXPECT_TRUE(allowed);
+}
+
 // Preloads `e`, then signs a call of minimalProgram()'s selector with
 // `args` on `chain`. `tamper_signing_pass` changes one byte the host sends on
-// the final, signing pass.
-SignRun signWithDefinition(const std::vector<uint8_t>& e,
-                           const std::vector<uint8_t>& args, uint64_t chain = 1,
-                           bool tamper_signing_pass = false) {
+// the final, signing pass. `interrupt`, when set, runs once in place of the
+// host's answer to the first definition chunk the device asks for.
+SignRun signWithDefinition(
+    const std::vector<uint8_t>& e, const std::vector<uint8_t>& args,
+    uint64_t chain = 1, bool tamper_signing_pass = false, bool dispatch = false,
+    std::function<void(const EthereumClearSignDefinitionChunk&)> interrupt =
+        {}) {
   SignRun run;
   fsm_test_clearLastFailure();
   EXPECT_TRUE(kkconfirm_preload(kScreenBudget, 0));
@@ -2301,7 +3083,9 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
     chunk.data.size = (pb_size_t)std::min<size_t>(ERC7730_TRANSPORT_CHUNK_MAX,
                                                   e.size() - offset);
     memcpy(chunk.data.bytes, e.data() + offset, chunk.data.size);
-    fsm_msgEthereumClearSignDefinition(&chunk);
+    signingMessage(dispatch,
+                   MessageType_MessageType_EthereumClearSignDefinition,
+                   fsm_msgEthereumClearSignDefinition, &chunk);
     if (fsm_test_lastFailureCode() != 0) break;
     offset += chunk.data.size;
   }
@@ -2325,7 +3109,8 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
     tx.data_length = 4 + (uint32_t)args.size();
     tx.data_initial_chunk.size = 4;
     memcpy(tx.data_initial_chunk.bytes, "\xaa\xbb\xcc\xdd", 4);
-    fsm_msgEthereumSignTx(&tx);
+    signingMessage(dispatch, MessageType_MessageType_EthereumSignTx,
+                   fsm_msgEthereumSignTx, &tx);
   }
 
   Erc7730Workflow* workflow = erc7730_workflow_state();
@@ -2334,6 +3119,10 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
     uint32_t offset = 0, total = 0;
     size_t remaining = 0;
     if (erc7730_workflow_waiting(workflow, id_wanted, &offset, &total)) {
+      if (guard == 0 && offset == 0 && total == e.size() &&
+          memcmp(id_wanted, id.data(), 32) == 0)
+        run.first_request = true;
+      run.wire_chunks++;
       EthereumClearSignDefinitionChunk chunk{};
       chunk.definition_id.size = 32;
       memcpy(chunk.definition_id.bytes, id_wanted, 32);
@@ -2342,7 +3131,14 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
       chunk.data.size = (pb_size_t)std::min<size_t>(ERC7730_TRANSPORT_CHUNK_MAX,
                                                     total - offset);
       memcpy(chunk.data.bytes, e.data() + offset, chunk.data.size);
-      fsm_msgEthereumClearSignDefinitionChunk(&chunk);
+      if (interrupt) {
+        interrupt(chunk);
+        interrupt = {};
+        continue;
+      }
+      signingMessage(dispatch,
+                     MessageType_MessageType_EthereumClearSignDefinitionChunk,
+                     fsm_msgEthereumClearSignDefinitionChunk, &chunk);
     } else if (erc7730_workflow_calldata_waiting(workflow, &remaining)) {
       const size_t at = workflow->outer_received;
       EthereumTxAck ack{};
@@ -2351,7 +3147,8 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
       memcpy(ack.data_chunk.bytes, args.data() + at, ack.data_chunk.size);
       if (tamper_signing_pass && workflow->signing_pass)
         ack.data_chunk.bytes[ack.data_chunk.size - 1] ^= 1;
-      fsm_msgEthereumTxAck(&ack);
+      signingMessage(dispatch, MessageType_MessageType_EthereumTxAck,
+                     fsm_msgEthereumTxAck, &ack);
     } else {
       break;
     }
@@ -2368,6 +3165,9 @@ SignRun signWithDefinition(const std::vector<uint8_t>& e,
                                   EthereumTxRequest_fields, &response))
         break;
       run.signature = response.has_signature_r && response.has_signature_s;
+      if (run.signature && response.has_hash)
+        run.signed_hash.assign(response.hash.bytes,
+                               response.hash.bytes + response.hash.size);
     }
   }
   fsm_abort_workflows();
@@ -2401,7 +3201,7 @@ TEST(Erc7730Certified, SignsWithoutAdvancedModeAndShowsItsScreens) {
   EXPECT_TRUE(shows(run, "describes this transaction."));
   EXPECT_TRUE(shows(run, "Test"));
   EXPECT_FALSE(shows(run, "NOT verified by KeepKey"));
-  EXPECT_TRUE(shows(run, "Send message to 0x1100"));
+  EXPECT_TRUE(shows(run, "Send request to 0x1100"));
   EXPECT_EQ(run.screens, 4);
   EXPECT_EQ(run.bodies.size(), 4u);
 
@@ -2412,6 +3212,104 @@ TEST(Erc7730Certified, SignsWithoutAdvancedModeAndShowsItsScreens) {
   EXPECT_TRUE(advanced.signature);
   EXPECT_EQ(advanced.bodies, run.bodies);
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+}
+
+TEST(Erc7730Certified, CachedDispatchKeepsHostProofAndReview) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  TestRoot root(fixture.root_pubkey);
+  ScopedWallet wallet;
+  const auto e =
+      certifiedEnvelope(fixture, minimalProgram(),
+                        rootCert(fixture.root_key, fixture.delegate.pubkey));
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  ASSERT_LE(e.size(), ERC7730_TRANSPORT_CHUNK_MAX);
+  const SignRun wire = signWithDefinition(e, word(42));
+  ASSERT_TRUE(wire.signature) << wire.message;
+  const SignRun local = signWithDefinition(e, word(42), 1, false, true);
+  ASSERT_TRUE(local.signature) << local.message;
+  EXPECT_TRUE(local.first_request);
+  EXPECT_GE(local.wire_chunks, 1);
+  EXPECT_LT(local.wire_chunks, wire.wire_chunks);
+  EXPECT_EQ(wire.bodies, local.bodies);
+  EXPECT_EQ(wire.screens, local.screens);
+  ASSERT_EQ(32u, wire.signed_hash.size());
+  EXPECT_EQ(wire.signed_hash, local.signed_hash);
+
+  const SignRun changed = signWithDefinition(e, word(42), 1, true, true);
+  EXPECT_EQ("ERC-7730 calldata does not match definition", changed.message);
+  EXPECT_FALSE(changed.signature);
+}
+
+// A message through the dispatch gate, as signingMessage() sends it; the
+// handler runs only if the gate lets it through. True when it did.
+template <typename T, typename Handler>
+bool dispatched(MessageType type, Handler handler, T* message) {
+  auto* buffer = msg_acquire_decode_buffer();
+  EXPECT_NE(nullptr, buffer);
+  if (!buffer) return false;
+  memcpy(buffer, message, sizeof(T));
+  const bool allowed = keepkey_before_message_dispatch(type);
+  if (allowed) handler(reinterpret_cast<T*>(buffer));
+  keepkey_after_message_dispatch();
+  msg_release_decode_buffer();
+  return allowed;
+}
+
+// The cached replay ends with its session. After a Cancel, or an EthereumTxAck
+// the device did not ask for, the definition chunk it had asked for is
+// refused as stale and nothing is signed. A transport reset alone ends
+// nothing: the replay goes on and signs exactly what it would have.
+TEST(Erc7730Certified, CachedReplayEndsWithItsSession) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  TestRoot root(fixture.root_pubkey);
+  ScopedWallet wallet;
+  const auto e =
+      certifiedEnvelope(fixture, minimalProgram(),
+                        rootCert(fixture.root_key, fixture.delegate.pubkey));
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const SignRun local = signWithDefinition(e, word(42), 1, false, true);
+  ASSERT_TRUE(local.signature) << local.message;
+
+  auto stale = [](const EthereumClearSignDefinitionChunk& asked) {
+    EthereumClearSignDefinitionChunk chunk = asked;
+    EXPECT_FALSE(
+        dispatched(MessageType_MessageType_EthereumClearSignDefinitionChunk,
+                   fsm_msgEthereumClearSignDefinitionChunk, &chunk));
+    EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
+              fsm_test_lastFailureCode());
+    EXPECT_EQ(ERC7730_WORKFLOW_IDLE, erc7730_workflow_state()->phase);
+  };
+  const SignRun cancelled = signWithDefinition(
+      e, word(42), 1, false, true,
+      [&](const EthereumClearSignDefinitionChunk& asked) {
+        Cancel cancel{};
+        dispatched(MessageType_MessageType_Cancel, fsm_msgCancel, &cancel);
+        stale(asked);
+      });
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, cancelled.code);
+  EXPECT_FALSE(cancelled.signature);
+
+  const SignRun unasked = signWithDefinition(
+      e, word(42), 1, false, true,
+      [&](const EthereumClearSignDefinitionChunk& asked) {
+        EthereumTxAck ack{};
+        ack.has_data_chunk = true;
+        ack.data_chunk.size = 1;
+        EXPECT_FALSE(dispatched(MessageType_MessageType_EthereumTxAck,
+                                fsm_msgEthereumTxAck, &ack));
+        stale(asked);
+      });
+  EXPECT_EQ(FailureType_Failure_UnexpectedMessage, unasked.code);
+  EXPECT_FALSE(unasked.signature);
+
+  const SignRun interrupted = signWithDefinition(
+      e, word(42), 1, false, true,
+      [](const EthereumClearSignDefinitionChunk&) { msg_transport_reset(); });
+  ASSERT_TRUE(interrupted.signature) << interrupted.message;
+  EXPECT_EQ(local.bodies, interrupted.bodies);
+  EXPECT_EQ(local.signed_hash, interrupted.signed_hash);
 }
 
 TEST(Erc7730Certified, RuntimeSignerStaysOnTheAdvancedModePath) {

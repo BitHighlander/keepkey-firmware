@@ -1,0 +1,46 @@
+/* Canonical UTF-8 preimages and their full Keccak-256 digests. Generate each
+ * literal with cast keccak on the exact concatenated text (no NUL). Only the
+ * digests are needed on device. Eip712Constants verifies every pair using the
+ * firmware hash implementation. */
+
+EIP712_FIXED(k712_safe_tx_type,
+    "SafeTx(address to,uint256 value,bytes data,uint8 operation,"
+    "uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,"
+    "address gasToken,address refundReceiver,uint256 nonce)",
+    "\xbb\x83\x10\xd4\x86\x36\x8d\xb6\xbd\x6f\x84\x94\x02\xfd\xd7\x3a"
+    "\xd5\x3d\x31\x6b\x5a\x4b\x26\x44\xad\x6e\xfe\x0f\x94\x12\x86\xd8")
+
+EIP712_FIXED(k712_permit2_name,
+    "Permit2",
+    "\x9a\xc9\x97\x41\x6e\x8f\xf9\xd2\xff\x6b\xeb\xeb\x71\x49\xf6\x5c"
+    "\xda\xe5\xe3\x2e\x2b\x90\x44\x0b\x56\x6b\xb3\x04\x40\x41\xd3\x6a")
+
+EIP712_FIXED(k712_permit2_domain,
+    "EIP712Domain(string name,uint256 chainId,"
+    "address verifyingContract)",
+    "\x8c\xad\x95\x68\x7b\xa8\x2c\x2c\xe5\x0e\x74\xf7\xb7\x54\x64\x5e"
+    "\x51\x17\xc3\xa5\xbe\xc8\x15\x1c\x07\x26\xd5\x85\x79\x80\xa8\x66")
+
+EIP712_FIXED(k712_permit2_single,
+    "PermitSingle(PermitDetails details,address spender,"
+    "uint256 sigDeadline)PermitDetails(address token,"
+    "uint160 amount,uint48 expiration,uint48 nonce)",
+    "\xf3\x84\x1c\xd1\xff\x00\x85\x02\x6a\x63\x27\xb6\x20\xb6\x79\x97"
+    "\xce\x40\xf2\x82\xc8\x8a\x8e\x90\x5a\x7a\x56\x26\xe3\x10\xf3\xd0")
+
+EIP712_FIXED(k712_safe_domain,
+    "EIP712Domain(uint256 chainId,address verifyingContract)",
+    "\x47\xe7\x95\x34\xa2\x45\x95\x2e\x8b\x16\x89\x3a\x33\x6b\x85\xa3"
+    "\xd9\xea\x9f\xa8\xc5\x73\xf3\xd8\x03\xaf\xb9\x2a\x79\x46\x92\x18")
+
+EIP712_FIXED(k712_permit_eip2612,
+    "Permit(address owner,address spender,uint256 value,"
+    "uint256 nonce,uint256 deadline)",
+    "\x6e\x71\xed\xae\x12\xb1\xb9\x7f\x4d\x1f\x60\x37\x0f\xef\x10\x10"
+    "\x5f\xa2\xfa\xae\x01\x26\x11\x4a\x16\x9c\x64\x84\x5d\x61\x26\xc9")
+
+EIP712_FIXED(k712_permit_dai,
+    "Permit(address holder,address spender,"
+    "uint256 nonce,uint256 expiry,bool allowed)",
+    "\xea\x2a\xa0\xa1\xbe\x11\xa0\x7e\xd8\x6d\x75\x5c\x93\x46\x7f\x4f"
+    "\x82\x36\x2b\x45\x23\x71\xd1\xba\x94\xd1\x71\x51\x23\x51\x1a\xcb")

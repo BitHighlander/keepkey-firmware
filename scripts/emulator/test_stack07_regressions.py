@@ -31,10 +31,15 @@ BITCOIN_ONLY_SKIP = "Stack 07 EVM contracts are intentionally absent from bitcoi
 # message leaves ("Mail"), then the final "Sign Typed Data" screen, whose
 # "from <address>?" body pages once (SignTx, then one continuation page).
 MAIL_UNCERTIFIED_BUTTONS = 10
-# Certified order: domain (1-6), message pass one (7-8), runtime signer (9),
-# unverified-data warning (10), contract action (11), first field (12),
-# replayed message leaves (13-14), second field (15), final screen (16-17).
-MAIL_CERTIFIED_DECLINABLE = (9, 10, 11, 12, 15)
+MAIL_DOMAIN_BUTTONS = 6
+MAIL_FINAL_BUTTONS = 2
+# Runtime order: domain (1-6), signer, warning and action (7-9),
+# annotated fields (10-11), raw values (12-13), final consent (14-15).
+MAIL_CERTIFIED_REVIEW = 3  # runtime signer, unverified-data warning, intent
+MAIL_CERTIFIED_DECLINABLE = (7, 8, 9, 10, 11, 12, 13)
+# Buttons 12 and 13 are the last walk's raw "EIP-712 Message" screens: the
+# typed-data stream reports their decline, not the signing flow.
+MAIL_FIRST_RAW_VALUE_BUTTON = 12
 # Empty Mail: six domain requests, then the final screen (two requests).
 EMPTY_MAIL_FINAL_SCREEN = 7
 EMPTY_MAIL_BUTTONS = 8
@@ -93,7 +98,6 @@ class TestStack07Regressions(Erc7730Harness, common.KeepKeyTest):
         super().setUp()
         if expected_variant(self) == "bitcoin-only":
             self.skipTest(BITCOIN_ONLY_SKIP)
-        self.requires_release_capability("erc7730-runtime-review")
         self.setup_mnemonic_nopin_nopassphrase()
         self.client.apply_policy("AdvancedMode", 1)
 
@@ -130,9 +134,19 @@ class TestStack07Regressions(Erc7730Harness, common.KeepKeyTest):
         result, buttons, _, passes = self._walk(self._typed_start(), envelope, doc)
         self.assertIsInstance(result, eth.EthereumTypedDataSignature)
         self.assertEqual(result.signature, baseline.signature)
-        self.assertEqual(passes, 2)
+        self.assertEqual(passes, 3)
         self.assertEqual(baseline_buttons, MAIL_UNCERTIFIED_BUTTONS)
-        self.assertEqual(buttons, baseline_buttons + 7)  # identity/warning/intent, two fields, two replayed leaves
+        # The runtime signer adds two annotations and both raw leaves remain.
+        covered_fields, uncovered_leaves = 2, 2
+        self.assertEqual(buttons, MAIL_DOMAIN_BUTTONS + MAIL_CERTIFIED_REVIEW +
+                         covered_fields + uncovered_leaves + MAIL_FINAL_BUTTONS)
+        self.assertEqual(
+            [screen for screen in self.screens
+             if screen[0] in ("Signer field", "EIP-712 Message")],
+            [("Signer field", "First value:\n42"),
+             ("Signer field", "Second value:\n7"),
+             ("EIP-712 Message", "first\nuint256: 42"),
+             ("EIP-712 Message", "second\nuint256: 7")])
         assert_single_final_sign_screen(self)
 
     def test_typed_replay_change_is_refused(self):
@@ -150,7 +164,9 @@ class TestStack07Regressions(Erc7730Harness, common.KeepKeyTest):
             result, buttons, _, _ = self._walk(
                 self._typed_start(), envelope, doc, cancel_button=declined)
             assert_failure(self, result, types.Failure_ActionCancelled,
-                           "Signing cancelled by user")
+                           "EIP-712 cancelled"
+                           if declined >= MAIL_FIRST_RAW_VALUE_BUTTON
+                           else "Signing cancelled by user")
             self.assertEqual(buttons, declined)
             self.client.init_device()
             result, buttons, _, _ = self._walk(self._typed_start(), doc=doc)
@@ -301,32 +317,49 @@ class TestStack07Regressions(Erc7730Harness, common.KeepKeyTest):
         self.assertGreater(certified_buttons("\u00e9" * 64),
                            certified_buttons("e" * 128))
 
-    def test_certified_approval_refused_before_annotation_screens(self):
+    def test_certified_approval_runs_the_allowance_policy(self):
+        # 7.17: the host sends only the selector. The first calldata pass
+        # reads both words, the top-level allowance policy runs on them before
+        # any screen, and the signature equals the ordinary path's.
         signature = "approve(address spender,uint256 amount)"
         descriptor = {"display": {"formats": {signature: {
             "intent": "Approve tokens", "fields": [
                 {"path": "amount", "label": "Allowance", "format": "raw"}]}}}}
         program = erc7730_compiler.compile_calldata(descriptor, signature, 1, ADDRESS)
-        envelope = self._preload(program)
         selector = program[38:42]
-        start = eth.EthereumSignTx(address_n=PATH, nonce=b"", gas_price=b"\x01",
-            gas_limit=b"\xff\xff", to=ADDRESS, value=b"", chain_id=1,
-            data_length=68, data_initial_chunk=selector)
-        result, buttons, _, _ = self._walk(start, envelope)
-        assert_failure(self, result, types.Failure_SyntaxError,
-                       "ERC-7730 approval not supported")
-        self.assertEqual(buttons, 0)
 
-        # A finite approval with all 68 bytes supplied up front still reaches
-        # the established ordinary review and signing path.
-        data = selector + b"\x00" * 12 + ADDRESS + (42).to_bytes(32, "big")
-        ordinary = eth.EthereumSignTx(address_n=PATH, nonce=b"", gas_price=b"\x01",
-            gas_limit=b"\xff\xff", to=ADDRESS, value=b"", chain_id=1,
-            data_length=68, data_initial_chunk=data)
-        result, buttons, _, _ = self._walk(ordinary)
-        self.assertIsInstance(result, eth.EthereumTxRequest)
-        self.assertTrue(result.HasField("signature_r"))
-        self.assertGreater(buttons, 0)
+        def start(data):
+            return eth.EthereumSignTx(address_n=PATH, nonce=b"",
+                gas_price=b"\x01", gas_limit=b"\xff\xff", to=ADDRESS,
+                value=b"", chain_id=1, data_length=68, data_initial_chunk=data)
+
+        for amount, warned in ((42, False), ((1 << 256) - 1, True)):
+            arguments = b"\x00" * 12 + ADDRESS + amount.to_bytes(32, "big")
+            ordinary, buttons, _, _ = self._walk(start(selector + arguments))
+            self.assertTrue(ordinary.HasField("signature_r"))
+            self.assertGreater(buttons, 0)
+            envelope = self._preload(program)
+            result, buttons, _, _ = self._walk(start(selector), envelope,
+                                               arguments=arguments)
+            self.assertIsInstance(result, eth.EthereumTxRequest)
+            self.assertEqual((result.signature_r, result.signature_s),
+                             (ordinary.signature_r, ordinary.signature_s))
+            titles = [title for title, _ in self.screens]
+            self.assertEqual(titles.count("UNLIMITED approval"), int(warned))
+            if warned:
+                self.assertEqual(titles[0], "UNLIMITED approval")
+
+        # A dirty spender word is refused before any screen: the address
+        # word does not decode. (The allowance policy's own refusal, for a
+        # definition whose first argument is not an address, is covered by
+        # python-keepkey's test_certified_dirty_approve_word_is_malformed.)
+        arguments = b"\x01" + b"\x00" * 11 + ADDRESS + (42).to_bytes(32, "big")
+        envelope = self._preload(program)
+        result, buttons, _, _ = self._walk(start(selector), envelope,
+                                           arguments=arguments)
+        assert_failure(self, result, types.Failure_SyntaxError,
+                       "ERC-7730 calldata does not match definition")
+        self.assertEqual(buttons, 0)
 
     def test_verifying_contract_mismatch_is_refused_before_certified_review(self):
         doc, program = self._typed_fixture()

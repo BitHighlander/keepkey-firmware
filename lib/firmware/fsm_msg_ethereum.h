@@ -122,6 +122,16 @@ static void send_erc7730_definition_request(void) {
                        _("Invalid ERC-7730 replay state"));
     return;
   }
+  note_workflow_progress();
+  /* Never skip an inner-definition fetch or a transaction-data request.
+   * A hit only changes where the replay bytes come from. Always finish the
+   * current envelope before falling back to the wire. */
+  size_t cached_len;
+  if (local_replays &&
+      erc7730_catalog_cached_chunk(offset, total_length, &cached_len)) {
+    replay_pending = true;
+    return;
+  }
   RESP_INIT(EthereumClearSignDefinitionRequest);
   resp->kind = identity->kind == ERC7730_DEFINITION_EIP712
                    ? EthereumClearSignDefinitionKind_ERC7730_EIP712
@@ -145,12 +155,55 @@ static void send_erc7730_definition_request(void) {
                      ? remaining
                      : ERC7730_TRANSPORT_CHUNK_MAX;
   memzero(definition_id, sizeof(definition_id));
-  note_workflow_progress();
-  msg_write(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
+  step_reply(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
 }
 
-/* Request the inner definition by the signed calldata's (chain, callee,
- * selector), or the outer one by id. An empty chunk means "none". */
+/* HDWallet checks for a definition request to detect a dropped preload in
+ * both signing protocols. Keep the first request on the wire even on a hit. */
+static void request_first_definition(void) {
+  local_replays = 0;
+  send_erc7730_definition_request();
+}
+
+/* dispatch() still exclusively owns the decoded request buffer. The
+ * original handler has returned and retained no pointers into that buffer.
+ * Reuse it instead of nesting 1 KiB messages on the signing stack. */
+static void drain_local_replays(void) {
+  while (replay_pending) {
+    replay_pending = false;
+    fsm_clearDerivedNode();
+    auto_lock_if_due();
+    if (msg_handler_rejected()) {
+      fsm_abort_signing_workflows();
+      return;
+    }
+    Erc7730Workflow* workflow = erc7730_workflow_state();
+    EthereumClearSignDefinitionChunk* chunk =
+        msg_decoded_request_response_scratch();
+    memzero(chunk, sizeof(*chunk));
+    size_t len = 0;
+    const uint8_t* bytes = NULL;
+    if (local_replays &&
+        erc7730_workflow_waiting(workflow, chunk->definition_id.bytes,
+                                 &chunk->offset, &chunk->total_length))
+      bytes = erc7730_catalog_cached_chunk(chunk->offset, chunk->total_length,
+                                           &len);
+    if (!bytes || !len || len > sizeof(chunk->data.bytes)) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Invalid ERC-7730 replay state"));
+      return;
+    }
+    chunk->definition_id.size = 32;
+    chunk->data.size = (pb_size_t)len;
+    memcpy(chunk->data.bytes, bytes, len);
+    if (len == chunk->total_length - chunk->offset) local_replays--;
+    fsm_msgEthereumClearSignDefinitionChunk(chunk);
+  }
+}
+
+/* Phase E2: ask for the inner definition by what the signed calldata says
+ * (chain, callee, selector, depth), or for the level above again by its id.
+ * The host answers with chunks, or with an empty chunk for "none". */
 static void send_erc7730_fetch_request(void) {
   Erc7730Workflow* workflow = erc7730_workflow_state();
   if (workflow->phase != ERC7730_WORKFLOW_FETCH ||
@@ -161,9 +214,11 @@ static void send_erc7730_fetch_request(void) {
     return;
   }
   RESP_INIT(EthereumClearSignDefinitionRequest);
-  resp->kind = EthereumClearSignDefinitionKind_ERC7730_CALLDATA;
+  resp->kind = workflow->typed_root && workflow->fetch_depth == 0
+                   ? EthereumClearSignDefinitionKind_ERC7730_EIP712
+                   : EthereumClearSignDefinitionKind_ERC7730_CALLDATA;
   resp->chain_id = workflow->identity.chain_id;
-  if (workflow->fetch_depth == 1) {
+  if (workflow->fetch_depth > workflow->depth) {
     resp->has_contract_address = true;
     resp->contract_address.size = 20;
     memcpy(resp->contract_address.bytes, workflow->field.address, 20);
@@ -172,11 +227,12 @@ static void send_erc7730_fetch_request(void) {
     memcpy(resp->selector_or_type_hash.bytes, workflow->field.inner_selector,
            4);
     resp->has_recursion_depth = true;
-    resp->recursion_depth = 1;
+    resp->recursion_depth = workflow->fetch_depth;
   } else {
     resp->has_definition_id = true;
     resp->definition_id.size = 32;
-    memcpy(resp->definition_id.bytes, workflow->outer_definition_id, 32);
+    memcpy(resp->definition_id.bytes,
+           workflow->frames[workflow->fetch_depth].definition_id, 32);
   }
   resp->offset = workflow->fetch_offset;
   const uint32_t remaining =
@@ -186,7 +242,7 @@ static void send_erc7730_fetch_request(void) {
                      ? remaining
                      : ERC7730_TRANSPORT_CHUNK_MAX;
   note_workflow_progress();
-  msg_write(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
+  step_reply(MessageType_MessageType_EthereumClearSignDefinitionRequest, resp);
 }
 
 static void send_erc7730_calldata_request(void) {
@@ -204,7 +260,7 @@ static void send_erc7730_calldata_request(void) {
                           ? remaining
                           : ERC7730_TRANSPORT_CHUNK_MAX;
   note_workflow_progress();
-  msg_write(MessageType_MessageType_EthereumTxRequest, resp);
+  step_reply(MessageType_MessageType_EthereumTxRequest, resp);
 }
 
 static void continue_ethereum_sign_tx(EthereumSignTx* msg) {
@@ -258,8 +314,10 @@ static size_t erc7730_part_end(const char* value, size_t offset,
   return end;
 }
 
-/* Escaped `text` under a device-owned title; over-long text is split across
- * numbered screens, each repeating the label and each confirmed. */
+/* Show escaped `text` under a device-owned title, led by `label` when one is
+ * given. confirm() refuses a body longer than BODY_CHAR_MAX, so text that does
+ * not fit is split across numbered screens; each repeats the label and each
+ * must be confirmed. */
 static bool confirm_erc7730_text(const char* title, const char* label,
                                  const char* text) {
   const size_t label_length = label ? strlen(label) + 2u : 0u; /* ":\n" */
@@ -311,10 +369,16 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
     return ERC7730_UI_INVALID;
   const bool inner = workflow->depth != 0;
   if (!workflow->identity_confirmed) {
-    /* Root-certified, and for an inner call its outer definition was too.
-     * Shown on every tier: it names who vouches for the screens that follow
-     * (D-007: certified needs no AdvancedMode, so this is what it rests on). */
-    if (erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY) {
+    /* Every tier names who vouches for the screens that follow (D-007:
+     * certified needs no AdvancedMode, so this is what it rests on). Only a
+     * root-certified definition for a named contract (for an inner call, its
+     * outer definition was too) reads "Verified by KeepKey"; any other, and
+     * one for any address, shows its signer and says it is not verified. */
+    static const uint8_t any_address[20] = {0};
+    const bool any =
+        !workflow->typed_data &&
+        memcmp(workflow->identity.contract_address, any_address, 20) == 0;
+    if (!any && erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY) {
       if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                    "Verified by KeepKey", "%s (%s)\ndescribes %s.",
                    workflow->identity.delegate_alias,
@@ -328,7 +392,9 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
                         workflow->identity.delegate_alias,
                         workflow->identity.delegate_fingerprint) ||
                !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                        "Unverified data", "NOT verified by KeepKey")) {
+                        "Unverified data", "%s",
+                        any ? "Unknown contract. Its behavior is NOT verified."
+                            : "NOT verified by KeepKey")) {
       return ERC7730_UI_CANCELLED;
     }
     workflow->identity_confirmed = true;
@@ -338,12 +404,25 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
                                  NULL, workflow->intent))
       return ERC7730_UI_CANCELLED;
     workflow->intent_confirmed = true;
+    /* A Safe delegatecall, read from the signed calldata: said before any
+     * field, whatever the definition shows, at whatever level. Safe{Wallet}'s
+     * own setup() module is said calmly at its field instead. */
+    if (workflow->safe_delegatecall &&
+        !erc7730_workflow_safe_setup_to_l2(workflow, NULL)) {
+      char to[43] = "0x";
+      ethereum_address_checksum(workflow->safe_module_to, to + 2, false,
+                                workflow->identity.chain_id);
+      if (!confirm(ButtonRequestType_ButtonRequest_Other, "DELEGATECALL",
+                   "Runs %s as the Safe, with its full authority.", to))
+        return ERC7730_UI_CANCELLED;
+    }
   }
   return ERC7730_UI_OK;
 }
 
-/* Device-owned title: a signer label there could imitate a firmware screen,
- * so the escaped label leads the body. `value` is already escaped. */
+/* The per-field title is device-owned: a signer-chosen label in the title
+ * line could imitate a firmware screen such as "Ethereum Data Hash", so the
+ * escaped label leads the body instead. `value` is already escaped. */
 static bool confirm_erc7730_field(const char* title, const char* label,
                                   const char* value) {
   char escaped[ERC7730_FORMATTED_VALUE_MAX + 1u];
@@ -357,11 +436,12 @@ static bool confirm_erc7730_field(const char* title, const char* label,
 static void start_erc7730_calldata(Erc7730Workflow* workflow,
                                    const Erc7730Path* path);
 static void resolve_erc7730_argument(Erc7730Workflow* workflow);
+static void show_erc7730_token_call(Erc7730Workflow* workflow);
 
 /* A failure while resolving a field ends the workflow, and with it any
  * typed-data review the field belongs to. */
 static void abort_erc7730_review(Erc7730Workflow* workflow) {
-  const bool typed = workflow->typed_data;
+  const bool typed = workflow->typed_data || workflow->typed_root;
   erc7730_workflow_abort(workflow);
   if (typed) eip712_stream_abort();
   signed_metadata_tokens_clear();
@@ -396,7 +476,7 @@ static Erc7730SignerResult erc7730_signer_address(
     const Erc7730Workflow* workflow, uint8_t address[20]) {
   uint32_t address_n[8];
   size_t count = 0;
-  if (workflow->typed_data) {
+  if (workflow->typed_data || workflow->typed_root) {
     if (!eip712_stream_signer_path(address_n, &count))
       return ERC7730_SIGNER_FAILED;
   } else {
@@ -418,6 +498,21 @@ static Erc7730SignerResult erc7730_signer_address(
   return derived ? ERC7730_SIGNER_OK : ERC7730_SIGNER_FAILED;
 }
 
+/* The device-owned title of a field: whose program it belongs to, and in an
+ * iteration which element it shows. */
+static void erc7730_field_title(const Erc7730Workflow* workflow, char* title,
+                                size_t title_size) {
+  if (workflow->iterating) {
+    snprintf(title, title_size,
+             workflow->depth ? "Inner field %u of %u" : "Signer field %u of %u",
+             (unsigned)workflow->iteration_index + 1u,
+             (unsigned)workflow->iteration_count);
+  } else {
+    strlcpy(title, workflow->depth ? "Inner field" : "Signer field",
+            title_size);
+  }
+}
+
 /* Show one fully resolved field, then move to the next display instruction.
  * `formatted` is already escaped. */
 static void show_erc7730_field(Erc7730Workflow* workflow,
@@ -429,26 +524,22 @@ static void show_erc7730_field(Erc7730Workflow* workflow,
   }
   bool confirmed;
   if (workflow->intent_part != 0) {
-    /* Interpolated intent part: device-owned "i of n" title (never the
-     * pager's "i/n"), no label. */
+    /* A part of the interpolated intent: a device-owned numbered title and
+     * no label. */
     char title[TITLE_CHAR_MAX];
+    /* "i of n", never the pager's "i/n"; the signer's text and the device's
+     * values are titled apart. Inner parts drop "intent" so the title still
+     * fits the OLED with the pager's page suffix. */
     snprintf(title, sizeof(title), "%s%s %u of %u",
              workflow->depth ? "Inner" : "Intent",
              workflow->intent_value ? " value" : " text",
              (unsigned)workflow->intent_part, (unsigned)workflow->intent_parts);
     confirmed = confirm_erc7730_text(title, NULL, formatted);
-  } else if (workflow->iterating) {
-    /* One screen per element of the array, numbered by the device. */
-    char title[TITLE_CHAR_MAX];
-    snprintf(title, sizeof(title),
-             workflow->depth ? "Inner field %u of %u" : "Signer field %u of %u",
-             (unsigned)workflow->iteration_index + 1u,
-             (unsigned)workflow->iteration_count);
-    confirmed = confirm_erc7730_field(title, workflow->label, formatted);
   } else {
-    confirmed =
-        confirm_erc7730_field(workflow->depth ? "Inner field" : "Signer field",
-                              workflow->label, formatted);
+    /* In an iteration, one screen per element, numbered by the device. */
+    char title[TITLE_CHAR_MAX];
+    erc7730_field_title(workflow, title, sizeof(title));
+    confirmed = confirm_erc7730_field(title, workflow->label, formatted);
   }
   if (!confirmed) {
     fail_erc7730_field(workflow, FailureType_Failure_ActionCancelled,
@@ -461,6 +552,35 @@ static void show_erc7730_field(Erc7730Workflow* workflow,
     return;
   }
   send_erc7730_definition_request();
+}
+
+/* After a settlement definition's last field: what the order gives and
+ * pays this wallet, said by the device. The definition cannot skip or word
+ * it, but picks the items it counts: only a KeepKey-certified definition
+ * (`trusted`) gets the neutral title. A decline aborts. False when the
+ * review has ended (a Failure was sent). */
+static bool confirm_erc7730_settle(Erc7730Workflow* workflow, bool trusted) {
+  erc7730_settle_end_item(&workflow->settle, workflow->identity.chain_id);
+  Erc7730SettleVerdict verdict;
+  char body[ERC7730_SETTLE_BODY_MAX];
+  bool ok =
+      erc7730_settle_review(&workflow->settle, workflow->identity.chain_id,
+                            &verdict, body, sizeof(body));
+  const bool shown =
+      ok && confirm_erc7730_text(verdict == ERC7730_SETTLE_CALM && trusted
+                                     ? "Order summary"
+                                     : "WARNING",
+                                 NULL, body);
+  memzero(body, sizeof(body));
+  if (!shown) {
+    abort_erc7730_review(workflow);
+    fsm_sendFailure(ok ? FailureType_Failure_ActionCancelled
+                       : FailureType_Failure_SyntaxError,
+                    ok ? _("Signing cancelled by user")
+                       : _("Unable to format ERC-7730 field"));
+    layoutHome();
+  }
+  return shown;
 }
 
 /* A raw or addressName value that is an address. */
@@ -483,9 +603,15 @@ static void show_erc7730_address(Erc7730Workflow* workflow,
     this_wallet = memcmp(signer, address, 20) == 0;
     memzero(signer, sizeof(signer));
   }
+  if (workflow->identity.settlement &&
+      (workflow->field.flags & ERC7730_FORMATTER_FLAG_SETTLE_TO))
+    erc7730_settle_to(&workflow->settle, this_wallet);
   char formatted[64];
-  if (!erc7730_format_address(address, this_wallet, formatted,
-                              sizeof(formatted))) {
+  if (!((workflow->field.flags & ERC7730_FORMATTER_FLAG_RECIPIENT)
+            ? erc7730_format_recipient(address, this_wallet, formatted,
+                                       sizeof(formatted))
+            : erc7730_format_address(address, this_wallet, formatted,
+                                     sizeof(formatted)))) {
     fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                        _("Unable to format ERC-7730 field"));
     return;
@@ -509,8 +635,9 @@ static bool format_erc7730_word(const Erc7730Field* field, char* output,
   return ok;
 }
 
-/* A multi-argument field; `text` is its one named program string
- * (unescaped) or NULL. */
+/* A multi-argument field, once every argument is in hand. `text` is the one
+ * program string an argument named (tokenAmount message, date encoding, unit
+ * base, enum label), unescaped, or NULL. */
 static void show_erc7730_value(Erc7730Workflow* workflow, const char* text) {
   const Erc7730Field* field = &workflow->field;
   char escaped[ERC7730_FORMATTED_VALUE_MAX + 1u];
@@ -522,15 +649,39 @@ static void show_erc7730_value(Erc7730Workflow* workflow, const char* text) {
   if (ok) {
     switch (field->kind) {
       case 2:
+        if ((field->flags & ERC7730_FORMATTER_FLAG_TX_VALUE) &&
+            !erc7730_workflow_field_matches_tx_value(workflow)) {
+          memzero(escaped, sizeof(escaped));
+          fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                             _("ERC-7730 value does not match the call"));
+          return;
+        }
         ok = erc7730_format_native_amount(field->value, chain_id, formatted,
                                           sizeof(formatted));
         break;
-      case 3:
-        ok = field->has_address &&
-             erc7730_format_token_amount(
-                 field->value, field->address, field->token_native, chain_id,
-                 text ? escaped : NULL, formatted, sizeof(formatted));
+      case 3: {
+        const bool settle_amount =
+            workflow->identity.settlement &&
+            (field->flags & ERC7730_FORMATTER_FLAG_SETTLE_AMOUNT);
+        /* An NFT item's amount is not an amount of its token: Seaport moves
+         * it by its identifier. */
+        if (settle_amount && !erc7730_settle_item_is_coin(&workflow->settle))
+          ok = field->has_address &&
+               erc7730_settle_format_nft_amount(&workflow->settle, field->value,
+                                                field->address, chain_id,
+                                                formatted, sizeof(formatted));
+        else
+          ok = field->has_address &&
+               !(settle_amount && erc7730_settle_placeholder_refused(
+                                      &workflow->settle, field->address)) &&
+               erc7730_format_token_amount(
+                   field->value, field->address, field->token_native, chain_id,
+                   text ? escaped : NULL, formatted, sizeof(formatted));
+        if (ok && settle_amount)
+          erc7730_settle_amount(&workflow->settle, field->value, field->address,
+                                field->token_native);
         break;
+      }
       case 4:
         ok = field->has_address &&
              erc7730_format_nft(field->value, field->address, formatted,
@@ -559,6 +710,13 @@ static void show_erc7730_value(Erc7730Workflow* workflow, const char* text) {
              erc7730_format_enum(value, text ? escaped : NULL, formatted,
                                  sizeof(formatted));
         memzero(value, sizeof(value));
+        if (ok && workflow->identity.settlement &&
+            (field->flags & ERC7730_FORMATTER_FLAG_SETTLE_TYPE)) {
+          if (field->value_class == ERC7730_ABI_UINT)
+            ok = erc7730_settle_type(&workflow->settle, field->value);
+          else
+            erc7730_settle_unreadable(&workflow->settle);
+        }
         break;
       }
       default:
@@ -583,8 +741,40 @@ static void show_erc7730_embedded(Erc7730Workflow* workflow) {
                      _("Inner call cannot be clear-signed"));
 }
 
+/* Refused: a Safe delegatecall runs the callee's code as the Safe, so no
+ * definition of the callee describes what it does. The DELEGATECALL screen
+ * comes first; a decline there is the user's. */
+static void show_erc7730_delegatecall(Erc7730Workflow* workflow) {
+  const Erc7730UiResult ui = confirm_erc7730_source_and_intent(workflow);
+  if (ui != ERC7730_UI_OK) {
+    fail_erc7730_ui(workflow, ui);
+    return;
+  }
+  fail_erc7730_field(workflow, FailureType_Failure_Other,
+                     _("DELEGATECALL cannot be clear-signed"));
+}
+
+/* setup()'s module call is Safe{Wallet}'s own SafeToL2Setup, with Safe's
+ * SafeL2 (erc7730_workflow_safe_setup_to_l2): the device knows what it does
+ * and says so, in place of the callee's definition. */
+static void show_erc7730_safe_to_l2(Erc7730Workflow* workflow) {
+  const uint64_t chain = workflow->identity.chain_id;
+  char to[43] = "0x";
+  char l2[43] = "0x";
+  char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
+  ethereum_address_checksum(workflow->safe_module_to, to + 2, false, chain);
+  ethereum_address_checksum(workflow->safe_module_call + 16, l2 + 2, false,
+                            chain);
+  snprintf(formatted, sizeof(formatted),
+           "To %s\nSafe's SafeToL2Setup: off Ethereum, your Safe runs "
+           "Safe's SafeL2 %s",
+           to, l2);
+  show_erc7730_field(workflow, formatted);
+}
+
 /* A raw bytes/string value longer than the device captures: refused in
- * calldata; typed data has already shown it in full during its walk. */
+ * calldata; typed data has already shown it in full during its walk, or,
+ * for SafeTx.data an embedded field covered, decoded it. */
 static void show_erc7730_long_value(Erc7730Workflow* workflow, size_t length) {
   if (!workflow->typed_data) {
     fail_erc7730_field(workflow, FailureType_Failure_Other,
@@ -597,7 +787,9 @@ static void show_erc7730_long_value(Erc7730Workflow* workflow, size_t length) {
     return;
   }
   char formatted[48];
-  snprintf(formatted, sizeof(formatted), "Shown above in full: %lu bytes",
+  snprintf(formatted, sizeof(formatted),
+           eip712_stream_safe_data_covered() ? "Decoded above: %lu bytes"
+                                             : "Shown above in full: %lu bytes",
            (unsigned long)length);
   show_erc7730_field(workflow, formatted);
 }
@@ -635,12 +827,57 @@ static void deliver_erc7730_capture(Erc7730Workflow* workflow) {
     } else {
       show_erc7730_address(workflow, capture.data + 12);
     }
+  } else if (workflow->field.kind == 15) {
+    /* A bytes32 that is a Solana account, shown as its full base58 text. */
+    char solana[48];
+    size_t solana_length = sizeof(solana);
+    Erc7730AbiProgram abi;
+    /* Every bytesN arrives as one word; only a full bytes32 is an account. */
+    if (cls != ERC7730_CLASS_FIXED_BYTES || capture.length != 32 ||
+        !erc7730_program_loader_complete(&workflow->loader, &abi) ||
+        capture.node >= abi.node_count || abi.nodes[capture.node].size != 32 ||
+        !b58enc(solana, &solana_length, capture.data, 32)) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Unable to format ERC-7730 field"));
+    } else {
+      show_erc7730_field(workflow, solana);
+    }
+    memzero(solana, sizeof(solana));
+  } else if (workflow->field.kind == 16) {
+    /* A packed Uniswap V3 path: every token and hop, nothing shortened. */
+    char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
+    if (cls != ERC7730_CLASS_BYTES || workflow->calldata.capture_overflow ||
+        !uniswap_v3_path_format(capture.data, capture.length,
+                                workflow->identity.chain_id, formatted,
+                                sizeof(formatted))) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Unable to format ERC-7730 field"));
+    } else {
+      show_erc7730_field(workflow, formatted);
+    }
+    memzero(formatted, sizeof(formatted));
   } else if (workflow->field.kind == 1 && workflow->calldata.capture_overflow) {
+    if (workflow->identity.settlement &&
+        (workflow->field.flags & (ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
+                                  ERC7730_FORMATTER_FLAG_SETTLE_ID)))
+      erc7730_settle_unreadable(&workflow->settle);
     show_erc7730_long_value(workflow, workflow->calldata.located_length);
   } else if (workflow->field.kind == 1) {
+    const uint8_t role =
+        workflow->identity.settlement
+            ? workflow->field.flags & (ERC7730_FORMATTER_FLAG_SETTLE_TYPE |
+                                       ERC7730_FORMATTER_FLAG_SETTLE_ID)
+            : 0u;
+    bool ok = true;
+    if (role && (cls != ERC7730_ABI_UINT || capture.length != 32))
+      erc7730_settle_unreadable(&workflow->settle);
+    else if (role == ERC7730_FORMATTER_FLAG_SETTLE_TYPE)
+      ok = erc7730_settle_type(&workflow->settle, capture.data);
+    else if (role == ERC7730_FORMATTER_FLAG_SETTLE_ID)
+      erc7730_settle_id(&workflow->settle, capture.data);
     char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
-    if (!erc7730_workflow_format_captured_raw(workflow, formatted,
-                                              sizeof(formatted))) {
+    if (!ok || !erc7730_workflow_format_captured_raw(workflow, formatted,
+                                                     sizeof(formatted))) {
       fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                          _("Unable to format ERC-7730 field"));
     } else {
@@ -713,8 +950,10 @@ static void fetch_erc7730_text(Erc7730Workflow* workflow, uint16_t index) {
   send_erc7730_definition_request();
 }
 
-/* Fetch the next argument in role order (value first, string last; a
- * tokenAmount message only when the threshold is met). */
+/* Fetch the field's next argument. Arguments arrive in ascending role order,
+ * so the value comes first. The one string argument (a tokenAmount message,
+ * a date encoding or a unit base) is fetched last; a tokenAmount message only
+ * when the threshold is met. */
 static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
   Erc7730Field* field = &workflow->field;
   while (field->next_argument < field->argument_count) {
@@ -743,31 +982,61 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
     return;
   }
   if (field->kind == 13) {
-    /* An inner approve(spender, 2^256-1) signs only after the device's own
-     * UNLIMITED warning, before its inner or blind screens. */
-    if (field->unlimited_approve && field->has_address) {
-      const Erc7730UiResult ui = confirm_erc7730_source_and_intent(workflow);
-      if (ui != ERC7730_UI_OK) {
-        fail_erc7730_ui(workflow, ui);
-        return;
-      }
-      if (!ethereum_confirmUnlimitedApproval(
-              (uint32_t)workflow->identity.chain_id, field->approve_spender,
-              field->address)) {
-        fail_erc7730_field(workflow, FailureType_Failure_ActionCancelled,
-                           _("Signing cancelled by user"));
+    /* A fixed budget of inner calls per review (ERC7730_EMBED_MAX_CALLS). */
+    if (!erc7730_workflow_count_embedded(workflow)) {
+      fail_erc7730_field(workflow, FailureType_Failure_Other,
+                         _("Too many inner calls to clear-sign"));
+      return;
+    }
+    if (!erc7730_workflow_safe_exec_field(workflow)) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Not the Safe's call"));
+      return;
+    }
+    if (workflow->safe_delegatecall &&
+        erc7730_workflow_safe_batch_call(workflow)) {
+      char of[32];
+      snprintf(of, sizeof(of), "Call %u of %u",
+               (unsigned)workflow->batch_index + 1u,
+               (unsigned)workflow->safe_batch.count);
+      if (!confirm(ButtonRequestType_ButtonRequest_Other, "Safe batch", "%s",
+                   of)) {
+        fail_erc7730_ui(workflow, ERC7730_UI_CANCELLED);
         return;
       }
     }
-    /* Clear-sign the inner call at depth 1, outside iterations, for whole ABI
-     * words; otherwise it is refused. */
-    const bool fetchable = workflow->depth == 0 && !workflow->iterating &&
-                           !workflow->inner_refused && field->has_address &&
-                           field->inner_selector_length == 4 &&
-                           field->inner_length >= 4 &&
-                           (field->inner_length - 4u) % 32u == 0;
-    if (!fetchable) {
-      show_erc7730_embedded(workflow);
+    /* A Safe delegatecall is never shown as the callee's own action. */
+    if (workflow->safe_delegatecall) {
+      if (erc7730_workflow_safe_setup_to_l2(workflow, field))
+        show_erc7730_safe_to_l2(workflow);
+      else
+        show_erc7730_delegatecall(workflow);
+      return;
+    }
+    /* No data and nothing a definition could describe: the call's
+     * context is all of it. */
+    if (erc7730_workflow_inner_empty_call(workflow)) {
+      char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
+      if (!erc7730_format_embedded(field->address, NULL, 0, 0,
+                                   field->has_value ? field->value : NULL,
+                                   workflow->identity.chain_id,
+                                   field->has_spender ? field->spender : NULL,
+                                   formatted, sizeof(formatted))) {
+        fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                           _("Invalid ERC-7730 embedded call"));
+      } else {
+        show_erc7730_field(workflow, formatted);
+      }
+      memzero(formatted, sizeof(formatted));
+      return;
+    }
+    /* Clear-sign the inner call (7.17: nested up to ERC7730_EMBED_MAX_DEPTH,
+     * also inside iterations) for whole ABI words; otherwise it is refused. */
+    if (!erc7730_workflow_inner_fetchable(workflow)) {
+      if (erc7730_workflow_inner_token_call(workflow))
+        show_erc7730_token_call(workflow);
+      else
+        show_erc7730_embedded(workflow);
       return;
     }
     /* The outer signer and intent come first: the fetch replaces the
@@ -777,7 +1046,8 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
       fail_erc7730_ui(workflow, ui);
       return;
     }
-    if (!erc7730_workflow_begin_fetch(workflow, 1)) {
+    if (!erc7730_workflow_begin_fetch(workflow,
+                                      (uint8_t)(workflow->depth + 1u))) {
       fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                          _("Invalid ERC-7730 embedded call"));
       return;
@@ -847,16 +1117,21 @@ static void follow_erc7730_path(Erc7730Workflow* workflow,
     return;
   }
   if (path->source == 2) {
-    /* Containers are calldata-only (refused at preload for typed data). */
     uint8_t value[32];
     size_t length = 0;
     uint8_t cls = ERC7730_CLASS_ADDRESS;
     if (workflow->typed_data) {
-      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
-                         _("Invalid ERC-7730 value path"));
-      return;
-    }
-    if (workflow->depth == 1) {
+      /* Typed data has one container, @.to: the domain's verifyingContract,
+       * the deployment this definition was bound to when its review began
+       * (preload refuses any other container). */
+      if (path->source_index != 2) {
+        fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                           _("Invalid ERC-7730 value path"));
+        return;
+      }
+      memcpy(value, workflow->inner_to, 20);
+      length = 20;
+    } else if (workflow->depth != 0) {
       /* Inside an inner call its own context stands in for the transaction.
        */
       if (path->source_index == 3) {
@@ -997,7 +1272,9 @@ static void follow_erc7730_literal(Erc7730Workflow* workflow) {
   memzero(&literal, sizeof(literal));
 }
 
-/* An enum key's word: uint zero-extends, int sign-extends, bool is 0/1. */
+/* The word an enum key literal stands for: unsigned integers zero-extend,
+ * signed ones sign-extend, booleans are 0 or 1. Anything else matches no
+ * value. */
 static bool erc7730_enum_key_word(const Erc7730Literal* key, uint8_t word[32]) {
   if (key->length == 0 || key->length > 32 ||
       (key->kind != 1 && key->kind != 2 && key->kind != 6))
@@ -1007,12 +1284,150 @@ static bool erc7730_enum_key_word(const Erc7730Literal* key, uint8_t word[32]) {
   return true;
 }
 
-static void confirm_erc7730_intent_and_continue(EthereumSignTx* tx) {
+/* The amount and spender come from signed ABI words, independently of any
+ * field labels or display coverage the definition provides. False when
+ * declined: these fixed-size values always fit their buffers. A catalog
+ * chain id is bounded to 32 bits by validate_header(), so the callers that
+ * cast one to uint32_t truncate nothing. */
+static bool confirm_erc7730_approval(uint32_t chain_id, const uint8_t token[20],
+                                     const uint8_t spender[20],
+                                     const uint8_t amount[32],
+                                     bool shared_selector, bool certified_nft,
+                                     bool safe) {
+  if (!certified_nft && ethereum_allowanceAmountIsUnlimited(amount))
+    return ethereum_confirmUnlimitedApproval(chain_id, spender, token, safe);
+  char address[43], contract[43], digits[80];
+  bignum256 number;
+  bn_read_be(amount, &number);
+  if (!erc7730_format_address(spender, false, address, sizeof(address)) ||
+      !erc7730_format_address(token, false, contract, sizeof(contract)) ||
+      !bn_format(&number, NULL, NULL, 0, 0, false, digits, sizeof(digits)))
+    return false;
+  const char* label = certified_nft      ? "Token ID"
+                      : !shared_selector ? "Increase in base units"
+                      : tokenByChainAddress(chain_id, token) != UnknownToken
+                          ? "Amount in base units"
+                          : "Base units or token ID";
+  return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                 "Token approval", "Contract %s\nSpender %s\n%s: %s", contract,
+                 address, label, digits);
+}
+
+/* An inner ERC-20 transfer() or approve() that no definition describes, or
+ * one below the deepest level: the device reads its two words itself, as it
+ * does a top-level token call (native parsing, SRS R-1.4), after the call's
+ * context, and the review goes on. */
+static void show_erc7730_token_call(Erc7730Workflow* workflow) {
+  const Erc7730UiResult ui = confirm_erc7730_source_and_intent(workflow);
+  if (ui != ERC7730_UI_OK) {
+    fail_erc7730_ui(workflow, ui);
+    return;
+  }
+  const Erc7730Field* f = &workflow->field;
+  const uint64_t chain = workflow->identity.chain_id;
+  char title[TITLE_CHAR_MAX];
+  char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
+  char to[43];
+  erc7730_field_title(workflow, title, sizeof(title));
+  const bool approve = f->inner_selector[0] == 0x09;
+  bool ok =
+      erc7730_format_embedded(f->address, f->inner_selector, 4, f->inner_length,
+                              f->has_value ? f->value : NULL, chain,
+                              f->has_spender ? f->spender : NULL, formatted,
+                              sizeof(formatted)) &&
+      erc7730_format_address(f->approve_spender, false, to, sizeof(to));
+  bool confirmed =
+      ok && confirm_erc7730_field(title, workflow->label, formatted);
+  if (confirmed && approve) {
+    confirmed = confirm_erc7730_approval((uint32_t)chain, f->address,
+                                         f->approve_spender, f->approval_amount,
+                                         true, false, workflow->safe_reviewed);
+  } else if (confirmed) {
+    ok = erc7730_format_token_amount(f->approval_amount, f->address, false,
+                                     chain, NULL, formatted, sizeof(formatted));
+    confirmed =
+        ok && confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                      "Token transfer", "Sends %s\nTo %s", formatted, to);
+  }
+  memzero(formatted, sizeof(formatted));
+  if (!confirmed) {
+    fail_erc7730_field(workflow,
+                       ok ? FailureType_Failure_ActionCancelled
+                          : FailureType_Failure_SyntaxError,
+                       ok ? _("Signing cancelled by user")
+                          : _("Unable to format ERC-7730 field"));
+    return;
+  }
+  if (!erc7730_workflow_advance_display(workflow)) {
+    fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                       _("Invalid ERC-7730 display continuation"));
+    return;
+  }
+  send_erc7730_definition_request();
+}
+
+/* An allowance call (approve(), increaseAllowance() or increaseApproval()):
+ * the top-level allowance policy, on the words the first pass fixed, before
+ * any screen (ethereum.c). */
+static bool erc7730_allowance_policy(Erc7730Workflow* workflow,
+                                     const EthereumSignTx* tx) {
+  if ((workflow->allowance & ERC7730_ALLOWANCE_CALL) == 0) return true;
+  if (workflow->allowance & ERC7730_ALLOWANCE_DIRTY) {
+    fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                       _("Malformed ERC20 approval"));
+    return false;
+  }
+  /* ERC-721 approve(to, tokenId) shares approve()'s selector; a certified
+   * definition that shows the second word only as a token id grants one
+   * token, so a high id (an ENS-style hash) is not an UNLIMITED allowance. */
+  if (!confirm_erc7730_approval(
+          tx->chain_id, tx->to.bytes, workflow->allowance_spender,
+          workflow->field.approval_amount,
+          tx->data_initial_chunk.bytes[0] == 0x09,
+          erc7730_workflow_token_id_exempt(workflow), false)) {
+    fail_erc7730_field(workflow, FailureType_Failure_ActionCancelled,
+                       _("Signing cancelled by user"));
+    return false;
+  }
+  workflow->allowance |= ERC7730_ALLOWANCE_CHECKED;
+  return true;
+}
+
+/* A pass captured the element count of the array an iteration walks (from
+ * calldata or typed data): run the iteration's fields once per element. */
+static void begin_erc7730_iteration(Erc7730Workflow* workflow) {
+  Erc7730AbiCapture capture;
+  uint8_t cls = 0;
+  const bool counted = erc7730_workflow_captured(workflow, &capture, &cls) &&
+                       cls == ERC7730_ABI_ARRAY && capture.length == 32;
+  uint16_t count = 0;
+  if (counted) count = (uint16_t)((capture.data[30] << 8) | capture.data[31]);
+  memzero(&capture, sizeof(capture));
+  if (!counted || count > ERC7730_ABI_MAX_ARRAY_ELEMENTS ||
+      !erc7730_workflow_resume_field(workflow)) {
+    fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                       _("Invalid ERC-7730 iteration"));
+    return;
+  }
+  workflow->iteration_index = 0;
+  workflow->iteration_count = (uint8_t)count;
+  workflow->iterating = count != 0;
+  /* An empty array shows nothing: continue after the iteration's end. */
+  if (count == 0) workflow->display_index = workflow->iteration_end;
+  if (!erc7730_workflow_advance_display(workflow)) {
+    fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                       _("Invalid ERC-7730 display continuation"));
+    return;
+  }
+  send_erc7730_definition_request();
+}
+
+static void confirm_erc7730_intent_and_continue(const EthereumSignTx* tx) {
   Erc7730Workflow* workflow = erc7730_workflow_state();
   if (!workflow->calldata_validated) {
     /* The first pass only checked the calldata and fixed its digest; every
      * later pass must match it. Now run the display program. */
-    (void)tx;
+    if (workflow->depth == 0 && !erc7730_allowance_policy(workflow, tx)) return;
     workflow->calldata_validated = true;
     if (!erc7730_workflow_resume_field(workflow) ||
         !erc7730_workflow_select_display(workflow, 0)) {
@@ -1029,31 +1444,7 @@ static void confirm_erc7730_intent_and_continue(EthereumSignTx* tx) {
     return;
   }
   if (workflow->display_stage == ERC7730_DISPLAY_ITERATION) {
-    /* The pass captured the array's element count. */
-    Erc7730AbiCapture capture;
-    uint8_t cls = 0;
-    const bool counted = erc7730_workflow_captured(workflow, &capture, &cls) &&
-                         cls == ERC7730_ABI_ARRAY && capture.length == 32;
-    uint16_t count = 0;
-    if (counted) count = (uint16_t)((capture.data[30] << 8) | capture.data[31]);
-    memzero(&capture, sizeof(capture));
-    if (!counted || count > ERC7730_ABI_MAX_ARRAY_ELEMENTS ||
-        !erc7730_workflow_resume_field(workflow)) {
-      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
-                         _("Invalid ERC-7730 iteration"));
-      return;
-    }
-    workflow->iteration_index = 0;
-    workflow->iteration_count = (uint8_t)count;
-    workflow->iterating = count != 0;
-    /* An empty array shows nothing: continue after the iteration's end. */
-    if (count == 0) workflow->display_index = workflow->iteration_end;
-    if (!erc7730_workflow_advance_display(workflow)) {
-      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
-                         _("Invalid ERC-7730 display continuation"));
-      return;
-    }
-    send_erc7730_definition_request();
+    begin_erc7730_iteration(workflow);
     return;
   }
   /* A field or intent value in progress: this pass captured its argument. */
@@ -1068,11 +1459,17 @@ static void confirm_erc7730_intent_and_continue(EthereumSignTx* tx) {
 /* The display program has ended: sign, replaying the calldata once more
  * against the digest every earlier pass matched. */
 static void finish_erc7730_calldata(Erc7730Workflow* workflow) {
+  if (erc7730_workflow_safe_unshown(workflow)) {
+    fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                       _("Safe call or refund not shown"));
+    return;
+  }
   const Erc7730UiResult ui = confirm_erc7730_source_and_intent(workflow);
-  if (ui == ERC7730_UI_OK && workflow->depth == 1) {
-    /* The inner program ended: restore the outer definition by its id and
+  if (ui == ERC7730_UI_OK && workflow->depth != 0) {
+    /* The inner program ended: restore the level above by its id and
      * continue after the instruction that held the inner call. */
-    if (!erc7730_workflow_begin_fetch(workflow, 0)) {
+    if (!erc7730_workflow_begin_fetch(workflow,
+                                      (uint8_t)(workflow->depth - 1u))) {
       fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                          _("Invalid ERC-7730 embedded call"));
       return;
@@ -1083,6 +1480,32 @@ static void finish_erc7730_calldata(Erc7730Workflow* workflow) {
   if (ui != ERC7730_UI_OK) {
     fail_erc7730_ui(workflow, ui);
     return;
+  }
+  /* The validation pass refused any suffix larger than the retained tail. */
+  if (workflow->suffix_length != 0) {
+    uint8_t suffix[ERC7730_SUFFIX_SHOWN_MAX];
+    char hex[2u + 2u * ERC7730_SUFFIX_SHOWN_MAX + 1u];
+    const size_t shown = erc7730_workflow_suffix(workflow, suffix);
+    if (shown != workflow->suffix_length ||
+        !erc7730_format_hex(suffix, shown, hex, sizeof(hex))) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Extra data cannot be displayed"));
+      return;
+    }
+    const bool one = shown == 1;
+    const bool confirmed =
+        confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Extra data",
+                "%lu more byte%s the arguments. The description above does "
+                "not cover %s:\n%s",
+                (unsigned long)shown, one ? " follows" : "s follow",
+                one ? "it" : "them", hex);
+    memzero(suffix, sizeof(suffix));
+    memzero(hex, sizeof(hex));
+    if (!confirmed) {
+      fail_erc7730_field(workflow, FailureType_Failure_ActionCancelled,
+                         _("Signing cancelled by user"));
+      return;
+    }
   }
   EthereumSignTx tx;
   if (!erc7730_workflow_start_signing(workflow, &tx)) {
@@ -1097,6 +1520,18 @@ static void finish_erc7730_calldata(Erc7730Workflow* workflow) {
 
 static void start_erc7730_calldata(Erc7730Workflow* workflow,
                                    const Erc7730Path* path) {
+  if (workflow->typed_root) {
+    if (!erc7730_workflow_start_typed_inner(
+            workflow, path,
+            workflow->display_stage == ERC7730_DISPLAY_ITERATION) ||
+        !eip712_stream_resume_for_field()) {
+      fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                         _("Invalid Safe typed-data inner call"));
+      return;
+    }
+    eip712_pump();
+    return;
+  }
   EthereumSignTx tx;
   const bool started =
       !path ? erc7730_workflow_restore_and_start_calldata(workflow, &tx)
@@ -1140,8 +1575,10 @@ static void start_ethereum_tx(EthereumSignTx* msg) {
     return;
   }
 
-  /* A supplied definition binds to this exact tx before any UI or key
-   * derivation; a mismatch is an error, never a fallback to blind signing. */
+  /* A host that explicitly supplied a certified definition has selected the
+   * clear-sign path. Bind it to the exact transaction before any review UI or
+   * key derivation. A mismatch is an error, never permission to silently fall
+   * back to blind signing. */
   Erc7730CatalogIdentity definition;
   if (erc7730_catalog_preloaded(&definition)) {
     /* D-007: KeepKey-certified needs no AdvancedMode; any other tier does. */
@@ -1172,18 +1609,6 @@ static void start_ethereum_tx(EthereumSignTx* msg) {
       layoutHome();
       return;
     }
-    /* approve() and increaseAllowance() need the full 68-byte prefix for the
-     * allowance guard, which this path does not have. Refuse both here, before
-     * a review the signing pass could only end in a refusal. */
-    if (memcmp(msg->data_initial_chunk.bytes, "\x09\x5e\xa7\xb3", 4) == 0 ||
-        memcmp(msg->data_initial_chunk.bytes, "\x39\x50\x93\x51", 4) == 0) {
-      memzero(&definition, sizeof(definition));
-      erc7730_catalog_clear_preload();
-      fsm_sendFailure(FailureType_Failure_SyntaxError,
-                      _("ERC-7730 approval not supported"));
-      layoutHome();
-      return;
-    }
     if (!erc7730_workflow_begin(erc7730_workflow_state(), &definition, msg)) {
       memzero(&definition, sizeof(definition));
       fsm_sendFailure(FailureType_Failure_SyntaxError,
@@ -1192,7 +1617,7 @@ static void start_ethereum_tx(EthereumSignTx* msg) {
       return;
     }
     memzero(&definition, sizeof(definition));
-    send_erc7730_definition_request();
+    request_first_definition();
     return;
   }
   memzero(&definition, sizeof(definition));
@@ -1344,7 +1769,7 @@ void fsm_msgEthereumClearSignDefinitionChunk(
   bool complete = false;
   if (workflow->phase == ERC7730_WORKFLOW_FETCH) {
     bool none = false;
-    const uint8_t fetch_depth = workflow->fetch_depth;
+    const bool descend = workflow->fetch_depth > workflow->depth;
     const Erc7730CatalogResult fetched =
         erc7730_workflow_fetch_feed(workflow, msg, &complete, &none);
     if (fetched != ERC7730_CATALOG_MORE &&
@@ -1353,15 +1778,21 @@ void fsm_msgEthereumClearSignDefinitionChunk(
                          _("Invalid certified ERC-7730 definition"));
       return;
     }
-    if (none) {
-      show_erc7730_embedded(workflow); /* no inner definition: refused */
+    /* No inner definition, or one the device cannot run: refused. */
+    if (none || workflow->inner_refused) {
+      /* With "none" this level's definition is still the one loaded. */
+      if (none && !workflow->inner_refused &&
+          erc7730_workflow_inner_token_call(workflow))
+        show_erc7730_token_call(workflow);
+      else
+        show_erc7730_embedded(workflow);
       return;
     }
     if (!complete) {
       send_erc7730_fetch_request();
       return;
     }
-    if (fetch_depth == 1 && !storage_isPolicyEnabled("AdvancedMode")) {
+    if (descend && !storage_isPolicyEnabled("AdvancedMode")) {
       /* A certified outer call does not lift AdvancedMode for its inner one. */
       Erc7730CatalogIdentity inner;
       const bool certified = erc7730_catalog_preloaded(&inner) &&
@@ -1373,10 +1804,12 @@ void fsm_msgEthereumClearSignDefinitionChunk(
         return;
       }
     }
-    if (fetch_depth == 1) {
+    if (descend) {
       /* Bound before any inner screen; then the call's context, which the
        * inner program does not show. */
       char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
+      char title[TITLE_CHAR_MAX];
+      erc7730_field_title(workflow, title, sizeof(title));
       const Erc7730Field* field = &workflow->field;
       Erc7730CatalogIdentity inner;
       const bool shown =
@@ -1390,6 +1823,11 @@ void fsm_msgEthereumClearSignDefinitionChunk(
                                   workflow->identity.chain_id,
                                   field->has_spender ? field->spender : NULL,
                                   formatted, sizeof(formatted));
+      const bool nft =
+          shown && inner.second_word_token_id &&
+          inner.tier == METADATA_TIER_KEEPKEY &&
+          erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY &&
+          field->inner_selector[0] == 0x09;
       memzero(&inner, sizeof(inner));
       if (!shown) {
         memzero(formatted, sizeof(formatted));
@@ -1398,7 +1836,13 @@ void fsm_msgEthereumClearSignDefinitionChunk(
         return;
       }
       const bool confirmed =
-          confirm_erc7730_field("Signer field", workflow->label, formatted);
+          (!ethereum_isAllowanceSelector(field->inner_selector, 4) ||
+           confirm_erc7730_approval((uint32_t)workflow->identity.chain_id,
+                                    field->address, field->approve_spender,
+                                    field->approval_amount,
+                                    field->inner_selector[0] == 0x09, nft,
+                                    workflow->safe_reviewed)) &&
+          confirm_erc7730_field(title, workflow->label, formatted);
       memzero(formatted, sizeof(formatted));
       if (!confirmed) {
         fail_erc7730_field(workflow, FailureType_Failure_ActionCancelled,
@@ -1431,14 +1875,27 @@ void fsm_msgEthereumClearSignDefinitionChunk(
     return;
   }
   if (selection_kind == ERC7730_SELECTION_NONE) {
-    if (workflow->typed_data) {
-      if (!continue_erc7730_domain_checks(workflow)) fail_erc7730_domain();
-      return;
-    }
     if (workflow->resuming) {
       /* Back from an inner call: continue after the instruction that held
        * it. The calldata was validated and its digest fixed long ago. */
       workflow->resuming = false;
+      if (workflow->batch_active && workflow->batch_depth == workflow->depth &&
+          workflow->batch_index + 1u < workflow->safe_batch.count) {
+        workflow->batch_index++;
+        workflow->display_stage = ERC7730_DISPLAY_INSTRUCTION;
+        if (!erc7730_workflow_select_display(workflow,
+                                             workflow->display_index)) {
+          fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                             _("Invalid Safe batch continuation"));
+          return;
+        }
+        send_erc7730_definition_request();
+        return;
+      }
+      if (workflow->batch_depth == workflow->depth) {
+        workflow->batch_index = 0;
+        workflow->batch_active = false;
+      }
       if (!erc7730_workflow_advance_display(workflow)) {
         fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                            _("Invalid ERC-7730 display continuation"));
@@ -1447,7 +1904,13 @@ void fsm_msgEthereumClearSignDefinitionChunk(
       send_erc7730_definition_request();
       return;
     }
-    /* Validate all calldata against the ABI before the first screen. */
+    if (workflow->typed_data) {
+      if (!continue_erc7730_domain_checks(workflow)) fail_erc7730_domain();
+      return;
+    }
+    /* Validate the whole calldata against the ABI (at depth 1: the inner
+     * call's bytes against the inner ABI) before the program's first screen:
+     * a field may show a constant before any value is captured. */
     start_erc7730_calldata(workflow, NULL);
     return;
   }
@@ -1555,9 +2018,17 @@ void fsm_msgEthereumClearSignDefinitionChunk(
           fail_erc7730_ui(workflow, ui);
           return;
         }
+        const bool trusted =
+            erc7730_workflow_certified(workflow) &&
+            erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY;
+        if (workflow->identity.settlement &&
+            !confirm_erc7730_settle(workflow, trusted))
+          return;
         erc7730_workflow_abort(workflow);
-        if (eip712_stream_next()->kind != EIP712_REQ_DONE &&
-            !eip712_stream_definition_accepted()) {
+        if (eip712_stream_next()->kind == EIP712_REQ_DONE
+                ? !(trusted ? eip712_stream_show_rest()
+                            : eip712_stream_show_raw())
+                : !eip712_stream_definition_accepted()) {
           eip712_stream_abort();
           signed_metadata_tokens_clear();
           fsm_sendFailure(FailureType_Failure_SyntaxError,
@@ -1615,6 +2086,10 @@ void fsm_msgEthereumClearSignDefinitionChunk(
         }
       } else if (instruction.opcode == 8) {
         ok = workflow->iterating && instruction.a == workflow->iteration_begin;
+        /* The element's last field was shown. */
+        if (ok && workflow->identity.settlement)
+          erc7730_settle_end_item(&workflow->settle,
+                                  workflow->identity.chain_id);
         if (ok && ++workflow->iteration_index < workflow->iteration_count) {
           workflow->display_index = workflow->iteration_begin;
         } else {
@@ -1734,13 +2209,22 @@ void fsm_msgEthereumClearSignDefinitionChunk(
                        _("Invalid ERC-7730 value path"));
     return;
   }
-  if (workflow->display_stage == ERC7730_DISPLAY_ITERATION) {
-    if (workflow->typed_data) { /* refused at preload */
-      memzero(&path, sizeof(path));
+  if (workflow->display_stage == ERC7730_DISPLAY_ITERATION &&
+      workflow->typed_data) {
+    /* Count the array in one more walk of the message. */
+    const bool started =
+        erc7730_workflow_start_eip712_length(workflow, &path) &&
+        eip712_stream_resume_for_field();
+    memzero(&path, sizeof(path));
+    if (!started) {
       fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                          _("Invalid ERC-7730 iteration"));
       return;
     }
+    eip712_pump();
+    return;
+  }
+  if (workflow->display_stage == ERC7730_DISPLAY_ITERATION) {
     start_erc7730_calldata(workflow, &path);
   } else {
     follow_erc7730_path(workflow, &path);
@@ -2050,10 +2534,18 @@ void fsm_msgEthereumSignMessage(EthereumSignMessage* msg) {
    * confirm_bytes() paginates and displays EVERY signed byte, which is what
    * that gate was standing in for. Full disclosure is both the stronger
    * security property and the one that does not break default-configuration
-   * signing, so the gate is dropped here in favour of it. */
-  if (!confirm_bytes(ButtonRequestType_ButtonRequest_ProtectCall,
-                     _("Sign Ethereum Message"), msg->message.bytes,
-                     msg->message.size)) {
+   * signing, so the gate is dropped here in favour of it.
+   *
+   * Bytes that are not text (a Safe safeTxHash signed with eth_sign, say) are
+   * shown as 0x hex under their own title, the way Ledger and Trezor show a
+   * binary message and the way the dapp prints the hash, so the owner can
+   * compare the two. The title tells them apart from a text message that
+   * happens to read "0x...". */
+  const bool text = confirm_is_text(msg->message.bytes, msg->message.size);
+  if (!(text ? confirm_bytes : confirm_bytes_hex)(
+          ButtonRequestType_ButtonRequest_ProtectCall,
+          text ? _("Sign Ethereum Message") : _("Sign Binary Message"),
+          msg->message.bytes, msg->message.size)) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();
     return;
@@ -2199,48 +2691,18 @@ void fsm_msgEthereumSignTypedHash(const EthereumSignTypedHash* msg) {
 }
 
 void fsm_msgEthereum712TypesValues(Ethereum712TypesValues* msg) {
-  RESP_INIT(EthereumTypedDataSignature);
+  (void)msg;
 
   CHECK_INITIALIZED
 
   CHECK_PIN
 
-  if (!ethereum_structured_eip712_enabled()) {
-    fsm_sendFailure(
-        FailureType_Failure_Other,
-        _("Structured EIP-712 disabled pending canonical display hardening"));
-    layoutHome();
-    return;
-  }
-
-  if (strlen(msg->eip712types) == 0) {
-    fsm_sendFailure(FailureType_Failure_Other,
-                    _("Invalid EIP-712 types property string"));
-    return;
-  }
-
-  /* Not const, for the same reason as fsm_msgEthereumSignTypedHash() above:
-   * this is the shared fsm_derived_node scratch and every exit has to scrub
-   * it. e712_types_values() runs its own confirmations, and a Cancel answered
-   * there never reaches fsm_msgCancel(). */
-  HDNode* node = fsm_getDerivedNode(SECP256K1_NAME, msg->address_n,
-                                    msg->address_n_count, NULL);
-  if (!node) return;
-
-  uint8_t pubkeyhash[20] = {0};
-  if (!hdnode_get_ethereum_pubkeyhash(node, pubkeyhash)) {
-    memzero(node, sizeof(*node));
-    layoutHome();
-    return;
-  }
-
-  resp->address[0] = '0';
-  resp->address[1] = 'x';
-  ethereum_address_checksum(pubkeyhash, resp->address + 2, false, 0);
-
-  e712_types_values(msg, resp, node);
-  memzero(node, sizeof(*node));
-
+  /* The whole-JSON parser is withdrawn: it cannot guarantee that every value
+   * shown is the canonical value EIP-712 hashes. The message stays on the wire
+   * and fails closed; typed data is signed through the streamed path. */
+  fsm_sendFailure(
+      FailureType_Failure_Other,
+      _("Structured EIP-712 disabled pending canonical display hardening"));
   layoutHome();
 }
 
@@ -2282,14 +2744,14 @@ static void eip712_emit_request(void) {
       }
       memzero(&facts, sizeof(facts));
       memzero(&identity, sizeof(identity));
-      send_erc7730_definition_request();
+      request_first_definition();
       return;
     }
     case EIP712_REQ_STRUCT: {
       RESP_INIT(EthereumTypedDataStructRequest);
       strlcpy(resp->name, next->struct_name, sizeof(resp->name));
       note_workflow_progress();
-      msg_write(MessageType_MessageType_EthereumTypedDataStructRequest, resp);
+      step_reply(MessageType_MessageType_EthereumTypedDataStructRequest, resp);
       return;
     }
     case EIP712_REQ_VALUE: {
@@ -2300,12 +2762,14 @@ static void eip712_emit_request(void) {
       resp->has_value_offset = next->has_value_offset;
       resp->value_offset = next->value_offset;
       note_workflow_progress();
-      msg_write(MessageType_MessageType_EthereumTypedDataValueRequest, resp);
+      step_reply(MessageType_MessageType_EthereumTypedDataValueRequest, resp);
       return;
     }
     case EIP712_REQ_DONE: {
       Erc7730Workflow* workflow = erc7730_workflow_state();
-      if (workflow->phase == ERC7730_WORKFLOW_TYPED_DATA) {
+      if (workflow->phase == ERC7730_WORKFLOW_TYPED_DATA ||
+          (workflow->typed_root &&
+           workflow->phase == ERC7730_WORKFLOW_CALLDATA)) {
         if (!erc7730_workflow_eip712_finish(workflow) ||
             !erc7730_workflow_eip712_commit(workflow, next->domain_separator,
                                             next->message_hash)) {
@@ -2314,6 +2778,11 @@ static void eip712_emit_request(void) {
           fsm_sendFailure(FailureType_Failure_SyntaxError,
                           _("Certified EIP-712 value was not found"));
           layoutHome();
+          return;
+        }
+        if (!workflow->typed_data) {
+          EthereumSignTx unused = {0};
+          confirm_erc7730_intent_and_continue(&unused);
           return;
         }
         const Erc7730UiResult ui = confirm_erc7730_source_and_intent(workflow);
@@ -2328,7 +2797,11 @@ static void eip712_emit_request(void) {
           layoutHome();
           return;
         }
-        deliver_erc7730_capture(workflow);
+        if (workflow->display_stage == ERC7730_DISPLAY_ITERATION) {
+          begin_erc7730_iteration(workflow);
+        } else {
+          deliver_erc7730_capture(workflow);
+        }
         return;
       }
       /* The walk has finished; keep only its result. */
@@ -2351,7 +2824,7 @@ static void eip712_emit_request(void) {
         if (!ok) {
           fsm_sendFailure(FailureType_Failure_ActionCancelled,
                           _("Signing cancelled by user"));
-          layout_home();
+          layoutHome();
           return;
         }
       }
@@ -2500,7 +2973,7 @@ static void start_typed_data(const EthereumSignTypedData* msg) {
   }
   memzero(&definition, sizeof(definition));
   eip712_stream_begin(msg, certified);
-  eip712_pump();
+  eip712_emit_request();
 }
 
 void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
@@ -2524,15 +2997,28 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
     memcpy(member_path, requested->member_path,
            member_path_count * sizeof(uint32_t));
   }
+  Erc7730Workflow* workflow = erc7730_workflow_state();
+  if (workflow->typed_data && workflow->phase == ERC7730_WORKFLOW_TYPED_DATA &&
+      erc7730_workflow_certified(workflow) &&
+      erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY &&
+      workflow->calldata.capture_locate && member_path_count == 2 &&
+      member_path[0] == 1 && member_path[1] == 2 &&
+      !eip712_stream_cover_safe_data()) {
+    fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
+                       _("Invalid certified Safe data path"));
+    return;
+  }
   if (!eip712_stream_on_value(msg)) {
     memzero(member_path, sizeof(member_path));
     eip712_pump();
     return;
   }
-  Erc7730Workflow* workflow = erc7730_workflow_state();
+  const bool captured = workflow->calldata.capture_found;
   /* The stream accepted this ack, so an offset marks a later chunk of a long
    * value and a total length marks its first. */
-  if (workflow->phase == ERC7730_WORKFLOW_TYPED_DATA &&
+  if ((workflow->phase == ERC7730_WORKFLOW_TYPED_DATA ||
+       (workflow->typed_root &&
+        workflow->phase == ERC7730_WORKFLOW_CALLDATA)) &&
       !erc7730_workflow_eip712_observe(workflow, member_path, member_path_count,
                                        msg->value.bytes, msg->value.size,
                                        msg->has_value_total_length
@@ -2548,6 +3034,22 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
     layoutHome();
     return;
   }
+  /* This value is the field's: the field shows it, the last walk does not.
+   * An iteration's count is shown by its fields' "i of n" titles, so an
+   * empty array, which shows no field, is left for the last walk. A Safe
+   * call shows its own value and authority, not the leaves its definition
+   * names for them (erc7730_workflow_safe_exec_field): those stay. */
+  const bool empty_count =
+      workflow->display_stage == ERC7730_DISPLAY_ITERATION &&
+      msg->value.size == 2 && msg->value.bytes[0] == 0 &&
+      msg->value.bytes[1] == 0;
+  if (workflow->phase == ERC7730_WORKFLOW_TYPED_DATA && !captured &&
+      workflow->calldata.capture_found && !empty_count &&
+      !(workflow->field.kind == 13 && (workflow->field.pending_role == 17 ||
+                                       workflow->field.pending_role == 18)) &&
+      erc7730_workflow_certified(workflow) &&
+      erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY)
+    eip712_stream_leaf_covered();
   memzero(member_path, sizeof(member_path));
   eip712_pump();
 }

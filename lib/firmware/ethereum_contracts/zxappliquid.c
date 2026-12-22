@@ -21,8 +21,6 @@
 #include "keepkey/firmware/ethereum_contracts/zxliquidtx.h"
 
 #include "keepkey/board/confirm_sm.h"
-#include "keepkey/board/font.h"
-#include "keepkey/board/layout.h"
 #include "keepkey/board/util.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
@@ -84,6 +82,10 @@ static const TokenType* pool_underlying_token(const EthereumSignTx* msg) {
   int32_t token_index = 0;
   while (token_index >= 0) {
     const TokenType* token = tokenIter(&token_index);
+    /* tokenIter() returns UnknownToken *and* sets the counter to -1 when the
+     * list is exhausted, so the body still runs once more unless we stop here.
+     * UnknownToken is the not-found sentinel, not a token, and must never be
+     * matched. */
     if (token == UnknownToken) break;
     if (token->chain_id != 1 ||
         memcmp(token->address, WETH_MAINNET_ADDRESS, 20) == 0)
@@ -96,34 +98,46 @@ static const TokenType* pool_underlying_token(const EthereumSignTx* msg) {
   return NULL;
 }
 
-static bool approve_shape_is_clear_signable(const EthereumSignTx* msg) {
+/// \param[out] token_out When non-NULL, receives the pool's non-WETH token on
+///     success. Lets the confirm path reuse the one table scan the shape check
+///     already paid for, instead of walking all of tokens[] a second time.
+static bool approve_shape_is_clear_signable(const EthereumSignTx* msg,
+                                            const TokenType** token_out) {
+  /* UNISWAP_ROUTER_ADDRESS (as ERC20 approve spender) is an Ethereum-mainnet
+   * identity. See GH #431. */
+  /* Dispatch normalizes all-zero values before this stricter shape check. */
   if (!msg->has_chain_id || msg->chain_id != 1 || !msg->has_to ||
       msg->to.size != 20 || !msg->has_data_initial_chunk ||
       msg->data_initial_chunk.size != UNISWAP_APPROVE_CALL_SIZE ||
       memcmp(msg->data_initial_chunk.bytes, "\x09\x5e\xa7\xb3", 4) != 0 ||
-      msg->value.size > 32 || !ethereum_valueIsZero(msg) ||
-      !spender_word_is_router(msg))
+      msg->value.size != 0 || !spender_word_is_router(msg))
     return false;
-  return pool_underlying_token(msg) != NULL;
+
+  const TokenType* token = pool_underlying_token(msg);
+  if (token == NULL) return false;
+  if (token_out) *token_out = token;
+  return true;
 }
 
 bool zx_confirmApproveLiquidity(uint32_t data_total,
                                 const EthereumSignTx* msg) {
+  const TokenType* token = NULL;
   if (data_total != UNISWAP_APPROVE_CALL_SIZE ||
-      !approve_shape_is_clear_signable(msg))
+      !approve_shape_is_clear_signable(msg, &token))
     return false;
 
-  const TokenType* token = pool_underlying_token(msg);
   const uint8_t* allowance = msg->data_initial_chunk.bytes + 4 + 32;
   char amount_text[UNISWAP_AMOUNT_TEXT_SIZE];
   bignum256 amount;
   bn_from_bytes(allowance, 32, &amount);
+  /* No calc_str_line()/BODY_ROWS guard here on purpose: confirm() now runs
+   * every body through confirm_body_fits()/page_body_confirm(), so an
+   * over-long amount is paginated behind its own hold rather than silently
+   * clipped. See page_body_confirm() in lib/board/confirm_sm.c. */
   if (memcmp(allowance, MAX_ALLOWANCE, 32) == 0) {
     strlcpy(amount_text, "UNLIMITED LP", sizeof(amount_text));
   } else if (bn_format(&amount, NULL, " LP", 18, 0, false, amount_text,
-                       sizeof(amount_text)) == 0 ||
-             calc_str_line(get_body_font(), amount_text, BODY_WIDTH) >
-                 BODY_ROWS) {
+                       sizeof(amount_text)) == 0) {
     return false;
   }
 
@@ -140,5 +154,5 @@ bool zx_confirmApproveLiquidity(uint32_t data_total,
 }
 
 bool zx_isZxApproveLiquid(const EthereumSignTx* msg) {
-  return approve_shape_is_clear_signable(msg);
+  return approve_shape_is_clear_signable(msg, NULL);
 }

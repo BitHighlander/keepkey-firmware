@@ -38,7 +38,9 @@ typedef struct {
   bool failed;
 } Erc7730ProgramAbi;
 
-/* Sections are canonical and ascending; the ABI is section 2. */
+/* Sections are canonical and ascending. The ABI is section 2, allowing a
+ * single authenticated replay to index the program and retain its bounded
+ * type tree even when a transport chunk spans the section header. */
 #define ERC7730_PROGRAM_SECTION_ABI 2u
 
 typedef struct {
@@ -132,7 +134,8 @@ typedef struct {
   uint16_t instruction_count;
   uint16_t target_index;
   uint16_t instruction_index;
-  /* Intent parts (opcodes 2, 3) directly following the intent. */
+  /* Interpolated-intent instructions (opcodes 2 and 3) in the run that
+   * directly follows the intent at index 0. */
   uint16_t intent_parts;
   uint8_t entry[8];
   uint8_t entry_received;
@@ -173,6 +176,26 @@ typedef struct {
 } Erc7730ProgramFormatter;
 
 typedef struct {
+  uint8_t opcode;
+  uint16_t path;
+  uint16_t literal_set;
+  uint8_t flags;
+} Erc7730Condition;
+
+typedef struct {
+  Erc7730Condition selected;
+  uint32_t section_length;
+  uint32_t received;
+  uint16_t condition_count;
+  uint16_t condition_index;
+  uint16_t target_index;
+  uint8_t entry[8];
+  uint8_t entry_received;
+  bool complete;
+  bool failed;
+} Erc7730ProgramCondition;
+
+typedef struct {
   uint8_t kind;
   uint16_t length;
   uint8_t value[ERC7730_LITERAL_MAX_LENGTH];
@@ -205,18 +228,22 @@ bool erc7730_program_index_section(const Erc7730ProgramIndex* index,
 bool erc7730_program_index_known_section(const Erc7730ProgramIndex* index,
                                          uint8_t section,
                                          Erc7730ProgramSection* result);
+void erc7730_program_index_clear(Erc7730ProgramIndex* index);
 void erc7730_program_abi_begin(Erc7730ProgramAbi* abi, uint32_t section_length);
 bool erc7730_program_abi_feed(Erc7730ProgramAbi* abi, uint32_t section_offset,
                               const uint8_t* data, size_t data_len);
 bool erc7730_program_abi_complete(const Erc7730ProgramAbi* abi,
                                   Erc7730AbiProgram* program);
+void erc7730_program_abi_clear(Erc7730ProgramAbi* abi);
 void erc7730_program_loader_begin(Erc7730ProgramLoader* loader,
                                   uint32_t program_length);
 bool erc7730_program_loader_feed(Erc7730ProgramLoader* loader,
                                  uint32_t program_offset, const uint8_t* data,
                                  size_t data_len);
-/* Typed data: loader_complete() fails unless a signed deployment equals
- * (chain_id, contract) exactly. Call after begin(), before the first feed. */
+/* Typed data may only use a definition at one of its signed kind-1
+ * deployments. Call after erc7730_program_loader_begin() and before the first
+ * feed; loader_complete() then fails unless a deployment record equals
+ * (chain_id, contract) exactly. */
 bool erc7730_program_loader_require_deployment(Erc7730ProgramLoader* loader,
                                                uint64_t chain_id,
                                                const uint8_t contract[20]);
@@ -230,6 +257,7 @@ bool erc7730_program_path_feed(Erc7730ProgramPath* path,
                                size_t data_len);
 bool erc7730_program_path_complete(const Erc7730ProgramPath* path,
                                    Erc7730Path* result);
+void erc7730_program_path_clear(Erc7730ProgramPath* path);
 void erc7730_program_string_begin(Erc7730ProgramString* string,
                                   uint32_t section_length,
                                   uint16_t target_index);
@@ -238,6 +266,7 @@ bool erc7730_program_string_feed(Erc7730ProgramString* string,
                                  size_t data_len);
 bool erc7730_program_string_complete(const Erc7730ProgramString* string,
                                      const char** value, size_t* value_len);
+void erc7730_program_string_clear(Erc7730ProgramString* string);
 void erc7730_program_display_begin(Erc7730ProgramDisplay* display,
                                    uint32_t section_length,
                                    uint16_t target_index);
@@ -247,6 +276,7 @@ bool erc7730_program_display_feed(Erc7730ProgramDisplay* display,
 bool erc7730_program_display_complete(const Erc7730ProgramDisplay* display,
                                       Erc7730DisplayInstruction* instruction,
                                       uint16_t* instruction_count);
+void erc7730_program_display_clear(Erc7730ProgramDisplay* display);
 void erc7730_program_formatter_begin(Erc7730ProgramFormatter* formatter,
                                      uint32_t section_length,
                                      uint16_t target_index);
@@ -255,6 +285,16 @@ bool erc7730_program_formatter_feed(Erc7730ProgramFormatter* formatter,
                                     const uint8_t* data, size_t data_len);
 bool erc7730_program_formatter_complete(
     const Erc7730ProgramFormatter* formatter, Erc7730Formatter* result);
+void erc7730_program_formatter_clear(Erc7730ProgramFormatter* formatter);
+void erc7730_program_condition_begin(Erc7730ProgramCondition* condition,
+                                     uint32_t section_length,
+                                     uint16_t target_index);
+bool erc7730_program_condition_feed(Erc7730ProgramCondition* condition,
+                                    uint32_t section_offset,
+                                    const uint8_t* data, size_t data_len);
+bool erc7730_program_condition_complete(
+    const Erc7730ProgramCondition* condition, Erc7730Condition* result);
+void erc7730_program_condition_clear(Erc7730ProgramCondition* condition);
 void erc7730_program_literal_begin(Erc7730ProgramLiteral* literal,
                                    uint32_t section_length,
                                    uint16_t target_index);
@@ -263,5 +303,6 @@ bool erc7730_program_literal_feed(Erc7730ProgramLiteral* literal,
                                   size_t data_len);
 bool erc7730_program_literal_complete(const Erc7730ProgramLiteral* literal,
                                       Erc7730Literal* result);
+void erc7730_program_literal_clear(Erc7730ProgramLiteral* literal);
 
 #endif
