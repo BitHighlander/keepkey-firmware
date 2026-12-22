@@ -236,6 +236,36 @@ TEST_F(EmulatorLifecycle, QueuedHostPacketRerunsTheCallbackUntilTheTick) {
   EXPECT_EQ(1005u, scripted_now);
 }
 
+// A clock switch drops the previous clock's tick deadline. Kept across the
+// switch, a deadline from the scripted clock made the real clock replay a
+// one-second burst of ticks, and one from the real clock froze the scripted
+// clock.
+TEST_F(EmulatorLifecycle, ClockSwitchStartsANewTickBaseline) {
+  // Scripted clock to real clock.
+  scripted_now = 1000;
+  timer_set_monotonic_clock(scriptedClock);
+  timer_poll_ticks(0);  // scripted-clock baseline, as the poll loop sets it
+  uint32_t before = getSysTime();
+  scripted_now += 5;
+  timer_wait_ticks();
+  EXPECT_EQ(5u, getSysTime() - before);
+  timer_set_monotonic_clock(nullptr);
+  before = getSysTime();
+  timer_wait_ticks();
+  EXPECT_EQ(0u, getSysTime() - before);
+
+  // Real clock to scripted clock.
+  timer_poll_ticks(0);  // real-clock baseline
+  timer_set_monotonic_clock(scriptedClock);
+  before = getSysTime();
+  timer_wait_ticks();
+  EXPECT_EQ(0u, getSysTime() - before);
+  scripted_now += 50;
+  timer_wait_ticks();
+  EXPECT_EQ(50u, getSysTime() - before);
+  timer_set_monotonic_clock(nullptr);
+}
+
 TEST_F(EmulatorLifecycle, ThreePinFailuresStillReachPinPrompt) {
   storage_setPin("1234");
   for (int i = 0; i < 3; ++i) storage_increasePinFails();

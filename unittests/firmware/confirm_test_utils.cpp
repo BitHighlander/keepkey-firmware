@@ -177,9 +177,27 @@ static bool kkconfirm_pollTiny() {
 // earlier frame until the marker arrives. Only this driver reads the emulator
 // socket meanwhile. Removing the marker here keeps it out of the decoder and
 // leaves host replies intact. Returns the frames consumed, or -1.
+//
+// Each marker carries a sequence number. A marker left queued by an earlier
+// call that timed out is consumed without decoding and does not end this
+// call, so this call's own marker never reaches the tiny-message decoder.
+static const char kkconfirm_marker_tag[] = "kkconfirm-end";
+static uint32_t kkconfirm_marker_seq;
+struct KkconfirmMarker {
+  char tag[sizeof(kkconfirm_marker_tag)];
+  uint32_t seq;
+};
+
+static bool kkconfirm_sendMarker(uint32_t seq) {
+  KkconfirmMarker marker = {};
+  memcpy(marker.tag, kkconfirm_marker_tag, sizeof(marker.tag));
+  marker.seq = seq;
+  return kkconfirm_send(&marker, sizeof(marker));
+}
+
 static int kkconfirm_consumeThroughMarker(void) {
-  static const char marker[] = "kkconfirm-end";
-  if (!kkconfirm_send(marker, sizeof(marker))) {
+  const uint32_t seq = ++kkconfirm_marker_seq;
+  if (!kkconfirm_sendMarker(seq)) {
     ADD_FAILURE() << "Could not send confirmation queue marker";
     return -1;
   }
@@ -188,7 +206,7 @@ static int kkconfirm_consumeThroughMarker(void) {
                         std::chrono::microseconds(KKCONFIRM_DRAIN_GRACE_US);
   int n = 0;
   while (std::chrono::steady_clock::now() < deadline) {
-    char head[sizeof(marker) + 1];
+    KkconfirmMarker head[2];
     const ssize_t size = recv(fd, head, sizeof(head), MSG_PEEK | MSG_DONTWAIT);
     if (size < 0) {
       if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
@@ -199,11 +217,13 @@ static int kkconfirm_consumeThroughMarker(void) {
       poll(&ready, 1, 10);
       continue;
     }
-    if (size == sizeof(marker) && memcmp(head, marker, sizeof(marker)) == 0) {
+    if (size == sizeof(KkconfirmMarker) &&
+        memcmp(head[0].tag, kkconfirm_marker_tag, sizeof(head[0].tag)) == 0) {
       if (recv(fd, head, sizeof(head), MSG_DONTWAIT) != size) {
         ADD_FAILURE() << "Could not consume confirmation queue marker";
         return -1;
       }
+      if (head[0].seq != seq) continue;  // an earlier call's marker
       // As before, finish with an empty poll to clear the last tiny ID and
       // service the debug endpoint.
       while (kkconfirm_pollTiny()) ++n;
@@ -472,6 +492,33 @@ TEST(Confirmation, DrainCountsUnusedFramesAndClearsTheLastTinyMessage) {
   EXPECT_FALSE(msg_session_end_pending());
   EXPECT_EQ(-2, kkconfirm_drain());
   ASSERT_TRUE(kkconfirm_preload(0, 0));
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
+// The emulator reads a PING as an empty packet, so polling until the queue
+// read empty stopped there and left the rejection behind it to answer the
+// next confirmation. The preload flush must consume through its marker.
+TEST(Confirmation, PreloadFlushesPastAnApparentlyEmptyQueue) {
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  static const char ping[] = "PINGPING";
+  ASSERT_TRUE(kkconfirm_send(ping, sizeof(ping) - 1));
+  ASSERT_TRUE(kkconfirm_sendDecision(false));
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_TRUE(confirm(ButtonRequestType_ButtonRequest_Other, "Test", "Body"));
+  EXPECT_EQ(0, kkconfirm_drain());
+}
+
+// A flush that timed out leaves its marker queued. The next flush must skip
+// that marker and wait for its own: ending early let its own marker reach the
+// tiny-message decoder as a malformed packet.
+TEST(Confirmation, StaleQueueMarkerDoesNotEndTheNextFlush) {
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  ASSERT_TRUE(kkconfirm_sendMarker(kkconfirm_marker_seq));  // already consumed
+  EXPECT_EQ(-KKCONFIRM_MSGS_PER_SCREEN, kkconfirm_drain());
+  ASSERT_TRUE(kkconfirm_preload(1, 0));
+  EXPECT_TRUE(confirm(ButtonRequestType_ButtonRequest_Other, "Test", "Body"));
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
