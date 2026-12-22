@@ -121,7 +121,7 @@ endif()
 # Monero signing crypto. monero_test_rng.c replaces the module's RNG entry
 # point in this binary only (see lib/firmware/monero/crypto_rng.c).
 if(${KK_MONERO})
-  list(APPEND sources monero_crypto.cpp monero_test_rng.c)
+  list(APPEND sources monero_crypto.cpp monero_test_rng.c monero_clsag_probe.c)
 endif()
 
 # monero.cpp checks the Monero engine against Monero Core fixtures, generated
@@ -156,8 +156,7 @@ if(${KK_MONERO})
                "${monero_vectors_h}")
   set_source_files_properties(monero_probe.c monero_tx_probe.c
       monero_tx_session_probe.c monero_key_image_session_probe.c
-      PROPERTIES COMPILE_OPTIONS
-      "-UUSE_MONERO;-DUSE_MONERO=1;-U__SSE__;-U__MMX__")
+      PROPERTIES COMPILE_OPTIONS "-U__SSE__;-U__MMX__")
 endif()
 
 # zcash.cpp exercises the Orchard engine (lib/firmware/zcash.c), which is only

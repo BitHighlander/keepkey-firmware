@@ -27,6 +27,9 @@ unset CDPATH
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
 
+# keepkey.ld reserves the 38-byte upload prefix and one byte for the strict limit.
+MAX_IMAGE_LEN=$((0xA0000 - 38 - 1))
+
 digest() {
   if command -v sha256sum >/dev/null; then sum=$(sha256sum) || return 1
   else sum=$(shasum -a 256) || return 1
@@ -82,20 +85,30 @@ has_quorum() {
   sig_present "$1" 0 && sig_present "$1" 1 && sig_present "$1" 2
 }
 
-# Every 7.16 build embeds a ClearSign root; the ALPHA root below is alpha-only.
-# Production gets its own root from a new ceremony after the 7.15 re-release.
-# release.yml refuses it, but a key holder can build and sign outside that
-# workflow -- so the signing-path manifest refuses it too.
+# Full firmware embeds the production ClearSign root. Bitcoin-only omits it.
+# The debug emulator can load this test root at runtime. Neither release
+# variant may contain it, even when built outside release.yml.
 ALPHA_CLEARSIGN_ROOT_HEX=02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7
-has_alpha_clearsign_root() {
-  hex=$(od -v -An -tx1 "$1" | tr -d ' \n') || exit 1
-  grep "$ALPHA_CLEARSIGN_ROOT_HEX" <<< "$hex" >/dev/null && return 0
-  [ "$?" -eq 1 ] || exit 1
-  return 1
+check_no_test_root() {
+  python3 -I - "$1" "$ALPHA_CLEARSIGN_ROOT_HEX" <<'PY'
+import sys
+from pathlib import Path
+
+if bytes.fromhex(sys.argv[2]) in Path(sys.argv[1]).read_bytes():
+    sys.exit(f"ERROR: emulator ClearSign test root in {sys.argv[1]}")
+PY
 }
 
 
 fail() { echo "self-test: $1"; exit 1; }
+
+expect_refusal() {
+  local reason=$1
+  shift
+  if sh "$0" "$@" >"$d/stdout" 2>"$d/stderr"; then fail "expected refusal: $reason"; fi
+  grep -Fq "$reason" "$d/stderr" || { cat "$d/stderr" >&2; fail "missing refusal: $reason"; }
+  [ ! -s "$d/stdout" ] || fail "manifest printed on failure: $reason"
+}
 
 # Writes 64 non-zero bytes into signature slot $2 (0..2) of $1.
 sign_slot() {
@@ -144,7 +157,8 @@ self_test() {
   has_quorum "$d/f.bin" && fail "duplicate slots passed quorum"
 
   # Neither mode may publish a firmware manifest without its application.
-  e=$(mktemp -d)
+  e="$d/release"
+  mkdir "$e"
   for mode in unsigned signed; do
     if [ "$mode" = signed ]; then set -- --require-signed; else set --; fi
     if sh "$0" "$@" "$e" 0.0.0 full "" >/dev/null 2>&1; then
@@ -166,25 +180,13 @@ self_test() {
   sign_slot "$e/firmware.keepkey.v0.0.0.bin" 2
   printf '%s' "$ALPHA_CLEARSIGN_ROOT_HEX" | xxd -r -p >> "$e/firmware.keepkey.v0.0.0.bin"
   dd if=/dev/zero bs=1 count=31 2>/dev/null | tr '\000' '\061' >> "$e/firmware.keepkey.v0.0.0.bin"
-  sh "$0" --require-signed "$e" 0.0.0 full "" >/dev/null 2>&1 && {
-    rm -rf "$e"; fail "signed image carrying the alpha ClearSign root was published"
-  }
-  printf '#!/bin/sh\nexit 7\n' > "$d/grep"
-  chmod +x "$d/grep"
-  PATH="$d:$PATH" sh "$0" --require-signed "$e" 0.0.0 full >/dev/null && fail "grep failure ignored"
-  rm "$d/grep"
-  # The same image without those bytes passes, so the refusal is the root, not the shape.
-  printf 'KPKY\100\000\000\000' > "$e/firmware.keepkey.v0.0.0.bin"
-  dd if=/dev/zero bs=1 count=248 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
-  printf '\001\002\003' | dd of="$e/firmware.keepkey.v0.0.0.bin" bs=1 seek=8 conv=notrunc 2>/dev/null
-  sign_slot "$e/firmware.keepkey.v0.0.0.bin" 0
-  sign_slot "$e/firmware.keepkey.v0.0.0.bin" 1
-  sign_slot "$e/firmware.keepkey.v0.0.0.bin" 2
-  dd if=/dev/zero bs=1 count=64 2>/dev/null | tr '\000' '\061' >> "$e/firmware.keepkey.v0.0.0.bin"
-  sh "$0" --require-signed "$e" 0.0.0 full "" >/dev/null 2>&1 || {
-    rm -rf "$e"; fail "signed image without the alpha root was refused"
-  }
   app="$e/firmware.keepkey.v0.0.0"
+  expect_refusal "emulator ClearSign test root in ${app##*/}.bin" --require-signed "$e" 0.0.0 full
+  check_no_test_root "$d/absent" 2>/dev/null && fail "root scan read error ignored"
+  # The same hex digits shifted by half a byte do not encode the test root.
+  printf 'f%s0' "$ALPHA_CLEARSIGN_ROOT_HEX" | xxd -r -p |
+    dd of="$app.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
+  sh "$0" --require-signed "$e" 0.0.0 full >/dev/null || fail "half-byte root match"
   echo invalid > "$app.elf"
   sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "invalid full ELF accepted"
   rm "$app.elf"
@@ -212,9 +214,9 @@ self_test() {
     sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "$extra accepted"
     rm "$e/$extra"
   done
-  cp "$d/unsigned.elf" "$e/firmware.keepkey.v0.0.0-bitcoin-only.elf"
-  sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "unsigned application in .elf accepted"
-  rm "$e/firmware.keepkey.v0.0.0-bitcoin-only.elf"
+  cp "$d/unsigned.elf" "$app.elf"
+  expect_refusal "unexpected application image '${app##*/}.elf'" --require-signed "$e" 0.0.0 full
+  rm "$app.elf"
   script=$PWD/$0
   [[ $0 = /* ]] && script=$0
   mkdir "$e/-P"
@@ -222,30 +224,33 @@ self_test() {
     (cd "$e" && HOME="$e" sh "$script" --require-signed "$dir" 0.0.0 full) >/dev/null 2>&1 && fail "wrong directory: $dir"
   done
   printf '%s' "$ALPHA_CLEARSIGN_ROOT_HEX" | xxd -r -p > "$app.elf"
-  sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "alpha root in ELF accepted"
-  rm -f "$e/firmware.keepkey.v0.0.0.bin" "$e/HASHES.txt"
+  expect_refusal "emulator ClearSign test root in ${app##*/}.elf" --require-signed "$e" 0.0.0 full
+  rm "$app.elf" "$app.bin" "$e/HASHES.txt"
 
   # A normal unsigned application still produces an explicitly unsigned manifest.
   printf 'KPKY\004\000\000\000' > "$e/firmware.keepkey.v0.0.0.bin"
   dd if=/dev/zero bs=1 count=248 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
   printf 'code' >> "$e/firmware.keepkey.v0.0.0.bin"
   mkdir "$e/HASHES.txt"
-  sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "directory destination accepted"
+  expect_refusal "HASHES.txt is a directory" "$e" 0.0.0 full
   rmdir "$e/HASHES.txt"
-  sh "$0" "$e" 0.0.0 full "" >/dev/null || {
+  expect_refusal "missing its 3-of-5 quorum" --require-signed "$e" 0.0.0 full
+  sh "$0" "$e" 0.0.0 full "" >"$d/stdout" || {
     rm -rf "$e"; fail "unsigned application refused"
   }
   grep -q 'THESE ARE THE UNSIGNED BUILD ARTIFACTS' "$e/HASHES.txt" || {
     rm -rf "$e"; fail "unsigned application mislabeled"
   }
-  if sh "$0" "$e" 0.0.0 bitcoin-only >/dev/null 2>&1; then
-    fail "full image labeled bitcoin-only"
-  fi
+  cmp "$d/stdout" "$e/HASHES.txt" || fail "published manifest differs from stdout"
+  mv "$app.bin" "$app-bitcoin-only.bin"
+  expect_refusal "bitcoin-only artifact lacks the KeepKeyBTC device marker" "$e" 0.0.0 bitcoin-only
+  mv "$app-bitcoin-only.bin" "$app.bin"
   printf '#!/bin/sh\nexit 7\n' > "$e/sha256sum"
   chmod +x "$e/sha256sum"
-  for cmd in head tail wc od awk tr; do
+  for cmd in tail wc od awk tr mv; do
     ln "$e/sha256sum" "$d/$cmd"
-    PATH="$d:$PATH" sh "$0" "$e" 0.0.0 full >/dev/null && fail "$cmd failure ignored"
+    PATH="$d:$PATH" sh "$0" "$e" 0.0.0 full >"$d/stdout" && fail "$cmd failure ignored"
+    [ ! -s "$d/stdout" ] || fail "manifest printed on $cmd failure"
     rm "$d/$cmd"
   done
   ln "$e/sha256sum" "$e/shasum"
@@ -262,6 +267,18 @@ self_test() {
   sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "truncated code accepted"
   printf xx >> "$app.bin"
   sh "$0" "$e" 0.0.0 full >/dev/null 2>&1 && fail "padded image accepted"
+  for size in 655321 655322; do
+    python3 -I - "$size" >"$app.bin" <<'PY'
+import sys
+size = int(sys.argv[1])
+sys.stdout.buffer.write(b"KPKY" + (size - 256).to_bytes(4, "little") + bytes(size - 8))
+PY
+    if [ "$size" -eq 655321 ]; then
+      sh "$0" "$e" 0.0.0 full >/dev/null || fail "largest upload refused"
+    else
+      expect_refusal "exceeds the 655321-byte upload limit" "$e" 0.0.0 full
+    fi
+  done
   test -s "$e/HASHES.txt" || fail "failed regeneration erased manifest"
   rm -rf "$e"
 
@@ -310,7 +327,7 @@ APPS=0
 artifacts=(*.bin *.elf)
 for f in "${artifacts[@]}"; do
   [ -f "$f" ] || continue
-  if [ "$REQUIRE_SIGNED" -eq 1 ] && has_alpha_clearsign_root "$f"; then echo "ERROR: alpha ClearSign root in $f" >&2; exit 1; fi
+  if [ "$REQUIRE_SIGNED" -eq 1 ]; then check_no_test_root "$f"; fi
   is_kpky "$f" || continue
   if [ "$f" != "$EXPECTED_APP" ]; then
     echo "ERROR: unexpected application image '$f'; this manifest is for" >&2
@@ -332,12 +349,12 @@ fi
   echo "# KeepKey Firmware v${VERSION} (${VARIANT}) — Hash Manifest"
   echo "#"
   if [ "$UNSIGNED" -eq 1 ]; then
-    echo "# THESE ARE THE UNSIGNED BUILD ARTIFACTS. Signing rewrites the 256-byte"
-    echo "# metadata descriptor, which CHANGES every 'device image' and 'whole file'"
-    echo "# hash below. Regenerate this file from the signed binaries before"
+    echo "# THESE ARE THE UNSIGNED BUILD ARTIFACTS. Signing rewrites each application"
+    echo "# binary's 256-byte descriptor, changing its 'device image' and 'whole file'"
+    echo "# hashes. Regenerate this file from the signed binaries before"
     echo "# publishing:"
     echo "#   scripts/release/hash-manifest.sh --require-signed . ${VERSION} ${VARIANT} ${SUFFIX}"
-    echo "# Only the 'payload' hash survives signing unchanged."
+    echo "# The application payload hash and any ELF file hashes remain unchanged."
   else
     echo "# Generated from the signed release artifacts: ${APPS} application"
     echo "# image, carrying three distinct signer slots in 1..5 and three"
@@ -378,29 +395,28 @@ for f in "${artifacts[@]}"; do
   SIZE=$(wc -c < "$f" | tr -d ' ')
   [[ "$SIZE" =~ ^[0-9]+$ ]] || exit 1
 
-  # head -c stops at EOF without complaining, so a truncated image would be
-  # hashed over fewer bytes than its own descriptor claims and published as if
-  # it were whole.
+  # The descriptor must cover the entire file and the upload must fit in ROM.
   if [ "$SIZE" -ne $((256 + CODELEN)) ]; then
     echo "ERROR: '$f' is ${SIZE} bytes but its descriptor claims 256+${CODELEN}" >&2
     echo "       = $((256 + CODELEN)). Truncated or padded image; refusing to hash it." >&2
     exit 1
   fi
 
-  head -c $((256 + CODELEN)) "$f" > "$PART"
-  DEVICE=$(digest < "$PART")
+  if [ "$SIZE" -gt "$MAX_IMAGE_LEN" ]; then
+    echo "ERROR: '$f' exceeds the ${MAX_IMAGE_LEN}-byte upload limit" >&2
+    exit 1
+  fi
+
+  DEVICE=$WHOLE
   tail -c +257 "$f" > "$PART"
-  if [ "$REQUIRE_SIGNED" -eq 1 ]; then
-    # Key holders may have only the signed binary. Apply the release workflow's
-    # marker checks to the exact payload being hashed, even without an ELF.
-    python3 -I - "$CHECKER" "$PART" "$VARIANT" <<'PY'
+  # Check the product marker on both drafts and signed images, even without an ELF.
+  python3 -I - "$CHECKER" "$PART" "$VARIANT" <<'PY'
 import runpy
 import sys
 from pathlib import Path
 
 runpy.run_path(sys.argv[1])["check_payload"](Path(sys.argv[2]).read_bytes(), sys.argv[3])
 PY
-  fi
   PAYLOAD=$(digest < "$PART")
 
   if has_quorum "$f"; then
@@ -418,13 +434,7 @@ PY
     echo "    plus codelen (${CODELEN}) bytes of application code."
     echo "    Signing CHANGES this hash."
     echo "  sha256 (whole file)    $WHOLE"
-    if [ "$SIZE" -eq $((256 + CODELEN)) ]; then
-      echo "    The file as published; identical to the device image hash above."
-    else
-      echo "    The file as published. It is ${SIZE} bytes against a"
-      echo "    256+codelen device image of $((256 + CODELEN)), so the two hashes"
-      echo "    DIFFER. Pin the device image hash, not this one."
-    fi
+    echo "    The file as published; identical to the device image hash above."
     echo "  sha256 (payload)       $PAYLOAD"
     echo "    Compare against your own reproducible build, with"
     echo "    'tail -c +257' applied to BOTH files -- a local build"
@@ -436,11 +446,10 @@ PY
   } >> "$OUT"
 done
 
-cat "$OUT"
-
 if [ "$REQUIRE_SIGNED" -eq 1 ] && [ "$UNSIGNED" -eq 1 ]; then
   echo "ERROR: an application firmware image is missing its 3-of-5 quorum." >&2
   exit 1
 fi
 [ ! -d "$DEST" ] || { echo "$DEST is a directory" >&2; exit 1; }
 mv "$OUT" "$DEST"
+cat "$DEST"

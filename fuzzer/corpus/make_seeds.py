@@ -11,6 +11,7 @@ after its source, in fuzzer/corpus/<parser>/.
 
 import json
 import os
+from pathlib import Path
 import re
 import struct
 
@@ -28,13 +29,13 @@ def write(parser, name, data):
 
 def c_hex(path, name):
     """The hex string literal (possibly split over lines) named `name`."""
-    text = open(os.path.join(TESTS, path)).read()
+    text = Path(TESTS, path).read_text()
     m = re.search(re.escape(name) + r'(?:\[\])?\s*=\s*((?:\s*"[0-9a-fA-F]*")+)\s*;', text)
     return bytes.fromhex("".join(re.findall(r'"([0-9a-fA-F]*)"', m.group(1))))
 
 
 def c_hex_array(path, name):
-    text = open(os.path.join(TESTS, path)).read()
+    text = Path(TESTS, path).read_text()
     m = re.search(re.escape(name) + r"\[\]\s*=\s*\{(.*?)\};", text, re.S)
     return [bytes.fromhex(h) for h in re.findall(r'"([0-9a-fA-F]+)"', m.group(1))]
 
@@ -171,7 +172,7 @@ def tron_raw(contract_type, type_url, value, memo, fee_limit):
 
 
 def tron_seeds():
-    vectors = json.load(open(os.path.join(TESTS, "tron_vectors.json")))["vectors"]
+    vectors = json.loads(Path(TESTS, "tron_vectors.json").read_text())["vectors"]
     for v in vectors:
         write("tron_parseRawTx", v["name"], bytes.fromhex(v["raw_data_hex"]))
     owner, to = b"\x41" + b"\x11" * 20, b"\x41" + b"\x22" * 20

@@ -7,10 +7,10 @@
  * must reject), then
  *   'B': m, V[m], le16 proof_len, proof (Core layout), gamma[m], le64 v[m]
  *   'C': n, message, P[n], C[n], C_offset, I, D, c1, s[n], p
- * For tampered records gamma/v and p are present but unused. */
+ * For tampered records gamma/v and p are present but unused. The stream ends
+ * with 'E' and the le32 count of records before it. */
 #include <inttypes.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "keepkey/firmware/monero/crypto.h"
@@ -255,7 +255,7 @@ int main(int argc, char **argv) {
     uint16_t L0 = (uint16_t)(o + 193), R0 = (uint16_t)(L0 + 32 * nlr + 1);
     uint8_t vb[32];
     add_t('B', i, T_XOR, o + 96, 0, 0x01, NULL, "r1 bit flip");
-    add_t('B', i, T_XOR, o + 128 + 5, 0, 0x10, NULL, "s1 byte flip");
+    add_t('B', i, T_XOR, o + 128 + 5, 0, 0x10, NULL, "s1 bit flip");
     add_t('B', i, T_XOR, o + 160, 0, 0x01, NULL, "d1 bit flip");
     add_t('B', i, T_XOR, o + 1, 0, 0x01, NULL, "A bit flip");
     add_t('B', i, T_XOR, o + 32 + 2, 0, 0x01, NULL, "A1 bit flip");
@@ -279,7 +279,8 @@ int main(int argc, char **argv) {
       ge25519_scalarmult(&P, &P, i8);
       ge25519_pack(vb, &P);
     }
-    add_t('B', i, T_REPLACE, 0, 0, 0, vb, "V[0] commits to amount + 1");
+    add_t('B', i, T_REPLACE, 0, 0, 0, vb,
+          "V[0] commits to amount + 1 mod 2^64");
   }
   /* CLSAG buffer: msg | P[16] | C[16] | Coff | I | D | c1 | s[16] */
   for (uint8_t i = 0; i < N_CLSAG; i++) {
@@ -323,6 +324,9 @@ int main(int argc, char **argv) {
       write_clsag(f, &cv[tv[t].vec], buf, n, 0);
     }
   }
+  const uint32_t records = (uint32_t)(N_BPP + N_CLSAG + ntv);
+  w8(f, 'E');
+  for (int k = 0; k < 4; k++) w8(f, (uint8_t)(records >> (8 * k)));
   int record_error = ferror(f);
   if (fclose(f) != 0 || record_error) return 1;
 
@@ -339,7 +343,7 @@ int main(int argc, char **argv) {
           "and\n"
           " * signer with the replayed RNG of monero_test_rng.c. */\n"
           "#ifndef MONERO_CRYPTO_VECTORS_H\n#define MONERO_CRYPTO_VECTORS_H\n\n"
-          "#include <stddef.h>\n#include <stdint.h>\n\n"
+          "#include <stdint.h>\n\n"
           "typedef struct XmrBppVector {\n  uint8_t m;\n  uint64_t amounts[2];\n"
           "  uint8_t gamma[2][32];\n  uint8_t rng_seed[32];\n"
           "  uint8_t V[2][32];\n  uint16_t proof_len;\n"
