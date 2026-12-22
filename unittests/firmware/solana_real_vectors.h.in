@@ -1,0 +1,77 @@
+/* Real Solana mainnet messages (fetched 2026-10-29 from api.mainnet-beta.solana.com,
+ * getTransaction encoding=base64, signatures stripped: the bytes a signer signs).
+ * Regenerate: the same RPC call; nothing here is synthesized. */
+#ifndef SOLANA_REAL_VECTORS_H
+#define SOLANA_REAL_VECTORS_H
+
+/* Jupiter v6 swap, 0.039272743 SOL -> USDC, v0 with four address lookup tables.
+ * Signature 4BwHtwFcDw3UDfUMj4nZknJ4ybbn4yxvyCFGGKiMiuHPZz6sFMayF42aqkt3q9uCqrch9vhQiTCJkbTyNbmEC8qe
+ * Slot 463060430; 17 static keys, 41 loaded (26 writable, 15 readonly), 8 instructions:
+ * CU limit, CU price, ATA create (wSOL, mint from a table), System transfer
+ * (wrap), SyncNative, ATA create (USDC, mint from a table), Jupiter route,
+ * CloseAccount. */
+static const char kJupiterSolUsdcV0Hex[] = "@kJupiterSolUsdcV0Hex@";
+
+/* meta.loadedAddresses of that transaction in runtime order: writable, then
+ * readonly (base58 in the trailing comments). */
+static const char* const kJupiterSolUsdcLoaded[] = {
+    "1eb0abeabfb89ad1256ced27068d2e4545e7dbcf226fd80a7f870c0bb8b5d7cd", /* 34oUrDd3BMGf2nQTSDhqSioiD6t3VMAajQnvAu8eNn9r */
+    "5aff7fc8994b58cb8105eb36536155f4d0e91bdb1530316bfa95350644cba1a2", /* 78Df8z8qfrdvWioxrsQvw4NcgSZkqKkCPE1XJr6gkdGd */
+    "bcfe4125ead99d4a79e72b7c6286329a1331aa57e160b3552cf3dea6d0668427", /* DikWeTTT5sR2QMFDHR9AeH1eM6qHb91ELRFQJm3ABMVY */
+    "80e73b3c53b0a7d0309a507c72896dc89d7ef59e2771bf5c61964a4211b66883", /* 9gBgsqdhAtLDmZFS4GgNVjGQZ8TucRxgzYpskqSUGrGJ */
+    "f2a12b638c77ceb06d14a788612e8d6aa3037fab0e293c686212b8063ea090a5", /* HL8CiRp5xAHBQdnFymGRPsZVe5noRGkk9U14CTsViPEt */
+    "e411a1588cd135b1a497df220ce858a41ef176ba5e2619e47912e0ed7b32db25", /* GMHYkP8imvLHb4BmH68rpoj8stbpJ7JXPEUaBeaAUUHJ */
+    "432b0a1f9d68038a747e26a6a83a5348e799b2e14b811c8cee0bdb00e9012097", /* 5XCP3oD3JAuQyDpfBFFVUxsBxNjPQojpKuL4aVhHsDok */
+    "d3742176b89c5e14c96b748998421f38101e09e5c59331b168b625cd2715bb26", /* FERjPVNEa7Udq8CEv68h6tPL46Tq7ieE49HrE2wea3XT */
+    "b86064bf2acb185dc9ba1d4e8f7a406a22ff7ca8e77286d34d509c37aa5016c5", /* DQjGWHN9ERn1zSMpWLNvSpTFUSfnxbanBt9A7xyU2bVE */
+    "f617cd4510af70c761920499f8fe97d5b2311a69e19a17683ca2aaa48bec9a7d", /* HZeLxbZ9uHtSpwZC3LBr4Nubd14iHwz7bRSghRZf5VCG */
+    "c9963109f8909b3ca35001534d3fa75c8ae4942255b9c164aa220cfc7c4b4a2a", /* EZun6G5514FeqYtUv26cBHWLqXjAEdjGuoX6ThBpBtKj */
+    "d84e1290c198e788ba0e114f038214679608da28fcd20a1631efc393fbbf692a", /* FZN7QZ8ZUUAxMPfxYEYkH3cXUASzH8EqA6B4tyCL8f1j */
+    "a7ac089fcc3ab665b6de796501d0fd765e6305000e3f582fd71cc4f12d7d4fa6", /* CHXEWna7LYKQajNDJfUrGaufLZ8NeUyg6Sg6X2DA6qND */
+    "91b84c2a6718fe4a69ff094f4ff3860e792410d9c9a9dff4bb43b0f8a669e61c", /* Aoq7NVjhRYtfj8D66SJSfitPLpufguchoQem4yYpwUEX */
+    "6b0649d79d21917f4ee787e9c82e98899919cf37a65bc97c761b1d3d0c71837b", /* 8CnBjzcRoCgxVuoB9FMczs8iLirod2xqErQSdAscVfJz */
+    "9732b58eea2d0ba668201806c93246f21b9bb0545e1854dfa5e8b8e8bf9c97f7", /* BBDQmitNga99M9QsBRnyos9uWPumNbWLC1mfbReJi45C */
+    "7643839382c237735d9f9528526dfda2a8b5baccb92d81ff3951ee2bcb39a25c", /* 8xepSs1iXsSw8QrCS1rpZk8KY3fMwUZqDT4dmzDa2trX */
+    "9fff06fbfdb6ab2cb60268f20879b8f91d5d362fc2fbe573a02a3e90a50899ea", /* BmZNYGt7aApGTUUxAQUYsW64cMbb6P7uniokCWaptj4D */
+    "f3e306b30db5909a245dbad6d87e024d4372d97ae204e35c3375d3eea87ea8b9", /* HR2rWgcU6SNCWxJDozDu6qCgSSvUoKCynbhQPGRNqpCG */
+    "a44453ddaf32dffb9d2f7caaabf9c5ee516685c07b82aab95c24dda47e238205", /* C4EHvK6nREQw7GfhmZeZDy5fcGCVX3NsD7D8U4imHWbW */
+    "8acd69526dced710c82fcdc6cabc9f07a3a7b61bf86bddd805cb28927dc74578", /* ALpvtnX2F9uM1avdyTh3tQFu1AS9WDJ5NWZndKgZA5MR */
+    "aed64ebf7e6ac64332bc2dbaf3312fee875730eb3a0a8d9c167170292f3c02f8", /* CmVUW2hwFrwoS6DKpQFwQRa7fGTVwA7vfs6GaaibDaE3 */
+    "6bea2c4b6e1b96d9b5800ff1cc85d04f5d55aa2090b29bc2a2c657ae58c11dfd", /* 8GFjCDTz1WM3jGNomN7sJoatnrMveq21JoJBvRhCbrjN */
+    "7d943440875680181c3bbcd7a8e90eecac21c92fbf0fbb35af977899578781ab", /* 9TD31gf9koVjGCEvZW25bWeEzyfVXY63pKJK6w78KkWE */
+    "417af33083193edbfdc26455b43b98598b38c4c511a73eeaaea154bf44fb2d06", /* 5QcEoNLa9GMF4aRegMRtcD8pnVRSh6aCziBiQVUiPr4M */
+    "aebde27f8bfcc552f7dcfc7447d4f5335c2a3fdb25c31ecd43394aebd750fba5", /* Cm7sifQKz9QWQeRznXrungc3DB3ABMWS4J4gLDGffXYx */
+    "069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f00000000001", /* So11111111111111111111111111111111111111112 */
+    "c6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d61", /* EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v */
+    "0634d20f1bf56dd164e3c13c7836a4229ec5ab21ff54528390a51789f3cdbbdb", /* REALQqNEomY6cQGZJUGwywTBD2UmDT32rZcNnfxQ5N2 */
+    "a917a0b2c2935b6dca9716068446f3e68f8de7a82118855143740a4537004dbc", /* CP4oFU3cNfTSUpkNDL9xotELPGUbv2U8Sgd8HmEyfd1V */
+    "06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc", /* TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb */
+    "054a535a992921064d24e87160da387c7c35b5ddbc92bb81e41fa8404105448d", /* MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr */
+    "ce010e60afedb22717bd63192f54145a3f965a33bb82d2c7029eb2ce1e208264", /* Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB */
+    "da22e0dddd9c4aeea852d747a4eb4c3ea3b7c52ac18134d5e3b9c183ba6f9b44", /* FgWj314yjje5yRgvHC4iPY1D19xrYkM2dUEzphpPbsp7 */
+    "ccf802d4cccc84d7fb21b5f73b49d81a16c5b4c88ee32394e1c91d3588cc4080", /* Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB */
+    "0fbfe8846d685cbdc62cca7e04c7e8f68dcc313ab31277e2e0112a2ec0e052e5", /* 24Uqj9JCLxUeoC3hGfh5W3s9FM9uCHDS2SG3LYwBpyTi */
+    "bd2e8d50bc09278e5e14bf65629a4896f5819ecac40f50c84b757847ba9464dc", /* DjVE6JNiYqPL2QXyCUUh8rNjHrbz9hXHNYt99MQ59qw1 */
+    "35652f5e281fd835c626fe16b58d36b02bac86f0cfec523819f929fc90295e8c", /* 4bS6bkBdJ4B1Bt4ft3oGF8La7eKpCqz8xnu1AMpMxWSP */
+    "c3b2781a6174429d87168ee842f0799280e37e3a5af55400ce8bb491f4245607", /* EAvLj3zW236pUSSSzwjL18QuPpkTxkWaVSR5GdX7yiNa */
+    "a5d5ca9e04cf5db590b714ba2fe32cb159133fc1c192b72257fd07d39cb0401e", /* CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK */
+    "bf03242a15ce182d3ec4b69d9663b011886609d4d10a4cbfed8c9d1b272b0769", /* DrdecJVzkaRsf1TQu1g7iFncaokikVTHqpzPjenjRySY */
+};
+
+/* PYUSD (Token-2022) transfer, 605,446.589474 PYUSD, legacy message.
+ * Signature 2eU6Vrfdu9QyCsQtbYHmr81zUr9ySyVKtUw2bps5HJrbqGr7zhic36eqRLwDgRh14sA66rUgSfJem3yWFH3ins1e
+ * Slot 463059467; CU price, CU limit, ATA Create for the recipient under
+ * Token-2022 (seven accounts, rent sysvar last), Token-2022 TransferChecked
+ * [source, mint, destination, authority] with 6 signed decimals. */
+static const char kPyusdTransferHex[] = "@kPyusdTransferHex@";
+
+// block:legacy 3f9d3003760b4c1e (December 2026 mainnet replay)
+static const char kUncheckedTransfer[] = "@kUncheckedTransfer@";
+
+// block:legacy d7171f56d585ed34 (December 2026 mainnet replay)
+static const char kToken2022Transfer[] = "@kToken2022Transfer@";
+
+// stake:legacy 3cDyare2qFK1NDGg (December 2026 mainnet replay)
+static const char kSeededStake[] = "@kSeededStake@";
+
+#endif

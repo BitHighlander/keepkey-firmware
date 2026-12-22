@@ -13,6 +13,7 @@ extern "C" {
 #include "keepkey/board/font.h"
 #include "keepkey/board/keepkey_board.h"
 #include "keepkey/board/memory.h"
+#include "keepkey/board/messages.h"
 #include "keepkey/board/util.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/timer.h"
@@ -26,6 +27,46 @@ static void count_progress_refresh(const uint8_t*) { ++progress_refreshes; }
 
 TEST(Board, Shutdown) {
   EXPECT_EXIT(shutdown(), ::testing::ExitedWithCode(1), "");
+}
+
+TEST(Board, TransportResetDropsPartialFrameWithoutReply) {
+  static const MessagesMap_t map[] = {
+      MSG_IN(MessageType_MessageType_Ping, Ping, NO_PROCESS_FUNC)};
+  static unsigned failures;
+  failures = 0;
+  msg_map_init(map, 1);
+  set_msg_failure_handler([](FailureType code, const char* text) {
+    ++failures;
+    EXPECT_EQ(FailureType_Failure_UnexpectedMessage, code);
+    EXPECT_STREQ("Malformed packet", text);
+  });
+
+  // Both continuations fit within 190 bytes. Only the second arrives after
+  // the reset and must now be rejected for lacking a fresh message header.
+  const uint8_t first[64] = {'?', '#', '#', 0,  MessageType_MessageType_Ping,
+                             0,   0,   0,   190};
+  const uint8_t tail[64] = {'?'};
+  handle_usb_rx(first, sizeof(first));
+  handle_usb_rx(tail, sizeof(tail));
+  EXPECT_EQ(0u, failures);
+  msg_transport_reset();
+  EXPECT_EQ(0u, failures);
+  handle_usb_rx(tail, sizeof(tail));
+  EXPECT_EQ(1u, failures);
+  msg_map_init(map, 0);
+  set_msg_failure_handler(nullptr);
+}
+
+TEST(Board, TransportResetPreservesUnrelatedHandlerScratch) {
+  auto* scratch = static_cast<uint8_t*>(frame_arena_scratch(32));
+  ASSERT_NE(nullptr, scratch);
+  memset(scratch, 0xa5, 32);
+  const bool previous = msg_set_tiny(true);
+  msg_transport_reset();
+  EXPECT_FALSE(msg_handler_rejected());
+  msg_set_tiny(previous);
+  for (size_t i = 0; i < 32; ++i) EXPECT_EQ(0xa5, scratch[i]);
+  frame_arena_scratch_wipe();
 }
 
 static void timer_test_callback(void*) {}
@@ -145,6 +186,51 @@ class BodyFits : public ::testing::Test {
     }
   }
 };
+
+TEST_F(BodyFits, ConfirmationRequiresAnUninterruptedPressAndRelease) {
+  enum class Retry { AfterTimeout, BeforeTimeout, RearmBeforeTimeout };
+  for (const bool immediate : {true, false}) {
+    const uint32_t duration = immediate ? 1 : CONFIRM_TIMEOUT_MS;
+    for (const auto retry : {Retry::AfterTimeout, Retry::BeforeTimeout,
+                             Retry::RearmBeforeTimeout}) {
+      SCOPED_TRACE(immediate);
+      SCOPED_TRACE(static_cast<int>(retry));
+      StateInfo state = {};
+      state.immediate = immediate;
+      for (auto& line : state.lines) line = {"Confirm", "Test"};
+      confirm_test_layout(&state, LAYOUT_INVALID);
+
+      // A tap released before the animation is drawn cannot arm a timer.
+      confirm_test_button(&state, true);
+      confirm_test_button(&state, false);
+      EXPECT_EQ(HOME, state.display_state);
+
+      confirm_test_button(&state, true);
+      confirm_test_layout(&state, LAYOUT_REQUEST);
+      timer_poll_ticks(duration - 1);
+      EXPECT_EQ(CONFIRM_WAIT, state.display_state);
+      confirm_test_button(&state, false);
+      if (retry != Retry::AfterTimeout) confirm_test_button(&state, true);
+      if (retry != Retry::RearmBeforeTimeout) {
+        // The old timeout runs before the main loop observes the release.
+        timer_poll_ticks(1);
+        EXPECT_EQ(retry == Retry::AfterTimeout ? HOME : CONFIRM_PENDING,
+                  state.display_state);
+      }
+
+      // Even when the sampled layout is unchanged, the new press must get
+      // a fresh, full delay. Only its subsequent release finishes the screen.
+      if (retry == Retry::AfterTimeout) confirm_test_button(&state, true);
+      confirm_test_layout(&state, LAYOUT_CONFIRM_ANIMATION);
+      timer_poll_ticks(duration - 1);
+      EXPECT_EQ(CONFIRM_WAIT, state.display_state);
+      timer_poll_ticks(1);
+      EXPECT_EQ(CONFIRMED, state.display_state);
+      confirm_test_button(&state, false);
+      EXPECT_EQ(FINISHED, state.display_state);
+    }
+  }
+}
 
 TEST_F(BodyFits, EmulatorPollAdvancesHostWaitProgress) {
   layoutProgressTrickle("Zcash proof", 100, 300);
