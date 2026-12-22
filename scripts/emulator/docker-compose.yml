@@ -33,9 +33,11 @@ services:
       retries: 40
       start_period: 3s
   python-keepkey:
-    # Named so CI can build every service once (`docker compose build`) and
-    # then `up` without --build, which would otherwise rebuild kkemu — the
-    # expensive one.
+    # Named so a local run can build every service once (`docker compose
+    # build`) and then `up` without --build, which would otherwise rebuild
+    # kkemu — the expensive one. CI does not use Compose: build-python-tests
+    # builds this image, python-workers runs it, and python-integration-tests
+    # merges their results on the runner.
     image: kktech/kkemu-tests:latest
     build:
       context: '../../'
@@ -69,8 +71,9 @@ services:
       firmware-unit:
         condition: service_completed_successfully
   firmware-unit:
-    # CI's python-integration job runs this service for the native unit
-    # reports and to publish the emulator binary the storage tests restart.
+    # Local Compose uses this service for native reports and the tools
+    # volume. CI runs the native job separately and extracts worker tools
+    # directly from the emulator image.
     image: kktech/kkemu:latest
     build:
       context: '../../'

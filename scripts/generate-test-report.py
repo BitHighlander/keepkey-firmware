@@ -362,8 +362,13 @@ def case_status(testcase):
         return "fail"
     if testcase.find("error") is not None:
         return "error"
+    # GoogleTest disables a test or suite by a DISABLED_ name prefix. Match
+    # only that prefix, so parameter text such as test_x[DISABLED_Y] stays.
+    disabled_name = any(part.startswith("DISABLED_") for part in
+                        re.split(r"[./]", testcase.get("classname", "")) +
+                        [testcase.get("name", "")])
     if (testcase.get("status", "run") != "run" or testcase.get("result", "completed") != "completed"
-            or testcase.get("disabled", "false") not in ("false", "0") or "DISABLED_" in (testcase.get("classname", "") + "." + testcase.get("name", ""))):
+            or testcase.get("disabled", "false") not in ("false", "0") or disabled_name):
         if testcase.find("skipped") is None:
             ET.SubElement(testcase, "skipped")
     if testcase.find("skipped") is not None:
@@ -371,7 +376,7 @@ def case_status(testcase):
     return "pass"
 
 
-def merge_junit(paths, output=None):
+def merge_junit(paths, output=None, input_root=None):
     root = ET.Element("testsuites")
     cases = []
     inputs = []
@@ -381,15 +386,16 @@ def merge_junit(paths, output=None):
         except ET.ParseError as exc:
             fail("malformed JUnit %s: %s" % (path, exc))
         source_root = parsed.getroot()
-        suites = list(source_root.iter("testsuite"))
+        suites = [source_root] if source_root.tag == "testsuite" else source_root.findall("testsuite")
         if not suites:
             fail("JUnit contains no suites: %s" % path)
-        if source_root.tag == "testsuite":
-            root.append(source_root)
-        else:
-            for suite in source_root.findall("testsuite"):
-                root.append(suite)
-        for testcase in source_root.iter("testcase"):
+        root.extend(suites)
+        # Count exactly what is serialized: a case outside these suites
+        # (such as one inside a nested <testsuites>) would be dropped.
+        serialized = [case for suite in suites for case in suite.iter("testcase")]
+        if len(serialized) != len(list(source_root.iter("testcase"))):
+            fail("JUnit testcase outside a top-level suite: %s" % path)
+        for testcase in serialized:
             status = case_status(testcase)
             skipped = testcase.find("skipped")
             cases.append({
@@ -401,7 +407,7 @@ def merge_junit(paths, output=None):
                 ),
             })
         inputs.append({
-            "path": str(path.relative_to(ROOT)),
+            "path": str(path.relative_to(input_root or ROOT)),
             "sha256": sha256_file(path),
         })
     ET.ElementTree(root).write(
@@ -466,7 +472,8 @@ def release_missing_capabilities(cases):
 # What each release must report, per product. Defined here, reviewed with the
 # release, and NOT read from the firmware: a build that drops a capability
 # from its own list must not also drop it from what the release requires.
-# Capabilities of later releases (e.g. 7.16's permit2-review) are absent.
+# The 7.15.0 baseline lacks later capabilities such as permit2-review, which
+# the 7.17.0 contract below adds.
 RELEASE_CAPABILITIES = {
     "7.15.0": {
         "bitcoin-only": frozenset((
@@ -531,9 +538,9 @@ SUPPORTS_FLAG_CAPABILITY = {
 _DEVICE_SUITES = {
     "ctap2.cpp": {"CTAP2": 8},
     "ctap2_cbor.cpp": {"CTAP2CBOR": 6},
-    "fsm.cpp": {"AutoLockProgress": 37, "PinFailureLimit": 8},
+    "fsm.cpp": {"AutoLockProgress": 37, "PinFailureLimit": 9},
     "storage.cpp": {"Storage": 56},
-    "u2f.cpp": {"U2F": 5, "U2FWait": 29},
+    "u2f.cpp": {"U2F": 5, "U2FWait": 32},
 }
 _FULL_AUTO_LOCK = (
     "AbortedStreamProgressDoesNotDeferTheNextWorkflow",
@@ -745,7 +752,7 @@ def contracts(variant):
         if len(compact) < 40:
             fail("incomplete Solana compact swap control list")
         jupiter = python_cases("test_jupiter_rfq", solana)
-        if len(jupiter) < 115:
+        if len(jupiter) < 116:
             fail("incomplete Jupiter RFQ control list")
         settle = python_cases("test_block06_settlement", ROOT / "scripts" / "emulator")
         if len(settle) < 8:
@@ -761,7 +768,21 @@ def contracts(variant):
             yield f"junit-{suite}.xml", {variant: dict.fromkeys(sorted(cases), "pass")}
 
 
-def validate_contract_junit(root, missing_capabilities=frozenset()):
+def validate_contract_junit(root, missing_capabilities=frozenset(),
+                            btc_missing_capabilities=None):
+    """Each product is judged by its own missing capabilities. Bitcoin-only
+    uses missing_capabilities too when btc_missing_capabilities is None."""
+    missing = {"full": missing_capabilities,
+               "bitcoin-only": missing_capabilities
+               if btc_missing_capabilities is None else btc_missing_capabilities}
+    inputs = []
+    for variant, directory in sorted(CONTRACT_JUNIT_DIRS.items()):
+        inputs.extend(validate_product_contract_junit(
+            root, directory, variant, missing[variant]))
+    return inputs
+
+
+def validate_product_contract_junit(root, directory, variant, missing_capabilities):
     """Require every dedicated contract JUnit with exact per-case statuses.
 
     A case in CONTRACT_CAPABILITY expected to pass may instead skip with its
@@ -769,45 +790,44 @@ def validate_contract_junit(root, missing_capabilities=frozenset()):
     capability (missing_capabilities, derived from the capability skips).
     """
     inputs = []
-    for variant, directory in sorted(CONTRACT_JUNIT_DIRS.items()):
-        for filename, by_variant in sorted(contracts(variant)):
-            path = Path(root) / directory / filename
-            if not path.is_file() or path.stat().st_size == 0:
-                fail("required %s contract JUnit missing: %s" % (variant, path))
-            cases = read_junit_cases(path)
-            if not cases:
-                fail("contract JUnit contains no test cases: %s" % path)
-            broken = sorted(name for name, (status, reason) in cases.items()
-                            if status in ("fail", "error"))
-            if broken:
-                fail("%s %s has failing case(s): %s" %
-                     (variant, filename, ", ".join(broken)))
-            wrong = []
-            if filename not in CONTRACT_JUNIT and len(cases) != len(by_variant[variant]):
-                wrong.append("unexpected number of isolated cases")
-            for required, expected in sorted(by_variant[variant].items()):
-                found = [result for name, result in cases.items()
-                         if name == required or name.endswith("." + required)]
-                expected_reason = CONTRACT_SKIP_REASONS[required] if expected == "skip" else ""
-                capability = CONTRACT_CAPABILITY.get(required)
-                if found != [(expected, expected_reason)] and not (
-                        filename in CONTRACT_JUNIT and
-                        expected == "pass" and
-                        capability in missing_capabilities and
-                        len(found) == 1 and found[0] in (
-                            ("skip", CAPABILITY_SKIP_PREFIX + capability),
-                            ("skip", CONTRACT_SKIP_REASONS[required]
-                             if required in _ADDITIVE else None))):
-                    wrong.append("%s (expected %s, found %s)" % (
-                        required, expected + ":" + expected_reason, repr(found) if found else "missing"))
-            if wrong:
-                fail("%s %s contract cases wrong: %s" %
-                     (variant, filename, "; ".join(wrong)))
-            inputs.append({
-                "variant": variant,
-                "path": str(path.relative_to(root)),
-                "sha256": sha256_file(path),
-            })
+    for filename, by_variant in sorted(contracts(variant)):
+        path = Path(root) / directory / filename
+        if not path.is_file() or path.stat().st_size == 0:
+            fail("required %s contract JUnit missing: %s" % (variant, path))
+        cases = read_junit_cases(path)
+        if not cases:
+            fail("contract JUnit contains no test cases: %s" % path)
+        broken = sorted(name for name, (status, reason) in cases.items()
+                        if status in ("fail", "error"))
+        if broken:
+            fail("%s %s has failing case(s): %s" %
+                 (variant, filename, ", ".join(broken)))
+        wrong = []
+        if filename not in CONTRACT_JUNIT and len(cases) != len(by_variant[variant]):
+            wrong.append("unexpected number of isolated cases")
+        for required, expected in sorted(by_variant[variant].items()):
+            found = [result for name, result in cases.items()
+                     if name == required or name.endswith("." + required)]
+            expected_reason = CONTRACT_SKIP_REASONS[required] if expected == "skip" else ""
+            capability = CONTRACT_CAPABILITY.get(required)
+            if found != [(expected, expected_reason)] and not (
+                    filename in CONTRACT_JUNIT and
+                    expected == "pass" and
+                    capability in missing_capabilities and
+                    len(found) == 1 and found[0] in (
+                        ("skip", CAPABILITY_SKIP_PREFIX + capability),
+                        ("skip", CONTRACT_SKIP_REASONS[required]
+                         if required in _ADDITIVE else None))):
+                wrong.append("%s (expected %s, found %s)" % (
+                    required, expected + ":" + expected_reason, repr(found) if found else "missing"))
+        if wrong:
+            fail("%s %s contract cases wrong: %s" %
+                 (variant, filename, "; ".join(wrong)))
+        inputs.append({
+            "variant": variant,
+            "path": str(path.relative_to(root)),
+            "sha256": sha256_file(path),
+        })
     return inputs
 
 
@@ -971,8 +991,6 @@ def render_reports(pdf, arguments):
                    + arguments, cwd=str(ROOT), check=True)
     artifacts = {}
     for kind, path in targets.items():
-        if kind == "html" and not path.exists() and not path.is_symlink():
-            continue
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             fail("missing or invalid rendered report: " + path.name)
         digest = sha256_file(path)
@@ -1007,9 +1025,9 @@ def main():
     validate_cases(cases)
     # The capabilities the firmware did not report, from the JUnit skips.
     missing_capabilities = release_missing_capabilities(cases)
-    # The bitcoin-only product's own evidence: its python suite and the same
-    # native suites the full product requires. Merged to its own file so the
-    # full product's merged JUnit (and so the PDF) is not overwritten.
+    # Bitcoin-only has its own Python results and the firmware, board and
+    # crypto native suites. The three additional Zcash suites are full-only.
+    # Keep the full product's merged JUnit intact for the PDF.
     btc_dir = Path("test-reports") / "bitcoin-only"
     btc_junit = ROOT / btc_dir / "python-keepkey" / "junit.xml"
     if not btc_junit.is_file():
@@ -1017,7 +1035,8 @@ def main():
     btc_cases, btc_inputs = merge_junit(
         [btc_junit] + require_native_junit(ROOT, btc_dir, "bitcoin-only"), BTC_MERGED_JUNIT)
     btc_missing_capabilities = release_missing_capabilities(btc_cases)
-    contract_inputs = validate_contract_junit(ROOT, missing_capabilities)
+    contract_inputs = validate_contract_junit(
+        ROOT, missing_capabilities, btc_missing_capabilities)
     contract_inputs += validate_native_contract_junit(ROOT, missing_capabilities)
 
     screenshot_root = ROOT / "test-reports" / "screenshots"

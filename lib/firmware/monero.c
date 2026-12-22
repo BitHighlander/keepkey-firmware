@@ -17,9 +17,8 @@
  * along with this library.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Monero wallet keys and addresses, ported from the emulator research
- * (tools/monero-feasibility/commands) and checked against Monero Core
- * fixtures in unittests/firmware/monero.cpp. */
+/* Monero wallet keys and addresses. unittests/firmware/monero.cpp checks
+ * them against the Core fixtures emitted by monero_vectors_gen.py. */
 
 #include "keepkey/firmware/monero.h"
 

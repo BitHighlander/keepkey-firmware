@@ -6,11 +6,12 @@
 # applies the release-only product checks to those bytes, computes hashes,
 # and creates a draft GitHub Release with all artifacts.
 #
-# Tag a commit only after its CI workflow has completed successfully.
+# Tag a commit only after its CI workflow has completed successfully on a
+# push to master: only that run's evidence is accepted.
 #
 # Usage:
-#   git tag -a v7.15.0-rc17 -m "KeepKey firmware 7.15.0 RC17 test candidate"
-#   git push origin v7.15.0-rc17
+#   git tag -a v7.17.0-rc1 -m "KeepKey firmware 7.17.0 RC1 test candidate"
+#   git push origin v7.17.0-rc1
 
 name: Release
 defaults:
@@ -226,17 +227,25 @@ jobs:
               manifest_hashes[variant] = digest(arm_manifest)
               if manifest_hashes[variant] != evidence['manifest_sha256']:
                   raise SystemExit('%s ARM manifest hash mismatch' % variant)
-              # CI's manifest also lists the link map and
-              # stack-usage archive. Every listed file must be present and
-              # byte-identical; the firmware image set (.bin/.elf) must equal
-              # the audited one exactly, with nothing extra alongside it.
-              for item in evidence['files']:
+              # Require the two SRAM inputs, and the firmware image and its
+              # ELF once each, even if a manifest omits them.
+              files = evidence['files']
+              names = {item['name'] for item in files}
+              images = sorted(name.rsplit('.', 1)[1] for name in names
+                              if name.endswith(('-firmware.keepkey.bin',
+                                                '-firmware.keepkey.elf')))
+              if (files != json.loads(arm_manifest.read_bytes())['files'] or
+                      len(names) != len(files) or images != ['bin', 'elf'] or
+                      not {'firmware.keepkey.map', 'stack-usage.tgz'} <= names):
+                  raise SystemExit('%s incomplete or inconsistent ARM manifest' % variant)
+              # Verify every listed file and reject extra firmware images.
+              for item in files:
                   path = variant_dir / item['name']
                   if not path.is_file() or digest(path) != item['sha256']:
                       raise SystemExit('%s audited ARM file mismatch: %s' %
                                        (variant, item['name']))
               expected = {item['name']: item['sha256']
-                          for item in evidence['files']
+                          for item in files
                           if item['name'].endswith(('.bin', '.elf'))}
               actual = {path.name: digest(path)
                         for path in variant_dir.iterdir()
@@ -267,11 +276,9 @@ jobs:
           - variant: full
             arm_output: arm_full_artifact
             suffix: ""
-            cmake_flags: ""
           - variant: bitcoin-only
             arm_output: arm_bitcoin_artifact
             suffix: "-bitcoin-only"
-            cmake_flags: "-DKK_BITCOIN_ONLY=ON"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -313,6 +320,23 @@ jobs:
           evidence = manifest['arm']['variants'][os.environ['PRODUCT']]
           hashes = {item['name']: item['sha256'] for item in evidence['files']}
           arm_dir = Path('audited-arm')
+          build_bytes = (arm_dir / 'arm-build-manifest.json').read_bytes()
+          if hashlib.sha256(build_bytes).hexdigest() != evidence['manifest_sha256']:
+              raise SystemExit('ARM build manifest changed after validation')
+          build = json.loads(build_bytes)
+          if build['variant'] != os.environ['PRODUCT'] or build['files'] != evidence['files']:
+              raise SystemExit('ARM build manifest does not match the audited product')
+          builder = []
+          for key in ('runner_image', 'builder_image', 'cmake_flags'):
+              value = build.get(key)
+              if not isinstance(value, str) or not value.strip() or not value.isprintable():
+                  raise SystemExit('invalid ARM build provenance: ' + key)
+              builder.append(key + '=' + value + '\n')
+          Path('audited-builder.txt').write_text(''.join(builder), encoding='utf-8')
+          for name in ('firmware.keepkey.map', 'stack-usage.tgz'):
+              path = arm_dir / name
+              if not path.is_file() or digest(path) != hashes.get(name):
+                  raise SystemExit('audited SRAM input missing or changed: ' + name)
           release = Path('release')
           release.mkdir()
           # Firmware only. Bootloader/updater outputs, if any ever appear in
@@ -379,7 +403,7 @@ jobs:
       # artifacts must clear it too, not just the 16 KiB linker ASSERT.
       - name: SRAM budget gate (${{ matrix.variant }})
         run: |
-          pip install --quiet pyelftools
+          pip install --quiet --require-hashes -r tools/requirements-sram.txt
           python3 tools/check_sram_budget.py \
             --elf release/firmware.keepkey.elf \
             --lto-map audited-arm/firmware.keepkey.map \
@@ -389,13 +413,13 @@ jobs:
 
       # A RELEASE PUBLISHES FIRMWARE ONLY -- never a bootloader.
       #
-      # The build produces bin/bootloader.bin, and this step used to copy it
-      # into release/, where the rename turned it into bootloader.v<ver>.bin and
-      # release-assets/* published it. A bootloader is a separately signed
-      # artifact with its own rollout, and shipping one as a side effect of
-      # tagging firmware is how a device gets bricked by an image nobody
-      # reviewed as a bootloader release. It is no longer copied, so it cannot
-      # be renamed, hashed or attached.
+      # A bootloader is a separately signed artifact with its own rollout, and
+      # shipping one as a side effect of tagging firmware is how a device gets
+      # bricked by an image nobody reviewed as a bootloader release. The ARM
+      # build does not build the bootloader tools, CI fails if a bootloader,
+      # updater or bootstrap image reaches its outputs, only the firmware
+      # image and its ELF are staged into release/, and the release assets
+      # are checked for a bootloader once more before publication.
       #
       # Renaming has to happen BEFORE hashing, or the manifest names files that
       # are never published.
@@ -431,10 +455,8 @@ jobs:
             echo "source_repository=${GITHUB_REPOSITORY}"
             echo "source_ref=${GITHUB_REF}"
             echo "workflow_ref=${GITHUB_WORKFLOW_REF}"
-            echo "builder_image=${BASE_IMAGE}"
-            echo "runner_image=${ImageOS:-unknown}"
+            cat ../audited-builder.txt
             echo "variant=${VARIANT}"
-            echo "cmake_flags=${{ matrix.cmake_flags }}"
             echo "audited_ci_run_id=${{ needs.validate.outputs.ci_run_id }}"
             echo "audited_arm_artifact=${{ needs.validate.outputs[matrix.arm_output] }}"
           } > "PROVENANCE${SUFFIX}.txt"
@@ -520,12 +542,20 @@ jobs:
 
       - name: Prepare release assets
         run: |
-          mkdir -p release-assets
-          # No dash in the glob: the default variant's files are HASHES.txt and
-          # PROVENANCE.txt, and a 'HASHES-*' pattern would silently drop them.
-          cp artifacts/firmware.keepkey*.bin artifacts/firmware.keepkey*.elf \
-            artifacts/presign-test-report.pdf artifacts/test-evidence.html artifacts/presign-evidence-manifest.json \
-            artifacts/HASHES*.txt artifacts/PROVENANCE*.txt release-assets/
+          mkdir release-assets
+          VER="${{ needs.validate.outputs.fw_version }}"
+          required=(presign-test-report.pdf test-evidence.html presign-evidence-manifest.json)
+          for suffix in "" "-bitcoin-only"; do
+            required+=("firmware.keepkey.v${VER}${suffix}.bin" "firmware.keepkey.v${VER}${suffix}.elf"
+                       "HASHES${suffix}.txt" "PROVENANCE${suffix}.txt")
+          done
+          for name in "${required[@]}"; do
+            if [[ ! -f "artifacts/$name" || ! -s "artifacts/$name" || -L "artifacts/$name" ]]; then
+              echo "::error::Missing or invalid release asset: $name"
+              exit 1
+            fi
+            cp "artifacts/$name" release-assets/
+          done
           ls -lh release-assets/
 
           # Firmware only. If a bootloader ever reaches this directory again,
@@ -541,14 +571,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Every release ships the emulator native libs alongside the
-          # device firmware. They are NOT rebuilt here: CI already built
-          # and tested them on the branch push this tag points at, and
-          # validate/ already required that run to be green. Reusing that
-          # artifact means the published binaries are the ones that were
-          # tested, not a lookalike from a second build.
-          # The same exact-commit run whose report and ARM products the
-          # validate job bound; never a different run of the same commit.
+          # Ship the pair from the same CI run that supplied the report
+          # and ARM products. CI ran screenshot tests against the macOS
+          # dylib and inspected the imports of the Windows DLL cross-built
+          # on macOS. It did not execute the DLL on Windows.
           RUN_ID="${{ needs.validate.outputs.ci_run_id }}"
           if [ -z "$RUN_ID" ]; then
             echo "::error::No successful CI run for ${GITHUB_SHA} — cannot source emulator libraries."
@@ -560,30 +586,8 @@ jobs:
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
             -n "libkkemu-${GITHUB_SHA}" -D emulator-libs
 
-          # Both platforms or no release. A firmware release that ships a
-          # macOS emulator lib and silently omits the Windows one is the
-          # exact failure this coupling exists to prevent.
-          for asset in libkkemu-macos-arm64.dylib libkkemu-win-x64.dll; do
-            test -f "emulator-libs/$asset" || \
-              (echo "::error::$asset missing from CI artifact — refusing to publish a partial emulator set." && exit 1)
-          done
-
-          # The emulator-libs side of build-firmware's alpha-root refusal.
-          # These libs compile in the production ClearSign root, as the device
-          # does; the alpha key is an emulator-only test root read at runtime
-          # from KK_CLEARSIGN_TEST_ROOT and must never be embedded. A release
-          # whose libs carry the alpha root bytes fails here.
-          python3 - <<'EOF'
-          import sys
-          ALPHA_ROOT = bytes.fromhex(
-              "02de9231b2094433235532fb1932e324a2c7304195e12e610c675cccbbd606dae7")
-          for name in ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll"):
-              if ALPHA_ROOT in open("emulator-libs/" + name, "rb").read():
-                  sys.exit("::error::alpha ClearSign root in a release artifact: "
-                           "production needs its own root (new ceremony after "
-                           "the 7.15 re-release). Artifact: %s" % name)
-              print("Alpha ClearSign root absent: %s" % name)
-          EOF
+          # Apply the same production-present and alpha-absent check as CI.
+          python3 scripts/release/check-emulator-roots.py emulator-libs
           cp emulator-libs/libkkemu-macos-arm64.dylib \
              emulator-libs/libkkemu-win-x64.dll release-assets/
           ls -lh release-assets/
@@ -595,6 +599,11 @@ jobs:
           if [[ "$VER" == 7.17.* ]]; then
             test -s docs/release/7.17.md
             NOTICE=$(sed '1s/^# /### /' docs/release/7.17.md)
+          fi
+          if [ "${{ needs.validate.outputs.is_prerelease }}" = true ]; then
+            DRAFT="**DRAFT TEST CANDIDATE** — RC artifacts are unsigned and intended for release-candidate testing."
+          else
+            DRAFT="**DRAFT RELEASE** — these artifacts are unsigned."
           fi
           cat > release-body.md <<EOF
           ## KeepKey Firmware ${{ needs.validate.outputs.tag_name }}
@@ -631,8 +640,7 @@ jobs:
           # HASHES.txt, or HASHES-bitcoin-only.txt for that variant
           \`\`\`
 
-          > **DRAFT TEST CANDIDATE** — RC artifacts are unsigned and intended for
-          > release-candidate testing. Firmware must be signed by 3/5 key holders
+          > ${DRAFT} Firmware must be signed by 3/5 key holders
           > before publishing a production release.
           >
           > The attached \`HASHES*.txt\` describes the **unsigned** build. Signing
@@ -646,9 +654,10 @@ jobs:
           - [ ] Storage upgrade tested on production device
           - [ ] **Signatures VERIFIED on every signed variant, BEFORE upload:**
                 \`scripts/release/verify-signatures.py <image>\`
-                The real 3-of-5 ECDSA check -- the same one the device does --
-                parsing the keys from include/keepkey/board/pubkeys.h so a
-                rotation cannot leave it checking a stale set.
+                The real 3-of-5 ECDSA check the device does, parsing the keys
+                from include/keepkey/board/pubkeys.h so a rotation cannot
+                leave it checking a stale set. It assumes all five keys are
+                enabled; the bootloader also applies its valid_pubkey flags.
                 The \`--require-signed\` manifest step below is STRUCTURAL ONLY:
                 a signature region holding a single non-zero byte passes it, so
                 it cannot tell a signed image from an unsigned one. Run both,
