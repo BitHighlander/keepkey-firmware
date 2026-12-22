@@ -435,7 +435,7 @@ class ContractEvidence(unittest.TestCase):
         name = "junit-jupiter-rfq.xml"
         self.assertNotIn(name, dict(report.contracts("bitcoin-only")))
         cases = dict(report.contracts("full"))[name]["full"]
-        self.assertEqual(99, len(cases))
+        self.assertEqual(100, len(cases))
         self.assertEqual({"pass"}, set(cases.values()))
         for route in ("sol_to_usdc_with_ata_creation", "usdc_to_sol_with_temporary_wsol"):
             self.assertIn("test_jupiter_rfq.TestJupiterRfq.test_" + route, cases)
