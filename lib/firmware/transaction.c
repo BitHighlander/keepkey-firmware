@@ -330,13 +330,14 @@ bool compute_address(const CoinInfo* coin, InputScriptType script_type,
   return 1;
 }
 
-static int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out,
-                            bool internal) {
+int reviewed_payment(const CoinInfo* coin, const TxOutputBinType* out,
+                     bool internal) {
   SHA256_CTX ctx;
   uint8_t key[SHA256_DIGEST_LENGTH];
+  /* No coin: a DigiDollar payment, keyed apart from DigiByte payments. */
+  const char* tag = coin ? coin->coin_name : "DigiDollar";
   sha256_Init(&ctx);
-  sha256_Update(&ctx, (const uint8_t*)coin->coin_name,
-                strlen(coin->coin_name) + 1);
+  sha256_Update(&ctx, (const uint8_t*)tag, strlen(tag) + 1);
   sha256_Update(&ctx, (const uint8_t*)&out->amount, sizeof(out->amount));
   sha256_Update(&ctx, out->script_pubkey.bytes, out->script_pubkey.size);
   sha256_Final(&ctx, key);
