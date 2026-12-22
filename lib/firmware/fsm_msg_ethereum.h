@@ -214,6 +214,7 @@ static void continue_ethereum_sign_tx(EthereumSignTx* msg) {
   if (msg_result < TXOUT_OK) {
     ethereum_signing_abort();
     erc7730_workflow_abort(erc7730_workflow_state());
+    signed_metadata_tokens_clear();
     send_fsm_co_error_message(msg_result);
     layoutHome();
     return;
@@ -223,6 +224,7 @@ static void continue_ethereum_sign_tx(EthereumSignTx* msg) {
                                     msg->address_n_count, NULL);
   if (!node) {
     erc7730_workflow_abort(erc7730_workflow_state());
+    signed_metadata_tokens_clear();
     return;
   }
 
@@ -358,11 +360,16 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow);
 
 /* A failure while resolving a field ends the workflow, and with it any
  * typed-data review the field belongs to. */
-static void fail_erc7730_field(Erc7730Workflow* workflow, FailureType type,
-                               const char* message) {
+static void abort_erc7730_review(Erc7730Workflow* workflow) {
   const bool typed = workflow->typed_data;
   erc7730_workflow_abort(workflow);
   if (typed) eip712_stream_abort();
+  signed_metadata_tokens_clear();
+}
+
+static void fail_erc7730_field(Erc7730Workflow* workflow, FailureType type,
+                               const char* message) {
+  abort_erc7730_review(workflow);
   fsm_sendFailure(type, message);
   layoutHome();
 }
@@ -466,9 +473,7 @@ static void show_erc7730_address(Erc7730Workflow* workflow,
     if (result != ERC7730_SIGNER_OK) {
       memzero(signer, sizeof(signer));
       if (result == ERC7730_SIGNER_REPORTED) {
-        const bool typed = workflow->typed_data;
-        erc7730_workflow_abort(workflow);
-        if (typed) eip712_stream_abort();
+        abort_erc7730_review(workflow);
       } else {
         fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                            _("Unable to derive the signing address"));
@@ -869,7 +874,7 @@ static void follow_erc7730_path(Erc7730Workflow* workflow,
       const Erc7730SignerResult result =
           erc7730_signer_address(workflow, value);
       if (result == ERC7730_SIGNER_REPORTED) {
-        erc7730_workflow_abort(workflow);
+        abort_erc7730_review(workflow);
         return;
       }
       if (result != ERC7730_SIGNER_OK) {
@@ -1115,7 +1120,7 @@ static void start_erc7730_calldata(Erc7730Workflow* workflow,
   memzero(&tx, sizeof(tx));
 }
 
-void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
+static void start_ethereum_tx(EthereumSignTx* msg) {
   /* A new start supersedes any old Ethereum stream before validation. */
   ethereum_signing_abort();
   erc7730_workflow_abort(erc7730_workflow_state());
@@ -1192,6 +1197,13 @@ void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
   }
   memzero(&definition, sizeof(definition));
   continue_ethereum_sign_tx(msg);
+}
+
+void fsm_msgEthereumSignTx(EthereumSignTx* msg) {
+  start_ethereum_tx(msg);
+  if (!ethereum_signing_isInProgress() &&
+      !erc7730_workflow_active(erc7730_workflow_state()))
+    signed_metadata_tokens_clear();
 }
 
 void fsm_msgEthereumTxAck(EthereumTxAck* msg) {
@@ -1305,6 +1317,7 @@ static bool continue_erc7730_domain_checks(Erc7730Workflow* workflow) {
 static void fail_erc7730_domain(void) {
   erc7730_workflow_abort(erc7730_workflow_state());
   eip712_stream_abort();
+  signed_metadata_tokens_clear();
   fsm_sendFailure(FailureType_Failure_SyntaxError,
                   _("ERC-7730 domain constraint does not match"));
   layoutHome();
@@ -1546,6 +1559,7 @@ void fsm_msgEthereumClearSignDefinitionChunk(
         if (eip712_stream_next()->kind != EIP712_REQ_DONE &&
             !eip712_stream_definition_accepted()) {
           eip712_stream_abort();
+          signed_metadata_tokens_clear();
           fsm_sendFailure(FailureType_Failure_SyntaxError,
                           _("Unable to resume certified EIP-712"));
           layoutHome();
@@ -1737,6 +1751,26 @@ void fsm_msgEthereumClearSignDefinitionChunk(
 void fsm_msgEthereumTxMetadata(const EthereumTxMetadata* msg) {
   CHECK_INITIALIZED
 
+  /* A token identity: only a KeepKey-certified entry can pass, and it names a
+   * token without describing a transaction, so it needs no AdvancedMode and
+   * leaves no claim. Sent before the description and the signing request. */
+  if (msg->has_key_id && msg->key_id == METADATA_KEYID_TOKEN_IDENTITY) {
+    CHECK_PIN
+    RESP_INIT(EthereumMetadataAck);
+    const MetadataClassification r =
+        msg->has_signed_payload
+            ? signed_metadata_add_token_identity(msg->signed_payload.bytes,
+                                                 msg->signed_payload.size)
+            : METADATA_MALFORMED;
+    resp->classification = (uint32_t)r;
+    resp->has_display_summary = true;
+    strlcpy(resp->display_summary,
+            r == METADATA_VERIFIED ? "Token identity" : "Invalid",
+            sizeof(resp->display_summary));
+    msg_write(MessageType_MessageType_EthereumMetadataAck, resp);
+    return;
+  }
+
   /* An address-book proof (KKABPRF1) is signed by this wallet's own attestor
    * key and only labels a plain recipient; it never enables blind signing, so
    * it needs no AdvancedMode. */
@@ -1767,8 +1801,8 @@ void fsm_msgEthereumTxMetadata(const EthereumTxMetadata* msg) {
   /* Range-check the uint32 wire value against the slot count BEFORE it is
    * narrowed to the uint8 slot index below: (uint8_t)256 would alias slot 0.
    * A slot that cannot exist is a malformed request, not an "Invalid"
-   * classification. The one valid value above the slots is the
-   * certified-delegate sentinel. */
+   * classification. The one value at or above the slot count that is valid is
+   * the reserved certified-delegate sentinel. */
   CHECK_PARAM(!msg->has_key_id || msg->key_id < METADATA_MAX_KEYS ||
                   msg->key_id == METADATA_KEYID_DELEGATE,
               _("clearsign metadata key_id out of range"));
@@ -2222,7 +2256,7 @@ static MetadataNameRecord typed_data_name;
  * node live here. One pump serves all three so the wire behaviour has exactly
  * one definition.
  */
-static void eip712_pump(void) {
+static void eip712_emit_request(void) {
   const Eip712Next* next = eip712_stream_next();
 
   switch (next->kind) {
@@ -2425,7 +2459,18 @@ static void eip712_pump(void) {
   }
 }
 
-void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
+static void clear_idle_typed_tokens(void) {
+  if (eip712_stream_waiting() == EIP712_IDLE &&
+      !erc7730_workflow_active(erc7730_workflow_state()))
+    signed_metadata_tokens_clear();
+}
+
+static void eip712_pump(void) {
+  eip712_emit_request();
+  clear_idle_typed_tokens();
+}
+
+static void start_typed_data(const EthereumSignTypedData* msg) {
   /* First, before any exit: this request owns the record sent ahead of it. */
   signed_metadata_take_name(&typed_data_name);
   CHECK_INITIALIZED
@@ -2456,6 +2501,11 @@ void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
   memzero(&definition, sizeof(definition));
   eip712_stream_begin(msg, certified);
   eip712_pump();
+}
+
+void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
+  start_typed_data(msg);
+  clear_idle_typed_tokens();
 }
 
 void fsm_msgEthereumTypedDataStructAck(const EthereumTypedDataStructAck* msg) {
@@ -2492,6 +2542,7 @@ void fsm_msgEthereumTypedDataValueAck(const EthereumTypedDataValueAck* msg) {
     memzero(member_path, sizeof(member_path));
     eip712_stream_abort();
     erc7730_workflow_abort(workflow);
+    signed_metadata_tokens_clear();
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("EIP-712 value does not match certified definition"));
     layoutHome();
