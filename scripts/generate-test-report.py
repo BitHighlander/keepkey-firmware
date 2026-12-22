@@ -597,6 +597,9 @@ def device_controls(product, fw_version):
         native["review_handlers.cpp"] = {
             "ReviewHandlers.ZcashNear": 2,
             "ReviewHandlers.ZcashTexStep1PaysTheOwnOneTimeAddress": 1}
+        native["digidollar.cpp"] = {
+            "DigiDollarAddress": 2, "DigiDollar": 7, "DigiDollarRecord": 1,
+            "DigiDollarTransfer": 11, "DigiDollarDuplicate": 1}
     for source, suites in native.items():
         path = ROOT / "unittests" / "firmware" / source
         tests = re.findall(r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", path.read_text(), re.M)

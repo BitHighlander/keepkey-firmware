@@ -293,6 +293,31 @@ class DeviceControls(unittest.TestCase):
                         self.VERSION, "full", rows[:i] + rows[i + 1:])
                     self.assertEqual([key + ": missing"], gaps)
 
+    def test_each_digidollar_control_is_required_only_for_full(self):
+        source = (report.ROOT / "unittests" / "firmware" / "digidollar.cpp").read_text()
+        native = {f"{suite}.{method}" for suite, method in re.findall(
+            r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", source, re.M)}
+        self.assertGreaterEqual(len(native), 22)
+        wire = (report.python_cases("test_msg_getaddress_digidollar") |
+                report.python_cases("test_msg_signtx_digidollar"))
+        controls = native | wire
+        full = report.device_controls("full", self.VERSION)
+        self.assertLessEqual(controls, full)
+        self.assertFalse(controls & report.device_controls("bitcoin-only", self.VERSION))
+
+        # Omitting any one of them, native or Python, is a gap.
+        names = sorted(full)
+        rows = [passed("tests." + key) for key in names]
+        rows += [passed(report.CENSUS_TEST + cap.replace("-", "_"))
+                 for cap in report.RELEASE_CAPABILITIES[self.VERSION]["full"]]
+        self.assertEqual([], report.release_control_gaps(self.VERSION, "full", rows))
+        for i, key in enumerate(names):
+            if key in controls:
+                with self.subTest(key=key):
+                    gaps = report.release_control_gaps(
+                        self.VERSION, "full", rows[:i] + rows[i + 1:])
+                    self.assertEqual([key + ": missing"], gaps)
+
     def test_each_product_requires_its_controls_exactly_once(self):
         for product in ("full", "bitcoin-only"):
             required = report.device_controls(product, self.VERSION)

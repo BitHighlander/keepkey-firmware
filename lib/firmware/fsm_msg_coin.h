@@ -109,9 +109,11 @@ void fsm_msgSignTx(SignTx* msg) {
    * This firmware reviews only a DigiByte transfer, version 0x02000770
    * exactly, and signs no other, for any coin name: the taproot sighash
    * names no chain, so a signature made under another coin's name is valid
-   * on DigiByte too. */
+   * on DigiByte too. A transfer is never Zcash-serialized: overwintered
+   * would change the header the signatures do not commit to. */
   if ((msg->version & 0xFFFF) == 0x0770 &&
-      !dd_is_transfer(coin, msg->version)) {
+      (!dd_is_transfer(coin, msg->version) ||
+       (msg->has_overwintered && msg->overwintered))) {
     fsm_sendFailure(FailureType_Failure_Other,
                     _("DigiDollar transactions are not supported"));
     layoutHome();
@@ -238,9 +240,7 @@ static bool path_mismatched(const CoinInfo* coin, const GetAddress* msg) {
 static bool digidollar_request_ok(const CoinInfo* coin, const GetAddress* msg) {
   return !BITCOIN_ONLY && strcmp(coin->coin_name, "DigiByte") == 0 &&
          msg->script_type == InputScriptType_SPENDTAPROOT &&
-         !msg->has_multisig && msg->address_n_count == 5 &&
-         msg->address_n[0] == (0x80000000 + 86) &&
-         !path_mismatched(coin, msg) && msg->address_n[3] <= 1;
+         !msg->has_multisig && dd_path_ok(msg->address_n, msg->address_n_count);
 }
 
 void fsm_msgGetAddress(GetAddress* msg) {

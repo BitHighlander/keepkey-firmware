@@ -2,6 +2,7 @@
  * only. Citations are DigiByte Core v9.26.5 source files. */
 #include "keepkey/firmware/digidollar.h"
 #include "keepkey/board/confirm_sm.h"
+#include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/transaction.h"
 #include "trezor/crypto/base58.h"
@@ -51,6 +52,11 @@ static struct {
 static bool dd_refuse(const char* message) {
   fsm_sendFailure(FailureType_Failure_Other, message);
   return false;
+}
+
+bool dd_path_ok(const uint32_t* n, size_t count) {
+  return count == 5 && n[0] == (0x80000000 | 86) && n[1] == (0x80000000 | 20) &&
+         (n[2] & 0x80000000) && n[3] <= 1 && !(n[4] & 0x80000000);
 }
 
 bool dd_is_transfer(const CoinInfo* coin, uint32_t version) {
@@ -186,7 +192,8 @@ bool dd_sign_output(const CoinInfo* coin, const HDNode* root, TxOutputType* out,
   }
   if (out->address_n_count == 0) {
     if (dd.payee || out->amount != 0 ||
-        out->script_type != OutputScriptType_PAYTOADDRESS)
+        out->script_type != OutputScriptType_PAYTOADDRESS ||
+        (out->has_address_type && out->address_type != OutputAddressType_SPEND))
       return dd_refuse(DD_INVALID);
     // cppcheck-suppress knownConditionTrueFalse -- not built on bitcoin-only
     if (dd_sign_compile(coin, root, out, bin) != 34)
@@ -234,8 +241,10 @@ bool dd_sign_review(const CoinInfo* coin, TxOutputBinType* bin) {
   char amount[16];
   char address[64];
   dd_cents_str(dd.cents[dd.payee_pos], amount, sizeof(amount));
-  /* The address shown is re-encoded from the key the script pays. */
+  /* The address shown is re-encoded from the key the script pays. A
+   * certified contact's name comes first, as for a DigiByte payment. */
   if (!dd_encode_address(dd.payee_key, address, sizeof(address)) ||
+      !contact_book_confirm_coin(coin->coin_name, address) ||
       !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "DigiDollar",
                "Send %s to\n%s", amount, address))
     return dd_cancelled();
