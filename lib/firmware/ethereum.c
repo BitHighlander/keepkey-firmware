@@ -101,8 +101,8 @@ static uint32_t data_total, data_left;
 static bool data_hash_pending = false;
 static struct SHA3_CTX data_keccak_ctx;
 /* A certified Uniswap call past the first chunk, or a Safe `operation` word
- * read as it streams, is reviewed at its last byte. The fee screen is the
- * final confirm, so it waits here until then. */
+ * read as it streams, is reviewed at the calldata's last byte. The fee screen
+ * is the final confirm, so it waits here until then. */
 static bool fee_confirm_deferred = false;
 /* AdvancedMode, a Safe exec whose `operation` word was not wholly in the
  * first chunk: read as the rest streams in, warned of before signing. */
@@ -1085,8 +1085,8 @@ static bool confirm_delegatecall(void) {
 
 /* A first chunk that stops short of `operation`'s end (AdvancedMode only) arms
  * safe_op_pending: the bytes of the word it holds are read here, the rest as
- * they stream in, and a nonzero word is warned of at the last byte, before
- * the hash and fee screens. */
+ * they stream in, and a nonzero word is warned of at the calldata's last
+ * byte, before the hash and fee screens. */
 static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
   static const uint8_t zero[32] = {0};
   const uint8_t* data = msg->data_initial_chunk.bytes;
