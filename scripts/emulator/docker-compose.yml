@@ -33,9 +33,11 @@ services:
       retries: 40
       start_period: 3s
   python-keepkey:
-    # Named so CI can build every service once (`docker compose build`) and
-    # then `up` without --build, which would otherwise rebuild kkemu — the
-    # expensive one.
+    # Named so a local run can build every service once (`docker compose
+    # build`) and then `up` without --build, which would otherwise rebuild
+    # kkemu — the expensive one. CI does not use Compose: build-python-tests
+    # builds this image, python-workers runs it, and python-integration-tests
+    # merges their results on the runner.
     image: kktech/kkemu-tests:latest
     build:
       context: '../../'

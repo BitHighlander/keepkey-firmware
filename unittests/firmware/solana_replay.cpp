@@ -1,12 +1,14 @@
-// Opt-in review diagnostic. Set KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT and run
-// ./firmware-unit --gtest_also_run_disabled_tests
-//                 --gtest_filter=SolanaReplay.DISABLED_DumpCertifiedReviews
+// Opt-in review diagnostic, SolanaReplay.DISABLED_DumpCertifiedReviews. Set
+// KK_SOL_REPLAY_IN and KK_SOL_REPLAY_OUT and run, as one command:
+// ./firmware-unit --gtest_also_run_disabled_tests --gtest_filter=*ED_Dump*
 // This exercises the review builders without checking the schema signature.
 // The issuer "Solana TEST ONLY" and fingerprint "00000000" are synthetic.
 //
 // Input, one case per line, tab separated:
 //   C name msg_hex signer_index payload_hex cert_hex root_pub_hex
 //   T name mint_hex symbol decimals sig_hex           (token definitions)
+// Case names are unique and not empty; every T row names a case. A field may
+// be empty, the last one included.
 // Output has four tab-separated columns per row, the first being the case
 // name. The other three columns, in emission order, are
 //   ix       index   type=<n> external=<0|1> data_len=<n>  (per instruction)
@@ -27,7 +29,7 @@ extern "C" {
 #include <cstring>
 #include <fstream>
 #include <map>
-#include <sstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -52,6 +54,17 @@ bool replay_number(const std::string& text, uint32_t* out) {
   }
   *out = value;
   return true;
+}
+
+// Tab-separated columns, keeping empty ones (a trailing one too).
+std::vector<std::string> replay_columns(const std::string& line) {
+  std::vector<std::string> cols;
+  for (size_t start = 0;;) {
+    const size_t tab = line.find('\t', start);
+    cols.push_back(line.substr(start, tab - start));
+    if (tab == std::string::npos) return cols;
+    start = tab + 1;
+  }
 }
 
 std::vector<uint8_t> unhex(const std::string& h) {
@@ -102,6 +115,13 @@ bool emit(void* ctx, const char* title, const char* body, const uint8_t* bytes,
 
 }  // namespace
 
+TEST(SolanaReplay, ColumnsKeepEmptyFields) {
+  EXPECT_EQ((std::vector<std::string>{"T", "name", "00", "SYM", "6", ""}),
+            replay_columns("T\tname\t00\tSYM\t6\t"));
+  EXPECT_EQ((std::vector<std::string>{"C", "", "x"}), replay_columns("C\t\tx"));
+  EXPECT_EQ(std::vector<std::string>{""}, replay_columns(""));
+}
+
 TEST(SolanaReplay, TokenSymbolMustFitWithoutTruncation) {
   SolanaTokenInfo token{};
   const std::string limit(sizeof(token.symbol) - 1, 'A');
@@ -125,11 +145,8 @@ TEST(SolanaReplay, DISABLED_DumpCertifiedReviews) {
   std::map<std::string, std::vector<std::vector<std::string>>> tokens;
   std::vector<std::vector<std::string>> cases;
   while (std::getline(f, line)) {
-    std::vector<std::string> cols;
-    std::stringstream ss(line);
-    std::string c;
-    while (std::getline(ss, c, '\t')) cols.push_back(c);
-    if (cols.empty()) continue;
+    if (line.empty()) continue;
+    const std::vector<std::string> cols = replay_columns(line);
     ASSERT_TRUE((cols[0] == "T" && cols.size() == 6) ||
                 (cols[0] == "C" && cols.size() == 7));
     for (size_t i : {2u, 4u, 5u, 6u}) {
@@ -143,6 +160,14 @@ TEST(SolanaReplay, DISABLED_DumpCertifiedReviews) {
   }
   ASSERT_TRUE(f.eof() && !f.bad()) << in;
   ASSERT_FALSE(cases.empty());
+  // A token row is matched to its case by name alone.
+  std::set<std::string> names;
+  for (const auto& c : cases) {
+    ASSERT_FALSE(c[1].empty()) << "A case without a name";
+    ASSERT_TRUE(names.insert(c[1]).second) << "Duplicate case " << c[1];
+  }
+  for (const auto& t : tokens)
+    ASSERT_EQ(1u, names.count(t.first)) << "Token rows for no case " << t.first;
   std::ofstream o(out);
   ASSERT_TRUE(o) << out;
   for (const auto& c : cases) {
@@ -193,7 +218,7 @@ TEST(SolanaReplay, DISABLED_DumpCertifiedReviews) {
       ti->signature.size = sig.size();
       if (!sig.empty()) memcpy(ti->signature.bytes, sig.data(), sig.size());
       ti->has_signer_key_id = true;
-      ti->signer_key_id = 0x80;
+      ti->signer_key_id = METADATA_KEYID_DELEGATE;
     }
 
     for (uint8_t i = 0; i < tx.num_instructions; i++) {

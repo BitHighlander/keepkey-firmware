@@ -1285,10 +1285,10 @@ static bool erc7730_enum_key_word(const Erc7730Literal* key, uint8_t word[32]) {
 }
 
 /* The amount and spender come from signed ABI words, independently of any
- * field labels or display coverage the definition provides. */
-/* False when declined: these fixed-size values always fit their buffers.
- * A catalog chain id is bounded to 32 bits by validate_header(), so the
- * (uint32_t) casts at the call sites truncate nothing. */
+ * field labels or display coverage the definition provides. False when
+ * declined: these fixed-size values always fit their buffers. A catalog
+ * chain id is bounded to 32 bits by validate_header(), so the callers that
+ * cast one to uint32_t truncate nothing. */
 static bool confirm_erc7730_approval(uint32_t chain_id, const uint8_t token[20],
                                      const uint8_t spender[20],
                                      const uint8_t amount[32],

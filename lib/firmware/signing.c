@@ -982,10 +982,12 @@ static bool signing_validate_input(const TxInputType* txinput) {
    * one in a plain transaction burns its DigiDollar, so only a DigiDollar
    * transfer, which proves each carrier's cents, spends one. Any coin name:
    * the taproot sighash names no chain. A transfer spends only taproot inputs
-   * with amounts: its carriers and the DigiByte that pays the fee. */
+   * with amounts from DigiByte m/86'/20'/account' keys: its carriers and the
+   * DigiByte that pays the fee. */
   if (dd_sign_active()) {
     if (txinput->script_type != InputScriptType_SPENDTAPROOT ||
-        !txinput->has_amount) {
+        !txinput->has_amount ||
+        !dd_path_ok(txinput->address_n, txinput->address_n_count)) {
       fsm_sendFailure(FailureType_Failure_Other,
                       _("Invalid DigiDollar transfer"));
       signing_abort();
@@ -1215,6 +1217,16 @@ static bool signing_check_prevtx_hash(void) {
   return true;
 }
 
+/* BIP-341's sha_outputs: single sha256 over amount || ser_script */
+static void output_hash_tr(void) {
+  sha256_Update(&ctx_outputs_tr, (const uint8_t*)&bin_output.amount, 8);
+  uint8_t lenbuf[5];
+  uint32_t lenlen = ser_length(bin_output.script_pubkey.size, lenbuf);
+  sha256_Update(&ctx_outputs_tr, lenbuf, lenlen);
+  sha256_Update(&ctx_outputs_tr, bin_output.script_pubkey.bytes,
+                bin_output.script_pubkey.size);
+}
+
 static bool signing_check_output(TxOutputType* txoutput) {
   // Phase1: Check outputs
   //   add it to hash_outputs
@@ -1289,14 +1301,8 @@ static bool signing_check_output(TxOutputType* txoutput) {
   }
   //  compute segwit hashOuts
   tx_output_hash(&hasher_outputs, &bin_output, coin->decred);
-  /* BIP-341's sha_outputs: single sha256 over amount || ser_script */
   if (coin->has_taproot && coin->taproot) {
-    sha256_Update(&ctx_outputs_tr, (const uint8_t*)&bin_output.amount, 8);
-    uint8_t lenbuf[5];
-    uint32_t lenlen = ser_length(bin_output.script_pubkey.size, lenbuf);
-    sha256_Update(&ctx_outputs_tr, lenbuf, lenlen);
-    sha256_Update(&ctx_outputs_tr, bin_output.script_pubkey.bytes,
-                  bin_output.script_pubkey.size);
+    output_hash_tr();
   }
   return true;
 }
@@ -2045,7 +2051,14 @@ void signing_txack(TransactionType* tx) {
           !signing_check_output(&tx->outputs[0])) {
         return;
       }
-      tx_weight += tx_output_weight(coin, curve, &tx->outputs[0]);
+      /* A DigiDollar output's script is not one the estimator knows (a DD
+       * address, a record that is the whole script): count the compiled
+       * one, after its 8-byte amount and length. */
+      tx_weight +=
+          dd_sign_active()
+              ? 4 * (8 + ser_length_size(bin_output.script_pubkey.size) +
+                     bin_output.script_pubkey.size)
+              : tx_output_weight(coin, curve, &tx->outputs[0]);
       phase1_request_next_output();
       return;
     case STAGE_REQUEST_4_INPUT:
@@ -2270,6 +2283,23 @@ void signing_txack(TransactionType* tx) {
         send_fsm_co_error_message(co);
         signing_abort();
         return;
+      }
+      /* DigiDollar: phase 2 compiles outputs without review, so they must
+       * hash to the sha_outputs the user reviewed and the signatures commit
+       * to, before the last output and any witness is returned. */
+      if (dd_sign_active()) {
+        if (idx1 == 0) sha256_Init(&ctx_outputs_tr);
+        output_hash_tr();
+        if (idx1 == outputs_count - 1) {
+          uint8_t h[32];
+          sha256_Final(&ctx_outputs_tr, h);
+          if (memcmp(h, hash_outputs_tr, sizeof(h)) != 0) {
+            fsm_sendFailure(FailureType_Failure_SyntaxError,
+                            _("Transaction has changed during signing"));
+            signing_abort();
+            return;
+          }
+        }
       }
       resp.has_serialized = true;
       resp.serialized.has_serialized_tx = true;

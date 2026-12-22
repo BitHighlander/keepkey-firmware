@@ -19,6 +19,10 @@ TAG = "emulator-dylib-latest"
 NAMES = ("libkkemu-macos-arm64.dylib", "libkkemu-win-x64.dll", "VERSION.txt")
 
 
+class Killed(BaseException):
+    """The runner stops the job: nothing after it runs, not even finally."""
+
+
 class RollingRelease(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -38,6 +42,8 @@ class RollingRelease(unittest.TestCase):
         self.created = False
         self.legacy_runs = []
         self.fault = None
+        self.ref = None
+        self.killed = False
         self.env = dict(GITHUB_REPOSITORY="test/fw", GITHUB_SHA="a" * 40, GITHUB_RUN_ID="111",
                         GITHUB_RUN_ATTEMPT="2", GITHUB_REF_NAME="alpha", GITHUB_RUN_NUMBER="42")
 
@@ -45,7 +51,7 @@ class RollingRelease(unittest.TestCase):
         assets = []
         for i, (name, data) in enumerate(files.items()):
             number = index * 10 + i
-            assets.append(dict(id=number, name=name, state="uploaded"))
+            assets.append(dict(id=number, name=name, state="uploaded", size=len(data)))
             self.data[number] = data
         self.releases[index] = dict(id=index, tag_name=tag, draft=draft, prerelease=True, assets=assets)
 
@@ -54,6 +60,8 @@ class RollingRelease(unittest.TestCase):
             publisher.publish(self.directory, "new notes")
 
     def gh(self, *args):
+        if self.killed:
+            raise Killed()
         if args[:2] == ("release", "create"):
             self.created = True
             self.assertIn("--draft", args)
@@ -78,6 +86,12 @@ class RollingRelease(unittest.TestCase):
             self.assertIn("--paginate", args)
             self.assertIn("--slurp", args)
             return json.dumps([[], list(self.releases.values())])
+        if path == "repos/test/fw/git/refs/tags/" + TAG:
+            self.assertEqual(["-X", "PATCH", "-f", "sha=" + "a" * 40, "-F", "force=true"], list(args[2:]))
+            if self.fault == "tag":
+                raise subprocess.CalledProcessError(1, args)
+            self.ref = "a" * 40
+            return json.dumps({"object": {"sha": self.ref}})
         index = int(path.rsplit("/", 1)[1])
         if "/assets/" in path:
             self.assertIn("Accept: application/octet-stream", args)
@@ -102,6 +116,9 @@ class RollingRelease(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, args)
             self.assertFalse(any(r["tag_name"] == tag and r["id"] != index for r in self.releases.values()))
             release.update(tag_name=tag, draft=draft)
+            if self.fault == "kill" and draft:
+                self.killed = True
+                raise Killed()
             if self.fault == "lost response" and index == 2:
                 raise subprocess.CalledProcessError(1, args)
         return json.dumps(release)
@@ -200,5 +217,63 @@ class RollingRelease(unittest.TestCase):
         self.releases.clear()
         (self.directory / "VERSION.txt").write_text("run_number=40\n")
         with self.assertRaisesRegex(RuntimeError, "identify this run"):
+            self.publish()
+        self.assertFalse(self.created)
+
+    def test_publication_moves_the_rolling_tag_to_the_built_commit(self):
+        for previous in (False, True):
+            with self.subTest(previous=previous):
+                self.releases.clear()
+                self.verified.clear()
+                self.ref = None
+                if previous:
+                    self.add(1, TAG, False, self.before)
+                self.publish()
+                self.assert_only(self.after)
+                self.assertEqual("a" * 40, self.ref)
+        # The binaries are live by then: a failed move warns, never rolls back.
+        self.releases.clear()
+        self.verified.clear()
+        self.fault = "tag"
+        self.publish()
+        self.assert_only(self.after)
+
+    def test_parked_backup_is_verified_before_it_is_published_again(self):
+        only_version = {"VERSION.txt": self.before["VERSION.txt"].replace(b"41", b"43")}
+        for case, files in (("version only", only_version),
+                            ("empty version", dict(self.before, **{"VERSION.txt": b""})),
+                            ("bad number", dict(self.before, **{"VERSION.txt": b"run_number=x\n"}))):
+            with self.subTest(case=case):
+                self.releases.clear()
+                self.created = False
+                self.add(1, TAG + "-previous-1", True, files)
+                with self.assertRaises(RuntimeError):
+                    self.publish()
+                self.assertFalse(self.created)
+                self.assertEqual(1, len(self.releases))
+                self.assertTrue(self.releases[1]["draft"])
+
+    def test_stale_backup_is_removed_before_the_next_handover(self):
+        # A failed cleanup left an old backup next to the live release. A
+        # handover then killed after parking must still leave one backup.
+        self.add(0, TAG + "-previous-0", True, self.before)
+        self.add(1, TAG, False, self.before)
+        self.fault = "kill"
+        with self.assertRaises(Killed):
+            self.publish()
+        self.assertEqual([TAG + "-previous-1"],
+                         [r["tag_name"] for r in self.releases.values()
+                          if r["tag_name"].startswith(TAG + "-previous-")])
+        del self.releases[2]  # the killed run's staging draft
+        self.killed = False
+        self.fault = None
+        self.verified.clear()
+        self.env.update(GITHUB_RUN_ATTEMPT="3")
+        self.publish()
+        self.assert_only(self.after)
+
+    def test_staged_version_uses_the_published_parser(self):
+        (self.directory / "VERSION.txt").write_text("branch=alpha\nbranch=develop\nrun_number=42\n")
+        with self.assertRaisesRegex(RuntimeError, "malformed rolling VERSION.txt"):
             self.publish()
         self.assertFalse(self.created)

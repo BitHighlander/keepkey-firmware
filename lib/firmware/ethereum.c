@@ -100,11 +100,12 @@ static uint32_t data_total, data_left;
  * itself. */
 static bool data_hash_pending = false;
 static struct SHA3_CTX data_keccak_ctx;
-/* A certified Uniswap call past the first chunk is reviewed at its last byte.
- * The fee screen is the final confirm, so it waits here until then. */
+/* A certified Uniswap call past the first chunk, or a Safe `operation` word
+ * read as it streams, is reviewed at its last byte. The fee screen is the
+ * final confirm, so it waits here until then. */
 static bool fee_confirm_deferred = false;
-/* AdvancedMode, a Safe exec whose `operation` word was not in the first
- * chunk: read as the rest streams in, warned of before signing. */
+/* AdvancedMode, a Safe exec whose `operation` word was not wholly in the
+ * first chunk: read as the rest streams in, warned of before signing. */
 static bool safe_op_pending = false, safe_op_nonzero = false;
 static char deferred_fee_title[24];
 static char deferred_fee_body[ETHEREUM_CONFIRM_BODY_SIZE];
@@ -1068,8 +1069,9 @@ static void confirm_deferred_fee_and_sign(void) {
   finalize_eip1559_and_send_signature();
 }
 
-/* Calldata the first chunk must carry when the device cannot decode it: the
- * selector and four words, through a Safe exec's `operation`. */
+/* Calldata the first chunk must carry, with AdvancedMode off, when the
+ * device cannot decode it: the selector and four words, through a Safe exec's
+ * `operation`. AdvancedMode needs only the selector. */
 #define ETHEREUM_UNVERIFIED_PREFIX 132u
 
 /* execTransaction and the module and Roles execs: `operation` is argument 3.
@@ -1081,6 +1083,10 @@ static bool confirm_delegatecall(void) {
                  "Safe holds.");
 }
 
+/* A first chunk that stops short of `operation`'s end (AdvancedMode only) arms
+ * safe_op_pending: the bytes of the word it holds are read here, the rest as
+ * they stream in, and a nonzero word is warned of at the last byte, before
+ * the hash and fee screens. */
 static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
   static const uint8_t zero[32] = {0};
   const uint8_t* data = msg->data_initial_chunk.bytes;
@@ -1089,6 +1095,8 @@ static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
     return true;
   if (msg->data_initial_chunk.size < ETHEREUM_UNVERIFIED_PREFIX) {
     safe_op_pending = data_total >= ETHEREUM_UNVERIFIED_PREFIX;
+    for (uint32_t i = 100; i < msg->data_initial_chunk.size; i++)
+      if (data[i]) safe_op_nonzero = true;
     return true;
   }
   return !memcmp(data + 100, zero, 32) || confirm_delegatecall();
@@ -1651,8 +1659,9 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   }
   char transaction_title[sizeof(deferred_fee_title)];
   ethereum_transactionTitle(msg, transaction_title, sizeof(transaction_title));
-  if (signed_metadata_ur_pending()) {
-    /* The swap is not reviewed yet: confirm the fee after it, never before. */
+  if (signed_metadata_ur_pending() || safe_op_pending) {
+    /* The swap, or a streamed Safe `operation`, is not reviewed yet: confirm
+     * the fee after it, never before. */
     memcpy(deferred_fee_title, transaction_title, sizeof(deferred_fee_title));
     memcpy(deferred_fee_body, confirm_body_message, sizeof(deferred_fee_body));
     fee_confirm_deferred = true;
@@ -1873,6 +1882,7 @@ void ethereum_signing_abort(void) {
     signed_metadata_tokens_clear();
     data_hash_pending = false;
     fee_confirm_deferred = false;
+    safe_op_pending = safe_op_nonzero = false;
     memzero(&data_keccak_ctx, sizeof(data_keccak_ctx));
     contact_book_clear();
     layoutHome();

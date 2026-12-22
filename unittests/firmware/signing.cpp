@@ -106,6 +106,7 @@ TEST(Signing, RejectsInvalidMultisigQuorumOnExternalAndChangeOutputs) {
 extern "C" void fail_final_signature_write(void);
 extern "C" void send_req_finished(void);
 extern "C" void kk_test_fail_next_write(void);
+extern "C" void kk_test_fail_write(int skip);
 bool kkconfirm_preload(int nYes, int nNo);
 int kkconfirm_drain(void);
 
@@ -123,8 +124,12 @@ TEST(Signing, ReplyStatusDistinguishesEncodingFromTransportFailure) {
   // Exceed even nanopb's padded allocation, including its length field.
   signature.size = sizeof(signature);
   EXPECT_EQ(MSG_WRITE_NOT_SENT, msg_write_result(id, &request));
-  signature.size = sizeof(signature.bytes);
+  signature.size = sizeof(signature.bytes);  // a reply of several packets
+  // Nothing left the device, as the hardware reports a lost first packet.
   kk_test_fail_next_write();
+  EXPECT_EQ(MSG_WRITE_NOT_SENT, msg_write_result(id, &request));
+  // The client may already hold the first packet.
+  kk_test_fail_write(1);
   EXPECT_EQ(MSG_WRITE_UNCERTAIN, msg_write_result(id, &request));
   EXPECT_EQ(MSG_WRITE_COMPLETE, msg_write_result(id, &request));
 }
@@ -156,6 +161,8 @@ TEST(Signing, RejectedFinalReplyDoesNotRecordHistory) {
 }
 
 TEST(Signing, FailedFinalWriteStillRecordsHistory) {
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
   fsm_init();
   signing_abort();
   txin_dgst_initialize();
@@ -167,6 +174,26 @@ TEST(Signing, FailedFinalWriteStillRecordsHistory) {
   char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
   txin_dgst_getstrs(prev, cur, sizeof(prev));
   EXPECT_STREQ(prev, cur);
+  signing_abort();
+  txin_dgst_initialize();
+}
+
+// A reply whose first packet never left delivered no signature.
+TEST(Signing, LostFirstPacketDoesNotRecordHistory) {
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  ASSERT_EQ(0, kkconfirm_drain());
+  fsm_init();
+  signing_abort();
+  txin_dgst_initialize();
+  txin_dgst_final();
+  uint8_t key[32] = {1};
+  txin_dgst_save(key, false);
+  signing_test_reply(false, true, false, false);  // First of two signatures.
+  kk_test_fail_next_write();
+  send_req_finished();
+  char prev[DIGEST_STR_LEN], cur[DIGEST_STR_LEN];
+  txin_dgst_getstrs(prev, cur, sizeof(prev));
+  EXPECT_STRNE(prev, cur);
   signing_abort();
   txin_dgst_initialize();
 }

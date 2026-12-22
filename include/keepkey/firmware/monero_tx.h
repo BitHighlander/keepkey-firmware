@@ -31,7 +31,10 @@
  * construct_tx_with_tx_key does for RingCT type 6 (CLSAG + Bulletproofs+,
  * view tags, hard fork 16 or later): the tx prefix, the tx extra, every
  * output key, view tag, commitment and encrypted amount, the range proof and
- * every CLSAG. The host stores only public pieces, each with a device MAC.
+ * every CLSAG. The host stores only public pieces. Those it must hand back
+ * carry a device MAC: each output (dst_hmacs), each vini and each
+ * pseudo-output. Output data, the tx extra, the range proof and the sealed
+ * CLSAGs are only relayed and carry none.
  *
  * SECRETS. The spend and view keys, the per-transaction master K, the
  * output masks and pseudo-output masks never leave the device. Only final,
@@ -62,8 +65,9 @@
  * ChaCha20-Poly1305 using le32(position) followed by eight zero bytes as
  * the nonce. Only final releases Kopen after signing every input in order.
  *
- * FAILURE. Every function that fails ends the session and wipes it; the
- * host restarts from review. There is no half state. The session lives in
+ * FAILURE. Every session step (begin through final) that fails ends the
+ * session and wipes it; review is stateless and only refuses. The host
+ * restarts from review. There is no half state. The session lives in
  * the shared CONFIDENTIAL signing-session arena (signing_session.h, owner
  * SIGNING_SESSION_MONERO_TX) and expires MONERO_TX_SESSION_MS after begin.
  *
@@ -146,7 +150,6 @@ typedef struct {
   uint32_t num_inputs;
   uint64_t fee;
   uint64_t total; /* every recipient amount plus the fee */
-  uint64_t unlock_time;
   bool has_payment_id;
   uint8_t payment_id[8];
   MoneroTxReviewOutput outputs[MONERO_TX_OUTPUTS];

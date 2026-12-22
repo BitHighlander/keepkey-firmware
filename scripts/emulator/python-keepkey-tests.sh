@@ -2,7 +2,7 @@
 unset CDPATH
 set -eo pipefail
 
-# Bound every test individually.
+# Bound every screenshot and broad-suite test individually.
 #
 # A protocol/UI mismatch deadlocks: the firmware blocks waiting for a ButtonAck
 # the test never sends (this release added confirmation screens the pinned suite
@@ -90,8 +90,9 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
 PY
 
 cd deps/python-keepkey/tests
-# Screenshot selection, capture and audit fail fast. The remaining suites
-# record failures in RC so later suites in the same worker can still run.
+# An empty screenshot selection, a capture with no PNGs and a failed audit
+# stop at once. Failing tests, the screenshot capture's included, are
+# recorded in RC so the evidence and later suites in the worker still run.
 RC=0
 
 # The tests run from this directory, while keepkeylib lives one level up.
@@ -222,7 +223,7 @@ if [ "$part" = all ] || [ "$part" = contracts ]; then
       --emulator "$KK_EMULATOR_BIN" \
       --python-keepkey /kkemu/deps/python-keepkey \
       --junit /kkemu/test-reports/python-keepkey/junit-jupiter-rfq.xml \
-      --minimum-cases 99 --tests /kkemu/scripts/emulator/solana/test_jupiter_rfq.py || RC=1
+      --minimum-cases 100 --tests /kkemu/scripts/emulator/solana/test_jupiter_rfq.py || RC=1
     echo "=== Block 06 settlement regressions (isolated test root) ==="
     python3 /kkemu/scripts/emulator/test_contacts_clearsign.py \
       --emulator "$KK_EMULATOR_BIN" \

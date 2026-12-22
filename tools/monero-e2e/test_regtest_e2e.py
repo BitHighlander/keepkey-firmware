@@ -1,4 +1,10 @@
-"""Offline checks of the regtest driver. No daemon, wallet RPC or device."""
+"""Offline checks of the regtest driver. No daemon, wallet RPC or device.
+
+    cd tools/monero-e2e && python3 -B -m unittest test_regtest_e2e -v
+
+Needs the python-keepkey test environment (protobuf, pycryptodome). Not run by
+CI; run it after changing regtest_e2e.py.
+"""
 from pathlib import Path
 import subprocess
 import tempfile

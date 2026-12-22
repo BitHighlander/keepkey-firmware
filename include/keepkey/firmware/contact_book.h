@@ -88,8 +88,10 @@ bool contact_book_is_order(void);
 bool contact_book_is_sol_order(void);
 /* The payment to the recipient of the next confirm call: its token (contract
  * or mint, NULL for the coin) and big-endian base units, at most 32 bytes.
- * That call refuses another asset or amount to the deposit, or a second
- * payment of it.
+ * When the order's amount is known, that call refuses another asset or amount
+ * to the deposit, or a second payment of it. Without it (a token the device
+ * cannot name), the coin or a second payment is refused; a token payment
+ * shows the deposit page and keeps the ordinary review.
  * False for oversized buffers or a missing pointer with nonzero length. */
 bool contact_book_pay(const uint8_t* token, size_t len, const uint8_t* amount,
                       size_t size);
@@ -102,7 +104,8 @@ bool contact_book_refuse_request(void);
 /* True once after a refusal: the Failure then says the device refused. */
 bool contact_book_refused(void);
 /* True once, right after that call showed the deposit page for exactly the
- * order's asset and amount: the signer then skips its own output page. */
+ * order's asset and amount: the signer may then skip its own output page.
+ * Shielded Zcash does not; it keeps its amount, recipient and memo review. */
 bool contact_book_covered(void);
 bool contact_book_confirm_evm(uint32_t chain, const uint8_t recipient[20]);
 bool contact_book_confirm_ata(const uint8_t program[32], const uint8_t mint[32],

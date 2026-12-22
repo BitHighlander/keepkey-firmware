@@ -3996,7 +3996,14 @@ EthereumSignTx usdcApproval(uint8_t amount_byte) {
 
 struct Shown {
   std::vector<std::string> titles, bodies;
+  bool signature = false;
 };
+
+// Any signature field, the DER form included, makes a reply a signature.
+bool replySigns(const EthereumTxRequest& r) {
+  return r.has_signature_r || r.has_signature_s || r.has_signature_v ||
+         r.has_signature_der;
+}
 
 // Runs signing with `yes` accepted screens, then rejects the next.
 Shown signApproval(EthereumSignTx* msg, int yes) {
@@ -4008,9 +4015,15 @@ Shown signApproval(EthereumSignTx* msg, int yes) {
   HDNode node = {};
   const uint8_t seed[32] = {1};
   EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  Shown shown;
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id == MessageType_MessageType_EthereumTxRequest &&
+        replySigns(*static_cast<const EthereumTxRequest*>(reply)))
+      shown.signature = true;
+  });
   kkconfirm_capture_start();
   ethereum_signing_init(msg, &node, true);
-  Shown shown;
+  kk_test_set_message_hook({});
   shown.bodies = kkconfirm_capture_finish();
   shown.titles = kkconfirm_captured_titles();
   kkconfirm_drain();
@@ -4062,6 +4075,18 @@ std::string lastBody(const Shown& shown, const char* title) {
   return "";
 }
 
+// The body of the final screen, which must be titled `title`.
+std::string finalBody(const Shown& shown, const char* title) {
+  EXPECT_EQ(shown.titles.size(), shown.bodies.size());
+  if (shown.titles.empty() || shown.bodies.size() != shown.titles.size()) {
+    ADD_FAILURE() << "No final screen";
+    return "";
+  }
+  EXPECT_EQ(title, shown.titles.back())
+      << ::testing::PrintToString(shown.titles);
+  return shown.titles.back() == title ? shown.bodies.back() : "";
+}
+
 }  // namespace
 
 // The last screen says what the transaction sends, not "the message".
@@ -4089,7 +4114,7 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
     Shown shown = signApproval(&msg, 20);
     EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
         << fsm_test_lastFailureMessage();
-    const std::string last = lastBody(shown, "Transaction");
+    const std::string last = finalBody(shown, "Transaction");
     EXPECT_EQ(0u, last.find(c.phrase))
         << ::testing::PrintToString(shown.bodies);
     EXPECT_EQ(std::string::npos, last.find("message"));
@@ -4099,15 +4124,18 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
   for (auto msg :
        {revoke, usdcApproval(0), unlistedCall("\xa4\x57\xc2\xd7", 68)})
     EXPECT_EQ(0u,
-              lastBody(signApproval(&msg, 20), "Transaction").find(approval));
+              finalBody(signApproval(&msg, 20), "Transaction").find(approval));
   // Unreviewed contract data, accepted through the NOT VERIFIED warning.
   EthereumSignTx other = unlistedCall("\xde\xad\xbe\xef", 68);
   Shown shown = signApproval(&other, 20);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
-  EXPECT_EQ(
-      0u,
-      lastBody(shown, "Transaction").find("Send the request from your wallet"))
+  // Here the data hash follows the Transaction screen, and nothing else.
+  ASSERT_EQ((std::vector<std::string>{"Send", "NOT VERIFIED", "Unverified Call",
+                                      "Unverified Call", "Transaction",
+                                      "Ethereum Data Hash"}),
+            shown.titles);
+  EXPECT_EQ(0u, shown.bodies.at(4).find("Send the request from your wallet"))
       << ::testing::PrintToString(shown.bodies);
   for (const char* selector : {"\x69\x28\xe7\x4b", "\xb0\xc1\x99\x12",
                                "\x2b\x99\xe5\x06", "\xee\x07\x2b\xaf"}) {
@@ -4127,19 +4155,33 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
   }
 }
 
+TEST(Fsm, ADerOnlyReplyIsASignature) {
+  EthereumTxRequest r = {};
+  EXPECT_FALSE(replySigns(r));
+  r.has_signature_der = true;
+  EXPECT_TRUE(replySigns(r));
+}
+
 // A refusal of the request's shape is not the user declining it.
 TEST(Fsm, ShortFirstChunkIsRefusedAsMalformedNotDeclined) {
   ScopedFlash flash;  // storage_init(): the policy table this test sets
   ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
-  EthereumSignTx msg = unlistedCall("\xde\xad\xbe\xef", 68);
-  msg.data_initial_chunk.size = 3;  // less than min(data_total, 132)
-  Shown shown = signApproval(&msg, 20);
-  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
-  EXPECT_EQ(std::string("Data arrived in a shape the device will not sign"),
-            fsm_test_lastFailureMessage());
-  EXPECT_FALSE(ethereum_signing_isInProgress());
-  EXPECT_EQ(
-      0u, std::count(shown.titles.begin(), shown.titles.end(), "NOT VERIFIED"));
+  // Below the selector, and one byte short of min(data_total, 132) = 68.
+  Shown shown;
+  for (pb_size_t size : {3, 67}) {
+    EthereumSignTx msg = unlistedCall("\xde\xad\xbe\xef", 68);
+    msg.data_initial_chunk.size = size;
+    shown = signApproval(&msg, 20);
+    EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode())
+        << size;
+    EXPECT_EQ(std::string("Data arrived in a shape the device will not sign"),
+              fsm_test_lastFailureMessage());
+    EXPECT_FALSE(ethereum_signing_isInProgress());
+    EXPECT_FALSE(shown.signature);
+    EXPECT_EQ(0u, std::count(shown.titles.begin(), shown.titles.end(),
+                             "NOT VERIFIED"))
+        << size;
+  }
   // Control: the same call with its whole first chunk reaches the warning, and
   // declining it is a decline. The Send screen comes first and is accepted.
   EthereumSignTx whole = unlistedCall("\xde\xad\xbe\xef", 68);
@@ -4162,13 +4204,12 @@ TEST(Fsm, TokenCallWithNativeValueStillHitsNotVerified) {
     msg.value.size = 1;
     msg.value.bytes[0] = 1;
     // The Send screen is accepted; the warning that follows is declined.
+    // No token review (Token transfer, Raise allowance, NFT transfer) comes
+    // between them.
     Shown shown = signApproval(&msg, 1);
-    EXPECT_EQ(1u, std::count(shown.titles.begin(), shown.titles.end(),
-                             "NOT VERIFIED"))
-        << ::testing::PrintToString(shown.titles);
-    EXPECT_EQ(0u, std::count(shown.titles.begin(), shown.titles.end(),
-                             "Token transfer"));
+    EXPECT_EQ((std::vector<std::string>{"Send", "NOT VERIFIED"}), shown.titles);
     EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_FALSE(shown.signature);
   }
 }
 
@@ -4232,12 +4273,106 @@ TEST(Fsm, LargeAmountsStayWholeOnOneScreen) {
   EthereumSignTx unlimited = unlistedCall("\x09\x5e\xa7\xb3", 68);
   memset(unlimited.data_initial_chunk.bytes + 36, 0xff, 32);
   Shown shown = signApproval(&unlimited, 1);  // page 1 of 2 accepted
-  ASSERT_GE(shown.titles.size(), 2u);
-  EXPECT_EQ(0u, shown.titles[0].find("UNLIMITED approval"));
+  ASSERT_EQ((std::vector<std::string>{"UNLIMITED approval 1/2",
+                                      "UNLIMITED approval 2/2"}),
+            shown.titles);
+  ASSERT_EQ(2u, shown.bodies.size());
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_FALSE(ethereum_signing_isInProgress());
+  EXPECT_FALSE(shown.signature);
   EXPECT_EQ(std::string("Allow 0x2222222222222222222222222222222222222222 to "
                         "spend ALL your "
                         "0x4242424242424242424242424242424242424242"),
             shown.bodies[0] + shown.bodies[1]);
+}
+
+namespace {
+
+struct Streamed {
+  std::vector<std::string> titles;
+  bool signature = false;
+};
+
+// AdvancedMode, a Safe execTransaction to 0x4242... whose first chunk holds
+// `first` bytes and whose `operation` word (bytes 100..131) has `op_byte` set
+// to 1 (0: the word is zero, a CALL). `yes` screens are accepted, the next
+// declined; the rest of the calldata is sent in one EthereumTxAck.
+Streamed streamSafeExec(uint32_t first, uint32_t op_byte, int yes) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_test_clearLastFailure();
+  kkconfirm_drain();
+  ScopedFlash flash;  // a policy needs storage
+  EXPECT_TRUE(storage_setPolicy("AdvancedMode", true));
+  std::vector<uint8_t> data(4 + 10 * 32, 0);
+  memcpy(data.data(), "\x6a\x76\x12\x02", 4);
+  if (op_byte) data[op_byte] = 1;
+  EthereumSignTx msg = usdcApproval(0x00);
+  memset(msg.to.bytes, 0x42, 20);
+  msg.data_length = data.size();
+  msg.data_initial_chunk.size = first;
+  memcpy(msg.data_initial_chunk.bytes, data.data(), first);
+  Streamed out;
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id != MessageType_MessageType_EthereumTxRequest) return;
+    const auto& r = *static_cast<const EthereumTxRequest*>(reply);
+    if (r.has_signature_r || r.has_signature_s || r.has_signature_v)
+      out.signature = true;
+  });
+  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  HDNode node = {};
+  const uint8_t seed[32] = {1};
+  EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  kkconfirm_capture_start();
+  ethereum_signing_init(&msg, &node, true);
+  if (ethereum_signing_isInProgress()) {
+    EthereumTxAck ack = {};
+    ack.has_data_chunk = true;
+    ack.data_chunk.size = data.size() - first;
+    memcpy(ack.data_chunk.bytes, data.data() + first, ack.data_chunk.size);
+    ethereum_signing_txack(&ack);
+  }
+  kkconfirm_capture_finish();
+  out.titles = kkconfirm_captured_titles();
+  kk_test_set_message_hook({});
+  kkconfirm_drain();
+  return out;
+}
+
+}  // namespace
+
+// AdvancedMode streams undecodable calldata after its selector, so a Safe
+// exec's `operation` word may arrive after init. Its DELEGATECALL warning
+// comes before the hash and fee screens, wherever the word's nonzero byte
+// lies: past the first chunk, or inside a first chunk that stops short of the
+// whole word. Declining the warning signs nothing and shows nothing after it.
+TEST(Fsm, StreamedSafeDelegatecallIsWarnedOfBeforeTheFee) {
+  const struct {
+    uint32_t first, op_byte;
+  } cases[] = {{4, 131}, {100, 131}, {120, 131}, {120, 110}, {131, 100}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "first " << c.first << " op byte " << c.op_byte);
+    Streamed signed_ = streamSafeExec(c.first, c.op_byte, 4);
+    EXPECT_TRUE(signed_.signature);
+    EXPECT_EQ((std::vector<std::string>{"Send", "DELEGATECALL",
+                                        "Ethereum Data Hash", "Transaction"}),
+              signed_.titles);
+
+    // The recipient is accepted, the warning declined.
+    Streamed declined = streamSafeExec(c.first, c.op_byte, 1);
+    EXPECT_FALSE(declined.signature);
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_EQ((std::vector<std::string>{"Send", "DELEGATECALL"}),
+              declined.titles);
+    EXPECT_FALSE(ethereum_signing_isInProgress());
+  }
+  // A CALL is not warned of; its fee is still the last screen.
+  Streamed call = streamSafeExec(4, 0, 3);
+  EXPECT_TRUE(call.signature);
+  EXPECT_EQ(
+      (std::vector<std::string>{"Send", "Ethereum Data Hash", "Transaction"}),
+      call.titles);
 }
 
 TEST(Fsm, DecliningTheUnlimitedWarningSignsNothing) {
@@ -4438,9 +4573,8 @@ TEST(Fsm, NonStandardUnlimitedApprovalShowsTheWarningFirst) {
 static void declineUnlimitedApproval(EthereumSignTx* msg, HDNode* node) {
   bool signature = false;
   kk_test_set_message_hook([&](MessageType id, const void* reply) {
-    if (id != MessageType_MessageType_EthereumTxRequest) return;
-    const auto& r = *static_cast<const EthereumTxRequest*>(reply);
-    if (r.has_signature_r || r.has_signature_s || r.has_signature_v)
+    if (id == MessageType_MessageType_EthereumTxRequest &&
+        replySigns(*static_cast<const EthereumTxRequest*>(reply)))
       signature = true;
   });
   kkconfirm_capture_start();
@@ -4684,6 +4818,7 @@ extern "C" bool test_near_path(const NearChain*, const uint32_t*, size_t,
 extern "C" bool test_near_own(const NearChain*, const char*, const uint32_t*,
                               size_t);
 extern "C" int test_near_scale(const char*, const char*);
+extern "C" void kk_test_fail_next_write(void);
 extern "C" bool test_near_parse(const char*);
 extern "C" bool test_near_verify(const NearSwapOrder*);
 
@@ -4906,6 +5041,26 @@ TEST(NearSwap, NativeIdentifiers) {
   }
 }
 
+// A reused output is cleared first: the amount is not added to the previous
+// one and no byte of the previous token remains.
+TEST(NearSwap, VerifyClearsAReusedOutput) {
+  for (const char* first : {"usdcsol-eth", "btc-eth"}) {
+    NearOrder order = verifiedOrder(first);
+    for (const char* name : {"btc-eth", "usdcsol-eth"}) {
+      SCOPED_TRACE(std::string(first) + " then " + name);
+      const auto m = namedOrder(name);
+      ASSERT_TRUE(near_swap_verify(&m, &order));
+      const auto fresh = verifiedOrder(name);
+      EXPECT_EQ(0, memcmp(fresh.deposit.amount, order.deposit.amount,
+                          sizeof(order.deposit.amount)));
+      EXPECT_EQ(0, memcmp(fresh.deposit.token, order.deposit.token,
+                          sizeof(order.deposit.token)));
+      EXPECT_EQ(fresh.deposit.token_len, order.deposit.token_len);
+      EXPECT_STREQ(fresh.deposit.send, order.deposit.send);
+    }
+  }
+}
+
 TEST_F(ContactBookSigning, NearSwapPaths) {
   constexpr uint32_t h = 0x80000000;
   const struct {
@@ -5084,6 +5239,25 @@ TEST_F(ContactBookSigning, NearSwapResetDuringPreload) {
   EXPECT_TRUE(contact_book_is_order());
 }
 
+// The order is stored before its Success. A Success that never reaches the
+// host leaves no order for a later payment.
+TEST_F(ContactBookSigning, NearSwapLostSuccessClearsTheOrder) {
+  const auto m = namedOrder("eth-zec");
+  bool lost = false;
+  kk_test_set_message_hook([&](MessageType id, const void*) {
+    if (id != MessageType_MessageType_Success) return;
+    lost = true;
+    kk_test_fail_next_write();
+  });
+  const auto pages = loadOrder(m);
+  kk_test_set_message_hook({});
+  ASSERT_TRUE(lost);
+  EXPECT_FALSE(pages.empty());
+  expectEmptySlot();
+  EXPECT_EQ(pages, loadOrder(m));
+  EXPECT_TRUE(contact_book_is_order());
+}
+
 TEST_F(ContactBookSigning, NearSwapBadEnvelope) {
   const auto valid = namedOrder("btc-eth");
   for (auto change : {0, 1, 2}) {
@@ -5154,6 +5328,10 @@ enum class Payment {
 // instruction repeated in one transaction, and an SPL transfer to
 // the deposit wallet itself instead of its token account.
 bool zeroToken = false;
+// Another token contract of the same length as the order's.
+bool otherToken = false;
+// A checked SPL transfer that names its recipient's wallet as owner hint.
+bool ownerHint = false;
 int repeat = 1;
 bool depositWallet = false;
 
@@ -5254,6 +5432,11 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
                              ? "11111111111111111111111111111111"
                              : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"));
     if (checked) memcpy(key(3), mint, 32);
+    if (checked && ownerHint) {
+      tx.token_recipient_owner_count = 1;
+      tx.token_recipient_owner[0].size = 32;
+      memcpy(tx.token_recipient_owner[0].bytes, key(2), 32);
+    }
     ASSERT_TRUE(
         solana_deriveAssociatedTokenAddress(key(2), key(program), mint, ata));
     if (!depositWallet) memcpy(key(2), ata, 32);
@@ -5380,25 +5563,31 @@ void sendPayment(Payment kind, const NearOrder& order, int delta = 0,
           "b7d424630a6f9eb517d6ef0710a858188088debe0170f08195ffbc31",
           "188088debe01", "188188debe01", "18ff87debe01");
     case Payment::TronApprove:
-    case Payment::Trc20:
-      return wire(
-          MessageType_MessageType_TronSignTx,
-          std::string("08ac8080800808c381808008088080808008080008001ad3010a02ab"
-                      "cd22084242"
-                      "4242424242424080d095ffbc315aae01081f12a9010a31747970652e"
-                      "676f6f676c"
-                      "65617069732e636f6d2f70726f746f636f6c2e54726967676572536d"
-                      "617274436f"
-                      "6e747261637412740a1541f2cd810c48c401d392ead3c6e1e1cb9f57"
-                      "750a581215"
-                      "41a614f803b6fd780986a42c78ec9c7f77e6ded13c2244") +
-              (kind == Payment::TronApprove ? "095ea7b3" : "a9059cbb") +
-              "0000000000000000000000002aab7ffd2d4cc9fb4e2c071c44a8ceaf147b75ba"
-              "00"
-              "00000000000000000000000000000000000000000000000000000007270e0070"
-              "f0"
-              "8195ffbc3190018087a70e",
-          "07270e0070", "07270e0170", "07270dff70");
+    case Payment::Trc20: {
+      std::string hex =
+          std::string(
+              "08ac8080800808c381808008088080808008080008001ad3010a02ab"
+              "cd22084242"
+              "4242424242424080d095ffbc315aae01081f12a9010a31747970652e"
+              "676f6f676c"
+              "65617069732e636f6d2f70726f746f636f6c2e54726967676572536d"
+              "617274436f"
+              "6e747261637412740a1541f2cd810c48c401d392ead3c6e1e1cb9f57"
+              "750a581215"
+              "41a614f803b6fd780986a42c78ec9c7f77e6ded13c2244") +
+          (kind == Payment::TronApprove ? "095ea7b3" : "a9059cbb") +
+          "0000000000000000000000002aab7ffd2d4cc9fb4e2c071c44a8ceaf147b75ba"
+          "00"
+          "00000000000000000000000000000000000000000000000000000007270e0070"
+          "f0"
+          "8195ffbc3190018087a70e";
+      if (otherToken) {  // an unlisted TRC-20 contract in place of USDT
+        const std::string usdt = "a614f803b6fd780986a42c78ec9c7f77e6ded13c";
+        hex.replace(hex.find(usdt), usdt.size(), std::string(40, '1'));
+      }
+      return wire(MessageType_MessageType_TronSignTx, hex, "07270e0070",
+                  "07270e0170", "07270dff70");
+    }
     case Payment::Ton:
       return wire(
           MessageType_MessageType_TonSignTx,
@@ -5443,8 +5632,9 @@ void sendPayment(Payment kind, const NearOrder& order, int delta = 0,
         bool base = kind == Payment::Base;
         tx.chain_id = base ? 8453 : 1;
         auto contract =
-            zeroToken
-                ? std::vector<uint8_t>(20)
+            zeroToken ? std::vector<uint8_t>(20)
+            : otherToken
+                ? contactHex("dac17f958d2ee523a2206206994597c13d831ec7")
                 : contactHex(base ? "833589fcd6edb6e08f4c7c32d4f71b54bda02913"
                                   : "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
         memcpy(tx.to.bytes, contract.data(), 20);
@@ -5606,6 +5796,8 @@ struct PaymentRun {
   Pages pages;
   std::vector<MessageType> replies;
   int failure;
+  bool signed_tx;            // a single-step signer returned its signature
+  RequestType utxo_request;  // the last TxRequest's type
 };
 
 // Approves every page of a payment and records what was shown and sent.
@@ -5618,7 +5810,15 @@ PaymentRun runPayment(Payment kind, const NearOrder& order, int delta = 0,
     if (id == MessageType_MessageType_TxRequest) {
       auto req = static_cast<const TxRequest*>(msg);
       EXPECT_FALSE(req->has_serialized && req->serialized.has_signature);
+      run.utxo_request = req->request_type;
     }
+    if (id == MessageType_MessageType_EthereumTxRequest)
+      run.signed_tx |=
+          static_cast<const EthereumTxRequest*>(msg)->has_signature_v;
+    run.signed_tx |= id == MessageType_MessageType_SolanaSignedTx ||
+                     id == MessageType_MessageType_TronSignedTx ||
+                     id == MessageType_MessageType_TonSignedTx ||
+                     id == MessageType_MessageType_RippleSignedTx;
     if (id != MessageType_MessageType_ButtonRequest) run.replies.push_back(id);
   });
   size_t answered = 0;
@@ -5691,6 +5891,29 @@ Pages missingPages(const Pages& baseline, Pages pages) {
     tail++;
   EXPECT_EQ(pages.size(), head + tail) << "pages were added or changed";
   return Pages(baseline.begin() + head, baseline.end() - tail);
+}
+
+// Joins each numbered run "T 1/n" .. "T n/n" into one logical screen "T",
+// checking the sequence, as the renderer pages a long body.
+Pages logicalScreens(const Pages& pages) {
+  Pages screens;
+  for (size_t i = 0; i < pages.size(); ++i) {
+    std::string title = pages[i].first, body = pages[i].second;
+    const size_t at = title.rfind(" 1/");
+    if (at != std::string::npos) {
+      const std::string total = title.substr(at + 3);
+      title.resize(at);
+      for (int k = 2; k <= std::stoi(total); ++k) {
+        EXPECT_LT(i + 1, pages.size());
+        if (i + 1 >= pages.size()) break;
+        EXPECT_EQ(title + " " + std::to_string(k) + "/" + total,
+                  pages[i + 1].first);
+        body += pages[++i].second;
+      }
+    }
+    screens.emplace_back(title, body);
+  }
+  return screens;
 }
 
 // Every signer that states its amount, with the ordinary page it replaces.
@@ -5860,11 +6083,19 @@ TEST_F(ContactBookSigning, NearSwapMatchedPaymentReplacesTheOutputPage) {
     EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
     EXPECT_EQ(baseline.replies, run.replies);
     EXPECT_GE(depositPages(run.pages), 1u);
-    const auto missing = missingPages(baseline.pages, run.pages);
-    ASSERT_FALSE(missing.empty());
-    std::string body;
-    for (const auto& page : missing) body += page.second;
-    EXPECT_NE(std::string::npos, body.find(c.page)) << body;
+    // Exactly one logical screen of the baseline is gone: the output review.
+    const auto before = logicalScreens(baseline.pages);
+    auto after = logicalScreens(run.pages);
+    after.erase(std::remove_if(after.begin(), after.end(), isDeposit),
+                after.end());
+    ASSERT_EQ(before.size(), after.size() + 1);
+    size_t replaced = 0;
+    while (replaced < after.size() && before[replaced] == after[replaced])
+      replaced++;
+    EXPECT_TRUE(std::equal(after.begin() + replaced, after.end(),
+                           before.begin() + replaced + 1));
+    EXPECT_NE(std::string::npos, before[replaced].second.find(c.page))
+        << before[replaced].second;
     contact_book_clear();
   }
 }
@@ -5940,10 +6171,19 @@ TEST_F(ContactBookSigning, NearSwapAnotherAmountIsRefused) {
       expectRefusal(run);
       EXPECT_EQ(0u, depositPages(run.pages));
       expectEmptySlot();
-      // Refused, not reviewed: the same request without an order signs.
+      // Refused, not reviewed: the same request without an order signs. A
+      // Bitcoin request stops before its signatures: the reviewed outputs
+      // lead on to the next unsigned stage.
       const auto again = runPayment(c.kind, order, delta);
       EXPECT_EQ(0, again.failure) << fsm_test_lastFailureMessage();
       EXPECT_EQ(0u, depositPages(again.pages));
+      if (c.kind == Payment::Bitcoin) {
+        ASSERT_FALSE(again.replies.empty());
+        EXPECT_EQ(MessageType_MessageType_TxRequest, again.replies.back());
+        EXPECT_EQ(RequestType_TXINPUT, again.utxo_request);
+      } else {
+        EXPECT_TRUE(again.signed_tx);
+      }
     }
   }
 }
@@ -6194,25 +6434,31 @@ TEST_F(ContactBookSigning, NearSwapSecondOutputIsReviewed) {
 }
 
 // Another asset to the deposit is refused: a token for a coin order, even
-// one whose contract or mint is all zeros, and the coin for a token order.
+// one whose contract or mint is all zeros, the coin for a token order, and
+// another token of the same length with the same recipient and amount (USDT
+// for a USDC order, an unlisted TRC-20 contract for a USDT order).
 TEST_F(ContactBookSigning, NearSwapAnotherAssetIsRefused) {
   struct Reset {
-    ~Reset() { zeroToken = false; }
+    ~Reset() { zeroToken = otherToken = false; }
   } reset;
   const struct {
     const char* pair;
     Payment kind;
-    bool zero;
-  } cases[] = {{"eth-zec", Payment::Erc20, false},
-               {"eth-zec", Payment::Erc20, true},
-               {"usdceth-zec", Payment::Eth, false},
-               {"sol-zec", Payment::Checked, false},
-               {"sol-zec", Payment::Checked, true},
-               {"usdcsol-eth", Payment::Sol, false}};
+    bool zero, other;
+  } cases[] = {{"eth-zec", Payment::Erc20, false, false},
+               {"eth-zec", Payment::Erc20, true, false},
+               {"usdceth-zec", Payment::Eth, false, false},
+               {"usdceth-zec", Payment::Erc20, false, true},
+               {"usdttrx-eth", Payment::Trc20, false, true},
+               {"sol-zec", Payment::Checked, false, false},
+               {"sol-zec", Payment::Checked, true, false},
+               {"usdcsol-eth", Payment::Sol, false, false}};
   for (auto c : cases) {
     SCOPED_TRACE(c.pair);
     SCOPED_TRACE(c.zero);
+    SCOPED_TRACE(c.other);
     zeroToken = c.zero;
+    otherToken = c.other;
     const auto order = verifiedOrder(c.pair);
     const auto baseline = runPayment(c.kind, order);
     ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
@@ -6220,6 +6466,42 @@ TEST_F(ContactBookSigning, NearSwapAnotherAssetIsRefused) {
     const auto run = runPayment(c.kind, order);
     expectRefusal(run);
     EXPECT_EQ(0u, depositPages(run.pages));
+    expectEmptySlot();
+  }
+}
+
+// A checked transfer naming the deposit wallet as its owner hint takes the
+// derived-recipient path, which compares the payment as well: the exact
+// amount replaces the amount page, one unit more or less is refused.
+TEST_F(ContactBookSigning, NearSwapCheckedTransferWithOwnerHint) {
+  struct Reset {
+    ~Reset() { ownerHint = false; }
+  } reset;
+  ownerHint = true;
+  const auto order = verifiedOrder("usdcsol-eth");
+  const auto baseline = runPayment(Payment::Checked, order);
+  ASSERT_EQ(0, baseline.failure) << fsm_test_lastFailureMessage();
+  ASSERT_EQ(0u, depositPages(baseline.pages));
+  ASSERT_TRUE(std::any_of(
+      baseline.pages.begin(), baseline.pages.end(), [](const auto& p) {
+        return p.second.find("Token account derived for wallet") == 0;
+      }));
+  loadOrder(namedOrder("usdcsol-eth"));
+  ASSERT_TRUE(contact_book_is_order());
+  const auto run = runPayment(Payment::Checked, order);
+  EXPECT_EQ(0, run.failure) << fsm_test_lastFailureMessage();
+  EXPECT_EQ(baseline.replies, run.replies);
+  EXPECT_GE(depositPages(run.pages), 1u);
+  const auto missing = missingPages(baseline.pages, run.pages);
+  ASSERT_EQ(1u, missing.size());
+  EXPECT_EQ(0u, missing[0].second.find("Send 30 USDC to "))
+      << missing[0].second;
+  contact_book_clear();
+  for (int delta : {1, -1}) {
+    SCOPED_TRACE(delta);
+    loadOrder(namedOrder("usdcsol-eth"));
+    ASSERT_TRUE(contact_book_is_order());
+    expectRefusal(runPayment(Payment::Checked, order, delta));
     expectEmptySlot();
   }
 }
@@ -6318,6 +6600,7 @@ TEST_F(ContactBookSigning, NearSwapRecipient) {
   std::vector<std::string> screens;
   for (int yes = 0; yes < 3; yes++) {
     loadOrder(m);
+    ASSERT_TRUE(contact_book_is_order());
     screens = contactReview(tx, yes);
     ASSERT_EQ((size_t)yes + 1, screens.size());
     EXPECT_EQ("~ Verified deposit\nSend 0.01 ETH\n", screens.front());
@@ -6329,11 +6612,13 @@ TEST_F(ContactBookSigning, NearSwapRecipient) {
     EXPECT_EQ(baseline, contactReview(tx, 0));
   }
   loadOrder(m);
+  ASSERT_TRUE(contact_book_is_order());
   tx.chain_id = 8453;
   screens = contactReview(tx, 0);
   ASSERT_FALSE(screens.empty());
   EXPECT_EQ(std::string::npos, screens.front().find("Verified deposit"));
   loadOrder(m);
+  ASSERT_TRUE(contact_book_is_order());
   tx.chain_id = 1;
   tx.has_data_length = tx.has_data_initial_chunk = true;
   tx.data_length = tx.data_initial_chunk.size = 4;
@@ -6341,6 +6626,7 @@ TEST_F(ContactBookSigning, NearSwapRecipient) {
   ASSERT_FALSE(screens.empty());
   EXPECT_EQ(std::string::npos, screens.front().find("Verified deposit"));
   loadOrder(m);
+  ASSERT_TRUE(contact_book_is_order());
   m.manager_signature.bytes[1] ^= 1;
   EXPECT_TRUE(loadOrder(m).empty());
   EXPECT_FALSE(contact_book_is_order());
@@ -6350,6 +6636,8 @@ TEST_F(ContactBookSigning, NearSwapLifetime) {
   loadAllWallet();
   auto m = orderMessage(orders[0]);
   auto own = loadOrder(m);
+  ASSERT_TRUE(contact_book_is_order()) << fsm_test_lastFailureMessage();
+  ASSERT_FALSE(own.empty());
   for (size_t i = 0; i < own.size(); i++) {
     EXPECT_EQ(i + 1, loadOrder(m, i).size());
     EXPECT_FALSE(contact_book_is_order());
@@ -6381,9 +6669,11 @@ TEST_F(ContactBookSigning, NearSwapLifetime) {
     EXPECT_FALSE(contact_book_is_order());
   }
   loadOrder(m);
+  ASSERT_TRUE(contact_book_is_order());
   fsm_sendFailure(FailureType_Failure_Other, "failed");
   EXPECT_FALSE(contact_book_is_order());
   loadOrder(m);
+  ASSERT_TRUE(contact_book_is_order());
   contact_book_begin();
   EXPECT_TRUE(contact_book_consuming());
   contact_book_begin();

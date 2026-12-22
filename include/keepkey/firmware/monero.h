@@ -69,7 +69,13 @@ bool monero_session_invalidate(void);
 void monero_session_expire(void);
 bool monero_key_image_begin(const uint8_t node_key[32],
                             const MoneroKeyImageExportInitRequest* request);
-/* permil: outputs done so far, in thousandths of the total. */
+/* permil: outputs done so far, in thousandths of the total. On failure it
+ * says why: MONERO_KEY_IMAGE_BAD_BATCH, the batch was refused before any
+ * export (no live session, empty, or more than remain); 0, an output is
+ * malformed or not this wallet's; MONERO_KEY_IMAGE_EXPORT_FAILED, an owned
+ * output could not be exported. */
+#define MONERO_KEY_IMAGE_EXPORT_FAILED UINT32_MAX
+#define MONERO_KEY_IMAGE_BAD_BATCH (UINT32_MAX - 1)
 bool monero_key_image_step(const MoneroKeyImageSyncStepRequest* request,
                            MoneroKeyImageSyncStepAck* response,
                            uint32_t* permil);

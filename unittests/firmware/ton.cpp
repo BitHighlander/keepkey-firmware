@@ -42,7 +42,10 @@ struct TonVector {
   const char* hash;
 };
 #include "ton_vectors.h"
-static_assert(sizeof(TON_VECTORS) / sizeof(*TON_VECTORS) == 96 + 13,
+// ton_vectors.h lists the oracle's vectors first, then Desktop's
+// (ton_desktop.inc).
+constexpr size_t kOracleVectors = 96;
+static_assert(sizeof(TON_VECTORS) / sizeof(*TON_VECTORS) == kOracleVectors + 13,
               "include both core and Desktop vectors");
 
 TonSignTx request(const TonVector& v) {
@@ -56,8 +59,16 @@ TonSignTx request(const TonVector& v) {
   }
   for (size_t i = 0; i < 32; i++) {
     unsigned byte = 0;
+    EXPECT_TRUE(isxdigit((unsigned char)v.hash[2 * i]) &&
+                isxdigit((unsigned char)v.hash[2 * i + 1]))
+        << v.hash;
     EXPECT_EQ(1, sscanf(v.hash + 2 * i, "%2x", &byte));
     m.raw_tx.bytes[i] = byte;
+  }
+  if (strlen(v.address) >= sizeof(m.to_address) ||
+      strlen(v.memo) >= sizeof(m.memo)) {
+    ADD_FAILURE() << "TON vector does not fit the request";
+    return m;
   }
   strcpy(m.to_address, v.address);
   strcpy(m.memo, v.memo);
@@ -69,9 +80,8 @@ TonSignTx request(const TonVector& v) {
   return m;
 }
 
-// Alpha's vectors all use one synthetic account (qqqq...); Desktop's do not.
 bool from_desktop(const TonVector& v) {
-  return strstr(v.address, "qqqq") == nullptr;
+  return &v >= TON_VECTORS + kOracleVectors;
 }
 
 const TonVector& desktop_vector(const char* memo) {
@@ -204,29 +214,30 @@ TEST(TonTransfer, AcceptsBothBase64AlphabetsForTheSameRecipient) {
   EXPECT_TRUE(checked);
 }
 
-TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
-  const auto& v = desktop_vector("Hello TON!");
-  auto m = request(v);
-  ASSERT_TRUE(ton_verify_transfer(&m));
-  // Testnet tag (0x80) on an otherwise identical, correctly checksummed
-  // address: never eligible for this mainnet wallet.
-  uint8_t raw[36];
-  std::string b64 = v.address;
-  for (auto& c : b64) c = c == '-' ? '+' : c == '_' ? '/' : c;
+namespace {
+// `address` (48 Base64 characters) with its 34-byte tag, workchain and
+// account changed by `edit`, then given a correct CRC16: a well-formed
+// friendly address. Empty if `address` is not Base64.
+std::string reencoded(const char* address,
+                      const std::function<void(uint8_t raw[36])>& edit) {
   static const char abc[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string b64 = address;
+  if (b64.size() != 48) return "";
+  for (auto& c : b64) c = c == '-' ? '+' : c == '_' ? '/' : c;
+  uint8_t raw[36];
   for (size_t i = 0; i < 12; i++) {
     uint32_t w = 0;
     for (size_t j = 0; j < 4; j++) {
       const auto* p = strchr(abc, b64[4 * i + j]);
-      ASSERT_NE(nullptr, p);
+      if (!p || !*p) return "";
       w = w << 6 | (p - abc);
     }
     raw[3 * i] = w >> 16;
     raw[3 * i + 1] = w >> 8;
     raw[3 * i + 2] = w;
   }
-  raw[0] |= 0x80;
+  edit(raw);
   uint16_t crc = 0;
   for (size_t i = 0; i < 34; i++) {
     crc ^= (uint16_t)raw[i] << 8;
@@ -235,11 +246,26 @@ TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
   }
   raw[34] = crc >> 8;
   raw[35] = crc;
+  std::string out(48, '\0');
   for (size_t i = 0; i < 12; i++) {
     const uint32_t w = raw[3 * i] << 16 | raw[3 * i + 1] << 8 | raw[3 * i + 2];
     for (size_t j = 0; j < 4; j++)
-      m.to_address[4 * i + j] = abc[(w >> (18 - 6 * j)) & 63];
+      out[4 * i + j] = abc[(w >> (18 - 6 * j)) & 63];
   }
+  return out;
+}
+}  // namespace
+
+TEST(TonTransfer, RefusesTestnetAndUnrenderableMemos) {
+  const auto& v = desktop_vector("Hello TON!");
+  auto m = request(v);
+  ASSERT_TRUE(ton_verify_transfer(&m));
+  // Testnet tag (0x80) on an otherwise identical, correctly checksummed
+  // address: never eligible for this mainnet wallet.
+  const std::string testnet =
+      reencoded(v.address, [](uint8_t raw[36]) { raw[0] |= 0x80; });
+  ASSERT_EQ(48u, testnet.size());
+  strcpy(m.to_address, testnet.c_str());
   EXPECT_FALSE(ton_verify_transfer(&m));
 
   // @ton/core 0.63.1, using storeUint(0, 32).storeBuffer(memo) for
@@ -279,6 +305,16 @@ TEST(TonTransfer, ContactKeyIsTheSignedWorkchainAndAccount) {
   // A broken checksum has no key.
   EXPECT_FALSE(ton_contact_address(
       "EQCqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqseA", key));
+  // Workchain 1, correctly checksummed: only 0 and -1 are supported.
+  const char* base = "EQCqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqseb";
+  const std::string one = reencoded(base, [](uint8_t raw[36]) { raw[1] = 1; });
+  ASSERT_EQ(48u, one.size());
+  EXPECT_FALSE(ton_contact_address(one.c_str(), key)) << one;
+  // Control: the same re-encoding keeping workchain 0 is the same account.
+  const std::string zero = reencoded(base, [](uint8_t raw[36]) { raw[1] = 0; });
+  EXPECT_EQ(base, zero);
+  ASSERT_TRUE(ton_contact_address(zero.c_str(), key));
+  EXPECT_EQ("0:" + aa, std::string(key));
 }
 
 class TonSignTxHandler : public ::testing::Test {
@@ -398,6 +434,91 @@ TEST_F(TonSignTxHandler, VerifiedTransferIsReviewedInFullAndSigned) {
   ASSERT_TRUE(sign(&m, &sig));
   EXPECT_NE(std::string::npos, shown().find("Bounce: no"));
   EXPECT_TRUE(verifies(m, sig));
+}
+
+// An absent bounce flag means bounce, whatever its backing field holds; an
+// absent memo is no memo, whatever its backing string holds. The review says
+// what is signed.
+TEST_F(TonSignTxHandler, AbsentBounceAndMemoAreReviewedAsSigned) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const auto* e = std::find_if(
+      std::begin(TON_VECTORS), std::end(TON_VECTORS), [](const TonVector& t) {
+        return t.bounce && !t.memo[0] && from_desktop(t);
+      });
+  ASSERT_NE(std::end(TON_VECTORS), e);
+  const std::vector<std::string> no_memo = {"TON Transfer", "TON Fees",
+                                            "TON WalletV4R2"};
+  TonSignTx m = request(*e);
+  m.has_bounce = false;
+  m.bounce = false;
+  TonSignedTx sig = {};
+  ASSERT_TRUE(sign(&m, &sig));
+  EXPECT_TRUE(verifies(m, sig));
+  EXPECT_EQ(no_memo, titles);
+  EXPECT_NE(std::string::npos, shown().find("Bounce: yes")) << shown();
+
+  m = request(*e);
+  m.has_memo = false;
+  strcpy(m.memo, "Hello");
+  ASSERT_TRUE(sign(&m, &sig));
+  EXPECT_TRUE(verifies(m, sig));
+  EXPECT_EQ(no_memo, titles);
+  EXPECT_EQ(std::string::npos, shown().find("Hello")) << shown();
+}
+
+// Desktop's 120-byte memo is paged. Its pages together are the whole memo,
+// escaped; declining a later page cancels as declining the first does.
+TEST_F(TonSignTxHandler, DecliningALongMemoContinuationPageSignsNothing) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const auto* v = std::find_if(
+      std::begin(TON_VECTORS), std::end(TON_VECTORS), [](const TonVector& t) {
+        return from_desktop(t) && strlen(t.memo) == 120;
+      });
+  ASSERT_NE(std::end(TON_VECTORS), v);
+  std::string escaped;  // printable ASCII but space, backslash and ~ as is
+  for (const char* c = v->memo; *c; c++) {
+    char token[5];
+    const uint8_t b = (uint8_t)*c;
+    if (b >= 0x21 && b < 0x7e && b != '\\')
+      snprintf(token, sizeof(token), "%c", b);
+    else
+      snprintf(token, sizeof(token), "\\x%02X", b);
+    escaped += token;
+  }
+
+  TonSignTx m = request(*v);
+  TonSignedTx sig = {};
+  ASSERT_TRUE(sign(&m, &sig));
+  ASSERT_EQ(titles.size(), bodies.size());
+  std::string memo;
+  std::vector<size_t> pages;
+  for (size_t i = 0; i < titles.size(); i++)
+    if (titles[i].rfind("TON Memo ", 0) == 0) pages.push_back(i);
+  ASSERT_GE(pages.size(), 2u);
+  for (size_t p = 0; p < pages.size(); p++) {
+    EXPECT_EQ(pages[0] + p, pages[p]);
+    EXPECT_EQ("TON Memo " + std::to_string(p + 1) + "/" +
+                  std::to_string(pages.size()),
+              titles[pages[p]]);
+    memo += bodies[pages[p]];
+  }
+  EXPECT_EQ(escaped, memo);
+
+  for (size_t p = 1; p < pages.size(); p++) {
+    SCOPED_TRACE(p);
+    m = request(*v);
+    TonSignedTx declined = {};
+    EXPECT_FALSE(sign(&m, &declined, static_cast<int>(pages[p])));
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    ASSERT_EQ(pages[p] + 1, titles.size());
+    EXPECT_EQ(titles.back(), "TON Memo " + std::to_string(p + 1) + "/" +
+                                 std::to_string(pages.size()));
+    EXPECT_FALSE(declined.has_signature);
+
+    m = request(*v);
+    ASSERT_TRUE(sign(&m, &sig));
+    EXPECT_TRUE(verifies(m, sig));
+  }
 }
 
 TEST_F(TonSignTxHandler, DecliningCertifiedContactStopsSigningAndAllowsRetry) {
@@ -525,11 +646,20 @@ TEST_F(TonSignTxHandler, BlindPathIsUnchanged) {
   }
 
   // 64 bytes is not a WalletV4R2 cell hash: any fields sent with it are
-  // ignored, never shown, exactly as before.
+  // ignored, never shown, exactly as before, under either policy.
   m = request(v);
   m.raw_tx.size = 64;
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  TonSignedTx refused = {};
+  EXPECT_FALSE(sign(&m, &refused));
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_FALSE(refused.has_signature);
+  for (const auto& body : bodies)
+    EXPECT_EQ(std::string::npos, body.find(v.address)) << body;
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
   ASSERT_TRUE(sign(&m, &sig));
   EXPECT_EQ(std::vector<std::string>{"Sign 64-byte TON transaction?"}, bodies);
+  EXPECT_TRUE(verifies(m, sig));
 }
 
 TEST_F(TonSignTxHandler, GetAddressShowsNetworkOrFullDerivationPath) {

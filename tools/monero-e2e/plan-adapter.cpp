@@ -144,10 +144,10 @@ void plan_reply(const tools::wallet2::tx_construction_data &tx,
         boost::get<cryptonote::tx_extra_additional_pub_keys>(&entry))
       continue; /* the watch wallet's placeholders; the device makes its own */
     const auto *nonce = boost::get<cryptonote::tx_extra_nonce>(&entry);
-    require(!has_payment_id, "duplicate payment ID");
     require(nonce && cryptonote::get_encrypted_payment_id_from_tx_extra_nonce(
                          nonce->nonce, payment_id),
             "tx extra carries something other than a short payment ID");
+    require(!has_payment_id, "duplicate payment ID");
     has_payment_id = true;
   }
 

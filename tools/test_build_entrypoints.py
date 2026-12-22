@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -56,6 +57,7 @@ class BuildEntrypoints(unittest.TestCase):
         snippet = textwrap.dedent(body.split("          ### Variants")[0] + "          ### Variants\n          EOF\n")
         snippet = snippet.replace("${{ needs.validate.outputs.fw_version }}", "7.17.0")
         snippet = snippet.replace("${{ needs.validate.outputs.tag_name }}", "v7.17.0")
+        snippet = snippet.replace("${{ needs.validate.outputs.is_prerelease }}", "false")
         with tempfile.TemporaryDirectory() as d:
             subprocess.run(["bash", "-ec", snippet.replace("release-body.md", '"$1"'),
                             "generate", str(Path(d, "body"))], cwd=ROOT, check=True)
@@ -63,6 +65,54 @@ class BuildEntrypoints(unittest.TestCase):
             self.assertIn("EOS", warning)
             self.assertIn("Groestlcoin", warning)
             self.assertIn("Before upgrading", warning)
+
+    def test_release_body_warning_matches_the_release_kind(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        step = script.split("      - name: Generate release body\n        run: |\n")[1]
+        step = textwrap.dedent(step.split("\n\n      - name:")[0])
+        for prerelease, tag, present, absent in (
+                ("true", "v7.17.0-rc1", "**DRAFT TEST CANDIDATE**", "**DRAFT RELEASE**"),
+                ("false", "v7.17.0", "**DRAFT RELEASE**", "CANDIDATE")):
+            values = dict(fw_version="7.17.0", tag_name=tag, ci_run_id="123",
+                          is_prerelease=prerelease)
+            snippet = re.sub(r"\$\{\{ needs\.validate\.outputs\.(\w+) \}\}",
+                             lambda m: values[m.group(1)], step)
+            with self.subTest(prerelease=prerelease), tempfile.TemporaryDirectory() as d:
+                subprocess.run(["bash", "-ec", snippet.replace("release-body.md", '"$1"'),
+                                "generate", str(Path(d, "body"))], cwd=ROOT, check=True)
+                body = Path(d, "body").read_text()
+                self.assertIn(present, body)
+                self.assertNotIn(absent, body)
+                self.assertIn("unsigned", body.split("### Signing Checklist")[0])
+                self.assertIn("signed by 3/5 key holders", body)
+
+    def test_release_tag_parser(self):
+        script = (ROOT / ".github/workflows/release.yml").read_text()
+        step = script.split("      - name: Extract and verify version\n        id: version\n        run: |\n")[1]
+        step = textwrap.dedent(step.split("\n\n      - name:")[0])
+        # The version comes from CMakeLists.txt with GNU grep -P; pin it here
+        # so the parser runs on any host.
+        read = step.splitlines()[1]
+        self.assertTrue(read.startswith("FW_VERSION=$(sed "), read)
+        version = "7.17.0"
+        step = step.replace(read, "FW_VERSION=" + version)
+        for tag, prerelease in (("v" + version, "false"), ("v%s-rc1" % version, "true"),
+                                ("v%s-rc12" % version, "true"), ("v%s-rc" % version, None),
+                                ("v%s-rcX" % version, None), ("v%s-rc1x" % version, None),
+                                ("v%s-beta1" % version, None), ("v0.0.1", None), ("v0.0.1-rc1", None),
+                                ("v17", None)):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as d:
+                output = Path(d, "output")
+                result = subprocess.run(["bash", "-ec", step], cwd=ROOT, capture_output=True, text=True,
+                                        env=dict(os.environ, GITHUB_REF_NAME=tag, GITHUB_OUTPUT=str(output)))
+                if prerelease is None:
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("::error::", result.stdout)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    self.assertEqual(["fw_version=" + version, "tag_name=" + tag,
+                                      "is_prerelease=" + prerelease], output.read_text().splitlines())
 
     def test_token_rows(self):
         with tempfile.TemporaryDirectory() as d:
@@ -77,22 +127,48 @@ class BuildEntrypoints(unittest.TestCase):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         gates = [s.split("\n\n")[0] for s in ci.split("Enforce RNG source invariants\n        run: |")[1:]]
         self.assertEqual(2, len(gates))
-        for gate in gates + [ci.split("# Count issues by severity")[1].split("\n\n")[0]]:
-            for pattern in (("=0", "random") if gate in gates else ("-c",)):
+        for gate in gates:
+            for pattern in ("=0", "random"):
                 stub = f'grep() {{ case "$*" in *{pattern}*) return 2;; esac; command grep "$@"; }}'
                 with self.subTest(pattern=pattern):
                     self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+        counters = ci.split("# Count issues by severity")[1].split("\n\n")[0]
+        with tempfile.TemporaryDirectory() as d:
+            # A clean report counts zero of each; each counter's own error fails.
+            Path(d, "cppcheck_report.txt").write_text("")
+            self.assertEqual(0, subprocess.call(["bash", "-ec", counters], cwd=d))
+            for severity in ("error", "warning", "style", "performance", "portability"):
+                stub = ("grep() { case \"$*\" in *'\\b%s:'*) return 2;; esac; "
+                        "command grep \"$@\"; }\n" % severity)
+                with self.subTest(severity=severity):
+                    self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + counters], cwd=d))
 
     def test_windows_import_gate(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = ci.split("> win-objdump.txt")[1].split("\n\n")[0]
         shell = ["bash", "-e"] + (["-o", "pipefail"] if "defaults:\n  run:\n    shell: bash" in ci else [])
+        valid = "DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll\n"
+
+        def run(imports, stub=""):
+            Path(d, "win-objdump.txt").write_text(imports)
+            return subprocess.run(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d,
+                                  capture_output=True, text=True)
+
         with tempfile.TemporaryDirectory() as d:
-            Path(d, "win-objdump.txt").write_text("DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll extra\n")
-            for stub in ("", "awk(){ echo kernel32.dll; return 7; }",
+            self.assertEqual(0, run(valid).returncode)
+            for imports, diagnostic in (
+                    ("", "could not read libkkemu.dll imports"),
+                    ("DLL Name: bcrypt.dll\n", "could not read libkkemu.dll imports"),
+                    (valid + "DLL Name: libgcc_s_seh-1.dll\n", "outside the allowed system set"),
+                    ("DLL Name: KERNEL32.dll\nDLL Name: bcrypt.dll extra\n", "outside the allowed system set")):
+                with self.subTest(imports=imports):
+                    result = run(imports)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn(diagnostic, result.stdout)
+            for stub in ("awk(){ echo kernel32.dll; return 7; }",
                          'grep(){ if [ "$1" = -v ]; then return 2; fi; command grep "$@"; }'):
                 with self.subTest(stub=stub):
-                    self.assertNotEqual(0, subprocess.call(shell + ["-c", "GITHUB_ENV=env; " + stub + gate], cwd=d))
+                    self.assertNotEqual(0, run(valid, stub).returncode)
 
     def test_sram_gates_install_the_pinned_dependency(self):
         for workflow in ("ci.yml", "release.yml"):
@@ -127,14 +203,18 @@ class BuildEntrypoints(unittest.TestCase):
                 (report / name).write_bytes(name.encode())
                 info[kind] = dict(path=name, sha256=digest(name.encode()))
 
-            def validate(omit=None):
+            def validate(omit=None, drop=None):
                 evidence, hashes = {}, {}
                 for variant in variants:
                     arm = Path(tmp, "audited-arm", variant)
                     arm.mkdir(parents=True, exist_ok=True)
                     files = []
                     for name in ("build-firmware.keepkey.bin", "build-firmware.keepkey.elf",
-                                 "firmware.keepkey.map", "stack-usage.tgz"):
+                                 "variant.keepkey.bin", "firmware.keepkey.map", "stack-usage.tgz"):
+                        if (variant, name) == drop:
+                            # Absent from the manifest and the directory alike.
+                            (arm / name).unlink(missing_ok=True)
+                            continue
                         (arm / name).write_bytes(name.encode())
                         if (variant, name) != omit:
                             files.append(dict(name=name, sha256=digest(name.encode())))
@@ -155,6 +235,11 @@ class BuildEntrypoints(unittest.TestCase):
                         refused = validate((variant, name))
                         self.assertNotEqual(0, refused.returncode)
                         self.assertIn(variant + " incomplete", refused.stderr)
+                for name in ("build-firmware.keepkey.bin", "build-firmware.keepkey.elf"):
+                    with self.subTest(variant=variant, dropped=name):
+                        refused = validate(drop=(variant, name))
+                        self.assertNotEqual(0, refused.returncode)
+                        self.assertIn(variant + " incomplete", refused.stderr)
 
     def test_arm_manifest_records_builder_inputs(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -165,12 +250,29 @@ class BuildEntrypoints(unittest.TestCase):
             with self.subTest(product=product), tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp, "bin")
                 output.mkdir()
-                for name in ("test.bin", "test.elf", "firmware.keepkey.map", "stack-usage.tgz"):
+                images = ("v-firmware.keepkey.bin", "v-firmware.keepkey.elf")
+                for name in images + ("v-variant.keepkey.bin", "firmware.keepkey.map", "stack-usage.tgz"):
                     (output / name).write_text(name)
                 flags = ("-DCMAKE_BUILD_TYPE=MinSizeRel " + extra).strip()
                 env = dict(os.environ, GIT_DIR=git_dir, ARM_VARIANT=product, ImageOS="ubuntu24",
                            ImageVersion="20261201.1", RESOLVED_BASE="mirror/image@sha256:" + "a" * 64,
                            ARM_CMAKE_FLAGS=flags)
+                for image in images:
+                    for change in ("remove", "duplicate"):
+                        with self.subTest(product=product, image=image, change=change):
+                            extra_image = output / ("w" + image[1:])
+                            if change == "remove":
+                                (output / image).rename(extra_image.with_name("kept"))
+                            else:
+                                extra_image.write_text(image)
+                            refused = subprocess.run(["python3", "-c", bind], cwd=tmp, env=env,
+                                                     capture_output=True, text=True)
+                            if change == "remove":
+                                extra_image.with_name("kept").rename(output / image)
+                            else:
+                                extra_image.unlink()
+                            self.assertNotEqual(0, refused.returncode)
+                            self.assertIn("expected one ARM output ending " + image[1:], refused.stderr)
                 subprocess.run(["python3", "-c", bind], cwd=tmp, env=env, check=True)
                 build = json.loads((output / "arm-build-manifest.json").read_bytes())
                 self.assertEqual("ubuntu24:20261201.1", build.get("runner_image"))
@@ -350,6 +452,17 @@ class BuildEntrypoints(unittest.TestCase):
         gate = script.split("stop rather than publish it.")[1].split("\n\n")[0]
         for stub in ("ls(){ return 7; }", "ls(){ echo bootloader; }; grep(){ return 7; }"):
             self.assertNotEqual(0, subprocess.call(["bash", "-ec", stub + gate], cwd=ROOT))
+        with tempfile.TemporaryDirectory() as d:
+            assets = Path(d, "release-assets")
+            assets.mkdir()
+            for name in ("firmware.keepkey.v7.17.0.bin", "HASHES.txt"):
+                (assets / name).write_text(name)
+            clean = subprocess.run(["bash", "-ec", gate], cwd=d, capture_output=True, text=True)
+            self.assertEqual(0, clean.returncode, clean.stdout)
+            (assets / "BootLoader.v2.1.5.bin").write_text("bootloader")
+            found = subprocess.run(["bash", "-ec", gate], cwd=d, capture_output=True, text=True)
+            self.assertNotEqual(0, found.returncode)
+            self.assertIn("A bootloader artifact reached the release assets", found.stdout)
 
     def test_manifest_arguments(self):
         with tempfile.TemporaryDirectory() as d:
@@ -420,9 +533,25 @@ class BuildEntrypoints(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "junit-cosmos-memos.xml")
             names = re.findall(r"def (test_\w+)", (scripts / "test_cosmos_memos.py").read_text())
-            path.write_text("<testsuite>" + "".join(f'<testcase classname="test_cosmos_memos.TestCosmosMemos" name="{n}"><skipped/></testcase>' for n in names) + "</testsuite>")
-            with self.assertRaises(RuntimeError):
-                report["require_cosmos"](path)
+            self.assertEqual(7, len(names))
+
+            def write(cases):
+                path.write_text("<testsuite>" + "".join(
+                    f'<testcase classname="test_cosmos_memos.TestCosmosMemos" name="{n}">{body}</testcase>'
+                    for n, body in cases) + "</testsuite>")
+
+            write((n, "") for n in names)
+            self.assertEqual(path, report["require_cosmos"](path))
+            for name in names:
+                for change in ("removed", "skipped", "failed"):
+                    with self.subTest(case=name, change=change):
+                        if change == "removed":
+                            write((n, "") for n in names if n != name)
+                        else:
+                            body = "<skipped/>" if change == "skipped" else "<failure/>"
+                            write((n, body if n == name else "") for n in names)
+                        with self.assertRaisesRegex(RuntimeError, "Cosmos memo case " + name[len("test_"):] + "$"):
+                            report["require_cosmos"](path)
 
             case = report["ET"].fromstring('<testcase status="notrun" result="suppressed"/>')
             self.assertEqual("skip", report["case_status"](case))

@@ -13,13 +13,16 @@ extern "C" {
 #include "kkconfirm_driver.h"
 
 TEST(EIP712, AddressRequiresCanonicalTwentyByteHex) {
-  uint8_t encoded[32] = {0};
+  // Prefilled so that the 12 bytes of zero padding are the encoder's.
+  uint8_t encoded[32];
+  memset(encoded, 0xa5, sizeof(encoded));
   ASSERT_EQ(SUCCESS,
             encAddress("0x00112233445566778899aabbccddeeff00112233", encoded));
-  for (size_t i = 0; i < 12; i++) EXPECT_EQ(0, encoded[i]);
-  EXPECT_EQ(0x00, encoded[12]);
-  EXPECT_EQ(0x11, encoded[13]);
-  EXPECT_EQ(0x33, encoded[31]);
+  const std::array<uint8_t, 32> word = {
+      0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
+      0,    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
+      0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33};
+  EXPECT_EQ(0, memcmp(word.data(), encoded, sizeof(encoded)));
 
   EXPECT_NE(SUCCESS, encAddress("0x112233", encoded));
   EXPECT_NE(SUCCESS,
@@ -52,7 +55,11 @@ TEST(EIP712, FixedBytesRequireExactDeclaredLength) {
   EXPECT_NE(SUCCESS, encodeBytesN("bytes4", "0x0011aa", encoded));
   EXPECT_NE(SUCCESS, encodeBytesN("bytes4", "0x0011aaff00", encoded));
   EXPECT_NE(SUCCESS, encodeBytesN("bytes0", "0x", encoded));
-  EXPECT_NE(SUCCESS, encodeBytesN("bytes33", "0x", encoded));
+  // The width is refused, not the value: 33 bytes of hex would not help.
+  const std::string thirty_three = "0x" + std::string(66, '0');
+  for (const char* value : {"0x", "0x01", thirty_three.c_str()})
+    EXPECT_EQ(BYTESN_SIZE_ERROR, encodeBytesN("bytes33", value, encoded))
+        << value;
   EXPECT_NE(SUCCESS, encodeBytesN("bytes4294967297", "0x00", encoded));
   EXPECT_NE(SUCCESS, encodeBytesN("bytes4x", "0x0011aaff", encoded));
 }
@@ -123,7 +130,11 @@ TEST(EIP712, MissingTypedValueFailsWithoutDereferencingNull) {
   ASSERT_NE(nullptr, values);
 
   uint8_t hash[32] = {};
+  // A decline is queued, so a regression that reaches a screen ends there
+  // instead of waiting; it must be left unread.
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
   EXPECT_EQ(JSON_TYPE_WNOVAL, encode(types, values, "Mail", hash));
+  EXPECT_EQ(2, kkconfirm_drain());  // Both frames of the rejection remain.
 }
 
 TEST(EIP712, ShortByteStringsFailClosed) {
@@ -182,11 +193,13 @@ TEST(EIP712, DomainChainIdRejectsNoncanonicalValues) {
 }
 
 /* Chain IDs above 2^32 are legal and in production (Palm is 11297108109). The
- * domain separator's chainId is only ever DISPLAYED -- dsConfirm() prints the
- * host's string and nothing consumes a numeric value -- so a uint32 parse must
- * not be what decides whether the domain can be signed at all. It used to fail
- * with GENERAL_ERROR, making EIP-712 signing impossible on those chains. The
- * only bound is DS_CHAINID_MAX_DIGITS, the 20 digits of a 64-bit value. */
+ * chainId is hashed into the domain separator as its declared type encodes it
+ * (encString() for this string-typed fixture); dsConfirm() only formats the
+ * host's digits for its summary and never parses them into a uint32, so a
+ * uint32 parse must not be what decides whether the domain can be signed. It
+ * used to fail with GENERAL_ERROR, making EIP-712 signing impossible on those
+ * chains. The only bound is DS_CHAINID_MAX_DIGITS, the 20 digits of a 64-bit
+ * value. */
 TEST(EIP712, DomainAcceptsChainIdAboveThirtyTwoBits) {
   for (const char* value :
        {"4294967296", "11297108109", "18446744073709551615"}) {

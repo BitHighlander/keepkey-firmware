@@ -440,6 +440,8 @@ static bool decode_terms(bytes s, NearOrder* v) {
 
 bool near_swap_verify(const NearSwapOrder* msg, NearOrder* v) {
   if (!msg || !v) return false;
+  /* The decoder accumulates the amount and copies only the token's length. */
+  memzero(v, sizeof(*v));
   bytes proof = {msg->quote_projection.bytes, msg->quote_projection.size};
   return msg->version == 1 && msg->manager_signature.size == 64 && proof.n &&
          proof.n <= sizeof(msg->quote_projection.bytes) &&

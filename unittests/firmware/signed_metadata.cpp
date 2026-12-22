@@ -5169,8 +5169,15 @@ struct NamedRun {
   std::vector<std::string> titles, bodies;
   int code = 0;
   std::string message;
-  std::string signature;  // hex(v r s), empty unless signed
+  // Decimal v, ':', then hex r and s; empty unless signed.
+  std::string signature;
 };
+
+/* Any signature field, the DER form included, makes a reply a signature. */
+bool replyHasSignature(const EthereumTxRequest& r) {
+  return r.has_signature_r || r.has_signature_s || r.has_signature_v ||
+         r.has_signature_der;
+}
 
 /* Loads `record` (if any) as Desktop would, then signs, approving `yes`
  * screens and declining the next. */
@@ -5187,7 +5194,11 @@ NamedRun signWithRecord(const std::vector<uint8_t>* record,
     EXPECT_EQ(want, signed_metadata_process(record->data(), record->size(),
                                             METADATA_KEYID_DELEGATE));
   }
-  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  if (!kkconfirm_preload(yes, 1)) {
+    ADD_FAILURE() << "Confirmation preload failed";
+    run.code = -1;
+    return run;
+  }
   HDNode node = {};
   const uint8_t seed[32] = {1};
   EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
@@ -5195,7 +5206,7 @@ NamedRun signWithRecord(const std::vector<uint8_t>* record,
   kk_test_set_message_hook([&](MessageType id, const void* message) {
     if (id != MessageType_MessageType_EthereumTxRequest) return;
     const auto& r = *static_cast<const EthereumTxRequest*>(message);
-    if (!r.has_signature_r && !r.has_signature_s && !r.has_signature_v) return;
+    if (!replyHasSignature(r)) return;
     ASSERT_TRUE(r.has_signature_r && r.has_signature_s && r.has_signature_v);
     ASSERT_EQ(32u, r.signature_r.size);
     ASSERT_EQ(32u, r.signature_s.size);
@@ -5274,6 +5285,13 @@ class ApproveNameTest : public CertifiedMetadataTest {
 };
 
 }  // namespace
+
+TEST(ApproveNameReply, ADerOnlyReplyIsASignature) {
+  EthereumTxRequest r{};
+  EXPECT_FALSE(replyHasSignature(r));
+  r.has_signature_der = true;
+  EXPECT_TRUE(replyHasSignature(r));
+}
 
 /* The name gets a screen of its own right after the approve screen, which
  * stays exactly the 7.16 one: the full spender address on one page. */
@@ -5405,6 +5423,7 @@ TEST_F(ApproveNameTest, FiniteUnknownTokenCallsNameTheCounterparty) {
     memset(msg.to.bytes, 0x77, 20);
     NamedRun named = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
     ASSERT_EQ(0, named.code) << named.message;
+    ASSERT_FALSE(named.signature.empty()) << selector;
     size_t at = 0;
     EXPECT_EQ(0u, takeVouch(&named, &at)
                       .find(selector == "a9059cbb" ? "Recipient: CoW Protocol"

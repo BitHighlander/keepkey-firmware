@@ -469,7 +469,7 @@ MsgWriteResult msg_write_result(MessageType msg_id, const void* msg) {
 #else
     if (emulatorSocketWrite(0, tmp_buffer, sizeof(tmp_buffer)) !=
         sizeof(tmp_buffer))
-      return MSG_WRITE_UNCERTAIN;
+      return pos == 1 ? MSG_WRITE_NOT_SENT : MSG_WRITE_UNCERTAIN;
 #endif
   }
 

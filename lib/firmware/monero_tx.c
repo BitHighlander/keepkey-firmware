@@ -552,7 +552,6 @@ MoneroTxResult monero_tx_review(const uint8_t node_key[32],
   review->account = t->has_account ? t->account : 0u;
   review->num_inputs = t->num_inputs;
   review->fee = t->fee;
-  review->unlock_time = t->has_unlock_time ? t->unlock_time : 0u;
   review->has_payment_id = t->has_payment_id;
   if (t->has_payment_id) memcpy(review->payment_id, t->payment_id.bytes, 8);
   review->total = t->fee;

@@ -408,6 +408,8 @@ class CallGraph(unittest.TestCase):
                 "st_value": 9, "st_info": {"type": "STT_NOTYPE"}}.__getitem__
             self.assertIn(0x1600, read_elf(__file__, {"sbox": 4})[3])
             # A configured table the image lacks is an error, not a skip.
+            table.name = "sbox"
+            read_elf(__file__, {"sbox": 4})  # present: no error
             symbols.remove(table)
             with self.assertRaisesRegex(Failure, "missing byte tables.*sbox"):
                 read_elf(__file__, {"sbox": 4})

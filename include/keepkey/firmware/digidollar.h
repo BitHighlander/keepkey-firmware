@@ -32,6 +32,11 @@ static inline bool dd_is_transfer(const CoinInfo* coin, uint32_t version) {
   (void)version;
   return false;
 }
+static inline bool dd_path_ok(const uint32_t* n, size_t count) {
+  (void)n;
+  (void)count;
+  return false;
+}
 static inline void dd_sign_init(const CoinInfo* coin, uint32_t version) {
   (void)coin;
   (void)version;
@@ -90,10 +95,16 @@ bool dd_encode_address(const uint8_t key[32], char* out, size_t out_size);
  * its dgb1p address, never the internal key. */
 bool dd_address_from_node(const HDNode* node, char out[MAX_ADDR_SIZE]);
 
+/* A DigiByte m/86'/20'/account'/{0,1}/index path: the only keys DigiDollar
+ * addresses and transfer inputs use. */
+bool dd_path_ok(const uint32_t* n, size_t count);
+
 /* DigiDollar transfer signing: SignTx for DigiByte with version 0x02000770
  * exactly (DigiByte Core's transfer, src/digidollar/txbuilder.cpp:859).
- * Every hook that refuses sends the Failure itself and returns false; the
- * signer then aborts. */
+ * dd_prev_meta, dd_prev_output, dd_prev_done, dd_sign_output and
+ * dd_sign_review send their own Failure when they return false; the signer
+ * then only aborts. dd_sign_compile returns 0 and dd_sign_confirm returns
+ * false without one: their callers send it. */
 bool dd_is_transfer(const CoinInfo* coin, uint32_t version);
 void dd_sign_init(const CoinInfo* coin, uint32_t version);
 bool dd_sign_active(void);

@@ -7,25 +7,24 @@
 #include "../../lib/emulator/udp.c"
 #undef emulatorSocketWrite
 
-/* Drop exactly one main-interface packet. Later replies still reach the
- * client, so a failed write cannot hide an unwanted follow-up response. */
-static bool fail_next_write;
-void kk_test_fail_next_write(void) { fail_next_write = true; }
+/* Drop exactly one main-interface packet, after `skip` more are sent. Later
+ * packets still reach the client, so a failed write cannot hide an unwanted
+ * follow-up response. */
+static int fail_write_in; /* 0: none, else the countdown to the lost packet */
+void kk_test_fail_write(int skip) { fail_write_in = skip + 1; }
+void kk_test_fail_next_write(void) { kk_test_fail_write(0); }
 size_t emulatorSocketWrite(int iface, const void* buffer, size_t size) {
-  if (iface == 0 && fail_next_write) {
-    fail_next_write = false;
-    return 0;
-  }
+  if (iface == 0 && fail_write_in && !--fail_write_in) return 0;
   return kk_test_socket_write(iface, buffer, size);
 }
 
 int kkconfirm_receive_socket(void) { return usb_main.fd; }
 
 void send_req_finished(void);
+/* The first packet of the reply leaves and a later one is lost, so the
+ * client may hold the signature. */
 void fail_final_signature_write(void) {
-  struct usb_socket saved = usb_main;
-  usb_main.fd = -1;
-  usb_main.fromlen = sizeof(usb_main.from);
+  kk_test_fail_write(1);
   send_req_finished();
-  usb_main = saved;
+  fail_write_in = 0;
 }
