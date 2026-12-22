@@ -1327,9 +1327,7 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
   const bool bound = f->has_inner && f->has_address &&
                      memcmp(f->address, workflow->safe_module_to, 20) == 0 &&
                      (workflow->typed_data || safe_data_bound(workflow));
-  const bool setup =
-      !workflow->typed_data &&
-      safe_setup_selector(workflow->identity.selector_or_type_hash);
+  const bool setup = !workflow->typed_data && safe_setup_selector(id);
   if (bound && (exec || setup)) workflow->safe_reviewed = true;
   if (setup) {
     static const uint8_t nobody[20] = {0};
@@ -1399,7 +1397,7 @@ bool erc7730_workflow_safe_batch_call(Erc7730Workflow* workflow) {
   /* As erc7730_workflow_field_embedded(): an incomplete or dirty approval is
    * refused, and a whole one keeps its words for the device's own screen. */
   if (b->prefix_length >= 4 && ethereum_isAllowanceSelector(b->prefix, 4)) {
-    if (b->prefix_length < 68) return false;
+    if (b->prefix_length < SAFE_BATCH_CALL_PREFIX) return false;
     for (size_t i = 4; i < 16; i++)
       if (b->prefix[i]) return false;
     memcpy(f->approve_spender, b->prefix + 16, 20);

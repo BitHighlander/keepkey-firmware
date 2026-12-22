@@ -1035,12 +1035,13 @@ static void abort_signing_engines(void) {
  * wipe code.
  *
  * A preloaded ERC-7730 definition is for the next signing request only, and
- * any message that reaches this abort discards it (signed_metadata_tokens_
- * clear() clears it with the certified metadata). Messages that return
- * earlier in keepkey_before_message_dispatch() keep it: the status requests
- * answered there (GetFeatures, GetCoinTable, unprotected Ping), an active
- * workflow's own acks, and the preload's own chunks and consumers. A loaded
- * NEAR 1Click order survives status requests only while being consumed. */
+ * any message that reaches this abort discards it
+ * (signed_metadata_tokens_clear() clears it with the certified metadata).
+ * Messages that return earlier in keepkey_before_message_dispatch() keep it:
+ * the status requests answered there (GetFeatures, GetCoinTable, unprotected
+ * Ping), an active workflow's own acks, and the preload's own chunks and
+ * consumers. A loaded NEAR 1Click order survives status requests only while
+ * being consumed. */
 void fsm_abort_signing_workflows(void) {
   abort_signing_engines();
 #if !BITCOIN_ONLY

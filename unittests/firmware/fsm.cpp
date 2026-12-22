@@ -4240,6 +4240,95 @@ TEST(Fsm, LargeAmountsStayWholeOnOneScreen) {
             shown.bodies[0] + shown.bodies[1]);
 }
 
+namespace {
+
+struct Streamed {
+  std::vector<std::string> titles;
+  bool signature = false;
+};
+
+// AdvancedMode, a Safe execTransaction to 0x4242... whose first chunk holds
+// `first` bytes and whose `operation` word (bytes 100..131) has `op_byte` set
+// to 1 (0: the word is zero, a CALL). `yes` screens are accepted, the next
+// declined; the rest of the calldata is sent in one EthereumTxAck.
+Streamed streamSafeExec(uint32_t first, uint32_t op_byte, int yes) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_test_clearLastFailure();
+  kkconfirm_drain();
+  ScopedFlash flash;  // a policy needs storage
+  EXPECT_TRUE(storage_setPolicy("AdvancedMode", true));
+  std::vector<uint8_t> data(4 + 10 * 32, 0);
+  memcpy(data.data(), "\x6a\x76\x12\x02", 4);
+  if (op_byte) data[op_byte] = 1;
+  EthereumSignTx msg = usdcApproval(0x00);
+  memset(msg.to.bytes, 0x42, 20);
+  msg.data_length = data.size();
+  msg.data_initial_chunk.size = first;
+  memcpy(msg.data_initial_chunk.bytes, data.data(), first);
+  Streamed out;
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id != MessageType_MessageType_EthereumTxRequest) return;
+    const auto& r = *static_cast<const EthereumTxRequest*>(reply);
+    if (r.has_signature_r || r.has_signature_s || r.has_signature_v)
+      out.signature = true;
+  });
+  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  HDNode node = {};
+  const uint8_t seed[32] = {1};
+  EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  kkconfirm_capture_start();
+  ethereum_signing_init(&msg, &node, true);
+  if (ethereum_signing_isInProgress()) {
+    EthereumTxAck ack = {};
+    ack.has_data_chunk = true;
+    ack.data_chunk.size = data.size() - first;
+    memcpy(ack.data_chunk.bytes, data.data() + first, ack.data_chunk.size);
+    ethereum_signing_txack(&ack);
+  }
+  kkconfirm_capture_finish();
+  out.titles = kkconfirm_captured_titles();
+  kk_test_set_message_hook({});
+  kkconfirm_drain();
+  return out;
+}
+
+}  // namespace
+
+// AdvancedMode streams undecodable calldata after its selector, so a Safe
+// exec's `operation` word may arrive after init. Its DELEGATECALL warning
+// comes before the hash and fee screens, wherever the word's nonzero byte
+// lies: past the first chunk, or inside a first chunk that stops short of the
+// whole word. Declining the warning signs nothing and shows nothing after it.
+TEST(Fsm, StreamedSafeDelegatecallIsWarnedOfBeforeTheFee) {
+  const struct {
+    uint32_t first, op_byte;
+  } cases[] = {{4, 131}, {100, 131}, {120, 131}, {120, 110}, {131, 100}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "first " << c.first << " op byte " << c.op_byte);
+    Streamed signed_ = streamSafeExec(c.first, c.op_byte, 4);
+    EXPECT_TRUE(signed_.signature);
+    EXPECT_EQ((std::vector<std::string>{"Send", "DELEGATECALL",
+                                        "Ethereum Data Hash", "Transaction"}),
+              signed_.titles);
+
+    // The recipient is accepted, the warning declined.
+    Streamed declined = streamSafeExec(c.first, c.op_byte, 1);
+    EXPECT_FALSE(declined.signature);
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_EQ((std::vector<std::string>{"Send", "DELEGATECALL"}),
+              declined.titles);
+    EXPECT_FALSE(ethereum_signing_isInProgress());
+  }
+  // A CALL is not warned of; its fee is still the last screen.
+  Streamed call = streamSafeExec(4, 0, 3);
+  EXPECT_TRUE(call.signature);
+  EXPECT_EQ(
+      (std::vector<std::string>{"Send", "Ethereum Data Hash", "Transaction"}),
+      call.titles);
+}
+
 TEST(Fsm, DecliningTheUnlimitedWarningSignsNothing) {
   EthereumSignTx msg = usdcApproval(0xff);
   Shown shown = signApproval(&msg, 0);
