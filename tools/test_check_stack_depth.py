@@ -414,6 +414,12 @@ class CallGraph(unittest.TestCase):
                 "st_info": {"type": "STT_OBJECT"}}.__getitem__
             self.assertNotIn(0x1600, read_elf(__file__, {}, ["*_font_0x*"])[3])
             self.assertIn(0x1600, read_elf(__file__, {}, ["*_tables"])[3])
+            # A configured table the image lacks is an error, not a skip.
+            table.name = "sbox"
+            read_elf(__file__, {"sbox": 4})  # present: no error
+            symbols.remove(table)
+            with self.assertRaisesRegex(Failure, "missing byte tables.*sbox"):
+                read_elf(__file__, {"sbox": 4})
 
     def test_stored_function_pointer_must_be_wired(self):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):

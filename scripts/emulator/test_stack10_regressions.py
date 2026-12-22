@@ -61,6 +61,7 @@ class TestStack10Disclosure(Erc7730Harness, common.KeepKeyTest):
     def _assert_standard_call_needs_no_advanced_mode(self):
         """A canonical transfer() is reviewed in full either way: same exact
         screens and signature, no raw-data or NOT VERIFIED screen."""
+        reference = None
         for adv in (1, 0):
             self.client.apply_policy("AdvancedMode", adv)
             signed = self._signed(self._tx())

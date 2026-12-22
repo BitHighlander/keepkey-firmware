@@ -16,7 +16,6 @@ extern "C" {
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -4269,4 +4268,18 @@ TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
                                     collect_review, NULL));
   ASSERT_EQ(g_review.size(), 8u);
   EXPECT_EQ(g_review[1].second, "Spender may take\n250 USDC");
+}
+
+// Every fixed type hash the device compares is the Keccak-256 of its text.
+TEST(Eip712Constants, MatchCanonicalPreimages) {
+#define EIP712_FIXED(name, text, digest)                                   \
+  do {                                                                     \
+    static_assert(sizeof(digest) == 33, "expected a complete Keccak-256"); \
+    uint8_t actual[32];                                                    \
+    keccak_256(reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1,   \
+               actual);                                                    \
+    EXPECT_EQ(0, memcmp(actual, digest, sizeof(actual))) << #name;         \
+  } while (false);
+#include "keepkey/firmware/eip712_fixed.def"
+#undef EIP712_FIXED
 }

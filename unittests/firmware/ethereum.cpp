@@ -21,6 +21,7 @@ extern "C" {
 
 #include "gtest/gtest.h"
 #include "kkconfirm_driver.h"
+#include "test_board.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -280,6 +281,136 @@ TEST(Ethereum, UnknownTokenReviewIsExactAndFailsClosedAtCapacity) {
   EXPECT_FALSE(ethereumFormatUnknownTokenReview(&msg, rendered, sizeof(rendered)));
 }
 
+/* The signer is derived before signing: when it cannot be, the response
+ * holds no signature. A node without a curve fails derivation while its key
+ * would still sign. */
+TEST(Ethereum, TypedHashSignLeavesNoSignatureWithoutAnAddress) {
+  kk_test_board_init();
+  fsm_init();
+  HDNode node{};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  EthereumSignTypedHash msg{};
+  msg.domain_separator_hash.size = 32;
+  memset(msg.domain_separator_hash.bytes, 0x11, 32);
+  EthereumTypedDataSignature resp{};
+  node.curve = nullptr;
+  fsm_test_clearLastFailure();
+  ethereum_typed_hash_sign(&msg, &node, &resp);
+  EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Ethereum address derivation failed",
+               fsm_test_lastFailureMessage());
+  EXPECT_EQ(resp.signature.size, 0u);
+  const uint8_t none[sizeof(resp.signature.bytes)] = {0};
+  EXPECT_EQ(0, memcmp(resp.signature.bytes, none, sizeof(none)));
+}
+
+/* The withdrawn whole-JSON parser keeps the domain separator between its
+ * two calls. Declining the primary type ends that session: the next message
+ * needs a new domain. */
+TEST(Ethereum, TypesValuesForgetsTheDomainWhenThePrimaryTypeIsDeclined) {
+  kk_test_board_init();
+  fsm_init();
+  HDNode node{};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  // json_create() parses in place: every call gets fresh strings.
+  static Ethereum712TypesValues msg;
+  auto request = [](uint32_t typevals) {
+    msg = Ethereum712TypesValues{};
+    strcpy(msg.eip712types,
+           "{\"types\":{\"EIP712Domain\":[{\"name\":\"name\",\"type\":"
+           "\"string\"}],\"Mail\":[{\"name\":\"x\",\"type\":\"uint256\"}]}}");
+    strcpy(msg.eip712primetype, "{\"primaryType\":\"Mail\"}");
+    strcpy(msg.eip712data,
+           "{\"domain\":{\"name\":\"Mail\"},\"message\":{\"x\":\"1\"}}");
+    msg.eip712typevals = typevals;
+    return &msg;
+  };
+  EthereumTypedDataSignature resp{};
+  ASSERT_TRUE(kkconfirm_preload(20, 0));
+  fsm_test_clearLastFailure();
+  e712_types_values(request(1), &resp, &node);
+  kkconfirm_drain();
+  ASSERT_TRUE(resp.has_domain_separator_hash) << fsm_test_lastFailureMessage();
+
+  ASSERT_TRUE(kkconfirm_preload(0, 1));  // decline the primary type
+  resp = EthereumTypedDataSignature{};
+  fsm_test_clearLastFailure();
+  e712_types_values(request(2), &resp, &node);
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+
+  ASSERT_TRUE(kkconfirm_preload(20, 0));
+  resp = EthereumTypedDataSignature{};
+  fsm_test_clearLastFailure();
+  e712_types_values(request(2), &resp, &node);
+  kkconfirm_drain();
+  EXPECT_STREQ("EIP-712 domain seperator hash must be calculated first",
+               fsm_test_lastFailureMessage());
+  EXPECT_EQ(resp.signature.size, 0u);
+}
+
+static EthereumSignTx tokenCall(const char* selector, size_t words) {
+  EthereumSignTx msg{};
+  msg.has_chain_id = true;
+  msg.chain_id = 1;
+  msg.has_to = true;
+  msg.to.size = 20;
+  memset(msg.to.bytes, 0x42, 20);
+  msg.has_data_initial_chunk = true;
+  msg.data_initial_chunk.size = 4 + 32 * words;
+  memcpy(msg.data_initial_chunk.bytes, selector, 4);
+  memset(msg.data_initial_chunk.bytes + 16, 0x24, 20);
+  if (words == 3) memset(msg.data_initial_chunk.bytes + 48, 0x11, 20);
+  msg.data_initial_chunk.bytes[msg.data_initial_chunk.size - 1] = 1;
+  return msg;
+}
+
+/* approve, increaseAllowance and increaseApproval (d73dd623) get the
+ * allowance policy. A len below 4 matches a selector prefix; a longer len,
+ * such as a whole call's, compares the selector alone. */
+TEST(Ethereum, AllowanceSelectorsCompareTheSelectorOnly) {
+  for (const char* selector :
+       {"\x09\x5e\xa7\xb3", "\x39\x50\x93\x51", "\xd7\x3d\xd6\x23"}) {
+    EthereumSignTx msg = tokenCall(selector, 2);
+    const uint8_t* data = msg.data_initial_chunk.bytes;
+    for (size_t len : {1u, 3u, 4u, 68u, 1024u})
+      EXPECT_TRUE(ethereum_isAllowanceSelector(data, len)) << len;
+    /* A short prefix compares only its own bytes: those after it differ
+     * from the selector's, and a change inside it is refused. */
+    for (size_t len : {1u, 2u, 3u}) {
+      uint8_t prefix[4];
+      memcpy(prefix, selector, 4);
+      for (size_t i = len; i < 4; i++) prefix[i] ^= 0x5a;
+      EXPECT_TRUE(ethereum_isAllowanceSelector(prefix, len)) << len;
+      for (size_t i = 0; i < len; i++) {
+        uint8_t changed[4];
+        memcpy(changed, prefix, 4);
+        changed[i] ^= 0x01;
+        EXPECT_FALSE(ethereum_isAllowanceSelector(changed, len))
+            << len << " " << i;
+      }
+    }
+  }
+  for (const char* other : {"\xa9\x05\x9c\xbb", "\xa4\x57\xc2\xd7",
+                            "\x09\x5e\xa7\xb4", "\xd7\x3d\xd6\x24"}) {
+    EthereumSignTx msg = tokenCall(other, 2);
+    EXPECT_FALSE(ethereum_isAllowanceSelector(msg.data_initial_chunk.bytes, 68));
+    EXPECT_FALSE(ethereum_isAllowanceSelector(msg.data_initial_chunk.bytes, 4));
+  }
+}
+
+TEST(Ethereum, TokenCallReviewRefusesMissingArguments) {
+  EthereumSignTx msg = tokenCall("\x39\x50\x93\x51", 2);
+  char out[ETHEREUM_CONFIRM_BODY_SIZE] = {};
+  const char* title = nullptr;
+  ASSERT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+  EXPECT_FALSE(ethereumFormatTokenCallReview(nullptr, out, sizeof(out), &title));
+  EXPECT_FALSE(ethereumFormatTokenCallReview(&msg, nullptr, sizeof(out), &title));
+  EXPECT_FALSE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), nullptr));
+}
+
 TEST(Ethereum, NativeAmountsUseTheSigningChainsTicker) {
   bignum256 amount;
   bn_read_uint64(1500000000000000000ULL, &amount);
@@ -379,8 +510,6 @@ static const char kUSDC[] =
     "\xa0\xb8\x69\x91\xc6\x21\x8b\x36\xc1\xd1\x9d\x4a\x2e\x9e\xb0\xce\x36\x06"
     "\xeb\x48";
 
-// transformERC20(address,address,uint256,uint256,(uint32,bytes)[]) — the two
-// address words carry the token in their low 20 bytes.
 // A deposit-shaped call is only THORChain's if it goes to THORChain's router
 // ON THIS CHAIN. Without the pin, any contract carrying the selector inherited
 // the deposit clear-sign UX and skipped the AdvancedMode blind-sign gate.

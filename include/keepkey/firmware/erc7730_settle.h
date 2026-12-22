@@ -33,7 +33,8 @@
  *    stETH, wstETH, USDe, APE), or 0xEeee...EEeE;
  *  - giving an item by criteria (types 4 and 5): the filler picks its
  *    identifier, any NFT of the collection or, on a token, any amount;
- *  - an ERC-721 item outside the collections the device knows with an ID of
+ *  - an ERC-721 item outside the collections the device knows, at a contract
+ *    not in the firmware's table (a coin has its own warning), with an ID of
  *    2^64 or more (an ERC-20 at that contract would move that many units;
  *    chain 1: ENS, Unstoppable Domains, Decentraland LAND and Names, Sorare,
  *    Rarible use such IDs);
@@ -97,8 +98,8 @@ typedef struct {
   bool gives_unknown_token;
   /* An item given away is by criteria: the filler picks its identifier. */
   bool gives_by_criteria;
-  /* An ERC-721 item outside the known collections has an ID of 2^64 or
-   * more. */
+  /* An ERC-721 item outside the known collections, at a contract that is
+   * not a coin of the table, has an ID of 2^64 or more. */
   bool large_nft_id;
   /* An NFT item names 0xEeee...EEeE, the native coin's placeholder. */
   bool nft_placeholder;

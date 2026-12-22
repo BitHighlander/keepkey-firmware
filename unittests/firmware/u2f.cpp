@@ -865,10 +865,11 @@ TEST_F(U2FWait, LiveSignerAnswersU2FBusy) {
          start.to.size = 20;
          start.to.bytes[0] = 1;
          start.has_data_initial_chunk = start.has_data_length = true;
-         start.data_initial_chunk.size = 1;
+         // AdvancedMode needs only the selector up front.
+         start.data_initial_chunk.size = 4;
          start.data_initial_chunk.bytes[0] = 1;
          start.data_length = 4096;
-         ASSERT_TRUE(kkconfirm_preload(1, 0));  // the unverified warning
+         ASSERT_TRUE(kkconfirm_preload(1, 0));  // AdvancedMode: the fee only
          ethereum_signing_init(&start, &node, false);
          EXPECT_EQ(0, kkconfirm_drain());
          storage_setPolicy("AdvancedMode", false);

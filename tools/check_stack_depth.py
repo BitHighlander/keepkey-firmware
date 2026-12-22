@@ -527,6 +527,11 @@ def read_elf(path, byte_tables=None, data_objects=()):
         missing = {"_ebss", "_stack"} - set(ram)
         if missing:
             raise Failure(f"{path} missing symbols: {sorted(missing)}")
+        # A configured table that is not in the image would silently stop
+        # excluding its bytes: its absence is an error, not a skip.
+        absent = set(byte_tables) - {sym.name for sym in symtab.iter_symbols()}
+        if absent:
+            raise Failure(f"{path} missing byte tables: {sorted(absent)}")
         stored = set()
         required = set()
         is_code = instruction_test(marks, extents)

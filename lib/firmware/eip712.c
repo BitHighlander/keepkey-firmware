@@ -512,19 +512,20 @@ bool eip712_parse_canonical_u32(const char* text, uint32_t* value) {
   return true;
 }
 
-/* chainStr in dsConfirm() is written with a 32-byte bound and holds
-   "chain " + this + ",  ", so 20 digits is the widest value that reaches the
-   screen unclipped. It also covers the full range of a 64-bit chain id. */
+/* 20 digits cover the full range of a 64-bit chain id. chainStr in
+   dsConfirm() is written with a 32-byte bound and holds "chain " + this +
+   ",  ", so up to 22 digits would reach the screen unclipped. */
 #define DS_CHAINID_MAX_DIGITS 20
 
-/* The domain's chainId is only ever DISPLAYED -- dsConfirm() prints the host's
-   own string and nothing consumes a numeric value. Chain IDs above 2^32 are
-   legal and in production (Palm is 11297108109), so validating it with
+/* parseVals() hashes the domain's chainId as its declared type encodes it;
+   dsConfirm() only formats the host's digits for its summary and never parses
+   them into a number. Chain IDs above 2^32 are legal and in production (Palm
+   is 11297108109), so validating the summary's copy with
    eip712_parse_canonical_u32() refused the whole domain separator on those
-   chains over a number that was discarded. Keep only the property the screen
-   needs: canonical base-10 digits, so the string shown cannot disagree with
-   the value parseVals() hashed (e.g. "0x1" displays as 0x1 but encodes as 0),
-   with no bound on magnitude. */
+   chains over a number the summary never used. Keep only the property the
+   screen needs: canonical base-10 digits, so the string shown cannot disagree
+   with the value parseVals() hashed (e.g. "0x1" displays as 0x1 but encodes
+   as 0), at most DS_CHAINID_MAX_DIGITS long. */
 static bool dsChainIdIsDisplayable(const char* text) {
   if (!text || text[0] == '\0') return false;
   if (text[0] == '0' && text[1] != '\0') return false;
@@ -608,8 +609,8 @@ int dsConfirm(void) {
     /* Merge note: the release branch parsed this with sscanf("%" SCNu32),
      * which accepts a trailing space, a leading '+', and non-canonical forms
      * like "007". dsChainIdIsDisplayable() rejects all of those and fails
-     * closed. It deliberately does NOT bound the magnitude -- see its comment.
-     * See the cases in unittests/firmware/eip712.cpp. */
+     * closed. Its only bound is DS_CHAINID_MAX_DIGITS, not a uint32 range --
+     * see its comment and the cases in unittests/firmware/eip712.cpp. */
     if (!dsChainIdIsDisplayable(dschainId)) {
       clearDsVals();
       return GENERAL_ERROR;
@@ -642,7 +643,8 @@ int dsConfirm(void) {
  * to be invalid, before any screen is shown: the user must never be asked to
  * approve a value the encoder is going to reject, and a queued refusal must not
  * be spent on it. Integer range/canonical-form errors are still reported after
- * the field and value screens (see the EIP712 integer tests). */
+ * the field and value screens (see the EIP712 integer tests), and so are the
+ * elements of integer, bytes and bool arrays, which are not prechecked. */
 static int precheck_value(const char* typeType, const json_t* value,
                           jsonType_t value_type, const char* valStr) {
   const bool array = typeType[strlen(typeType) - 1] == ']';
