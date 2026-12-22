@@ -79,6 +79,13 @@ int main() {
         "integrated payment ID");
     add_id(tx, crypto::null_hash8);
     rejects(tx, "duplicate payment ID");
+
+    /* A second field that is not a payment ID is named for what it is. */
+    tx.extra.clear();
+    add_id(tx, id);
+    require(cryptonote::add_extra_nonce_to_tx_extra(tx.extra, "not an ID"),
+            "add nonce");
+    rejects(tx, "tx extra carries something other than a short payment ID");
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 1;

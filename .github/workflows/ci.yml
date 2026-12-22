@@ -313,6 +313,7 @@ jobs:
           python3 -B -m unittest scripts/test_safe_incident_gate.py
           python3 -B -m unittest discover -s unittests/firmware -p test_eip712_corpus_gen.py -v
           python3 -B -m unittest discover -s unittests/firmware -p test_monero_vectors_gen.py -v
+          python3 -B -m unittest discover -s fuzzer/corpus -p test_make_seeds.py -v
           # The SRAM gate must keep refusing unbounded (dynamic) stack frames.
           pip install --quiet --require-hashes -r tools/requirements-sram.txt
           PYTHONPATH=tools python3 -B -m unittest tools/test_check_sram_budget.py
