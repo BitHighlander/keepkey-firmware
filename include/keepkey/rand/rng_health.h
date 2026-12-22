@@ -88,8 +88,8 @@ bool rng_health_analyze(const uint8_t* buf, size_t len);
 ///
 /// SCOPE — OPT-IN, AND THIS IS THE COMPLETE LIST.
 ///
-/// Covered, because each of these calls random_buffer_checked() by name:
-///   - the device half of the seed        reset_init()
+/// Covered by random_buffer_checked(), directly or through a helper:
+///   - the device entropy draw            reset_init()
 ///   - the storage encryption key         storage_setPin_impl()
 ///   - the wipe-code key                  storage_setWipeCode_impl()
 ///   - the PIN-KDF salt                   storage_readStorageV1() on migration;
@@ -98,14 +98,21 @@ bool rng_health_analyze(const uint8_t* buf, size_t len);
 ///                                        record written by earlier firmware
 ///                                        keeps its salt (zero unless migrated)
 ///                                        until the device is wiped.
-///   - the U2F key-handle derivation path generateKeyHandle()
+///   - U2F and CTAP key-handle paths      generateKeyHandle()
+///   - U2F/CTAP credential generation on first use
+///       storage_getPasskeyCredentialGeneration()
+///   - CTAP credential reset              storage_resetPasskeyData()
+///   - CTAP ClientPIN ECDH private keys, PIN salts and PIN tokens (ctap2.c)
 ///   - the one-shot OTP randomness block  flash_collectHWEntropy()
-///   - the RedPallas spend-auth T          fsm_msg_zcash.h, the is_spend path
+///   - the RedPallas spend-auth T         zcash_sign_orchard_spends()
 ///   - PIN/recovery secret permutations   pin_sm.c, recovery_cipher.c
+///   - Monero BP+ and CLSAG hedge keys    monero/crypto_rng.c
+///   - Monero transaction master key      monero_tx.c via xmr_hedge_key()
+///   - Monero key-image sync encryption key, nonce hedge and IVs
+///                                        monero_key_image.c
 ///   - Solana review challenge            solana_request_refresh()
 ///
-/// NOT covered: everything else in the tree and in deps/, because plain
-/// random_buffer() and random32() are unchecked exactly as on develop.
+/// Plain random_buffer() and random32() calls are unchecked.
 ///
 /// Adding a new key-material draw does NOT inherit this gate. You must route
 /// it through random_buffer_checked() deliberately. Inverting the default so
