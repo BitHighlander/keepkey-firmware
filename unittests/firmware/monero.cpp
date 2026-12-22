@@ -11,8 +11,6 @@ extern "C" {
 #include "monero_probe.h"
 #include "monero_session_probe.h"
 #include "keepkey/board/timer.h"
-
-bool keepkey_before_message_dispatch(MessageType msg_id);
 }
 
 #include "gtest/gtest.h"
@@ -20,6 +18,7 @@ bool keepkey_before_message_dispatch(MessageType msg_id);
 #include "generated/monero_core_vectors.h"
 
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -35,11 +34,14 @@ std::string label_wallet(const MoneroCoreCase& c) {
   return label.substr(0, label.find("-sub"));
 }
 
+/* Every fixture wallet has 24 cases. Throw rather than return fewer, so a
+ * test that indexes the result fails instead of reading past it. */
 std::vector<const MoneroCoreCase*> wallet_cases(const std::string& wallet) {
   std::vector<const MoneroCoreCase*> out;
   for (size_t i = 0; i < MONERO_CORE_CASE_COUNT; ++i)
     if (label_wallet(monero_core_cases[i]) == wallet)
       out.push_back(&monero_core_cases[i]);
+  if (out.size() != 24) throw std::runtime_error("no fixture wallet " + wallet);
   return out;
 }
 
@@ -163,6 +165,7 @@ TEST(Monero, NetworksUseTheirOwnPrefixes) {
 }
 
 TEST(Monero, WatchKeyIsTheCoreViewSecret) {
+  size_t exercised = 0;
   for (size_t i = 0; i < MONERO_CORE_CASE_COUNT; ++i) {
     const MoneroCoreCase& c = monero_core_cases[i];
     if (c.minor != 0 || c.output_index != 0) continue;
@@ -173,13 +176,24 @@ TEST(Monero, WatchKeyIsTheCoreViewSecret) {
     EXPECT_EQ(0, std::memcmp(view, c.view_secret, 32)) << c.label;
     EXPECT_EQ(std::string(c.address), std::string(address)) << c.label;
     EXPECT_NE(0, std::memcmp(view, c.spend_secret, 32));
+    ++exercised;
   }
+  EXPECT_EQ(8u, exercised);
+  /* An unknown network clears both outputs. */
+  uint8_t view[32];
+  char address[MONERO_ADDRESS_CAPACITY];
+  std::memset(view, 0xa5, sizeof(view));
+  std::memset(address, 'x', sizeof(address));
+  EXPECT_FALSE(monero_get_watch_key(monero_core_cases[0].key_seed, 3, 0, view,
+                                    address));
+  const uint8_t zero[sizeof(view)] = {};
+  EXPECT_EQ(0, std::memcmp(view, zero, sizeof(view)));
+  EXPECT_EQ('\0', address[0]);
 }
 
 TEST_F(MoneroSession, KeyImagesMatchMoneroCore) {
-  for (const char* wallet :
-       {"abandon-account0", "abandon-account1", "trezor-account0",
-        "trezor-account1"}) {
+  for (const char* wallet : {"abandon-account0", "abandon-account1",
+                             "trezor-account0", "trezor-account1"}) {
     const auto cases = wallet_cases(wallet);
     ASSERT_EQ(24u, cases.size());
     /* Half the outputs name their subaddress, the others are found among the
@@ -214,6 +228,7 @@ TEST_F(MoneroSession, KeyImagesMatchMoneroCore) {
     EXPECT_TRUE(signing_session_is_zero());
 
     for (size_t i = 0; i < cases.size(); ++i) {
+      ASSERT_TRUE(exported[i].has_iv && exported[i].has_blob);
       ASSERT_EQ(12u, exported[i].iv.size);
       ASSERT_EQ(112u, exported[i].blob.size);
       uint8_t plain[96];
@@ -222,11 +237,15 @@ TEST_F(MoneroSession, KeyImagesMatchMoneroCore) {
           << cases[i]->label;
       EXPECT_EQ(0, std::memcmp(plain, cases[i]->key_image, 32))
           << cases[i]->label;
-      EXPECT_TRUE(
-          monero_probe_verify_signature(plain, cases[i]->output_public))
+      EXPECT_TRUE(monero_probe_verify_signature(plain, cases[i]->output_public))
           << cases[i]->label;
     }
   }
+}
+
+TEST(MoneroFixtures, UnknownWalletHasNoCasesToIndex) {
+  EXPECT_THROW(wallet_cases("abandon-account9"), std::runtime_error);
+  EXPECT_EQ(24u, wallet_cases("abandon-account0").size());
 }
 
 TEST_F(MoneroSession, WrongTranscriptReleasesNoKeyAndWipes) {
@@ -264,6 +283,30 @@ TEST_F(MoneroSession, FinishBeforeEveryOutputFails) {
   EXPECT_TRUE(signing_session_is_zero());
 }
 
+TEST_F(MoneroSession, EmptyBatchEndsTheSessionWithoutAnImage) {
+  const auto& c = monero_core_cases[0];
+  auto init = init_request({transfer(c, true)});
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  MoneroKeyImageSyncStepRequest step{};
+  MoneroKeyImageSyncStepAck ack{};
+  memset(&ack, 0xa5, sizeof(ack));
+  uint32_t permil = 0;
+  EXPECT_FALSE(monero_key_image_step(&step, &ack, &permil));
+  EXPECT_EQ(MONERO_KEY_IMAGE_BAD_BATCH, permil);
+  EXPECT_EQ(0u, ack.kis_count);
+  const uint8_t empty[sizeof(ack)] = {};
+  EXPECT_EQ(0, memcmp(empty, &ack, sizeof(ack)));
+  EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  EXPECT_TRUE(signing_session_is_zero());
+
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  fsm_test_clearLastFailure();
+  fsm_msgMoneroKeyImageSyncStep(&step);
+  EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Invalid key-image batch count", fsm_test_lastFailureMessage());
+  EXPECT_TRUE(signing_session_is_zero());
+}
+
 TEST_F(MoneroSession, MoreOutputsThanAnnouncedEndTheSession) {
   const auto cases = wallet_cases("abandon-account0");
   std::vector<MoneroTransferDetails> tds = {transfer(*cases[0], true)};
@@ -275,7 +318,7 @@ TEST_F(MoneroSession, MoreOutputsThanAnnouncedEndTheSession) {
   MoneroKeyImageSyncStepAck ack = {};
   uint32_t permil = 0;
   EXPECT_FALSE(monero_key_image_step(&step, &ack, &permil));
-  EXPECT_EQ(UINT32_MAX - 1, permil);
+  EXPECT_EQ(MONERO_KEY_IMAGE_BAD_BATCH, permil);
   EXPECT_EQ(0u, ack.kis_count);
   EXPECT_FALSE(monero_key_image_active());
   EXPECT_TRUE(signing_session_is_zero());
@@ -292,7 +335,9 @@ TEST_F(MoneroSession, ForeignOutputIsRefusedAndEndsTheSession) {
   step.tdis_count = 1;
   step.tdis[0] = tds[0];
   MoneroKeyImageSyncStepAck ack = {};
-  EXPECT_FALSE(monero_key_image_step(&step, &ack, nullptr));
+  uint32_t permil = 1;
+  EXPECT_FALSE(monero_key_image_step(&step, &ack, &permil));
+  EXPECT_EQ(0u, permil); /* not this wallet's output */
   EXPECT_FALSE(monero_key_image_active());
   EXPECT_TRUE(signing_session_is_zero());
 }
@@ -341,6 +386,8 @@ TEST_F(MoneroSession, AdditionalKeysBindOwnershipAndTranscript) {
         ASSERT_EQ(mode == 0, monero_key_image_finish(key));
         if (mode == 0) {
           ASSERT_EQ(1u, ack.kis_count);
+          ASSERT_TRUE(ack.kis[0].has_iv && ack.kis[0].iv.size == 12 &&
+                      ack.kis[0].has_blob && ack.kis[0].blob.size == 112);
           uint8_t plain[96];
           ASSERT_TRUE(monero_probe_decrypt(key, ack.kis[0].iv.bytes,
                                            ack.kis[0].blob.bytes, plain));
@@ -452,6 +499,23 @@ TEST_F(MoneroSession, EveryRevocationWipesTheSession) {
   EXPECT_TRUE(signing_session_is_zero());
 }
 
+TEST_F(MoneroSession, UsbResetEndsSyncBeforeTheNextStep) {
+  const auto& c = monero_core_cases[0];
+  const auto request = init_request({transfer(c, true)});
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &request));
+  leave_home();
+  msg_transport_reset();
+  EXPECT_FALSE(monero_key_image_active());
+  EXPECT_EQ(AWAY_FROM_HOME, home_get_state());
+  toggle_screensaver();
+  EXPECT_EQ(AT_HOME, home_get_state());
+  EXPECT_TRUE(signing_session_is_zero());
+  EXPECT_FALSE(keepkey_before_message_dispatch(
+      MessageType_MessageType_MoneroKeyImageSyncStepRequest));
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &request));
+  EXPECT_TRUE(monero_key_image_active());
+}
+
 TEST_F(MoneroSession, DispatchGateKeepsOnlyStatusRequestsAndOwnSteps) {
   const auto cases = wallet_cases("abandon-account0");
   std::vector<MoneroTransferDetails> tds = {transfer(*cases[0], true)};
@@ -459,7 +523,8 @@ TEST_F(MoneroSession, DispatchGateKeepsOnlyStatusRequestsAndOwnSteps) {
   ASSERT_TRUE(monero_key_image_begin(cases[0]->key_seed, &init));
 
   for (MessageType keep :
-       {MessageType_MessageType_GetFeatures, MessageType_MessageType_GetCoinTable,
+       {MessageType_MessageType_GetFeatures,
+        MessageType_MessageType_GetCoinTable,
         MessageType_MessageType_MoneroKeyImageSyncStepRequest,
         MessageType_MessageType_MoneroKeyImageSyncFinalRequest}) {
     EXPECT_TRUE(keepkey_before_message_dispatch(keep)) << keep;
@@ -486,17 +551,38 @@ TEST_F(MoneroSession, DispatchGateKeepsOnlyStatusRequestsAndOwnSteps) {
   EXPECT_TRUE(signing_session_is_zero());
 }
 
+TEST_F(MoneroSession, DispatchRefusesPreloadsDuringSync) {
+  const auto& c = monero_core_cases[0];
+  const auto request = init_request({transfer(c, true)});
+  for (MessageType id : {MessageType_MessageType_EthereumTxMetadata,
+                         MessageType_MessageType_LoadClearsignSigner}) {
+    SCOPED_TRACE(id);
+    ASSERT_TRUE(monero_key_image_begin(c.key_seed, &request));
+    fsm_test_clearLastFailure();
+    EXPECT_FALSE(keepkey_before_message_dispatch(id));
+    EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
+              fsm_test_lastFailureCode());
+    EXPECT_FALSE(monero_key_image_active());
+    EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+    EXPECT_TRUE(signing_session_is_zero());
+  }
+}
+
 TEST_F(MoneroSession, BeginPublishesOnlyInitializedState) {
   const auto& c = monero_core_cases[0];
   auto init = init_request({transfer(c, true)});
   advance_monero_test_clock(120001);
+  static unsigned calls;
+  calls = 0;
   monero_session_interrupt = [] {
+    ++calls;
     EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
     keepkey_user_activity();
     EXPECT_FALSE(fsm_workflowInProgress());
   };
   const bool ok = probe_monero_key_image_begin(c.key_seed, &init);
   monero_session_interrupt = nullptr;
+  EXPECT_EQ(1u, calls);
   ASSERT_TRUE(ok);
   EXPECT_TRUE(monero_key_image_active());
   monero_session_abort();
@@ -556,6 +642,15 @@ TEST_F(MoneroSession, ValidatedKeyImageStepDefersLockUntilProgressStalls) {
   fsm_msgMoneroKeyImageSyncStep(&step);
   rng_health_force_verdict(true);
   EXPECT_EQ(FailureType_Failure_Other, fsm_test_lastFailureCode());
+  EXPECT_STREQ("Cannot export key image", fsm_test_lastFailureMessage());
+  /* The engine names the same reason. */
+  ASSERT_TRUE(monero_key_image_begin(c.key_seed, &init));
+  rng_health_force_verdict(false);
+  MoneroKeyImageSyncStepAck failed = {};
+  uint32_t permil = 0;
+  EXPECT_FALSE(monero_key_image_step(&step, &failed, &permil));
+  rng_health_force_verdict(true);
+  EXPECT_EQ(MONERO_KEY_IMAGE_EXPORT_FAILED, permil);
   msg_reject_unexpected_tiny();
   EXPECT_TRUE(monero_key_image_begin(c.key_seed, &init));
   fsm_msgMoneroKeyImageSyncStep(&step);
@@ -573,7 +668,8 @@ TEST_F(MoneroSession, DispatchExpiresAnIdleKeyImageSession) {
   advance_monero_test_clock(120001);
   keepkey_user_activity();
   EXPECT_EQ(SIGNING_SESSION_MONERO_KEY_IMAGE, signing_session_owner());
-  EXPECT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_GetFeatures));
+  EXPECT_TRUE(
+      keepkey_before_message_dispatch(MessageType_MessageType_GetFeatures));
   EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   EXPECT_TRUE(signing_session_is_zero());
   EXPECT_EQ(AT_HOME, home_get_state());
@@ -613,7 +709,8 @@ TEST(SigningSession, ZcashActivityPredicateDoesNotModifyTheArena) {
   EXPECT_TRUE(fsm_workflowInProgress());
   EXPECT_EQ(0, memcmp(&before, &signing_session_arena, sizeof(before)));
   leave_home();
-  ASSERT_TRUE(keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
+  ASSERT_TRUE(
+      keepkey_before_message_dispatch(MessageType_MessageType_ChangePin));
   EXPECT_EQ(AT_HOME, home_get_state());
 }
 

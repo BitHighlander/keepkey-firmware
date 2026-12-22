@@ -559,8 +559,16 @@ static bool reject_stale_continuation(const char* text) {
 }
 
 #if !BITCOIN_ONLY
+#if MONERO_SIGNING
+/* Init can be waiting for a PIN or a confirmation before it owns the arena. */
+static bool monero_initializing;
+#endif
+
 bool keepkey_transport_interrupted(void) {
   solana_review_interrupt();
+#if MONERO_SIGNING
+  if (monero_session_invalidate() || monero_initializing) return true;
+#endif
   return solana_review_interrupted();
 }
 #endif

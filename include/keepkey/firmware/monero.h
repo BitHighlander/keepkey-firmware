@@ -61,11 +61,21 @@ bool monero_get_watch_key(const uint8_t node_key[32], uint32_t network,
  * transcript releases the encryption key. */
 /* Read-only, including when expired; safe from activity interrupts. */
 bool monero_key_image_active(void);
-/* Expire idle sessions only at dispatch entry in normal handler context. */
+/* Invalidate a published session on transport loss. A suspended handler
+ * must unwind before any retained arena pointer can be wiped. */
+bool monero_session_invalidate(void);
+/* Reap expired or interrupted sessions at dispatch entry and in the
+ * screensaver main loop, where it is safe to wipe and redraw. */
 void monero_session_expire(void);
 bool monero_key_image_begin(const uint8_t node_key[32],
                             const MoneroKeyImageExportInitRequest* request);
-/* permil: outputs done so far, in thousandths of the total. */
+/* permil: outputs done so far, in thousandths of the total. On failure it
+ * says why: MONERO_KEY_IMAGE_BAD_BATCH, the batch was refused before any
+ * export (no live session, empty, or more than remain); 0, an output is
+ * malformed or not this wallet's; MONERO_KEY_IMAGE_EXPORT_FAILED, an owned
+ * output could not be exported. */
+#define MONERO_KEY_IMAGE_EXPORT_FAILED UINT32_MAX
+#define MONERO_KEY_IMAGE_BAD_BATCH (UINT32_MAX - 1)
 bool monero_key_image_step(const MoneroKeyImageSyncStepRequest* request,
                            MoneroKeyImageSyncStepAck* response,
                            uint32_t* permil);

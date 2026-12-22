@@ -17,9 +17,10 @@
  * along with this library.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* Monero address, view-key export and key-image sync. Included in fsm.c,
- * full builds only. No private node or key is held across a confirmation
- * wait: each handler derives, scrubs, asks, and rederives if it must. */
+/* Monero address, view-key export, key-image sync and transaction signing.
+ * Included in fsm.c, full builds only. No private node or key is held across a
+ * confirmation wait: each handler derives, scrubs, asks, and rederives if it
+ * must. */
 
 #include "keepkey/firmware/monero.h"
 
@@ -56,11 +57,12 @@ void fsm_msgMoneroGetAddress(const MoneroGetAddress* msg) {
   if (!monero_check_request(msg->address_n, msg->address_n_count,
                             msg->has_network_type, msg->network_type))
     return;
-  /* Integrated addresses are not built yet. Refuse even an empty payment
-   * ID, so a host never takes a plain address for an integrated one. */
+  /* The device does not generate integrated addresses (it signs payments
+   * to them). Refuse even an empty payment ID, so a host never takes a
+   * plain address for an integrated one. */
   if (msg->has_payment_id) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    _("Monero integrated addresses are not supported"));
+                    _("Monero integrated address generation is not supported"));
     layoutHome();
     return;
   }
@@ -209,8 +211,7 @@ static void monero_ack(MessageType id, const void* resp) {
   layoutHome();
 }
 
-void fsm_msgMoneroKeyImageExportInit(
-    const MoneroKeyImageExportInitRequest* msg) {
+static void monero_key_image_init(const MoneroKeyImageExportInitRequest* msg) {
   monero_session_abort();
   CHECK_INITIALIZED
   if (!monero_check_request(msg->address_n, msg->address_n_count,
@@ -268,13 +269,20 @@ void fsm_msgMoneroKeyImageExportInit(
   monero_ack(MessageType_MessageType_MoneroKeyImageExportInitAck, resp);
 }
 
+void fsm_msgMoneroKeyImageExportInit(
+    const MoneroKeyImageExportInitRequest* msg) {
+  monero_initializing = true;
+  monero_key_image_init(msg);
+  monero_initializing = false;
+}
+
 void fsm_msgMoneroKeyImageSyncStep(const MoneroKeyImageSyncStepRequest* msg) {
   RESP_INIT(MoneroKeyImageSyncStepAck);
   uint32_t permil = 0;
   if (!monero_key_image_step(msg, resp, &permil)) {
-    if (permil == UINT32_MAX)
+    if (permil == MONERO_KEY_IMAGE_EXPORT_FAILED)
       fsm_sendFailure(FailureType_Failure_Other, _("Cannot export key image"));
-    else if (permil == UINT32_MAX - 1)
+    else if (permil == MONERO_KEY_IMAGE_BAD_BATCH)
       fsm_sendFailure(FailureType_Failure_SyntaxError,
                       _("Invalid key-image batch count"));
     else
@@ -360,10 +368,11 @@ static const char* monero_tx_title(uint32_t network, const char* mainnet,
                                                                 : mainnet;
 }
 
-/* The one review of the whole transaction, before any signing step: the
- * recipients with their complete addresses, the payment ID, any change
- * (shown as change only because the device classified it), any lock, then the
- * fee and the total. Everything shown was derived or re-encoded on the device.
+/* The one review of the whole transaction, before any signing step: each
+ * output in transaction order with its complete address (change shown as
+ * change only because the device classified it; an integrated recipient
+ * followed at once by its payment ID), then one approval screen with the
+ * fee and total. Everything shown was derived or re-encoded on the device.
  */
 static bool monero_tx_confirm(const MoneroTxReview* review) {
   char amount[40] = {0}, total[40] = {0};
@@ -395,9 +404,9 @@ static bool monero_tx_confirm(const MoneroTxReview* review) {
     }
     const char* contact_network =
         review->network == MoneroNetworkType_MONERO_NETWORK_TESTNET
-            ? "monero:testnet"
+            ? "monero:48ca7cd3c8de5b6a4d53d2861fbdaedc"
         : review->network == MoneroNetworkType_MONERO_NETWORK_STAGENET
-            ? "monero:stagenet"
+            ? "monero:76ee3cc98646292206cd3e86f74d88b4"
             : "monero:418015bb9ae982a1975da7d79277c270";
     if (!contact_book_confirm_address(contact_network, out->address) ||
         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
@@ -439,18 +448,26 @@ static bool monero_tx_confirm(const MoneroTxReview* review) {
       18ul + 2ul * (unsigned long)review->num_inputs);
 }
 
-/* Progress, in thousandths of the whole session: inputs 0-50, their order
- * 50-60, the first output 70, the range proof 70-850, each CLSAG a share of
- * 850-990. */
+/* Milestones in thousandths: init 0, each input 25, each ordered input 50,
+ * all inputs 60, first output 70, range proof 70-850, all outputs 850,
+ * each CLSAG a share of 850-990. */
 static void monero_tx_show_progress(const char* text, uint32_t permil) {
   note_workflow_progress();
   layoutProgress(text, (int)permil);
 }
 
+static void monero_signing_progress(uint32_t permil) {
+  monero_tx_show_progress(
+      monero_tx_title(monero_tx_network(), _("Signing Monero"),
+                      _("Signing Monero TESTNET"),
+                      _("Signing Monero STAGENET")),
+      permil);
+}
+
 typedef struct {
   const char* text;
   uint32_t base, span, last;
-  bool interrupted;
+  bool interrupted, expired;
 } MoneroProving;
 
 /* The crypto module's progress callback: redraw, and poll the host. Any
@@ -467,7 +484,10 @@ static bool monero_proving_step(void* context, uint32_t done, uint32_t total) {
   }
   /* The handler still owns its arena pointer. Stop before crypto reads it
    * again; the engine wipes the expired session after unwinding. */
-  if (!monero_tx_active()) return false;
+  if (!monero_tx_active()) {
+    proving->expired = true;
+    return false;
+  }
   const uint32_t permil =
       proving->base + (total ? proving->span * done / total : 0);
   if (permil != proving->last) {
@@ -489,10 +509,10 @@ static void monero_tx_fail_proving(MoneroTxResult result,
     layoutHome();
     return;
   }
-  monero_tx_fail(result);
+  monero_tx_fail(proving->expired ? MONERO_TX_ERR_EXPIRED : result);
 }
 
-void fsm_msgMoneroTxInit(const MoneroTxInitRequest* msg) {
+static void monero_tx_init(const MoneroTxInitRequest* msg) {
   monero_session_abort();
   CHECK_INITIALIZED
   /* Refuse unrelayable transactions before even a PIN prompt. */
@@ -542,8 +562,14 @@ void fsm_msgMoneroTxInit(const MoneroTxInitRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 0);
+  monero_signing_progress(0);
   monero_ack(MessageType_MessageType_MoneroTxInitAck, resp);
+}
+
+void fsm_msgMoneroTxInit(const MoneroTxInitRequest* msg) {
+  monero_initializing = true;
+  monero_tx_init(msg);
+  monero_initializing = false;
 }
 
 void fsm_msgMoneroTxSetInput(const MoneroTxSetInputRequest* msg) {
@@ -553,7 +579,7 @@ void fsm_msgMoneroTxSetInput(const MoneroTxSetInputRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 25);
+  monero_signing_progress(25);
   monero_ack(MessageType_MessageType_MoneroTxSetInputAck, resp);
 }
 
@@ -563,7 +589,7 @@ void fsm_msgMoneroTxInputVini(const MoneroTxInputViniRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 50);
+  monero_signing_progress(50);
   RESP_INIT(MoneroTxInputViniAck);
   monero_ack(MessageType_MessageType_MoneroTxInputViniAck, resp);
 }
@@ -575,13 +601,18 @@ void fsm_msgMoneroTxAllInputsSet(const MoneroTxAllInputsSetRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 60);
+  monero_signing_progress(60);
   RESP_INIT(MoneroTxAllInputsSetAck);
   monero_ack(MessageType_MessageType_MoneroTxAllInputsSetAck, resp);
 }
 
 void fsm_msgMoneroTxSetOutput(const MoneroTxSetOutputRequest* msg) {
-  MoneroProving proving = {_("Monero: range proof"), 70, 780, 0, false};
+  MoneroProving proving = {
+      .text = monero_tx_title(monero_tx_network(), _("Monero: range proof"),
+                              _("TESTNET: range proof"),
+                              _("STAGENET: range proof")),
+      .base = 70,
+      .span = 780};
   void* scratch = NULL;
   if (monero_tx_next_output_proves()) {
     scratch = frame_arena_scratch(MONERO_TX_BPP_SCRATCH_BYTES);
@@ -596,7 +627,7 @@ void fsm_msgMoneroTxSetOutput(const MoneroTxSetOutputRequest* msg) {
     return;
   }
   if (scratch) frame_arena_scratch_wipe();
-  monero_tx_show_progress(_("Signing Monero"), scratch ? 850 : 70);
+  monero_signing_progress(scratch ? 850 : 70);
   monero_ack(MessageType_MessageType_MoneroTxSetOutputAck, resp);
 }
 
@@ -608,7 +639,7 @@ void fsm_msgMoneroTxAllOutSet(const MoneroTxAllOutSetRequest* msg) {
     monero_tx_fail(result);
     return;
   }
-  monero_tx_show_progress(_("Signing Monero"), 850);
+  monero_signing_progress(850);
   monero_ack(MessageType_MessageType_MoneroTxAllOutSetAck, resp);
 }
 
@@ -616,12 +647,15 @@ void fsm_msgMoneroTxSignInput(const MoneroTxSignInputRequest* msg) {
   uint32_t inputs = 1, position = 0;
   char text[40] = "Signing Monero";
   if (monero_tx_progress(&inputs, &position) && inputs)
-    snprintf(text, sizeof(text), _("Monero: signing input %lu/%lu"),
+    snprintf(text, sizeof(text), _("%s: signing input %lu/%lu"),
+             monero_tx_title(monero_tx_network(), _("Monero"), _("TESTNET"),
+                             _("STAGENET")),
              (unsigned long)(position + 1), (unsigned long)inputs);
   else
     inputs = 1;
-  MoneroProving proving = {text, 850 + 140 * position / inputs, 140 / inputs, 0,
-                           false};
+  MoneroProving proving = {.text = text,
+                           .base = 850 + 140 * position / inputs,
+                           .span = 140 / inputs};
   void* scratch = frame_arena_scratch(MONERO_TX_CLSAG_SCRATCH_BYTES);
   RESP_INIT(MoneroTxSignInputAck);
   const MoneroTxResult result =
