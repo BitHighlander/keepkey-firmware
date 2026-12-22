@@ -4037,7 +4037,14 @@ EthereumSignTx usdcApproval(uint8_t amount_byte) {
 
 struct Shown {
   std::vector<std::string> titles, bodies;
+  bool signature = false;
 };
+
+// Any signature field, the DER form included, makes a reply a signature.
+bool replySigns(const EthereumTxRequest& r) {
+  return r.has_signature_r || r.has_signature_s || r.has_signature_v ||
+         r.has_signature_der;
+}
 
 // Runs signing with `yes` accepted screens, then rejects the next.
 Shown signApproval(EthereumSignTx* msg, int yes) {
@@ -4045,13 +4052,22 @@ Shown signApproval(EthereumSignTx* msg, int yes) {
   fsm_init();
   fsm_test_clearLastFailure();
   kkconfirm_drain();
-  EXPECT_TRUE(kkconfirm_preload(yes, 1));
+  Shown shown;
   HDNode node = {};
   const uint8_t seed[32] = {1};
-  EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  if (!kkconfirm_preload(yes, 1) ||
+      !hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node)) {
+    ADD_FAILURE() << "Setup failed; nothing was signed";
+    return shown;
+  }
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id == MessageType_MessageType_EthereumTxRequest &&
+        replySigns(*static_cast<const EthereumTxRequest*>(reply)))
+      shown.signature = true;
+  });
   kkconfirm_capture_start();
   ethereum_signing_init(msg, &node, true);
-  Shown shown;
+  kk_test_set_message_hook({});
   shown.bodies = kkconfirm_capture_finish();
   shown.titles = kkconfirm_captured_titles();
   kkconfirm_drain();
@@ -4070,6 +4086,7 @@ TEST(Fsm, UnlimitedApprovalSignsAfterTheWarning) {
   Shown shown = signApproval(&msg, 3);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(shown.signature);
   EXPECT_FALSE(ethereum_signing_isInProgress());
   ASSERT_EQ(3u, shown.titles.size()) << ::testing::PrintToString(shown.titles);
   EXPECT_EQ("UNLIMITED approval", shown.titles[0]);
@@ -4097,7 +4114,150 @@ EthereumSignTx unlistedCall(const char* selector, size_t length) {
   return msg;
 }
 
+std::string lastBody(const Shown& shown, const char* title) {
+  for (size_t i = shown.titles.size(); i-- > 0;)
+    if (shown.titles[i] == title) return shown.bodies[i];
+  return "";
+}
+
+// The body of the final screen, which must be titled `title`.
+std::string finalBody(const Shown& shown, const char* title) {
+  EXPECT_EQ(shown.titles.size(), shown.bodies.size());
+  if (shown.titles.empty() || shown.bodies.size() != shown.titles.size()) {
+    ADD_FAILURE() << "No final screen";
+    return "";
+  }
+  EXPECT_EQ(title, shown.titles.back())
+      << ::testing::PrintToString(shown.titles);
+  return shown.titles.back() == title ? shown.bodies.back() : "";
+}
+
 }  // namespace
+
+// The last screen says what the transaction sends, not "the message".
+TEST(Fsm, FinalScreenNamesWhatIsSent) {
+  ScopedFlash flash;  // storage_init(): the policy table this test sets
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const char* approval = "Send the approval change from your wallet";
+  const struct {
+    const char* selector;
+    size_t length;
+    const char* phrase;
+  } cases[] = {
+      {"\x09\x5e\xa7\xb3", 68, approval},
+      {"\xa2\x2c\xb4\x65", 68, approval},
+      {"\x39\x50\x93\x51", 68, approval},
+      {"\xa9\x05\x9c\xbb", 68, "Send the tokens from your wallet"},
+      {"\x23\xb8\x72\xdd", 100, "Send the request from your wallet"},
+      {"\x42\x84\x2e\x0e", 100, "Send the request from your wallet"},
+  };
+  for (const auto& c : cases) {
+    EthereumSignTx msg = unlistedCall(c.selector, c.length);
+    if (memcmp(c.selector, "\xa2\x2c\xb4\x65", 4) == 0) {
+      msg.data_initial_chunk.bytes[67] = 1;
+    }
+    Shown shown = signApproval(&msg, 20);
+    EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+        << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(shown.signature);
+    const std::string last = finalBody(shown, "Transaction");
+    EXPECT_EQ(0u, last.find(c.phrase))
+        << ::testing::PrintToString(shown.bodies);
+    EXPECT_EQ(std::string::npos, last.find("message"));
+  }
+  auto revoke = unlistedCall("\xa2\x2c\xb4\x65", 68);
+  revoke.data_initial_chunk.bytes[67] = 0;
+  for (auto msg :
+       {revoke, usdcApproval(0), unlistedCall("\xa4\x57\xc2\xd7", 68)})
+    EXPECT_EQ(0u,
+              finalBody(signApproval(&msg, 20), "Transaction").find(approval));
+  // Unreviewed contract data, accepted through the NOT VERIFIED warning.
+  EthereumSignTx other = unlistedCall("\xde\xad\xbe\xef", 68);
+  Shown shown = signApproval(&other, 20);
+  EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+      << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(shown.signature);
+  // Here the data hash follows the Transaction screen, and nothing else.
+  ASSERT_EQ((std::vector<std::string>{"Send", "NOT VERIFIED", "Unverified Call",
+                                      "Unverified Call", "Transaction",
+                                      "Ethereum Data Hash"}),
+            shown.titles);
+  EXPECT_EQ(0u, shown.bodies.at(4).find("Send the request from your wallet"))
+      << ::testing::PrintToString(shown.bodies);
+  for (const char* selector : {"\x69\x28\xe7\x4b", "\xb0\xc1\x99\x12",
+                               "\x2b\x99\xe5\x06", "\xee\x07\x2b\xaf"}) {
+    auto msg = unlistedCall(selector, 132);
+    msg.data_initial_chunk.bytes[131] = 1;
+    EXPECT_FALSE(lastBody(signApproval(&msg, 20), "DELEGATECALL").empty());
+  }
+  for (bool call : {false, true}) {
+    for (int n : {13, 132}) {
+      auto msg = unlistedCall("\x6a\x76\x12\x02", n);
+      msg.has_to = call;
+      shown = signApproval(&msg, 20);
+      EXPECT_EQ(call && n == 132, !lastBody(shown, "DELEGATECALL").empty());
+      EXPECT_EQ(!call, lastBody(shown, "Unverified Call").find("Init code") == 0);
+    }
+  }
+}
+
+TEST(Fsm, ADerOnlyReplyIsASignature) {
+  EthereumTxRequest r = {};
+  EXPECT_FALSE(replySigns(r));
+  r.has_signature_der = true;
+  EXPECT_TRUE(replySigns(r));
+}
+
+// A refusal of the request's shape is not the user declining it.
+TEST(Fsm, ShortFirstChunkIsRefusedAsMalformedNotDeclined) {
+  ScopedFlash flash;  // storage_init(): the policy table this test sets
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  // Below the selector, and one byte short of min(data_total, 132) = 68.
+  Shown shown;
+  for (pb_size_t size : {3, 67}) {
+    EthereumSignTx msg = unlistedCall("\xde\xad\xbe\xef", 68);
+    msg.data_initial_chunk.size = size;
+    shown = signApproval(&msg, 20);
+    EXPECT_EQ(FailureType_Failure_SyntaxError, fsm_test_lastFailureCode())
+        << size;
+    EXPECT_EQ(std::string("Data arrived in a shape the device will not sign"),
+              fsm_test_lastFailureMessage());
+    EXPECT_FALSE(ethereum_signing_isInProgress());
+    EXPECT_FALSE(shown.signature);
+    EXPECT_EQ(0u, std::count(shown.titles.begin(), shown.titles.end(),
+                             "NOT VERIFIED"))
+        << size;
+  }
+  // Control: the same call with its whole first chunk reaches the warning, and
+  // declining it is a decline. The Send screen comes first and is accepted.
+  EthereumSignTx whole = unlistedCall("\xde\xad\xbe\xef", 68);
+  shown = signApproval(&whole, 1);
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(
+      1u, std::count(shown.titles.begin(), shown.titles.end(), "NOT VERIFIED"))
+      << ::testing::PrintToString(shown.titles);
+}
+
+// A standard token call that also moves native value is not reviewed as one.
+TEST(Fsm, TokenCallWithNativeValueStillHitsNotVerified) {
+  ScopedFlash flash;  // storage_init(): the policy table this test sets
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  for (const auto& c : {std::make_pair("\x23\xb8\x72\xdd", (size_t)100),
+                        std::make_pair("\x39\x50\x93\x51", (size_t)68),
+                        std::make_pair("\x42\x84\x2e\x0e", (size_t)100)}) {
+    EthereumSignTx msg = unlistedCall(c.first, c.second);
+    msg.has_value = true;
+    msg.value.size = 1;
+    msg.value.bytes[0] = 1;
+    // The Send screen is accepted; the warning that follows is declined.
+    // No token review (Token transfer, Raise allowance, NFT transfer) comes
+    // between them.
+    Shown shown = signApproval(&msg, 1);
+    EXPECT_EQ((std::vector<std::string>{"Send", "NOT VERIFIED"}), shown.titles);
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_FALSE(shown.signature);
+  }
+}
 
 // A NO on a token-call review ends signing there: nothing after it is shown.
 TEST(Fsm, TokenCallReviewsHonourADecline) {
@@ -4146,7 +4306,11 @@ Streamed streamSafeExec(uint32_t first, uint32_t op_byte, int yes) {
   fsm_test_clearLastFailure();
   kkconfirm_drain();
   ScopedFlash flash;  // a policy needs storage
-  EXPECT_TRUE(storage_setPolicy("AdvancedMode", true));
+  Streamed out;
+  if (!storage_setPolicy("AdvancedMode", true)) {
+    ADD_FAILURE() << "AdvancedMode could not be set";
+    return out;
+  }
   std::vector<uint8_t> data(4 + 10 * 32, 0);
   memcpy(data.data(), "\x6a\x76\x12\x02", 4);
   if (op_byte) data[op_byte] = 1;
@@ -4155,17 +4319,18 @@ Streamed streamSafeExec(uint32_t first, uint32_t op_byte, int yes) {
   msg.data_length = data.size();
   msg.data_initial_chunk.size = first;
   memcpy(msg.data_initial_chunk.bytes, data.data(), first);
-  Streamed out;
-  kk_test_set_message_hook([&](MessageType id, const void* reply) {
-    if (id != MessageType_MessageType_EthereumTxRequest) return;
-    const auto& r = *static_cast<const EthereumTxRequest*>(reply);
-    if (r.has_signature_r || r.has_signature_s || r.has_signature_v)
-      out.signature = true;
-  });
-  EXPECT_TRUE(kkconfirm_preload(yes, 1));
   HDNode node = {};
   const uint8_t seed[32] = {1};
-  EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  if (!kkconfirm_preload(yes, 1) ||
+      !hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node)) {
+    ADD_FAILURE() << "Setup failed; nothing was signed";
+    return out;
+  }
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id == MessageType_MessageType_EthereumTxRequest &&
+        replySigns(*static_cast<const EthereumTxRequest*>(reply)))
+      out.signature = true;
+  });
   kkconfirm_capture_start();
   ethereum_signing_init(&msg, &node, true);
   if (ethereum_signing_isInProgress()) {
@@ -4218,6 +4383,50 @@ TEST(Fsm, StreamedSafeDelegatecallIsWarnedOfBeforeTheFee) {
       call.titles);
 }
 
+// A 78-digit amount is never split across screens, and an unlimited approve
+// still shows its own warning first.
+TEST(Fsm, LargeAmountsStayWholeOnOneScreen) {
+  ScopedFlash flash;  // storage_init(): the policy table this test sets
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const std::string max256 =
+      "11579208923731619542357098500868790785326998466564056403945758400791312"
+      "9639935";
+  const std::string max255 =
+      "57896044618658097711785492504343953926634992332820282019728792003956564"
+      "819967";
+  for (const auto& c : {std::make_pair("\xa9\x05\x9c\xbb", max256),
+                        std::make_pair("\x09\x5e\xa7\xb3", max255),
+                        std::make_pair("\x23\xb8\x72\xdd", max256)}) {
+    const size_t length =
+        memcmp(c.first, "\x23\xb8\x72\xdd", 4) == 0 ? 100 : 68;
+    EthereumSignTx msg = unlistedCall(c.first, length);
+    memset(msg.data_initial_chunk.bytes + length - 32, 0xff, 32);
+    if (c.second == max255) msg.data_initial_chunk.bytes[length - 32] = 0x7f;
+    Shown shown = signApproval(&msg, 20);
+    EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
+        << fsm_test_lastFailureMessage();
+    EXPECT_TRUE(shown.signature);
+    size_t holders = 0;
+    for (const auto& body : shown.bodies)
+      if (body.find(c.second) != std::string::npos) holders++;
+    EXPECT_EQ(1u, holders) << ::testing::PrintToString(shown.bodies);
+  }
+  EthereumSignTx unlimited = unlistedCall("\x09\x5e\xa7\xb3", 68);
+  memset(unlimited.data_initial_chunk.bytes + 36, 0xff, 32);
+  Shown shown = signApproval(&unlimited, 1);  // page 1 of 2 accepted
+  ASSERT_EQ((std::vector<std::string>{"UNLIMITED approval 1/2",
+                                      "UNLIMITED approval 2/2"}),
+            shown.titles);
+  ASSERT_EQ(2u, shown.bodies.size());
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_FALSE(ethereum_signing_isInProgress());
+  EXPECT_FALSE(shown.signature);
+  EXPECT_EQ(std::string("Allow 0x2222222222222222222222222222222222222222 to "
+                        "spend ALL your "
+                        "0x4242424242424242424242424242424242424242"),
+            shown.bodies[0] + shown.bodies[1]);
+}
+
 TEST(Fsm, DecliningTheUnlimitedWarningSignsNothing) {
   EthereumSignTx msg = usdcApproval(0xff);
   Shown shown = signApproval(&msg, 0);
@@ -4255,6 +4464,7 @@ TEST(Fsm, FiniteApprovalHasNoUnlimitedWarning) {
   Shown shown = signApproval(&msg, 3);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(shown.signature);
   EXPECT_EQ(
       (std::vector<std::string>{"Approve 1/2", "Approve 2/2", "Transaction"}),
       shown.titles);
@@ -4298,6 +4508,7 @@ TEST(Fsm, ThorchainDepositOfAnUnknownTokenSignsTheLargestAmount) {
   Shown shown = signApproval(&msg, 20);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
+  EXPECT_TRUE(shown.signature);
   EXPECT_FALSE(ethereum_signing_isInProgress());
   ASSERT_FALSE(shown.titles.empty());
   EXPECT_EQ("Transaction", shown.titles.back())
@@ -4410,6 +4621,132 @@ TEST(Fsm, NonStandardUnlimitedApprovalShowsTheWarningFirst) {
     ASSERT_EQ(1u, shown.titles.size()) << trailing;
     EXPECT_EQ("UNLIMITED approval", shown.titles[0]) << trailing;
   }
+}
+// These calls skip the ordinary send prompt. The warning itself must
+// consume the decline, and no signature may precede the failure.
+static void declineUnlimitedApproval(EthereumSignTx* msg, HDNode* node) {
+  bool signature = false;
+  kk_test_set_message_hook([&](MessageType id, const void* reply) {
+    if (id == MessageType_MessageType_EthereumTxRequest &&
+        replySigns(*static_cast<const EthereumTxRequest*>(reply)))
+      signature = true;
+  });
+  kkconfirm_capture_start();
+  ethereum_signing_init(msg, node, false);
+  kk_test_set_message_hook({});
+  kkconfirm_capture_finish();
+  EXPECT_EQ((std::vector<std::string>{"UNLIMITED approval 1/2"}),
+            kkconfirm_captured_titles());
+  EXPECT_FALSE(signature);
+}
+
+TEST(Fsm, PaddedZeroUnlimitedApprovalIsReviewedNotSigned) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_test_clearLastFailure();
+  kkconfirm_drain();
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+
+  EthereumSignTx msg = {};
+  msg.has_chain_id = true;
+  msg.chain_id = 1;
+  msg.has_gas_price = msg.has_gas_limit = true;
+  msg.gas_price.size = msg.gas_limit.size = 1;
+  msg.gas_price.bytes[0] = msg.gas_limit.bytes[0] = 1;
+  msg.has_to = true;
+  msg.to.size = 20;
+  msg.to.bytes[0] = 1;
+  msg.has_value = true;
+  msg.value.size = 32;  // Non-canonical spelling of zero.
+  msg.has_data_length = msg.has_data_initial_chunk = true;
+  msg.data_length = msg.data_initial_chunk.size = 68;
+  memcpy(msg.data_initial_chunk.bytes, "\x09\x5e\xa7\xb3", 4);
+  memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
+
+  HDNode node = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  declineUnlimitedApproval(&msg, &node);
+
+  EXPECT_FALSE(ethereum_signing_isInProgress());
+  EXPECT_EQ(0u, msg.value.size)
+      << "the global ERC-20 classifier never saw canonical zero";
+  // Unlimited is reviewed, not refused (owner policy 2026-10-03): the first
+  // review screen consumed the preloaded decline, and nothing was signed.
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(0, kkconfirm_drain()) << "the approval was never reviewed";
+}
+TEST(Fsm, NativeValueUnlimitedApprovalIsReviewedNotSigned) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_test_clearLastFailure();
+  kkconfirm_drain();
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+
+  EthereumSignTx msg = {};
+  msg.has_chain_id = true;
+  msg.chain_id = 1;
+  msg.has_gas_price = msg.has_gas_limit = true;
+  msg.gas_price.size = msg.gas_limit.size = 1;
+  msg.gas_price.bytes[0] = msg.gas_limit.bytes[0] = 1;
+  msg.has_to = true;
+  msg.to.size = 20;
+  msg.to.bytes[0] = 1;
+  msg.has_value = true;
+  msg.value.size = 1;
+  msg.value.bytes[0] = 1;  // A payable token may accept value with approve.
+  msg.has_data_length = msg.has_data_initial_chunk = true;
+  msg.data_length = msg.data_initial_chunk.size = 68;
+  memcpy(msg.data_initial_chunk.bytes, "\x09\x5e\xa7\xb3", 4);
+  memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
+
+  HDNode node = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  declineUnlimitedApproval(&msg, &node);
+
+  EXPECT_FALSE(ethereum_signing_isInProgress());
+  EXPECT_EQ(1u, msg.value.size);
+  // Unlimited is reviewed, not refused (owner policy 2026-10-03): the first
+  // review screen consumed the preloaded decline, and nothing was signed.
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(0, kkconfirm_drain()) << "the approval was never reviewed";
+}
+TEST(Fsm, TrailingCalldataUnlimitedApprovalIsReviewedNotSigned) {
+  kk_test_board_init();
+  fsm_init();
+  fsm_test_clearLastFailure();
+  kkconfirm_drain();
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+
+  EthereumSignTx msg = {};
+  msg.has_chain_id = true;
+  msg.chain_id = 1;
+  msg.has_gas_price = msg.has_gas_limit = true;
+  msg.gas_price.size = msg.gas_limit.size = 1;
+  msg.gas_price.bytes[0] = msg.gas_limit.bytes[0] = 1;
+  msg.has_to = true;
+  msg.to.size = 20;
+  msg.to.bytes[0] = 1;
+  msg.has_value = true;
+  msg.value.size = 1;
+  msg.value.bytes[0] = 1;  // A payable token may accept value with approve.
+  msg.has_data_length = msg.has_data_initial_chunk = true;
+  msg.data_length = msg.data_initial_chunk.size = 69;
+  memcpy(msg.data_initial_chunk.bytes, "\x09\x5e\xa7\xb3", 4);
+  memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
+
+  HDNode node = {};
+  const uint8_t seed[32] = {1};
+  ASSERT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  declineUnlimitedApproval(&msg, &node);
+
+  EXPECT_FALSE(ethereum_signing_isInProgress());
+  EXPECT_EQ(1u, msg.value.size);
+  // Unlimited is reviewed, not refused (owner policy 2026-10-03): the first
+  // review screen consumed the preloaded decline, and nothing was signed.
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  EXPECT_EQ(0, kkconfirm_drain()) << "the approval was never reviewed";
 }
 TEST(Fsm, SplitCalldataCannotBypassUnlimitedApprovalRefusal) {
   for (size_t initial : {1u, 2u, 3u, 4u, 16u, 67u}) {

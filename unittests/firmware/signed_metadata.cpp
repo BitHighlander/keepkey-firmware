@@ -52,11 +52,13 @@ void setup(void);
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
+void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 std::vector<std::string> kkconfirm_captured_titles(void);
@@ -2666,10 +2668,11 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
   std::vector<uint8_t> payload;
   payload.insert(payload.end(), {'K', 'K', 'S', 'O', 'L', 'S', 'C', '1', 1});
   payload.insert(payload.end(), program, program + 32);
-  payload.insert(payload.end(), {1, 0x0d, 5, 'R', 'e', 'l', 'a', 'y', 7, 'd',
-                                 'e', 'p', 'o', 's', 'i', 't', 1,
-                                 SOL_SCHEMA_ARG_U8, 5, 'U', 'n', 'i', 't', 's',
-                                 1, 0, 5, 'V', 'a', 'u', 'l', 't'});
+  payload.insert(payload.end(),
+                 {1,   0x0d, 5,   'R', 'e', 'l', 'a', 'y', 7,
+                  'd', 'e',  'p', 'o', 's', 'i', 't', 1,   SOL_SCHEMA_ARG_U8,
+                  5,   'U',  'n', 'i', 't', 's', 1,   0,   5,
+                  'V', 'a',  'u', 'l', 't'});
   uint8_t digest[32];
   sha256_Raw(payload.data(), payload.size(), digest);
   uint8_t sig[64];
@@ -2711,7 +2714,8 @@ TEST_F(SolanaSchemaSignTest, MemoCompanionIsShown) {
                 ") describes this tx. NOT verified by KeepKey.",
             bodies[0]);
   EXPECT_EQ((std::vector<std::string>{"Identity", "Relay", "Units", "Vault",
-                                      "Solana Memo", "Blind Sign", "Solana"}), titles);
+                                      "Solana Memo", "Blind Sign", "Solana"}),
+            titles);
   EXPECT_EQ("deposit", bodies.at(1));
   EXPECT_EQ("42", bodies.at(2));
   EXPECT_EQ("6URwbPipuA4MJLG7LCRRZuWnms3JZ9cRG3z9indXWz8G", bodies.at(3));
@@ -2973,16 +2977,19 @@ TEST_F(SolanaSchemaSignTest, RealJupiterSwapShowsHostLookupAccountsMarked) {
   EXPECT_EQ(std::string::npos, all.find(kLutMark + wsol_acct)) << shown;
   EXPECT_EQ(std::string::npos, all.find(kLutMark + me)) << shown;
   ASSERT_EQ(22u, titles.size()) << shown;
-  EXPECT_NE(std::string::npos,
-            shown.find("Instr 4/8|Send 0.039272743 SOL to " + wsol_acct + "?\n"))
+  EXPECT_NE(std::string::npos, shown.find("Instr 4/8|Send 0.039272743 SOL to " +
+                                          wsol_acct + "?\n"))
+      << shown;
+  EXPECT_NE(std::string::npos, shown.find("Unknown instruction to program "
+                                          "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5Q"
+                                          "NyVTaV4. Cannot verify contents.\n"))
       << shown;
   EXPECT_NE(std::string::npos,
-            shown.find("Unknown instruction to program "
-                       "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4. Cannot verify contents.\n"))
+            shown.find("Instr 8/8|send balance to\n" + me + "\n"))
       << shown;
-  EXPECT_NE(std::string::npos, shown.find("Instr 8/8|send balance to\n" + me + "\n")) << shown;
 
-  EXPECT_EQ("Token mint\n" + std::string(kLutMark) + usdc, bodies[13] + bodies[14]);
+  EXPECT_EQ("Token mint\n" + std::string(kLutMark) + usdc,
+            bodies[13] + bodies[14]);
   EXPECT_EQ("Fee", titles[18]);
   EXPECT_EQ("Fee payer\n" + me, bodies[18]);
   EXPECT_EQ("Fee", titles[19]);
@@ -3079,16 +3086,20 @@ TEST_F(SolanaSchemaSignTest, HostLookupAccountsAreRefusedNotTrusted) {
   fsm_test_clearLastFailure();
   fsm_msgSolanaSignTx(&good);
   const auto review = kkconfirm_capture_finish();
-  EXPECT_EQ((std::vector<std::string>{"NOT VERIFIED", "Unverified Program",
-             "Unverified Program", "Unverified Program", "Unverified Program",
-             "Unverified Program", "Unverified Data"}), kkconfirm_captured_titles());
   EXPECT_EQ((std::vector<std::string>{
-      "Nobody has checked what this transaction does. It can take your funds.",
-      "ComputeBudget111111111111111111111111111111",
-      "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
-      "11111111111111111111111111111111",
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-      "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "963 bytes"}), review);
+                "NOT VERIFIED", "Unverified Program", "Unverified Program",
+                "Unverified Program", "Unverified Program",
+                "Unverified Program", "Unverified Data"}),
+            kkconfirm_captured_titles());
+  EXPECT_EQ((std::vector<std::string>{
+                "Nobody has checked what this transaction does. It can take "
+                "your funds.",
+                "ComputeBudget111111111111111111111111111111",
+                "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+                "11111111111111111111111111111111",
+                "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "963 bytes"}),
+            review);
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   EXPECT_EQ(0, kkconfirm_drain());
 }
@@ -3207,8 +3218,7 @@ TEST_F(SolanaSchemaSignTest, HostResolvedDestinationGetsNoRecipientOwner) {
   EXPECT_EQ(std::string::npos, shown.find("Token account derived for wallet"))
       << shown;
   EXPECT_EQ(std::string::npos, shown.find(sol_b58(owner))) << shown;
-  EXPECT_NE(std::string::npos,
-            shown.find("Recipient owner not verified."))
+  EXPECT_NE(std::string::npos, shown.find("Recipient owner not verified."))
       << shown;
   expect_marked_first(bodies, sol_b58(ata));
   EXPECT_EQ("Blind Sign", titles[titles.size() - 2]);
@@ -3461,10 +3471,11 @@ TEST_F(SignedMetadataTest, PortalsMinimumIsNeverAnAllowance) {
   md.version = METADATA_VERSION_SCHEMA_INTENT;  // exercise shared formatter
   strcpy(md.intent, "{1}");
   std::vector<Shown> got;
-  ASSERT_TRUE(signed_metadata_build_intent_review(
-      &md, true, "", "", collect_shown, &got));
-  EXPECT_EQ(got.at(0).body, "578960446186580977117854925043439539266349923328202"
-                            "82019728792003956564819968 units");
+  ASSERT_TRUE(signed_metadata_build_intent_review(&md, true, "", "",
+                                                  collect_shown, &got));
+  EXPECT_EQ(got.at(0).body,
+            "578960446186580977117854925043439539266349923328202"
+            "82019728792003956564819968 units");
 }
 
 /* Uniswap's first step on any chain: an unlimited approve to Permit2. The
@@ -3637,8 +3648,8 @@ TEST_F(SignedMetadataTest, IntentSchemaRelayDepositReviewsWhoWhatWhyLimits) {
     memset(wide.args[i].value, 0x11 * (i + 1), 20);
     if (i < 6) page += "0x" + std::string(40, '1' + i);
   }
-  ASSERT_TRUE(signed_metadata_build_intent_review(
-      &wide, true, "", "", collect_shown, &got));
+  ASSERT_TRUE(signed_metadata_build_intent_review(&wide, true, "", "",
+                                                  collect_shown, &got));
   EXPECT_EQ(got.at(0).body, page);
   EXPECT_EQ(got.at(1).body, "0x" + std::string(40, '7'));
 }
@@ -4103,8 +4114,9 @@ TEST_F(CertifiedMetadataTest,
   EXPECT_EQ(got[4].title, "Token allowed");
   EXPECT_EQ(got[4].body, got[3].body);
   EXPECT_EQ(got[5].title, "Allowance");
-  EXPECT_EQ(got[5].body, "This router may spend up to UNLIMITED units of "
-                         "unverified token until 2026-11-02 UTC");
+  EXPECT_EQ(got[5].body,
+            "This router may spend up to UNLIMITED units of "
+            "unverified token until 2026-11-02 UTC");
   EXPECT_EQ(got[3].title, "Token you spend");
   EXPECT_EQ(
       got[3].body,
@@ -4134,7 +4146,9 @@ TEST_F(CertifiedMetadataTest,
             "Swap 366279323182464682886 units of unverified token for at "
             "least 17411440 units of unverified token");
   EXPECT_EQ(got[4].title, "Token you receive");
-  EXPECT_EQ(got[4].body, "Not identified by KeepKey\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
+  EXPECT_EQ(
+      got[4].body,
+      "Not identified by KeepKey\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
 }
 
 /* The widest amount there is, 78 digits, with the longest unit text. */
@@ -4476,8 +4490,10 @@ TEST_F(CertifiedMetadataTest, UniswapV4HookIsShown) {
   review_v4_call(true, &got);
   size_t hooks = 0;
   for (const auto& s : got)
-    hooks += s.title == "Pool hook" &&
-             s.body == "Pool hook contract\n0x985C14BAa2a18316ffdA0aeFB3a632fAdfcA2AcC";
+    hooks +=
+        s.title == "Pool hook" &&
+        s.body ==
+            "Pool hook contract\n0x985C14BAa2a18316ffdA0aeFB3a632fAdfcA2AcC";
   EXPECT_EQ(hooks, 1u);
 }
 
@@ -4642,8 +4658,9 @@ TEST_F(CertifiedMetadataTest,
         got.clear();
         ASSERT_TRUE(signed_metadata_build_ur_review(
             &zero, "Test Delegate", "A9531B9D", collect_shown, &got));
-        EXPECT_EQ(got.at(4).body, "This router may spend up to UNLIMITED TOKA "
-                                  "until the execution block ends");
+        EXPECT_EQ(got.at(4).body,
+                  "This router may spend up to UNLIMITED TOKA "
+                  "until the execution block ends");
       }
     }
     done.insert(x.router);
@@ -4938,7 +4955,8 @@ TEST_F(TokenIdentityTest, TokenIdentityRefusesWhatCouldMisnameAToken) {
   kk_test_board_init();
   fsm_init();
   uint8_t frame[64] = {'?', '#', '#', 0, MessageType_MessageType_SignTx,
-                       0, 0, 0, 4, 8, 0, 16, 0};  // zero outputs and inputs
+                       0,   0,   0,   4, 8,
+                       0,   16,  0};  // zero outputs and inputs
   usb_test_receive(frame, sizeof(frame));
   EXPECT_EQ(METADATA_VERIFIED,
             add_identity(identity_entry(8453, kBaseUsdc, 6, "USDC")));
@@ -5008,8 +5026,10 @@ TEST_F(TokenIdentityTest, TokenIdentityNamesPathAndUniswapTokens) {
   md.ur.maximum_in = md.ur.minimum_out = false;
   md.ur.exact_in = false;
   got.clear();
-  ASSERT_TRUE(signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
-  EXPECT_EQ(got.at(0).body, "Swap at most 0.000000000000000001 ETH for 1.5 USDC");
+  ASSERT_TRUE(
+      signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
+  EXPECT_EQ(got.at(0).body,
+            "Swap at most 0.000000000000000001 ETH for 1.5 USDC");
   EXPECT_EQ(got.at(2).body, "You receive\n1.5 USDC");
   md.ur.minimum_out = true;
   md.chain_id = 10;
@@ -5056,7 +5076,8 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
   ASSERT_TRUE(signed_metadata_build_ur_review(
       signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
   const std::vector<std::pair<std::string, std::string>> want = {
-      {"Uniswap", "Swap at most 0.591976099483018075 ETH for at least 1500 USDT"},
+      {"Uniswap",
+       "Swap at most 0.591976099483018075 ETH for at least 1500 USDT"},
       {"Limits", "You spend at most\n0.591976099483018075 ETH"},
       {"Limits", "You receive at least\n1500 USDT"},
       {"Fee", "3.75 USDT to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c"},
@@ -5072,10 +5093,12 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
   auto md = *signed_metadata_get();
   memset(md.ur.fee_amount, 0xff, 32);
   got.clear();
-  ASSERT_TRUE(signed_metadata_build_ur_review(
-      &md, "Test Delegate", "A9531B9D", collect_shown, &got));
-  EXPECT_EQ(got.at(3).body, "115792089237316195423570985008687907853269984665640564"
-                            "039457584007913129.639935 USDT to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c");
+  ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
+                                              collect_shown, &got));
+  EXPECT_EQ(got.at(3).body,
+            "115792089237316195423570985008687907853269984665640564"
+            "039457584007913129.639935 USDT "
+            "to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c");
 }
 
 /* The 2026-10-03 root ceremony (Base, Arbitrum): the device's own verifier,
@@ -5169,9 +5192,386 @@ EthereumSignTx usdcTx(const std::string& data_hex) {
   msg.has_data_length = msg.has_data_initial_chunk = true;
   msg.data_length = (uint32_t)data.size();
   msg.data_initial_chunk.size = (pb_size_t)data.size();
-  memcpy(msg.data_initial_chunk.bytes, data.data(), data.size());
+  if (!data.empty())
+    memcpy(msg.data_initial_chunk.bytes, data.data(), data.size());
   return msg;
 }
+
+struct NamedRun {
+  std::vector<std::string> titles, bodies;
+  int code = 0;
+  std::string message;
+  // Decimal v, ':', then hex r and s; empty unless signed.
+  std::string signature;
+};
+
+/* Any signature field, the DER form included, makes a reply a signature. */
+bool replyHasSignature(const EthereumTxRequest& r) {
+  return r.has_signature_r || r.has_signature_s || r.has_signature_v ||
+         r.has_signature_der;
+}
+
+/* Loads `record` (if any) as Desktop would, then signs, approving `yes`
+ * screens and declining the next. */
+NamedRun signWithRecord(const std::vector<uint8_t>* record,
+                        MetadataClassification want, EthereumSignTx msg,
+                        int yes) {
+  NamedRun run;
+  kk_test_board_init();
+  fsm_init();
+  fsm_test_clearLastFailure();
+  kkconfirm_drain();
+  signed_metadata_clear();
+  if (record) {
+    EXPECT_EQ(want, signed_metadata_process(record->data(), record->size(),
+                                            METADATA_KEYID_DELEGATE));
+  }
+  if (!kkconfirm_preload(yes, 1)) {
+    ADD_FAILURE() << "Confirmation preload failed";
+    run.code = -1;
+    return run;
+  }
+  HDNode node = {};
+  const uint8_t seed[32] = {1};
+  EXPECT_TRUE(hdnode_from_seed(seed, sizeof(seed), "secp256k1", &node));
+  // A later failure must not hide an earlier signature.
+  kk_test_set_message_hook([&](MessageType id, const void* message) {
+    if (id != MessageType_MessageType_EthereumTxRequest) return;
+    const auto& r = *static_cast<const EthereumTxRequest*>(message);
+    if (!replyHasSignature(r)) return;
+    ASSERT_TRUE(r.has_signature_r && r.has_signature_s && r.has_signature_v);
+    ASSERT_EQ(32u, r.signature_r.size);
+    ASSERT_EQ(32u, r.signature_s.size);
+    ASSERT_TRUE(run.signature.empty());
+    run.signature = std::to_string(r.signature_v) + ":" +
+                    hex_of(r.signature_r.bytes, 32) +
+                    hex_of(r.signature_s.bytes, 32);
+  });
+  kkconfirm_capture_start();
+  ethereum_signing_init(&msg, &node, /*needs_confirm=*/true);
+  kk_test_set_message_hook({});
+  run.bodies = kkconfirm_capture_finish();
+  run.titles = kkconfirm_captured_titles();
+  run.code = (int)fsm_test_lastFailureCode();
+  run.message = fsm_test_lastFailureMessage();
+  kkconfirm_drain();
+  ethereum_signing_abort();
+  return run;
+}
+
+/* Removes the one "KeepKey ClearSign" screen from `run` and returns its body;
+ * `*at` is where it was. What is left must be the unnamed review. */
+std::string takeVouch(NamedRun* run, size_t* at) {
+  EXPECT_EQ(1, std::count(run->titles.begin(), run->titles.end(),
+                          "KeepKey ClearSign"))
+      << ::testing::PrintToString(run->titles);
+  auto it =
+      std::find(run->titles.begin(), run->titles.end(), "KeepKey ClearSign");
+  if (it == run->titles.end()) {
+    *at = 0;
+    return "";
+  }
+  *at = (size_t)(it - run->titles.begin());
+  std::string body = run->bodies.at(*at);
+  run->titles.erase(it);
+  run->bodies.erase(run->bodies.begin() + *at);
+  return body;
+}
+
+std::string testDelegateFp8() {
+  char fp[METADATA_FINGERPRINT_LEN];
+  signed_metadata_pubkey_fingerprint(EXPECTED_SLOT3_PUB, fp);
+  return std::string(fp, 8);
+}
+
+/* A plain 1 ETH send to `to`, same session fees as usdcTx(). */
+EthereumSignTx ethSendTx(const uint8_t to[20]) {
+  EthereumSignTx msg = usdcTx("");
+  memcpy(msg.to.bytes, to, 20);
+  msg.has_data_length = msg.has_data_initial_chunk = false;
+  msg.data_length = 0;
+  msg.data_initial_chunk.size = 0;
+  const uint8_t one_eth[8] = {0x0d, 0xe0, 0xb6, 0xb3, 0xa7, 0x64, 0x00, 0x00};
+  msg.has_value = true;
+  msg.value.size = sizeof(one_eth);
+  memcpy(msg.value.bytes, one_eth, sizeof(one_eth));
+  return msg;
+}
+
+class ApproveNameTest : public CertifiedMetadataTest {
+ protected:
+  void SetUp() override {
+    CertifiedMetadataTest::SetUp();
+    set_advanced_mode_for_test(false);  // a native approve never needs it
+  }
+  std::vector<uint8_t> Record(uint32_t chain, const uint8_t addr[20],
+                              const std::string& name) {
+    return envelope(
+        mint_cert(chain, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW, EXPECTED_SLOT3_PUB),
+        sign_body(name_body(chain, addr, name, METADATA_KEYID_DELEGATE)));
+  }
+  // Every screen approved: the unnamed reference run.
+  NamedRun Unnamed(const EthereumSignTx& msg) {
+    return signWithRecord(nullptr, METADATA_VERIFIED, msg, 16);
+  }
+};
+
+}  // namespace
+
+TEST(ApproveNameReply, ADerOnlyReplyIsASignature) {
+  EthereumTxRequest r{};
+  EXPECT_FALSE(replyHasSignature(r));
+  r.has_signature_der = true;
+  EXPECT_TRUE(replyHasSignature(r));
+}
+
+/* The name gets a screen of its own right after the approve screen, which
+ * stays exactly the 7.16 one: the full spender address on one page. */
+TEST_F(ApproveNameTest, VerifiedNameForTheSpenderIsShownAfterIt) {
+  const EthereumSignTx msg = usdcTx(kCowApprove);
+  const auto record = Record(1, kCowRelayer, "CoW Protocol");
+  NamedRun named = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
+  ASSERT_EQ(0, named.code) << named.message;
+  NamedRun plain = Unnamed(msg);
+  ASSERT_EQ(0, plain.code) << plain.message;
+
+  size_t at = 0;
+  EXPECT_EQ("Spender: CoW Protocol\nnamed by Test Delegate " +
+                testDelegateFp8() + "\ncertified by KeepKey",
+            takeVouch(&named, &at));
+  EXPECT_EQ(plain.titles, named.titles);
+  EXPECT_EQ(plain.bodies, named.bodies);
+  ASSERT_GT(at, 0u);
+  EXPECT_EQ("Approve", named.titles[at - 1]);
+  EXPECT_EQ(std::string("Approve withdrawal of up to 25000 USDC by ") +
+                kCowRelayerText + "?",
+            named.bodies[at - 1]);
+  ASSERT_FALSE(plain.signature.empty());
+  EXPECT_EQ(plain.signature, named.signature);
+}
+
+TEST_F(ApproveNameTest, NameForAnotherSpenderIsIgnored) {
+  const EthereumSignTx msg = usdcTx(kCowApprove);
+  const auto record = Record(1, kZxAllowanceHolder, "0x AllowanceHolder");
+  NamedRun other = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
+  NamedRun plain = Unnamed(msg);
+  ASSERT_EQ(0, other.code) << other.message;
+  ASSERT_FALSE(other.signature.empty());
+  EXPECT_EQ(plain.titles, other.titles);
+  EXPECT_EQ(plain.bodies, other.bodies);
+  EXPECT_EQ(plain.signature, other.signature);
+}
+
+TEST_F(ApproveNameTest, NameForTheSpenderOnAnotherChainIsIgnored) {
+  const EthereumSignTx msg = usdcTx(kCowApprove);
+  // A verified Base name for the same relayer address.
+  const auto record = Record(8453, kCowRelayer, "CoW Protocol");
+  NamedRun other = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
+  NamedRun plain = Unnamed(msg);
+  ASSERT_EQ(0, other.code) << other.message;
+  ASSERT_FALSE(other.signature.empty());
+  EXPECT_EQ(plain.titles, other.titles);
+  EXPECT_EQ(plain.bodies, other.bodies);
+  EXPECT_EQ(plain.signature, other.signature);
+}
+
+TEST_F(ApproveNameTest, MalformedNameRecordRefusesTheApprove) {
+  auto record = Record(1, kCowRelayer, "CoW Protocol");
+  record[record.size() - 10] ^= 1;  // inside the delegate's signature
+  NamedRun run =
+      signWithRecord(&record, METADATA_MALFORMED, usdcTx(kCowApprove), 16);
+  EXPECT_EQ(FailureType_Failure_Other, run.code);
+  EXPECT_EQ("Certified description invalid or not for this tx", run.message);
+  EXPECT_TRUE(run.titles.empty()) << ::testing::PrintToString(run.titles);
+  EXPECT_TRUE(run.signature.empty());
+}
+
+/* Unlimited: the name follows the warning, and the approve screen after it
+ * does not repeat it. Both address screens are the 7.16 ones. */
+TEST_F(ApproveNameTest, UnlimitedWarningIsFollowedByTheName) {
+  std::string hex = kCowApprove;
+  hex.replace(hex.size() - 64, 64, std::string(64, 'f'));
+  const EthereumSignTx msg = usdcTx(hex);
+  const auto record = Record(1, kCowRelayer, "CoW Protocol");
+  NamedRun named = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
+  ASSERT_EQ(0, named.code) << named.message;
+  NamedRun plain = Unnamed(msg);
+  ASSERT_EQ(0, plain.code) << plain.message;
+  size_t at = 0;
+  const std::string vouch = takeVouch(&named, &at);
+  EXPECT_EQ(0u, vouch.find("Spender: CoW Protocol\n")) << vouch;
+  EXPECT_EQ(1u, at);
+  EXPECT_EQ(plain.titles, named.titles);
+  EXPECT_EQ(plain.bodies, named.bodies);
+  ASSERT_FALSE(named.titles.empty());
+  ASSERT_FALSE(named.bodies.empty());
+  EXPECT_EQ("UNLIMITED approval", named.titles[0]);
+  EXPECT_EQ(std::string("Allow ") + kCowRelayerText + " to spend ALL your USDC",
+            named.bodies[0]);
+  ASSERT_FALSE(named.signature.empty());
+  EXPECT_EQ(plain.signature, named.signature);
+
+  // increaseAllowance gets the same named warning; declining the name screen
+  // signs nothing.
+  EthereumSignTx inc = msg;
+  memcpy(inc.data_initial_chunk.bytes, "\x39\x50\x93\x51", 4);
+  NamedRun declined = signWithRecord(&record, METADATA_VERIFIED, inc, 1);
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, declined.code);
+  EXPECT_EQ(
+      (std::vector<std::string>{"UNLIMITED approval", "KeepKey ClearSign"}),
+      declined.titles);
+  ASSERT_EQ(2u, declined.bodies.size());
+  EXPECT_EQ(named.bodies[0], declined.bodies[0]);
+  EXPECT_EQ(vouch, declined.bodies[1]);
+  EXPECT_TRUE(declined.signature.empty());
+}
+
+/* The same record names an ERC-20 transfer's recipient. */
+TEST_F(ApproveNameTest, VerifiedNameForATransferRecipientIsShown) {
+  std::string hex = kCowApprove;
+  hex.replace(0, 8, "a9059cbb");
+  const EthereumSignTx msg = usdcTx(hex);
+  const auto record = Record(1, kCowRelayer, "CoW Protocol");
+  NamedRun named = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
+  ASSERT_EQ(0, named.code) << named.message;
+  NamedRun plain = Unnamed(msg);
+  size_t at = 0;
+  EXPECT_EQ(0u, takeVouch(&named, &at).find("Recipient: CoW Protocol\n"));
+  EXPECT_EQ(plain.titles, named.titles);
+  EXPECT_EQ(plain.bodies, named.bodies);
+  ASSERT_GT(at, 0u);
+  EXPECT_EQ(std::string("Send 25000 USDC to ") + kCowRelayerText,
+            named.bodies[at - 1]);
+  ASSERT_FALSE(named.signature.empty());
+  EXPECT_EQ(plain.signature, named.signature);
+}
+
+TEST_F(ApproveNameTest, FiniteUnknownTokenCallsNameTheCounterparty) {
+  const auto record = Record(1, kCowRelayer, "CoW Protocol");
+  for (const std::string selector : {"095ea7b3", "a9059cbb", "39509351"}) {
+    std::string data = kCowApprove;
+    data.replace(0, 8, selector);
+    auto msg = usdcTx(data);
+    memset(msg.to.bytes, 0x77, 20);
+    NamedRun named = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
+    ASSERT_EQ(0, named.code) << named.message;
+    ASSERT_FALSE(named.signature.empty()) << selector;
+    size_t at = 0;
+    EXPECT_EQ(0u, takeVouch(&named, &at)
+                      .find(selector == "a9059cbb" ? "Recipient: CoW Protocol"
+                                                   : "Spender: CoW Protocol"));
+  }
+}
+
+TEST_F(ApproveNameTest, DecliningNativeSendNameSignsNothing) {
+  const auto record = Record(1, kCowRelayer, "CoW Protocol");
+  const NamedRun declined =
+      signWithRecord(&record, METADATA_VERIFIED, ethSendTx(kCowRelayer), 1);
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, declined.code);
+  EXPECT_EQ((std::vector<std::string>{"Send", "KeepKey ClearSign"}),
+            declined.titles);
+  EXPECT_TRUE(declined.signature.empty());
+}
+
+/* A plain ETH send (no calldata) names its recipient the same way, and a
+ * record for another address leaves the send exactly as it was. */
+TEST_F(ApproveNameTest, VerifiedNameForANativeSendRecipientIsShown) {
+  const EthereumSignTx msg = ethSendTx(kCowRelayer);
+  const auto record = Record(1, kCowRelayer, "CoW Protocol");
+  NamedRun named = signWithRecord(&record, METADATA_VERIFIED, msg, 16);
+  ASSERT_EQ(0, named.code) << named.message;
+  NamedRun plain = Unnamed(msg);
+  ASSERT_EQ(0, plain.code) << plain.message;
+  size_t at = 0;
+  EXPECT_EQ("Recipient: CoW Protocol\nnamed by Test Delegate " +
+                testDelegateFp8() + "\ncertified by KeepKey",
+            takeVouch(&named, &at));
+  EXPECT_EQ(plain.titles, named.titles);
+  EXPECT_EQ(plain.bodies, named.bodies);
+  ASSERT_GT(at, 0u);
+  EXPECT_EQ("Send", named.titles[at - 1]);
+  EXPECT_EQ(std::string("Send 1 ETH to ") + kCowRelayerText,
+            named.bodies[at - 1]);
+  ASSERT_FALSE(plain.signature.empty());
+  EXPECT_EQ(plain.signature, named.signature);
+
+  const auto other_record = Record(1, kZxAllowanceHolder, "0x AllowanceHolder");
+  NamedRun other = signWithRecord(&other_record, METADATA_VERIFIED, msg, 16);
+  ASSERT_EQ(0, other.code) << other.message;
+  EXPECT_EQ(plain.titles, other.titles);
+  EXPECT_EQ(plain.bodies, other.bodies);
+  EXPECT_EQ(plain.signature, other.signature);
+}
+
+/* Production name records: batch 2 of the 2026-10-16 ClearSign ceremony
+ * (signed-catalog-batch2.json), verified under the compiled-in production
+ * root. Uniswap's Universal Router on Ethereum, and another router address
+ * named on BNB Chain only. A 24-character name and the production alias
+ * still leave the approve screen whole and the name on one screen. */
+TEST_F(ApproveNameTest, ProductionNameRecordsNameOnlyTheirSpenderOnTheirChain) {
+  const std::vector<uint8_t> eth_ur = ur_unhex(
+      "030101000000016cb3ad994b6565704b657920436c6561725369676e00000000"
+      "000000000000000000000003bb5314410309cc4e56b8140565106714e4dbf33f"
+      "6d75e2c89b78e0e6cb1cd1655c9f942208d3b4812e1a9434993f65d9c05990cb"
+      "e379faade132d14987cbfaeb387f0dd3e015210934fe1103770b89272e64a653"
+      "97d5d22a3501aa089ea13000060000000166a9893cc07d91d95644aedd05d03f"
+      "95e1dba8af18556e697377617020556e6976657273616c20526f757465720100"
+      "00000080362cd9a3aa09724ff3758120fc36f96c207a28f4290d7f7415976b75"
+      "d090f87d758ad594ec569c63736cc94f4bd63af4d66edd778f6472cd8e8f28e8"
+      "860c52be01");
+  const std::vector<uint8_t> bsc_ur = ur_unhex(
+      "030101000000386cb3ad994b6565704b657920436c6561725369676e00000000"
+      "00000000000000000000000250edcaf4c63b0922bd1d3171a1bf3ee3fb2dec5d"
+      "c8c316c8a0706a079f5ab8021950a0c858d54f27668aff057711a484582d3c56"
+      "30fe7246d452ba85fd57a053554d4d22ca57aa97443541bb2dd1b70ace1e24dd"
+      "6d48120fc9704cd363883a170600000038ec8b0f7ffe3ae75d7ffab09429e367"
+      "5bb63503e418556e697377617020556e6976657273616c20526f757465720100"
+      "0000008097d9e9c94f5e03c18e328c25fee813a9a58b95a1d62bceb9c3289b12"
+      "e228d208448dc499cc9f5b7b19dc2eee58c0b2e399b6203654176350e742cbec"
+      "fc12949f00");
+  clearsign_root_set_test_root(nullptr);  // the compiled-in production root
+  std::string hex = kCowApprove;
+  hex.replace(32, 40, "66a9893cc07d91d95644aedd05d03f95e1dba8af");
+  NamedRun named = signWithRecord(&eth_ur, METADATA_VERIFIED, usdcTx(hex), 16);
+  ASSERT_EQ(0, named.code) << named.message;
+  NamedRun plain = Unnamed(usdcTx(hex));
+  size_t at = 0;
+  EXPECT_EQ(
+      "Spender: Uniswap Universal Router\nnamed by KeepKey ClearSign "
+      "FDD258EC\ncertified by KeepKey",
+      takeVouch(&named, &at));
+  EXPECT_EQ(plain.titles, named.titles);
+  EXPECT_EQ(plain.bodies, named.bodies);
+  ASSERT_GT(at, 0u);
+  EXPECT_EQ("Approve", named.titles[at - 1]);
+  EXPECT_EQ(
+      "Approve withdrawal of up to 25000 USDC by "
+      "0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af?",
+      named.bodies[at - 1]);
+  ASSERT_FALSE(named.signature.empty());
+  EXPECT_EQ(plain.signature, named.signature);
+
+  // The BNB Chain record names its address there, not on Ethereum.
+  hex.replace(32, 40, "ec8b0f7ffe3ae75d7ffab09429e3675bb63503e4");
+  NamedRun other = signWithRecord(&bsc_ur, METADATA_VERIFIED, usdcTx(hex), 16);
+  plain = Unnamed(usdcTx(hex));
+  ASSERT_EQ(0, other.code) << other.message;
+  ASSERT_FALSE(other.signature.empty());
+  EXPECT_EQ(plain.titles, other.titles);
+  EXPECT_EQ(plain.bodies, other.bodies);
+  EXPECT_EQ(plain.signature, other.signature);
+}
+
+/* ---- 7.17: a certified Uniswap call past the first chunk ---------------
+ *
+ * Real Ethereum call
+ * 0xa8989a3f3106d88fe78eacbcb50ac7981df14092ab2d593253221be82938a34f
+ * (PERMIT2_PERMIT + 2x V3_SWAP_EXACT_IN + UNWRAP_WETH, 477 LINK -> ETH),
+ * 1,380 bytes, as Desktop sent it in the 2026-10-30 emulator run (leg U04).
+ * 7.16.0 showed the fee screen first and the swap after it. The swap is
+ * reviewed once its last byte is in and the fee screen is the final confirm;
+ * nothing is shown before the whole call is in. */
+namespace {
 
 const char kU04Calldata[] =
     "3593564c00000000000000000000000000000000000000000000000000000000"

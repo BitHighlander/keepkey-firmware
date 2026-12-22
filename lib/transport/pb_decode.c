@@ -1354,6 +1354,8 @@ static bool checkreturn pb_dec_string(pb_istream_t *stream,
 
   status = pb_read(stream, (pb_byte_t *)dest, size);
   *((pb_byte_t *)dest + size) = 0;
+  /* A C string consumer would silently discard the rest of the wire value. */
+  if (status && memchr(dest, 0, size)) PB_RETURN_ERROR(stream, "embedded NUL");
   return status;
 }
 
