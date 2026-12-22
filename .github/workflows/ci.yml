@@ -307,6 +307,7 @@ jobs:
           python3 -B -m unittest discover -s unittests/host -p test_emulator_release.py -v
           sh scripts/release/hash-manifest.sh --self-test
           python3 -B -m unittest scripts/emulator/test_ci_shard.py
+          python3 -B -m unittest scripts/emulator/test_capture_dice_flow.py
           sh scripts/preflight_test.sh
           python3 -B -m unittest scripts/test_preflight_cppcheck.py scripts/test_preflight_checks.py scripts/test_fixture_checks.py
           python3 -B tools/erc7730-validate/check_revocations.py
