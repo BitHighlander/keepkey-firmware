@@ -216,9 +216,12 @@ static void swap_layout(ActiveLayout active_layout, volatile StateInfo* si,
         display_refresh();
       }
 
-      (*layout_notification_func)(si->lines[active_layout].request_title,
-                                  si->lines[active_layout].request_body,
-                                  NOTIFICATION_CONFIRMED);
+      /* The tick means approved. A page that is only read does not get one, as
+       * it may show words a website chose: its arrow goes out instead. */
+      (*layout_notification_func)(
+          si->lines[active_layout].request_title,
+          si->lines[active_layout].request_body,
+          si->immediate ? NOTIFICATION_INFO : NOTIFICATION_CONFIRMED);
       cancel_hold_timeout();
       break;
 
