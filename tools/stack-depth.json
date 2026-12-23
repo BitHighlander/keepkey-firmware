@@ -114,8 +114,6 @@
     "buttonisr_usr": {"targets": ["handle_screen_press", "handle_screen_release", "dice_on_press", "dice_on_release"]},
     "confirm_screen": {"_why": "the layout_notification_func handed to confirm()", "targets": ["layout_*notification*"]},
     "call_leaving_handler": {"targets": ["leave_home"]},
-    "fsm_msgEthereumSignMessage": {"_why": "the text or hex message screen, picked by (text ? confirm_bytes : confirm_bytes_hex)(...); some builds keep it as one call through a register",
-                                   "targets": ["confirm_bytes", "confirm_bytes_hex"]},
     "intent_walk": {"_why": "Solana and signed-metadata intent visitors",
                     "targets": ["intent_mark", "intent_width", "intent_fill_visit", "intent_fill"]},
     "intent_emit_*": {"targets": ["solana_review_emit", "signed_metadata_review_emit"]},

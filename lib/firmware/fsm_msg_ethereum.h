@@ -2424,7 +2424,9 @@ void fsm_msgLoadClearsignSigner(const LoadClearsignSigner* msg) {
 /* How an account is named on screen: "Ethereum Account #0", else its path. */
 static void ethereum_account_name(char* name, size_t size,
                                   const uint32_t* address_n, size_t count) {
-  const CoinInfo* coin = count == 5 ? coinBySlip44(address_n[1]) : NULL;
+  const CoinInfo* coin = count == 5 && address_n[0] == (0x80000000 | 44)
+                             ? coinBySlip44(address_n[1])
+                             : NULL;
   if (!(coin && isEthereumLike(coin->coin_name) &&
         bip32_node_to_string(name, size, coin, address_n, count,
                              /*whole_account=*/false,
@@ -2556,8 +2558,9 @@ void fsm_msgEthereumSignMessage(EthereumSignMessage* msg) {
    * signing behind AdvancedMode, which blocks every Sign-In-With-Ethereum flow
    * on a default device until the user explicitly enables blind signing.
    * AdvancedMode is session-scoped and is cleared on lock.
-   * confirm_bytes() paginates and displays EVERY signed byte, which is what
-   * that gate was standing in for. Full disclosure is both the stronger
+   * review_message() shows the whole message, which is what that gate was
+   * standing in for: every character of a text, of white space only that it is
+   * there, and every other byte in hex. Full disclosure is both the stronger
    * security property and the one that does not break default-configuration
    * signing, so the gate is dropped here in favour of it.
    *
@@ -2572,12 +2575,12 @@ void fsm_msgEthereumSignMessage(EthereumSignMessage* msg) {
                         msg->address_n_count);
 
   const bool text = confirm_is_text(msg->message.bytes, msg->message.size);
-  if (!(text ? review_text : review_bytes_hex)(
+  if (!review_message(
           ButtonRequestType_ButtonRequest_ProtectCall,
           text ? _("Sign Ethereum Message") : _("Sign Binary Message"),
-          msg->message.bytes, msg->message.size) ||
+          msg->message.bytes, msg->message.size, text) ||
       !confirm(ButtonRequestType_ButtonRequest_ProtectCall,
-               _("Sign Message From"), "%s\n%s", account, address)) {
+               _("Sign Message From"), "%s %s", account, address)) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();
     return;

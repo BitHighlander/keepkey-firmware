@@ -1,6 +1,7 @@
 extern "C" {
 #include "keepkey/board/memory.h"
 #include "keepkey/board/messages.h"
+#include "keepkey/board/font.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/app_confirm.h"
@@ -373,7 +374,13 @@ static SignedMessage sign_ethereum_message(const std::vector<uint8_t>& message,
     return out;
   }
   EXPECT_EQ("Sign Message From", out.titles.back());
-  EXPECT_EQ("Ethereum Account #0\n" + signer_address(), out.bodies.back());
+  EXPECT_EQ("Ethereum Account #0 " + signer_address(), out.bodies.back());
+  // Every page has three rows, so the title does not move from page to page.
+  for (auto& body : out.bodies) {
+    EXPECT_EQ(3u, calc_str_line(get_body_font(), body.c_str(), BODY_WIDTH))
+        << body;
+    body.erase(body.find_last_not_of('\n') + 1);
+  }
   out.titles.pop_back();
   out.bodies.pop_back();
   return out;
@@ -485,6 +492,39 @@ TEST_F(ReviewHandlers, EthereumMessageOfWhiteSpaceIsSpelledOut) {
   expect_personal_sign(message, signed_.response);
 }
 
+// A line between a hundred nearly empty pages is easy to miss. Such a message
+// is shown as codes, which leave no empty rows.
+TEST_F(ReviewHandlers, EthereumMessageOfManyEmptyPagesIsSpelledOut) {
+  const auto pages_of = [](const std::string& text, auto format) {
+    const auto* data = reinterpret_cast<const uint8_t*>(text.data());
+    int pages = 0;
+    for (size_t at = 0; at < text.size(); pages++) {
+      char page[BODY_CHAR_MAX];
+      const size_t take =
+          format(data + at, text.size() - at, page, sizeof(page));
+      if (take == 0) return 0;
+      at += take;
+    }
+    return pages;
+  };
+  std::string lines;
+  for (int i = 0; i < 82; i++) lines += "'\n\n";
+  for (const bool buried : {false, true}) {
+    const std::string text = buried ? lines + "I give all\n\n" + lines : lines;
+    const int as_text = pages_of(text, confirm_text_format_page);
+    const int as_codes = pages_of(text, confirm_bytes_format_page);
+    EXPECT_EQ(buried, as_text > 41) << as_text;
+    ASSERT_GT(as_codes, 0);
+    const std::vector<uint8_t> message(text.begin(), text.end());
+    const SignedMessage signed_ =
+        sign_ethereum_message(message, buried ? as_codes : as_text);
+    ASSERT_FALSE(signed_.bodies.empty());
+    EXPECT_EQ(buried ? "'\\x0A\\x0A'" : "'\n\n'",
+              signed_.bodies[0].substr(0, buried ? 10 : 4));
+    expect_personal_sign(message, signed_.response);
+  }
+}
+
 // Reading a message approves nothing: declined on the page that asks, it is not
 // signed, however many pages were clicked through.
 TEST_F(ReviewHandlers, EthereumMessageDeclinedOnTheAccountPageIsNotSigned) {
@@ -497,7 +537,7 @@ TEST_F(ReviewHandlers, EthereumMessageDeclinedOnTheAccountPageIsNotSigned) {
   kkconfirm_capture_start();
   fsm_msgEthereumSignMessage(&msg);
   EXPECT_EQ((std::vector<std::string>{
-                "Hello\n\nworld!", "Ethereum Account #0\n" + signer_address()}),
+                "Hello\n\nworld!", "Ethereum Account #0 " + signer_address()}),
             kkconfirm_capture_finish());
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
   const auto replies = kkconfirm_readResponseIds();

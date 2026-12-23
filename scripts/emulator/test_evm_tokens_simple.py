@@ -517,8 +517,8 @@ class EvmTokensSimpleExisting(EvmTokensSimple):
             self.client.callback_ButtonRequest = orig
         self.record([21], "personal_sign of the SwapsPro access challenge (%d bytes)" % len(SWAPS_CHALLENGE),
                     1, None, 0, SWAPS_CHALLENGE.encode(), None, screens)
-        text = "".join(b for t, b in screens if t.startswith("Sign Ethereum Message"))
-        self.check_fields([("Sign Ethereum Message", text.replace("\\x20", " ").replace("\\x0A", "\n"))], [("Sign Ethereum Message", "address: 0x" + WALLET.hex())])
+        text = "\n".join(b for t, b in screens if t.startswith("Sign Ethereum Message"))
+        self.check_fields([("Sign Ethereum Message", text)], [("Sign Ethereum Message", "address: 0x" + WALLET.hex())])
 
     def test_row152_nft_calls(self):
         token_id = 987654

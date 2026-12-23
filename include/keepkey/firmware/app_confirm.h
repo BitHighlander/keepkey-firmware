@@ -87,11 +87,6 @@ size_t confirm_bytes_format_page(const uint8_t* data, size_t size, char* out,
 bool confirm_bytes(ButtonRequestType button_request, const char* title,
                    const uint8_t* data, size_t size);
 
-/** As confirm_bytes(), but every byte is two lowercase hex digits and the
- *  first page starts with "0x", the way wallets print a hash. */
-bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
-                       const uint8_t* data, size_t size);
-
 /**
  * Render the next page of a text message the way a person reads it: spaces and
  * line breaks as such, and a page ends with a paragraph, a line or a word.
@@ -105,13 +100,12 @@ bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
 size_t confirm_text_format_page(const uint8_t* data, size_t size, char* out,
                                 size_t out_len);
 
-/** Review a text message, see confirm_text_format_page(), or any other bytes as
- *  0x hex, before a confirm() that asks to sign: every page is a short press.
- */
-bool review_text(ButtonRequestType button_request, const char* title,
-                 const uint8_t* data, size_t size);
-bool review_bytes_hex(ButtonRequestType button_request, const char* title,
-                      const uint8_t* data, size_t size);
+/** Read a message before a confirm() that asks to sign it: every page is a
+ * short press and approves nothing. `text` is what confirm_is_text() says of
+ * it: a text is drawn by confirm_text_format_page(). Anything else is two
+ * lowercase hex digits a byte after one "0x", the way wallets print a hash. */
+bool review_message(ButtonRequestType button_request, const char* title,
+                    const uint8_t* data, size_t size, bool text);
 
 /** True iff `data` is valid UTF-8 with no control characters other than tab,
  *  CR and LF: a message a person wrote, rather than bytes such as a hash. */
