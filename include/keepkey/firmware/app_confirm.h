@@ -105,9 +105,13 @@ bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
 size_t confirm_text_format_page(const uint8_t* data, size_t size, char* out,
                                 size_t out_len);
 
-/** Review a text message, see confirm_text_format_page(). */
-bool confirm_text(ButtonRequestType button_request, const char* title,
-                  const uint8_t* data, size_t size);
+/** Review a text message, see confirm_text_format_page(), or any other bytes as
+ *  0x hex, before a confirm() that asks to sign: every page is a short press.
+ */
+bool review_text(ButtonRequestType button_request, const char* title,
+                 const uint8_t* data, size_t size);
+bool review_bytes_hex(ButtonRequestType button_request, const char* title,
+                      const uint8_t* data, size_t size);
 
 /** True iff `data` is valid UTF-8 with no control characters other than tab,
  *  CR and LF: a message a person wrote, rather than bytes such as a hash. */

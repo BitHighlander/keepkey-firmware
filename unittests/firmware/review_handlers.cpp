@@ -17,6 +17,7 @@ extern "C" {
 #if !BITCOIN_ONLY
 #include "keepkey/firmware/contact_book.h"
 #endif
+#include "trezor/crypto/address.h"
 #include "trezor/crypto/ecdsa.h"
 #include "trezor/crypto/secp256k1.h"
 #include "trezor/crypto/sha2.h"
@@ -326,11 +327,26 @@ static std::string to_hex(const std::vector<uint8_t>& bytes) {
   return out;
 }
 
+// The address of m/44'/60'/0'/0/0, as EIP-55 prints it.
+static std::string signer_address() {
+  HDNode node = {};
+  uint8_t hash[20];
+  char address[43] = {'0', 'x'};
+  EXPECT_TRUE(storage_getRootNode("secp256k1", true, &node));
+  for (uint32_t index : message_path)
+    EXPECT_TRUE(hdnode_private_ckd(&node, index));
+  EXPECT_TRUE(hdnode_get_ethereum_pubkeyhash(&node, hash));
+  ethereum_address_checksum(hash, address + 2, false, 0);
+  return address;
+}
+
 struct SignedMessage {
   std::vector<std::string> titles, bodies;
   EthereumMessageSignature response;
 };
 
+// Signs after `screens` pages of the message and the one that asks: it names
+// the account and its whole address, and is not part of the result.
 static SignedMessage sign_ethereum_message(const std::vector<uint8_t>& message,
                                            int screens) {
   SignedMessage out = {};
@@ -339,7 +355,7 @@ static SignedMessage sign_ethereum_message(const std::vector<uint8_t>& message,
   memcpy(msg.address_n, message_path, sizeof(message_path));
   msg.message.size = message.size();
   memcpy(msg.message.bytes, message.data(), message.size());
-  if (!kkconfirm_preload(screens, 0)) {
+  if (!kkconfirm_preload(screens + 1, 0)) {
     ADD_FAILURE() << "Confirmation preload failed";
     return out;
   }
@@ -352,6 +368,14 @@ static SignedMessage sign_ethereum_message(const std::vector<uint8_t>& message,
       kkconfirm_readResponse(MessageType_MessageType_EthereumMessageSignature,
                              EthereumMessageSignature_fields, &out.response));
   EXPECT_EQ(0, kkconfirm_drain());
+  if (out.bodies.empty() || out.titles.empty()) {
+    ADD_FAILURE() << "No page was shown";
+    return out;
+  }
+  EXPECT_EQ("Sign Message From", out.titles.back());
+  EXPECT_EQ("Ethereum Account #0\n" + signer_address(), out.bodies.back());
+  out.titles.pop_back();
+  out.bodies.pop_back();
   return out;
 }
 
@@ -459,6 +483,29 @@ TEST_F(ReviewHandlers, EthereumMessageOfWhiteSpaceIsSpelledOut) {
   ASSERT_EQ(1u, signed_.bodies.size());
   EXPECT_EQ("\\x20\\x0A\\x20", signed_.bodies[0]);
   expect_personal_sign(message, signed_.response);
+}
+
+// Reading a message approves nothing: declined on the page that asks, it is not
+// signed, however many pages were clicked through.
+TEST_F(ReviewHandlers, EthereumMessageDeclinedOnTheAccountPageIsNotSigned) {
+  EthereumSignMessage msg = {};
+  msg.address_n_count = 5;
+  memcpy(msg.address_n, message_path, sizeof(message_path));
+  msg.message.size = 13;
+  memcpy(msg.message.bytes, "Hello\n\nworld!", 13);
+  ASSERT_TRUE(kkconfirm_preload(1, 1));
+  kkconfirm_capture_start();
+  fsm_msgEthereumSignMessage(&msg);
+  EXPECT_EQ((std::vector<std::string>{
+                "Hello\n\nworld!", "Ethereum Account #0\n" + signer_address()}),
+            kkconfirm_capture_finish());
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+  const auto replies = kkconfirm_readResponseIds();
+  EXPECT_EQ(replies.end(),
+            std::find(replies.begin(), replies.end(),
+                      MessageType_MessageType_EthereumMessageSignature));
+  EXPECT_EQ(0, kkconfirm_drain());
+  fsm_test_clearLastFailure();
 }
 
 static const uint32_t ping_signing_path[] = {0x8000002c, 0x8000003c, 0x80000000,

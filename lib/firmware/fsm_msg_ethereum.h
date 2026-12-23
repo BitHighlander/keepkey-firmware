@@ -2421,6 +2421,40 @@ void fsm_msgLoadClearsignSigner(const LoadClearsignSigner* msg) {
   layoutHome();
 }
 
+/* How an account is named on screen: "Ethereum Account #0", else its path. */
+static void ethereum_account_name(char* name, size_t size,
+                                  const uint32_t* address_n, size_t count) {
+  const CoinInfo* coin = count == 5 ? coinBySlip44(address_n[1]) : NULL;
+  if (!(coin && isEthereumLike(coin->coin_name) &&
+        bip32_node_to_string(name, size, coin, address_n, count,
+                             /*whole_account=*/false,
+                             /*show_addridx=*/false)) &&
+      !bip32_path_to_string(name, size, address_n, count)) {
+    memset(name, 0, size);
+  }
+}
+
+/* The account a message is signed from. The key is scrubbed before returning,
+ * so none is held across a confirmation: derive it again after approval. On
+ * failure the host has its answer. */
+static bool ethereum_signer(const uint32_t* address_n, size_t count,
+                            char address[43]) {
+  HDNode* node = fsm_getDerivedNode(SECP256K1_NAME, address_n, count, NULL);
+  if (!node) return false;
+  uint8_t pubkeyhash[20];
+  const bool derived = hdnode_get_ethereum_pubkeyhash(node, pubkeyhash);
+  memzero(node, sizeof(*node));
+  if (!derived) {
+    fsm_sendFailure(FailureType_Failure_Other,
+                    _("Ethereum address derivation failed"));
+    layoutHome();
+    return false;
+  }
+  strlcpy(address, "0x", 3);
+  ethereum_address_checksum(pubkeyhash, address + 2, false, 0);
+  return true;
+}
+
 void fsm_msgEthereumGetAddress(EthereumGetAddress* msg) {
   RESP_INIT(EthereumAddress);
 
@@ -2451,12 +2485,10 @@ void fsm_msgEthereumGetAddress(EthereumGetAddress* msg) {
     return;
   }
 
-  const CoinInfo* coin = NULL;
   bool rskip60 = false;
   uint32_t chain_id = 0;
 
   if (msg->address_n_count == 5) {
-    coin = coinBySlip44(msg->address_n[1]);
     uint32_t slip44 = msg->address_n[1] & 0x7fffffff;
     // constants from trezor-common/defs/ethereum/networks.json
     switch (slip44) {
@@ -2476,15 +2508,8 @@ void fsm_msgEthereumGetAddress(EthereumGetAddress* msg) {
 
   if (msg->has_show_display && msg->show_display) {
     char node_str[NODE_STRING_LENGTH];
-    if (!(coin && isEthereumLike(coin->coin_name) &&
-          bip32_node_to_string(node_str, sizeof(node_str), coin, msg->address_n,
-                               msg->address_n_count,
-                               /*whole_account=*/false,
-                               /*show_addridx=*/false)) &&
-        !bip32_path_to_string(node_str, sizeof(node_str), msg->address_n,
-                              msg->address_n_count)) {
-      memset(node_str, 0, sizeof(node_str));
-    }
+    ethereum_account_name(node_str, sizeof(node_str), msg->address_n,
+                          msg->address_n_count);
 
     if (!confirm_ethereum_address(node_str, address)) {
       memzero(node, sizeof(*node));
@@ -2541,11 +2566,18 @@ void fsm_msgEthereumSignMessage(EthereumSignMessage* msg) {
    * binary message and the way the dapp prints the hash, so the owner can
    * compare the two. The title tells them apart from a text message that
    * happens to read "0x...". */
+  char address[43], account[NODE_STRING_LENGTH];
+  if (!ethereum_signer(msg->address_n, msg->address_n_count, address)) return;
+  ethereum_account_name(account, sizeof(account), msg->address_n,
+                        msg->address_n_count);
+
   const bool text = confirm_is_text(msg->message.bytes, msg->message.size);
-  if (!(text ? confirm_text : confirm_bytes_hex)(
+  if (!(text ? review_text : review_bytes_hex)(
           ButtonRequestType_ButtonRequest_ProtectCall,
           text ? _("Sign Ethereum Message") : _("Sign Binary Message"),
-          msg->message.bytes, msg->message.size)) {
+          msg->message.bytes, msg->message.size) ||
+      !confirm(ButtonRequestType_ButtonRequest_ProtectCall,
+               _("Sign Message From"), "%s\n%s", account, address)) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();
     return;
@@ -2845,22 +2877,9 @@ static void eip712_emit_request(void) {
        * request answered during it reuses the arena, and dispatch clears the
        * derived node. The address is kept in a local and the key is derived
        * again only after approval. */
-      HDNode* node = fsm_getDerivedNode(SECP256K1_NAME, done.address_n,
-                                        done.address_n_count, NULL);
-      if (!node) return;
-      uint8_t pubkeyhash[20];
-      const bool derived = hdnode_get_ethereum_pubkeyhash(node, pubkeyhash);
-      memzero(node, sizeof(*node));
-      if (!derived) {
-        fsm_sendFailure(FailureType_Failure_Other,
-                        _("Ethereum address derivation failed"));
-        layoutHome();
+      char address[43];
+      if (!ethereum_signer(done.address_n, done.address_n_count, address))
         return;
-      }
-      char address[2 + 40 + 1];
-      address[0] = '0';
-      address[1] = 'x';
-      ethereum_address_checksum(pubkeyhash, address + 2, false, 0);
 
       /* The one screen that names the action being authorised and the
        * account authorising it; every leaf before it was part of the review.
@@ -2882,8 +2901,8 @@ static void eip712_emit_request(void) {
         return;
       }
 
-      node = fsm_getDerivedNode(SECP256K1_NAME, done.address_n,
-                                done.address_n_count, NULL);
+      HDNode* node = fsm_getDerivedNode(SECP256K1_NAME, done.address_n,
+                                        done.address_n_count, NULL);
       if (!node) return;
       uint8_t sig[64];
       uint8_t v = 0;

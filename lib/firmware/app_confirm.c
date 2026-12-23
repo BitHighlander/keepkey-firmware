@@ -804,7 +804,8 @@ static size_t view_page(View view, const uint8_t* data, size_t size, bool first,
 }
 
 static bool confirm_pages(ButtonRequestType button_request, const char* title,
-                          const uint8_t* data, size_t size, View view) {
+                          const uint8_t* data, size_t size, View view,
+                          bool approves) {
   if (!title || (!data && size != 0)) return false;
   /* Holds a space, which no byte is drawn as (confirm_byte_token), so no
    * value can draw the screen that means "no value". */
@@ -839,8 +840,7 @@ static bool confirm_pages(ButtonRequestType button_request, const char* title,
     }
     if (title_len < 0 || (size_t)title_len >= sizeof(page_title)) goto cleanup;
 
-    const bool last = (page + 1 == pages);
-    if (last) {
+    if (approves && page + 1 == pages) {
       /* Only the final page approves the signature, so it keeps the full hold.
        */
       if (!confirm(button_request, page_title, "%s", page_body)) goto cleanup;
@@ -864,21 +864,26 @@ cleanup:
 
 bool confirm_bytes(ButtonRequestType button_request, const char* title,
                    const uint8_t* data, size_t size) {
-  return confirm_pages(button_request, title, data, size, VIEW_ESCAPED);
+  return confirm_pages(button_request, title, data, size, VIEW_ESCAPED, true);
 }
 
 bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
                        const uint8_t* data, size_t size) {
-  return confirm_pages(button_request, title, data, size, VIEW_HEX);
+  return confirm_pages(button_request, title, data, size, VIEW_HEX, true);
 }
 
-bool confirm_text(ButtonRequestType button_request, const char* title,
-                  const uint8_t* data, size_t size) {
+bool review_bytes_hex(ButtonRequestType button_request, const char* title,
+                      const uint8_t* data, size_t size) {
+  return confirm_pages(button_request, title, data, size, VIEW_HEX, false);
+}
+
+bool review_text(ButtonRequestType button_request, const char* title,
+                 const uint8_t* data, size_t size) {
   /* Nothing but white space would be an empty screen: spell it out instead. */
   size_t i = 0;
   while (i < size && data[i] <= ' ') i++;
   return confirm_pages(button_request, title, data, size,
-                       i < size ? VIEW_TEXT : VIEW_ESCAPED);
+                       i < size ? VIEW_TEXT : VIEW_ESCAPED, false);
 }
 
 bool confirm_omni(ButtonRequestType button_request, const char* title,
