@@ -625,6 +625,7 @@ static MessageType tiny_msg_poll_and_buffer(bool block, uint8_t* buf) {
     usbPoll();
 #ifdef EMULATOR
     timer_wait_ticks(); /* hardware's timer interrupt keeps running here */
+    if (block && msg_tiny_id == MSG_TINY_TYPE_ERROR) timer_wait_host();
 #endif
     keepkey_idle_clock_sample();
 

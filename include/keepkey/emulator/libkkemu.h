@@ -110,7 +110,7 @@ const uint8_t* kkemu_get_display(int* width, int* height);
  * Pop the next captured framebuffer from the display capture ring.
  *
  * Every display_refresh() inside the firmware (including those that fire
- * inside confirm_helper's busy loop) snapshots the canvas into a lock-free
+ * inside confirm_helper's wait loop) snapshots the canvas into a lock-free
  * SPSC ring. Adjacent identical frames are deduplicated. This is the canonical
  * way to observe intermediate screen states (confirm dialogs, cipher prompts,
  * recovery screens) — and the only display path that is safe to call while the

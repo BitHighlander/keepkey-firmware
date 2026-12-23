@@ -379,6 +379,9 @@ static bool confirm_screen(const char* request_title_param,
 #endif
 
         case MSG_TINY_TYPE_ERROR:
+#ifdef EMULATOR
+          timer_wait_host();
+#endif
           break;
         default:
           msg_reject_unexpected_tiny();

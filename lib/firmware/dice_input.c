@@ -417,6 +417,9 @@ bool dice_input_collect(char *rolls, uint32_t target) {
 #endif
 
       default:
+#ifdef EMULATOR
+        if (tiny_msg == MSG_TINY_TYPE_ERROR) timer_wait_host();
+#endif
         break;
     }
 

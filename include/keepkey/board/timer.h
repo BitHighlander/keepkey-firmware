@@ -61,7 +61,7 @@ void kk_timer_init(void);
 #ifdef EMULATOR
 /* Select local delay ticks for a library whose host supplies the clock. */
 void timer_set_poll_driven(bool enabled);
-/* The standalone emulator's socket wait, for its main loop's delay. */
+/* The standalone emulator's socket wait, for its main loop and prompts. */
 void timer_set_host_packet_wait(int (*wait)(int ms));
 /* Tests only: replace the monotonic millisecond clock (NULL restores it). */
 void timer_set_monotonic_clock(uint64_t (*clock)(void));
@@ -71,6 +71,11 @@ void timer_set_monotonic_clock(uint64_t (*clock)(void));
  * millisecond is ticked twice. */
 void timer_poll_ticks(uint32_t ms);
 void timer_wait_ticks(void);
+/* For a loop that waits for the host, after a poll that found nothing: sleep
+ * about a millisecond instead of spinning. Not for work that only checks for a
+ * cancel, as the Monero proof does hundreds of times: each check would cost
+ * that sleep. */
+void timer_wait_host(void);
 #ifndef _WIN32
 /* Standalone process only: start SIGALRM without resetting queued callbacks. */
 void timer_start_emulator_signals(void);

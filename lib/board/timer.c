@@ -417,6 +417,18 @@ void timer_wait_ticks(void) {
     timerisr_usr();
   }
 }
+
+/* usbPoll() returns at once here, so an open prompt used to hold a whole core.
+ * The socket wait ends as soon as a packet lands. The library has no such
+ * wait, so there an answer waits for this sleep to end: keep it short. macOS
+ * makes about 750 us of these 500, and Windows rounds them up to a tick. */
+void timer_wait_host(void) {
+  if (host_packet_wait) {
+    host_packet_wait(1);
+  } else {
+    delay_us(500);
+  }
+}
 #endif
 
 void delay_ms(uint32_t ms) {

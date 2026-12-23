@@ -45,7 +45,7 @@ extern void fsm_init(void);
  *
  * Optional: the host calls kkemu_start() to run the firmware event loop on a
  * dedicated thread inside the dylib. This lets confirm_helper's blocking C
- * busy-loop wait for a button decision IN C without freezing the host's event
+ * loop wait for a button decision IN C without freezing the host's event
  * loop — so the vault can render the real OLED confirm frame, HOLD it, and
  * deliver the DebugLinkDecision only when the user clicks (screen-first gating,
  * like a physical device).
@@ -193,7 +193,7 @@ size_t libkkemu_socketWrite(int iface, const void* buffer, size_t size) {
  * Pack the 8-bpp grayscale canvas (256x64 = 16384 bytes) into the
  * 1-bit SSD1306 page format the host wants. Skip if identical to the
  * last frame we captured. Called from display_refresh() on every poll
- * and on every iteration of confirm_helper's busy loop.
+ * and on every iteration of confirm_helper's wait loop.
  */
 static void libkkemu_capture_frame(const uint8_t* canvas_buf) {
   if (!canvas_buf) return;
@@ -452,7 +452,7 @@ static uint64_t kkemu_monotonic_ms(void) {
 }
 
 /* The poll thread holds g_fw_lock across each body call, releasing it during
- * the inter-poll sleep. While confirm_helper busy-waits for a decision the body
+ * the inter-poll sleep. While confirm_helper waits for a decision the body
  * does not return, so the lock stays held for the whole confirm — but that must
  * NOT block the host: the decision is delivered through the lock-free rings,
  * and the host acquires the lock for flash snapshots via kkemu_trylock() (which

@@ -929,6 +929,7 @@ static bool wait_for_ctap_presence(bool fits, const char* title,
 #ifdef EMULATOR
     /* The library emulator's outer poll cannot tick during this wait. */
     timer_wait_ticks();
+    timer_wait_host();
 #endif
     keepkey_idle_clock_sample();
   }
