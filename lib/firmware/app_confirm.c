@@ -649,46 +649,162 @@ size_t confirm_bytes_format_page(const uint8_t* data, size_t size, char* out,
   return format_page(data, size, false, "", out, out_len);
 }
 
+/* Reads one UTF-8 character. Returns its length, or 0 when it is not valid:
+ * truncated, overlong, a surrogate, out of range, or a C1 control. */
+static size_t utf8_char(const uint8_t* data, size_t size, uint32_t* out) {
+  const uint8_t c = data[0];
+  *out = c;
+  if (c < 0x80) return 1;
+
+  size_t more = 3;
+  uint32_t cp = c & 0x07, min = 0x10000;
+  if ((c & 0xe0) == 0xc0) {
+    more = 1;
+    cp = c & 0x1f;
+    min = 0x80;
+  } else if ((c & 0xf0) == 0xe0) {
+    more = 2;
+    cp = c & 0x0f;
+    min = 0x800;
+  } else if ((c & 0xf8) != 0xf0) {
+    return 0;
+  }
+  if (more >= size) return 0;
+  for (size_t k = 1; k <= more; k++) {
+    if ((data[k] & 0xc0) != 0x80) return 0;
+    cp = (cp << 6) | (data[k] & 0x3f);
+  }
+  if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || cp < 0xa0)
+    return 0;
+  *out = cp;
+  return more + 1;
+}
+
 bool confirm_is_text(const uint8_t* data, size_t size) {
   if (!data && size != 0) return false;
-  size_t i = 0;
-  while (i < size) {
-    const uint8_t c = data[i];
-    if (c < 0x80) {
-      if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f)
-        return false;
-      i++;
-      continue;
-    }
-    size_t more = 3;
-    uint32_t cp = c & 0x07, min = 0x10000;
-    if ((c & 0xe0) == 0xc0) {
-      more = 1;
-      cp = c & 0x1f;
-      min = 0x80;
-    } else if ((c & 0xf0) == 0xe0) {
-      more = 2;
-      cp = c & 0x0f;
-      min = 0x800;
-    } else if ((c & 0xf8) != 0xf0) {
+  for (size_t i = 0; i < size;) {
+    uint32_t cp;
+    const size_t n = utf8_char(data + i, size - i, &cp);
+    if (!n || cp == 0x7f ||
+        (cp < 0x20 && cp != '\t' && cp != '\n' && cp != '\r'))
       return false;
-    }
-    if (more >= size - i) return false;
-    for (size_t k = 1; k <= more; k++) {
-      if ((data[i + k] & 0xc0) != 0x80) return false;
-      cp = (cp << 6) | (data[i + k] & 0x3f);
-    }
-    /* Overlong, surrogate, out of range, or a C1 control. */
-    if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ||
-        cp < 0xa0)
-      return false;
-    i += more + 1;
+    i += n;
   }
   return true;
 }
 
+/* How a character of a text message is drawn. Printable ASCII is drawn as
+ * itself. A character this font lacks is named, as \u{1F389}, and a backslash
+ * is doubled, so no message can fake such a name. '~' has its own glyph,
+ * because the one at 0x7E is the check mark the device vouches with. */
+static void text_token(uint32_t cp, char token[12]) {
+  switch (cp) {
+    case 0x2018:
+    case 0x2019:
+      cp = '\'';
+      break;
+    case 0x201c:
+    case 0x201d:
+      cp = '"';
+      break;
+    case 0x2013:
+    case 0x2014:
+      cp = '-';
+      break;
+    case '~':
+      cp = TILDE;
+      break;
+    default:
+      if (cp > 0x7e) {
+        snprintf(token, 12, "\\u{%lX}", (unsigned long)cp);
+        return;
+      }
+  }
+  token[0] = (char)cp;
+  token[1] = cp == '\\' ? '\\' : '\0';
+  token[2] = '\0';
+}
+
+size_t confirm_text_format_page(const uint8_t* data, size_t size, char* out,
+                                size_t out_len) {
+  /* White space only separates: a word, a line or a paragraph. Its amount is
+   * not shown, so it can neither push text out of sight nor fill a page. */
+  enum { NONE, WORD, LINE, PARAGRAPH } gap = NONE, cut = NONE;
+  size_t used = 0, i = 0;            /* drawn so far, read so far */
+  size_t cut_used = 0, cut_read = 0; /* the best place to end this page */
+
+  if ((!data && size != 0) || !out || out_len < 16) return 0;
+  out[0] = '\0';
+  for (;;) {
+    uint32_t cp = 0;
+    size_t n = 0;
+    if (i < size) {
+      n = utf8_char(data + i, size - i, &cp);
+      if (!n) return 0;
+      if (cp == '\n') {
+        gap = gap < LINE ? LINE : PARAGRAPH;
+        i += n;
+        continue;
+      }
+      if (cp == ' ' || cp == '\t' || cp == '\r') {
+        if (!gap) gap = WORD;
+        i += n;
+        continue;
+      }
+    }
+    if (gap || !n) { /* a word ended, or the text did */
+      if (cut && !confirm_body_fits(out, BODY_WIDTH)) break;
+      if (!n) return size;
+      if (used) {
+        if (gap >= cut) {
+          cut = gap;
+          cut_used = used;
+          cut_read = i;
+        }
+        if (gap == WORD) {
+          out[used++] = ' ';
+        } else {
+          out[used++] = '\n';
+          if (gap == PARAGRAPH) out[used++] = '\n';
+        }
+      }
+      gap = NONE;
+    }
+
+    char token[12];
+    text_token(cp, token);
+    const size_t len = strlen(token);
+    /* Room for this, for a gap after it and for the terminator. */
+    const bool room = used + len + 3 <= out_len;
+    if (room) memcpy(out + used, token, len + 1);
+    /* A word too long for any page is the only one that is split. While there
+     * is no place to cut, out is one word: count its rows as format_page()
+     * does. */
+    if (!cut && (!room ||
+                 calc_str_line(get_body_font(), out, BODY_WIDTH) > BODY_ROWS)) {
+      out[used] = '\0';
+      return i;
+    }
+    if (!room) break;
+    used += len;
+    i += n;
+  }
+  out[cut_used] = '\0';
+  return cut_read;
+}
+
+typedef enum { VIEW_ESCAPED, VIEW_HEX, VIEW_TEXT } View;
+
+static size_t view_page(View view, const uint8_t* data, size_t size, bool first,
+                        char* out, size_t out_len) {
+  return view == VIEW_TEXT
+             ? confirm_text_format_page(data, size, out, out_len)
+             : format_page(data, size, view == VIEW_HEX,
+                           view == VIEW_HEX && first ? "0x" : "", out, out_len);
+}
+
 static bool confirm_pages(ButtonRequestType button_request, const char* title,
-                          const uint8_t* data, size_t size, bool hex) {
+                          const uint8_t* data, size_t size, View view) {
   if (!title || (!data && size != 0)) return false;
   /* Holds a space, which no byte is drawn as (confirm_byte_token), so no
    * value can draw the screen that means "no value". */
@@ -701,9 +817,8 @@ static bool confirm_pages(ButtonRequestType button_request, const char* title,
   size_t pages = 0;
   size_t offset = 0;
   while (offset < size) {
-    const size_t take = format_page(data + offset, size - offset, hex,
-                                    hex && offset == 0 ? "0x" : "", page_body,
-                                    sizeof(page_body));
+    const size_t take = view_page(view, data + offset, size - offset,
+                                  offset == 0, page_body, sizeof(page_body));
     if (take == 0) goto cleanup;
     offset += take;
     pages++;
@@ -711,9 +826,8 @@ static bool confirm_pages(ButtonRequestType button_request, const char* title,
 
   offset = 0;
   for (size_t page = 0; page < pages; page++) {
-    const size_t take = format_page(data + offset, size - offset, hex,
-                                    hex && offset == 0 ? "0x" : "", page_body,
-                                    sizeof(page_body));
+    const size_t take = view_page(view, data + offset, size - offset,
+                                  offset == 0, page_body, sizeof(page_body));
     if (take == 0) goto cleanup;
 
     int title_len;
@@ -750,12 +864,21 @@ cleanup:
 
 bool confirm_bytes(ButtonRequestType button_request, const char* title,
                    const uint8_t* data, size_t size) {
-  return confirm_pages(button_request, title, data, size, false);
+  return confirm_pages(button_request, title, data, size, VIEW_ESCAPED);
 }
 
 bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
                        const uint8_t* data, size_t size) {
-  return confirm_pages(button_request, title, data, size, true);
+  return confirm_pages(button_request, title, data, size, VIEW_HEX);
+}
+
+bool confirm_text(ButtonRequestType button_request, const char* title,
+                  const uint8_t* data, size_t size) {
+  /* Nothing but white space would be an empty screen: spell it out instead. */
+  size_t i = 0;
+  while (i < size && data[i] <= ' ') i++;
+  return confirm_pages(button_request, title, data, size,
+                       i < size ? VIEW_TEXT : VIEW_ESCAPED);
 }
 
 bool confirm_omni(ButtonRequestType button_request, const char* title,

@@ -448,7 +448,16 @@ TEST_F(ReviewHandlers, EthereumMessageTextKeepsItsTitleAndText) {
   ASSERT_EQ(1u, signed_.bodies.size());
   ASSERT_EQ(1u, signed_.titles.size());
   EXPECT_EQ("Sign Ethereum Message", signed_.titles[0]);
-  EXPECT_EQ("Hello,\\x20world!", signed_.bodies[0]);
+  EXPECT_EQ("Hello, world!", signed_.bodies[0]);
+  expect_personal_sign(message, signed_.response);
+}
+
+TEST_F(ReviewHandlers, EthereumMessageOfWhiteSpaceIsSpelledOut) {
+  const std::string text = " \n ";
+  const std::vector<uint8_t> message(text.begin(), text.end());
+  const SignedMessage signed_ = sign_ethereum_message(message, 1);
+  ASSERT_EQ(1u, signed_.bodies.size());
+  EXPECT_EQ("\\x20\\x0A\\x20", signed_.bodies[0]);
   expect_personal_sign(message, signed_.response);
 }
 

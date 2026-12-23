@@ -2542,7 +2542,7 @@ void fsm_msgEthereumSignMessage(EthereumSignMessage* msg) {
    * compare the two. The title tells them apart from a text message that
    * happens to read "0x...". */
   const bool text = confirm_is_text(msg->message.bytes, msg->message.size);
-  if (!(text ? confirm_bytes : confirm_bytes_hex)(
+  if (!(text ? confirm_text : confirm_bytes_hex)(
           ButtonRequestType_ButtonRequest_ProtectCall,
           text ? _("Sign Ethereum Message") : _("Sign Binary Message"),
           msg->message.bytes, msg->message.size)) {

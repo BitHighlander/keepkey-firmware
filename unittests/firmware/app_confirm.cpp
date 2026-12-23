@@ -99,6 +99,137 @@ TEST(AppConfirm, BytesThatAreNotTextAreBinary) {
   EXPECT_FALSE(is_text("\xc2\x85"));              // C1 control (NEL)
 }
 
+/* The pages a text message is reviewed on. Checks what holds for every text:
+ * each page fits the screen and shows something, and none can hold the check
+ * mark glyph. */
+static std::vector<std::string> text_pages(const std::string& text) {
+  std::vector<std::string> pages;
+  EXPECT_TRUE(is_text(text));
+  for (size_t at = 0; at < text.size();) {
+    char page[BODY_CHAR_MAX];
+    const size_t take = confirm_text_format_page(
+        reinterpret_cast<const uint8_t*>(text.data()) + at, text.size() - at,
+        page, sizeof(page));
+    EXPECT_GT(take, 0u) << text;
+    if (take == 0) break;
+    EXPECT_TRUE(confirm_body_fits(page, BODY_WIDTH)) << page;
+    EXPECT_EQ(std::string::npos, std::string(page).find('~')) << page;
+    EXPECT_NE(std::string::npos, std::string(page).find_first_not_of(" \n"))
+        << text;
+    pages.push_back(page);
+    at += take;
+  }
+  return pages;
+}
+
+typedef std::vector<std::string> Pages;
+
+TEST(AppConfirm, TextPagesEndWithAParagraphALineOrAWord) {
+  kk_test_board_init();
+  EXPECT_EQ(
+      (Pages{"app.safe.global wants you to sign in with your Ethereum "
+             "account:",
+             "0x3f2329C9ADFbcCd9A84f52c906E936A42dA18CB8",
+             "Sign in to Safe. This will not cost any gas.",
+             "URI: https://app.safe.global\nVersion: 1\nChain ID: 1",
+             "Nonce: h7Jq2kPz9XwLm4Rt\nIssued At: 2026-12-23T19:45:00.000Z"}),
+      text_pages("app.safe.global wants you to sign in with your Ethereum "
+                 "account:\n0x3f2329C9ADFbcCd9A84f52c906E936A42dA18CB8\n\n"
+                 "Sign in to Safe. This will not cost any gas.\n\n"
+                 "URI: https://app.safe.global\nVersion: 1\nChain ID: 1\n"
+                 "Nonce: h7Jq2kPz9XwLm4Rt\n"
+                 "Issued At: 2026-12-23T19:45:00.000Z"));
+  // A word longer than a page is the only thing that is split.
+  const std::string blob(300, 'W');
+  const Pages split = text_pages("Data: " + blob);
+  ASSERT_GT(split.size(), 2u);
+  EXPECT_EQ("Data:", split[0]);
+  std::string joined;
+  for (size_t i = 1; i < split.size(); i++) joined += split[i];
+  EXPECT_EQ(blob, joined);
+}
+
+TEST(AppConfirm, WhiteSpaceCannotHideTextOrFillAPage) {
+  kk_test_board_init();
+  const Pages want = {"Log in\n\nand pay"};
+  EXPECT_EQ(want, text_pages("Log in\n\nand pay"));
+  EXPECT_EQ(want, text_pages("Log in" + std::string(900, '\n') + "and pay"));
+  EXPECT_EQ(want, text_pages("\n \r\nLog in \t\r\n  \r\n and pay \n\n\n"));
+  EXPECT_EQ((Pages{"Log in and pay"}),
+            text_pages("Log in" + std::string(900, ' ') + "and pay"));
+  EXPECT_EQ((Pages{"Log in\nand pay"}), text_pages("Log in \r\n\tand pay"));
+}
+
+TEST(AppConfirm, TextCannotFakeWhatTheDeviceDraws) {
+  kk_test_board_init();
+  EXPECT_EQ((Pages{"it's \"free\" - ok"}),
+            text_pages("it\xe2\x80\x99s \xe2\x80\x9c"
+                       "free\xe2\x80\x9d \xe2\x80\x94 ok"));
+  // Cyrillic a, right-to-left override, zero-width space, an emoji.
+  EXPECT_EQ(
+      (Pages{"\\u{430}pp \\u{202E}x\\u{200B} \\u{1F389}"}),
+      text_pages("\xd0\xb0pp \xe2\x80\xaex\xe2\x80\x8b \xf0\x9f\x8e\x89"));
+  EXPECT_EQ((Pages{"\\\\u{430} \\\\x20 100%2F"}),
+            text_pages("\\u{430} \\x20 100%2F"));
+  // The glyph at '~' is the device's check mark.
+  EXPECT_EQ((Pages{std::string(1, TILDE) + " Verified"}),
+            text_pages("~ Verified"));
+}
+
+TEST(AppConfirm, EveryVisibleCharacterOfATextIsShownInOrder) {
+  kk_test_board_init();
+  const char* const pieces[] = {" ",
+                                "  ",
+                                "\n",
+                                "\n\n",
+                                "\r\n",
+                                "\t",
+                                "a",
+                                "W",
+                                "i",
+                                ".",
+                                "\\",
+                                "~",
+                                "{",
+                                "word",
+                                "0x3f2329C9ADFbcCd9A84f52c906E936A42dA18CB8",
+                                "\xc3\xa9",
+                                "\xe2\x80\x99",
+                                "\xf0\x9f\x8e\x89"};
+  uint32_t seed = 1;
+  const auto next = [&seed](uint32_t n) {
+    seed = seed * 1103515245u + 12345u;
+    return (seed >> 16) % n;
+  };
+  for (int round = 0; round < 500; round++) {
+    std::string text, want;
+    const size_t count = 1 + next(120);
+    for (size_t i = 0; i < count; i++) {
+      const std::string piece = pieces[next(sizeof(pieces) / sizeof(*pieces))];
+      text += piece;
+      if (piece.find_first_of(" \t\r\n") != std::string::npos) continue;
+      if (piece == "\\")
+        want += "\\\\";
+      else if (piece == "~")
+        want += TILDE;
+      else if (piece == "\xc3\xa9")
+        want += "\\u{E9}";
+      else if (piece == "\xe2\x80\x99")
+        want += "'";
+      else if (piece == "\xf0\x9f\x8e\x89")
+        want += "\\u{1F389}";
+      else
+        want += piece;
+    }
+    if (want.empty()) continue;
+    std::string shown;
+    for (const auto& page : text_pages(text))
+      for (char c : page)
+        if (c != ' ' && c != '\n') shown += c;
+    ASSERT_EQ(want, shown) << round;
+  }
+}
+
 namespace {
 /* Board init for the layout canvas the fit checks measure against, and a
  * reset of confirm and layout state even if a fatal ASSERT_* returns early. */

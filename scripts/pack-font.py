@@ -17,8 +17,8 @@ IMAGE = re.compile(
 def pack(source):
     dimensions = IMAGE.findall(source)
     remaining = {name: int(w) * int(h) for name, w, h in dimensions}
-    if len(remaining) != 204 or len(dimensions) != 204:
-        raise ValueError("Expected the 204 built-in glyphs")
+    if len(remaining) != 205 or len(dimensions) != 205:
+        raise ValueError("Expected the 205 built-in glyphs")
 
     def mask(match):
         name, extent, body = match.groups()

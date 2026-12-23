@@ -92,6 +92,23 @@ bool confirm_bytes(ButtonRequestType button_request, const char* title,
 bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
                        const uint8_t* data, size_t size);
 
+/**
+ * Render the next page of a text message the way a person reads it: spaces and
+ * line breaks as such, and a page ends with a paragraph, a line or a word.
+ * `data` must satisfy confirm_is_text().
+ *
+ * Every character that is not white space is on some page, in order. How much
+ * white space separates them is not shown.
+ *
+ * \returns the number of input bytes represented in out, or zero on error.
+ */
+size_t confirm_text_format_page(const uint8_t* data, size_t size, char* out,
+                                size_t out_len);
+
+/** Review a text message, see confirm_text_format_page(). */
+bool confirm_text(ButtonRequestType button_request, const char* title,
+                  const uint8_t* data, size_t size);
+
 /** True iff `data` is valid UTF-8 with no control characters other than tab,
  *  CR and LF: a message a person wrote, rather than bytes such as a hash. */
 bool confirm_is_text(const uint8_t* data, size_t size);

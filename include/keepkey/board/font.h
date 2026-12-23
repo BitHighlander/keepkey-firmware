@@ -44,6 +44,9 @@ typedef struct {
   const Character* characters;
 } Font;
 
+/* A real '~' in the body font. The glyph at 0x7E is a check mark. */
+#define TILDE 0x04
+
 const Font* get_pin_font(void);
 const Font* get_title_font(void);
 const Font* get_body_font(void);
