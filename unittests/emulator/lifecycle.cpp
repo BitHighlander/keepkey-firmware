@@ -477,10 +477,7 @@ TEST_F(EmulatorPinMatrix, OpenPromptsLeaveTheCoreIdle) {
   storage_setPassphraseProtected(true);
   session_clear(true);
   ASSERT_EQ(0, kkemu_start());
-  for (const auto& prompt : prompts) {
-    SCOPED_TRACE(prompt.name);
-    send(1, {prompt.ping_field, 1});  // Ping {<prompt>_protection: true}
-    ASSERT_EQ(prompt.request, next_type());
+  const auto idle_while_open = [&] {
     const auto began = std::chrono::steady_clock::now();
     const std::clock_t cpu = std::clock();
     sleep(1);
@@ -490,5 +487,21 @@ TEST_F(EmulatorPinMatrix, OpenPromptsLeaveTheCoreIdle) {
     EXPECT_LT(busy / open.count(), 0.3);
     send(20);                   // Cancel
     ASSERT_EQ(3, next_type());  // Failure
+  };
+  for (const auto& prompt : prompts) {
+    SCOPED_TRACE(prompt.name);
+    send(1, {prompt.ping_field, 1});  // Ping {<prompt>_protection: true}
+    ASSERT_EQ(prompt.request, next_type());
+    idle_while_open();
   }
+  SCOPED_TRACE("dice");
+  // ResetDevice {strength: 128, dice_entropy, dice_only}. The rolls come after
+  // a consent screen, an ordinary confirm with the same request code.
+  send(14, {0x10, 0x80, 1, 0x50, 1, 0x58, 1});
+  ASSERT_EQ(26, next_type());
+  send(27);                              // ButtonAck
+  send(100, {8, 1}, KKEMU_IFACE_DEBUG);  // DebugLinkDecision: yes
+  ASSERT_EQ(26, next_type());
+  send(27);
+  idle_while_open();
 }
