@@ -8,6 +8,7 @@ extern "C" {
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <thread>
 #include <vector>
 #include <unistd.h>
@@ -450,4 +451,44 @@ TEST_F(EmulatorPinMatrix, NewPinPromptsDrawDigitGrid) {
   ASSERT_EQ(18, nextMessageAcceptingConfirms());
   frames = 0;
   EXPECT_TRUE(gridDrawnWithin(std::chrono::milliseconds(1500)));
+}
+
+// Each kind of prompt waits for the host in a loop of its own, and one that
+// spins instead of sleeping holds a whole core for as long as it stays open.
+// This counts CPU time, not wall time, so a busy machine cannot fail it.
+TEST_F(EmulatorPinMatrix, OpenPromptsLeaveTheCoreIdle) {
+  const auto next_type = [] {
+    uint8_t reply[64];
+    for (int i = 0; i < 5000; ++i) {
+      if (kkemu_read(reply, sizeof(reply), KKEMU_IFACE_MAIN) == 64)
+        return int(reply[4]);
+      usleep(1000);
+    }
+    return 0;
+  };
+  const struct {
+    const char* name;
+    uint8_t ping_field;
+    int request;
+  } prompts[] = {{"confirm", 0x10, 26},      // ButtonRequest
+                 {"PIN", 0x18, 18},          // PinMatrixRequest
+                 {"passphrase", 0x20, 41}};  // PassphraseRequest
+  storage_setPin("1234");
+  storage_setPassphraseProtected(true);
+  session_clear(true);
+  ASSERT_EQ(0, kkemu_start());
+  for (const auto& prompt : prompts) {
+    SCOPED_TRACE(prompt.name);
+    send(1, {prompt.ping_field, 1});  // Ping {<prompt>_protection: true}
+    ASSERT_EQ(prompt.request, next_type());
+    const auto began = std::chrono::steady_clock::now();
+    const std::clock_t cpu = std::clock();
+    sleep(1);
+    const double busy = double(std::clock() - cpu) / CLOCKS_PER_SEC;
+    const std::chrono::duration<double> open =
+        std::chrono::steady_clock::now() - began;
+    EXPECT_LT(busy / open.count(), 0.3);
+    send(20);                   // Cancel
+    ASSERT_EQ(3, next_type());  // Failure
+  }
 }
