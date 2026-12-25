@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,9 @@ extern "C" {
 #include "test_board.h"
 bool kkconfirm_preload(int nYes, int nNo);
 bool kkconfirm_preload_no_sentinel(int nYes, int nNo);
+void kk_test_set_poll_hook(std::function<void()>);
+void kk_test_set_message_hook(
+    std::function<void(MessageType, const void*)>);
 bool kkconfirm_sendCancel(void);
 int kkconfirm_drain(void);
 bool kkconfirm_readResponse(uint16_t expected, const pb_field_t* fields,
@@ -175,6 +179,29 @@ class CryptoCleanup : public ::testing::Test {
     return request;
   }
 
+  // Sends the request over the wire, with a USB reset at its prompt or not.
+  int repliesAfter(CipherKeyValue* request, bool interrupted) {
+    int replies = 0, prompts = 0;
+    bool reset = false;
+    kk_test_set_message_hook([&](MessageType id, const void*) {
+      replies += id == MessageType_MessageType_CipheredKeyValue;
+      prompts += id == MessageType_MessageType_ButtonRequest;
+    });
+    kk_test_set_poll_hook([&] {
+      if (interrupted && prompts && !reset) {
+        reset = true;
+        msg_transport_reset();
+      }
+    });
+    cipher(request, true);
+    kk_test_set_poll_hook({});
+    kk_test_set_message_hook({});
+    kkconfirm_drain();
+    EXPECT_EQ(1, prompts);
+    EXPECT_EQ(interrupted, reset);
+    return replies;
+  }
+
   void cipher(CipherKeyValue* request, bool wire) {
     fsm_test_clearLastFailure();
     fsm_test_clearScrubs();
@@ -188,6 +215,18 @@ class CryptoCleanup : public ::testing::Test {
   }
 };
 }  // namespace
+
+// A decrypted value goes only to the connection that asked for it.
+TEST_F(CryptoCleanup, UsbResetCancelsCipherKeyValue) {
+  for (bool encrypt : {false, true}) {
+    for (bool interrupted : {false, true, false}) {
+      SCOPED_TRACE(interrupted);
+      auto request = cipher(encrypt);
+      ASSERT_TRUE(kkconfirm_preload(1, 1));
+      EXPECT_EQ(interrupted ? 0 : 1, repliesAfter(&request, interrupted));
+    }
+  }
+}
 
 // Independent compatibility oracles from the pinned trezor-firmware
 // tests/device_tests/test_msg_signidentity.py (MNEMONIC12). Each vector runs

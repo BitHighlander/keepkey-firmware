@@ -1046,6 +1046,16 @@ static void solana_request_refresh(const uint8_t digest[32],
   memzero(resp, sizeof(*resp));
 }
 
+/* An instruction the device cannot read may pay a 1Click order's deposit, or
+ * anyone else, any amount: with an order on Solana loaded it is refused. */
+static bool solana_refuse_unknown(const SolanaParsedTx* tx) {
+  if (!contact_book_is_order_on(NEAR_SOL)) return false;
+  bool unknown = tx->num_instructions == 0;
+  for (int i = 0; i < tx->num_instructions; i++)
+    unknown |= tx->instructions[i].type == SOL_INSTR_UNKNOWN;
+  return unknown && !contact_book_refuse_request();
+}
+
 /* All three requests take the same device parser, signer and certificate
  * checks. Only a matched, one-use Finish may skip an already shown review. */
 static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
@@ -1354,8 +1364,16 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
    * or compact (Raydium, Jupiter) review never checks one, so it is refused. */
   if (step == SOL_REVIEW_FINISH) {
     /* The original Start completed every applicable screen below. */
+  } else if (solana_refuse_unknown(&parsed)) {
+    memzero(node, sizeof(*node));
+    memzero(&schema, sizeof(schema));
+    fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                    _("Signing cancelled"));
+    layoutHome();
+    return;
   } else if (compact) {
-    if ((contact_book_is_sol_order() && !contact_book_refuse_request()) ||
+    if ((contact_book_is_order_on(NEAR_SOL) &&
+         !contact_book_refuse_request()) ||
         !review_immediate(ButtonRequestType_ButtonRequest_Other, swap.title,
                           "%s", swap.terms)) {
       memzero(node, sizeof(*node));
@@ -1369,7 +1387,8 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
     /* Summary, limits, side effects, details, provenance (SRS-7.16 §3.7). */
     const uint8_t* reviewed_signer =
         step == SOL_REVIEW_START ? parsed.accounts[0] : node->public_key + 1;
-    if ((contact_book_is_sol_order() && !contact_book_refuse_request()) ||
+    if ((contact_book_is_order_on(NEAR_SOL) &&
+         !contact_book_refuse_request()) ||
         !(bundle
               ? solana_buildBundleReview(
                     msg, &parsed, msg->schema_payload.bytes,
