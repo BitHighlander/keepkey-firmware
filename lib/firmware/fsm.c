@@ -593,7 +593,8 @@ static bool reject_stale_continuation(const char* text) {
 
 #if !BITCOIN_ONLY
 #if MONERO_SIGNING
-/* Init can be waiting for a PIN or a confirmation before it owns the arena. */
+/* An init or a view-key export can be waiting for a PIN or a confirmation
+ * without owning the arena. */
 static bool monero_initializing;
 #endif
 /* The preload is local until the last approval. Interrupt its prompt even
