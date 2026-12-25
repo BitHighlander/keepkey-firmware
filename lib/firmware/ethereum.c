@@ -1323,7 +1323,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       msg->data_initial_chunk.size < 4 ? msg->data_initial_chunk.size : 4;
   /* The order compares both words of a plain transfer. A split, padded, dirty
    * or payable one must not take a payment down the raw-call path. */
-  if (data_total && msg->to.size == 20 && contact_book_is_order() &&
+  if (data_total && msg->to.size == 20 && contact_book_is_evm_order(chain_id) &&
       !memcmp(msg->data_initial_chunk.bytes, transfer_prefix, selector_bytes) &&
       !(data_total == 68 && ethereum_isStandardERC20Transfer(msg))) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,

@@ -22,7 +22,7 @@ class MakeSeedsTest(unittest.TestCase):
             out = os.path.join(tmp, "corpus")
             # Only the captured messages: every other seed must be written again.
             for parser in os.listdir(make_seeds.CORPUS):
-                if os.path.isdir(os.path.join(make_seeds.CORPUS, parser)):
+                if parser != "__pycache__" and os.path.isdir(os.path.join(make_seeds.CORPUS, parser)):
                     os.makedirs(os.path.join(out, parser))
             for name in CAPTURED:
                 shutil.copy(os.path.join(make_seeds.CORPUS, name), os.path.join(out, name))

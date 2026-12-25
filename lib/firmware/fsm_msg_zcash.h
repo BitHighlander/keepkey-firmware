@@ -1430,9 +1430,9 @@ static void zcash_orchard_fvk(const ZcashGetOrchardFVK* msg) {
 }
 
 void fsm_msgZcashGetOrchardFVK(const ZcashGetOrchardFVK* msg) {
-  zcash_exporting = true;
+  secret_pending = true;
   zcash_orchard_fvk(msg);
-  zcash_exporting = false;
+  secret_pending = false;
 }
 
 void fsm_msgZcashDisplayAddress(const ZcashDisplayAddress* msg) {

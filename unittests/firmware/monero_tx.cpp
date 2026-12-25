@@ -3191,7 +3191,8 @@ TEST_F(MoneroTxHandlers, UsbResetCancelsBothWatchKeyPrompts) {
   request.address_n_count = f.plan.init.address_n_count;
   memcpy(request.address_n, f.plan.init.address_n, sizeof(request.address_n));
   MoneroWatchKey key{};
-  for (int prompt : {1, 2}) {
+  // The first prompt has two pages, the second one.
+  for (int prompt : {1, 2, 3}) {
     SCOPED_TRACE(prompt);
     ASSERT_TRUE(kkconfirm_preload(10, 0));
     written.clear();

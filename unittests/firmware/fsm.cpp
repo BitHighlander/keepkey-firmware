@@ -5419,6 +5419,9 @@ uint64_t orderUnits64(const NearOrder& order, int delta) {
   return v;
 }
 
+// One byte after a transfer's data: the programs ignore it, the parser does not.
+bool paddedSol = false;
+
 void solanaPayment(Payment kind, const NearOrder& order, int delta,
                    const char* to) {
   const bool stake = kind == Payment::StakeWithdraw;
@@ -5536,6 +5539,10 @@ void solanaPayment(Payment kind, const NearOrder& order, int delta,
     uint64_t amount = orderUnits64(order, delta);
     const int at = kind == Payment::Sol ? 8 : kind == Payment::Checked ? 7 : 6;
     for (int i = 0; i < 8; i++, amount >>= 8) ix[at + i] = (uint8_t)amount;
+    if (paddedSol) {
+      ix[kind == Payment::Sol ? 3 : 5]++;
+      ix.push_back(0);
+    }
   }
   auto p = key(program + 2);  // skip blockhash
   *p++ = repeat;
@@ -6295,10 +6302,12 @@ TEST_F(ContactBookSigning, NearSwapMalformedTransferIsRefused) {
     ASSERT_TRUE(near_swap_evm_address(order.deposit.address, data + 16));
     const auto amount = orderUnits(order, 1);
     std::copy(amount.begin(), amount.end(), data + 36);
-    for (bool loaded : {false, true}) {
-      SCOPED_TRACE(loaded);
-      if (loaded) {
-        loadOrder(namedOrder("usdceth-zec"));
+    // An order on another chain, EVM or not, says nothing about this one.
+    for (const char* pair : {"", "sol-zec", "usdcbase-btc", "usdceth-zec"}) {
+      SCOPED_TRACE(pair);
+      const bool loaded = !strcmp(pair, "usdceth-zec");
+      if (*pair) {
+        loadOrder(namedOrder(pair));
         ASSERT_TRUE(contact_book_is_order());
       }
       fsm_test_clearLastFailure();
@@ -6328,6 +6337,77 @@ TEST_F(ContactBookSigning, NearSwapMalformedTransferIsRefused) {
       EXPECT_FALSE(ethereum_signing_isInProgress());
       expectEmptySlot();
     }
+  }
+}
+
+// The same for an instruction the Solana parser does not know.
+TEST_F(ContactBookSigning, NearSwapUnknownSolanaInstructionIsRefused) {
+  struct Restore {
+    ~Restore() {
+      paddedSol = false;
+      storage_setPolicy("AdvancedMode", false);
+    }
+  } restore;
+  paddedSol = true;
+  const PaymentCase cases[] = {{"sol-zec", Payment::Sol},
+                               {"usdcsol-eth", Payment::Checked}};
+  for (bool advanced : {false, true}) {
+    ASSERT_TRUE(storage_setPolicy("AdvancedMode", advanced));
+    for (const auto& c : cases) {
+      SCOPED_TRACE(c.pair);
+      const auto order = verifiedOrder(c.pair);
+      EXPECT_TRUE(runPayment(c.kind, order).signed_tx)
+          << fsm_test_lastFailureMessage();
+      loadOrder(namedOrder("eth-zec"));
+      EXPECT_TRUE(runPayment(c.kind, order).signed_tx);
+      loadOrder(namedOrder(c.pair));
+      ASSERT_TRUE(contact_book_is_order());
+      const auto run = runPayment(c.kind, order);
+      expectRefusal(run);
+      EXPECT_FALSE(run.signed_tx);
+      expectEmptySlot();
+    }
+  }
+}
+
+// A blind TON request is refused for an order of the coin. A token order can
+// be paid only that way, so it is still reviewed as blind.
+TEST_F(ContactBookSigning, NearSwapBlindTonRequestIsRefused) {
+  struct Restore {
+    ~Restore() { storage_setPolicy("AdvancedMode", false); }
+  } restore;
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  const auto order = verifiedOrder("ton-eth");
+  ASSERT_EQ(0, order.deposit.token_len);
+  auto token = order.deposit;
+  token.token_len = 1;
+  memset(token.amount, 0, sizeof(token.amount));
+  const auto other = verifiedOrder("eth-zec").deposit;
+  const struct {
+    const NearDeposit* loaded;
+    bool refused;
+  } cases[] = {
+      {nullptr, false}, {&other, false}, {&token, false}, {&order.deposit, true}};
+  auto bytes = contactHex(
+      "08ac8080800808df848080080880808080081a20689b5216e24432b3ee608c39c9b114bd"
+      "cbc91862d97c17364c6dd7953e9a7de2");
+  for (const auto& c : cases) {
+    SCOPED_TRACE(&c - cases);
+    if (c.loaded) contact_book_store_order(c.loaded);
+    fsm_test_clearLastFailure();
+    ASSERT_TRUE(kkconfirm_preload(4, 0));
+    bool signed_tx = false;
+    kk_test_set_message_hook([&](MessageType id, const void*) {
+      signed_tx |= id == MessageType_MessageType_TonSignedTx;
+    });
+    receiveEncodedMessage(MessageType_MessageType_TonSignTx, bytes.data(),
+                          bytes.size());
+    kk_test_set_message_hook({});
+    kkconfirm_drain();
+    EXPECT_EQ(!c.refused, signed_tx) << fsm_test_lastFailureMessage();
+    EXPECT_STREQ(c.refused ? "Refused: not the signed 1Click payment" : "",
+                 fsm_test_lastFailureMessage());
+    expectEmptySlot();
   }
 }
 
