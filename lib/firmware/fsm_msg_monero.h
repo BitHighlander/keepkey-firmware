@@ -124,7 +124,7 @@ void fsm_msgMoneroGetAddress(const MoneroGetAddress* msg) {
   layoutHome();
 }
 
-void fsm_msgMoneroGetWatchKey(const MoneroGetWatchKey* msg) {
+static void monero_watch_key(const MoneroGetWatchKey* msg) {
   CHECK_INITIALIZED
   if (!monero_check_request(msg->address_n, msg->address_n_count,
                             msg->has_network_type, msg->network_type))
@@ -203,6 +203,12 @@ void fsm_msgMoneroGetWatchKey(const MoneroGetWatchKey* msg) {
   /* The encoder has copied the key out; leave no copy in the arena. */
   FSM_SCRUB_OBJ(*resp);
   layoutHome();
+}
+
+void fsm_msgMoneroGetWatchKey(const MoneroGetWatchKey* msg) {
+  monero_initializing = true;
+  monero_watch_key(msg);
+  monero_initializing = false;
 }
 
 static void monero_ack(MessageType id, const void* resp) {

@@ -3184,6 +3184,38 @@ TEST_F(MoneroTxHandlers, UsbResetCancelsBothInitPrompts) {
   }
 }
 
+/* A view key goes only to the connection that asked for it. */
+TEST_F(MoneroTxHandlers, UsbResetCancelsBothWatchKeyPrompts) {
+  Flow f(simple_plan());
+  MoneroGetWatchKey request{};
+  request.address_n_count = f.plan.init.address_n_count;
+  memcpy(request.address_n, f.plan.init.address_n, sizeof(request.address_n));
+  MoneroWatchKey key{};
+  // The first prompt has two pages, the second one.
+  for (int prompt : {1, 2, 3}) {
+    SCOPED_TRACE(prompt);
+    ASSERT_TRUE(kkconfirm_preload(10, 0));
+    written.clear();
+    int prompts = 0;
+    bool reset = false;
+    kk_test_set_poll_hook([&] {
+      prompts = std::count(written.begin(), written.end(),
+                           MessageType_MessageType_ButtonRequest);
+      if (prompts == prompt && !reset) {
+        reset = true;
+        msg_transport_reset();
+      }
+    });
+    EXPECT_FALSE(reply(MessageType_MessageType_MoneroWatchKey, &key,
+                       [&] { fsm_msgMoneroGetWatchKey(&request); }));
+    kk_test_set_poll_hook(nullptr);
+    EXPECT_TRUE(reset);
+    EXPECT_EQ(0, std::count(written.begin(), written.end(),
+                            MessageType_MessageType_MoneroWatchKey));
+    kkconfirm_drain();
+  }
+}
+
 TEST_F(MoneroTxHandlers, UsbResetUnwindsBothProversWithoutReply) {
   for (bool clsag : {false, true}) {
     SCOPED_TRACE(clsag);

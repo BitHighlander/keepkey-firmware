@@ -30,7 +30,10 @@ bool monero_probe_verify_signature(const uint8_t plain[96],
       !ge25519_unpack_vartime(&I, plain))
     return false;
   expand_raw256_modm(c, plain + 32);
-  expand_raw256_modm(r, plain + 64);
+  /* Core refuses a response of l or more. A c that large never equals check. */
+  expand256_modm(r, plain + 64, 32);
+  contract256_modm(c_bytes, r);
+  if (memcmp(c_bytes, plain + 64, 32) != 0) return false;
   ge25519_double_scalarmult_vartime(&L, &P, c, r);
   xmr_hash_to_ec(&hp, out_key, 32);
   ge25519_scalarmult(&R, &hp, r);
