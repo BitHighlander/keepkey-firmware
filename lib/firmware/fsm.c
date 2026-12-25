@@ -558,7 +558,13 @@ static bool reject_stale_continuation(const char* text) {
   return false;
 }
 
-#if !BITCOIN_ONLY
+/* A Zcash viewing key or a CipherKeyValue result is waiting for a PIN or its
+ * confirmation. A USB reset cancels it: the next connection never asked. */
+static bool secret_pending;
+
+#if BITCOIN_ONLY
+bool keepkey_transport_interrupted(void) { return secret_pending; }
+#else
 #if MONERO_SIGNING
 /* An init or a view-key export can be waiting for a PIN or a confirmation
  * without owning the arena. */
@@ -576,7 +582,7 @@ bool keepkey_transport_interrupted(void) {
 #if MONERO_SIGNING
   if (monero_session_invalidate() || monero_initializing) return true;
 #endif
-  return near_interrupted || solana_review_interrupted();
+  return secret_pending || near_interrupted || solana_review_interrupted();
 }
 
 void fsm_abort_interrupted_order(void) {

@@ -1,4 +1,4 @@
-void fsm_msgCipherKeyValue(CipherKeyValue* msg) {
+static void cipher_key_value(CipherKeyValue* msg) {
   CHECK_INITIALIZED
 
   CHECK_PARAM(msg->has_key, "No key provided");
@@ -61,6 +61,12 @@ void fsm_msgCipherKeyValue(CipherKeyValue* msg) {
   resp->value.size = msg->value.size;
   msg_write(MessageType_MessageType_CipheredKeyValue, resp);
   layoutHome();
+}
+
+void fsm_msgCipherKeyValue(CipherKeyValue* msg) {
+  secret_pending = true;
+  cipher_key_value(msg);
+  secret_pending = false;
 }
 
 void fsm_msgSignIdentity(SignIdentity* msg) {

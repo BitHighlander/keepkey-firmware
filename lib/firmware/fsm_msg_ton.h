@@ -178,7 +178,10 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
     char blind_msg[48];
     snprintf(blind_msg, sizeof(blind_msg), "Sign %u-byte TON transaction?",
              (unsigned)msg->raw_tx.size);
-    if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "TON Blind Sign", "%s",
+    /* Nor can a 1Click order be compared with them. */
+    if ((contact_book_is_order_on(NEAR_TON) &&
+         !contact_book_refuse_request()) ||
+        !confirm(ButtonRequestType_ButtonRequest_SignTx, "TON Blind Sign", "%s",
                  blind_msg)) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled, "Signing cancelled");

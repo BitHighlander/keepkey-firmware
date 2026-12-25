@@ -121,17 +121,21 @@ void contact_book_store_order(const NearDeposit* deposit) {
 
 bool contact_book_is_order(void) { return is_order; }
 
-bool contact_book_is_sol_order(void) {
-  return is_order && proof.order.source->kind == NEAR_SOL;
+bool contact_book_is_order_on(NearKind kind) {
+  return is_order && proof.order.source->kind == kind &&
+         (kind != NEAR_TON || !proof.order.token_len);
+}
+
+bool contact_book_is_evm_order(uint32_t chain) {
+  char network[20];
+  snprintf(network, sizeof(network), "eip155:%lu", (unsigned long)chain);
+  return is_order && !strcmp(network, proof.order.source->network);
 }
 
 bool contact_book_confirm_evm(uint32_t chain, const uint8_t recipient[20]) {
-  char network[20];
   uint8_t address[20];
   const int8_t p = payment();
-  snprintf(network, sizeof(network), "eip155:%lu", (unsigned long)chain);
-  return !is_order || !recipient ||
-         strcmp(network, proof.order.source->network) ||
+  return !contact_book_is_evm_order(chain) || !recipient ||
          !near_swap_evm_address(proof.order.address, address) ||
          memcmp(address, recipient, 20) || deposit(p);
 }
