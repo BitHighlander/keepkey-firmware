@@ -1345,7 +1345,8 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
   /* A Solana 1Click order is for the next request, its deposit: a
    * certified or Jupiter review never checks one, so it is refused. */
   if (jupiter) {
-    if ((contact_book_is_sol_order() && !contact_book_refuse_request()) ||
+    if ((contact_book_is_order_on(NEAR_SOL) &&
+         !contact_book_refuse_request()) ||
         !review_immediate(ButtonRequestType_ButtonRequest_Other, order.title,
                           "%s", order.terms)) {
       memzero(node, sizeof(*node));
@@ -1361,7 +1362,8 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
     /* Summary, limits, side effects, details, provenance (SRS-7.16 §3.7). */
     const uint8_t* reviewed_signer =
         step == SOL_REVIEW_START ? parsed.accounts[0] : node->public_key + 1;
-    if ((contact_book_is_sol_order() && !contact_book_refuse_request()) ||
+    if ((contact_book_is_order_on(NEAR_SOL) &&
+         !contact_book_refuse_request()) ||
         !(bundle
               ? solana_buildBundleReview(
                     msg, &parsed, msg->schema_payload.bytes,

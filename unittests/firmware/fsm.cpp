@@ -5582,6 +5582,10 @@ void bitcoinPayment(const char* address, uint64_t amount, const char* second,
   }
 }
 
+// A TRC-20 transfer the parser does not take: 1 has a byte set in the
+// recipient word's padding, 2 a byte after the amount.
+int malformedTron = 0;
+
 /* The payment of the order's signed amount plus delta, to `to` or else the
  * deposit address. A Bitcoin payment may add a second output. */
 void sendPayment(Payment kind, const NearOrder& order, int delta = 0,
@@ -5633,6 +5637,19 @@ void sendPayment(Payment kind, const NearOrder& order, int delta = 0,
       if (otherToken) {  // an unlisted TRC-20 contract in place of USDT
         const std::string usdt = "a614f803b6fd780986a42c78ec9c7f77e6ded13c";
         hex.replace(hex.find(usdt), usdt.size(), std::string(40, '1'));
+      }
+      if (malformedTron == 1) {
+        hex.replace(hex.find("a9059cbb") + 8, 2, "01");
+      } else if (malformedTron == 2) {
+        const char* longer[][2] = {{"001ad3010a", "001ad4010a"},
+                                   {"5aae01081f12a901", "5aaf01081f12aa01"},
+                                   {"6163741274", "6163741275"},
+                                   {"2244a9059cbb", "2245a9059cbb"},
+                                   {"07270e0070f0", "07270e000070f0"}};
+        for (const auto& l : longer) {
+          EXPECT_NE(std::string::npos, hex.find(l[0])) << l[0];
+          hex.replace(hex.find(l[0]), strlen(l[0]), l[1]);
+        }
       }
       return wire(MessageType_MessageType_TronSignTx, hex, "07270e0070",
                   "07270e0170", "07270dff70");
@@ -6240,6 +6257,136 @@ TEST_F(ContactBookSigning, NearSwapStreamedTransferRequiresCompleteData) {
   }
 }
 
+// Solidity contracts ignore trailing calldata and old ones mask the recipient
+// word, so these still pay the deposit. None is the plain transfer an order
+// can be compared with.
+TEST_F(ContactBookSigning, NearSwapMalformedTransferIsRefused) {
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  struct RestorePolicy {
+    ~RestorePolicy() { storage_setPolicy("AdvancedMode", false); }
+  } restore;
+  const auto order = verifiedOrder("usdceth-zec");
+  const struct {
+    const char* name;
+    unsigned total, first;
+    bool dirty, value;
+  } cases[] = {{"trailing byte", 69, 69, false, false},
+               {"trailing byte in a later chunk", 69, 68, false, false},
+               {"trailing word", 100, 100, false, false},
+               {"dirty recipient word", 68, 68, true, false},
+               {"with ETH", 68, 68, false, true}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    auto tx = contactTx(order.deposit.token);
+    tx.value.size = c.value ? 1 : 0;
+    tx.value.bytes[0] = 1;
+    tx.has_data_length = tx.has_data_initial_chunk = true;
+    tx.data_length = c.total;
+    tx.data_initial_chunk.size = c.first;
+    auto data = tx.data_initial_chunk.bytes;
+    memset(data, 0, 100);
+    memcpy(data, "\xa9\x05\x9c\xbb", 4);
+    if (c.dirty) data[4] = 1;
+    ASSERT_TRUE(near_swap_evm_address(order.deposit.address, data + 16));
+    const auto amount = orderUnits(order, 1);
+    std::copy(amount.begin(), amount.end(), data + 36);
+    for (bool loaded : {false, true}) {
+      SCOPED_TRACE(loaded);
+      if (loaded) {
+        loadOrder(namedOrder("usdceth-zec"));
+        ASSERT_TRUE(contact_book_is_order());
+      }
+      fsm_test_clearLastFailure();
+      ASSERT_TRUE(kkconfirm_preload(12, 1));
+      bool requested = false, signed_tx = false;
+      kk_test_set_message_hook([&](MessageType id, const void* msg) {
+        if (id != MessageType_MessageType_EthereumTxRequest) return;
+        const auto* reply = static_cast<const EthereumTxRequest*>(msg);
+        requested |= reply->has_data_length;
+        signed_tx |= reply->has_signature_r && reply->has_signature_s;
+      });
+      receiveMessage(MessageType_MessageType_EthereumSignTx,
+                     EthereumSignTx_fields, &tx);
+      if (requested) {
+        EthereumTxAck ack = {};
+        ack.has_data_chunk = true;
+        ack.data_chunk.size = c.total - c.first;
+        receiveMessage(MessageType_MessageType_EthereumTxAck,
+                       EthereumTxAck_fields, &ack);
+      }
+      kk_test_set_message_hook({});
+      kkconfirm_drain();
+      EXPECT_EQ(!loaded, signed_tx);
+      EXPECT_EQ(loaded ? FailureType_Failure_SyntaxError : 0,
+                fsm_test_lastFailureCode())
+          << fsm_test_lastFailureMessage();
+      EXPECT_FALSE(ethereum_signing_isInProgress());
+      expectEmptySlot();
+    }
+  }
+}
+
+// TRON takes such a call only as unverified data, where nothing is compared.
+TEST_F(ContactBookSigning, NearSwapMalformedTronTransferIsRefused) {
+  const auto order = verifiedOrder("usdttrx-eth");
+  struct Restore {
+    ~Restore() {
+      malformedTron = 0;
+      storage_setPolicy("AdvancedMode", false);
+    }
+  } restore;
+  for (bool advanced : {false, true}) {
+    ASSERT_TRUE(storage_setPolicy("AdvancedMode", advanced));
+    for (int shape : {1, 2}) {
+      SCOPED_TRACE(shape);
+      malformedTron = shape;
+      const auto baseline = runPayment(Payment::Trc20, order);
+      EXPECT_TRUE(baseline.signed_tx) << fsm_test_lastFailureMessage();
+      // An order on another chain says nothing about a TRON request.
+      loadOrder(namedOrder("eth-zec"));
+      EXPECT_TRUE(runPayment(Payment::Trc20, order).signed_tx);
+      loadOrder(namedOrder("usdttrx-eth"));
+      ASSERT_TRUE(contact_book_is_order());
+      const auto run = runPayment(Payment::Trc20, order);
+      expectRefusal(run);
+      EXPECT_FALSE(run.signed_tx);
+      expectEmptySlot();
+    }
+  }
+}
+
+#if ZCASH_PRIVACY
+// A viewing key goes only to the connection that asked for it.
+TEST_F(ContactBookSigning, UsbResetCancelsTheZcashViewingKeyExport) {
+  ZcashGetOrchardFVK request = {};
+  request.has_account = true;
+  for (bool interrupted : {false, true}) {
+    SCOPED_TRACE(interrupted);
+    ASSERT_TRUE(kkconfirm_preload(1, 1));
+    int keys = 0, prompts = 0;
+    kk_test_set_message_hook([&](MessageType id, const void*) {
+      keys += id == MessageType_MessageType_ZcashOrchardFVK;
+      prompts += id == MessageType_MessageType_ButtonRequest;
+    });
+    bool reset = false;
+    kk_test_set_poll_hook([&] {
+      if (interrupted && prompts && !reset) {
+        reset = true;
+        msg_transport_reset();
+      }
+    });
+    receiveMessage(MessageType_MessageType_ZcashGetOrchardFVK,
+                   ZcashGetOrchardFVK_fields, &request);
+    kk_test_set_poll_hook({});
+    kk_test_set_message_hook({});
+    kkconfirm_drain();
+    EXPECT_EQ(interrupted, reset);
+    EXPECT_EQ(1, prompts);
+    EXPECT_EQ(interrupted ? 0 : 1, keys);
+  }
+}
+#endif
+
 TEST_F(ContactBookSigning, NearSwapAnotherAmountIsRefused) {
   for (const auto& c : matched) {
     for (int delta : {1, -1}) {
@@ -6437,10 +6584,10 @@ TEST_F(ContactBookSigning, NearSwapSolanaOrderIsKnown) {
     loadOrder(namedOrder(pair));
     ASSERT_TRUE(contact_book_is_order());
     EXPECT_EQ(std::string(pair).find("sol") != std::string::npos,
-              contact_book_is_sol_order());
+              contact_book_is_order_on(NEAR_SOL));
     contact_book_clear();
   }
-  EXPECT_FALSE(contact_book_is_sol_order());
+  EXPECT_FALSE(contact_book_is_order_on(NEAR_SOL));
 }
 
 TEST_F(ContactBookSigning, NearSwapPollBetweenOutputs) {

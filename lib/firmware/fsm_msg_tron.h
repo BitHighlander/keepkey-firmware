@@ -288,7 +288,10 @@ void fsm_msgTronSignTx(TronSignTx* msg) {
     }
     char expires[32];
     eip712_format_utc(expiration / 1000, expires, sizeof(expires));
-    if ((!storage_isPolicyEnabled("AdvancedMode") &&
+    /* Nothing here can be compared with a 1Click order on TRON: refused. */
+    if ((contact_book_is_order_on(NEAR_TRX) &&
+         !contact_book_refuse_request()) ||
+        (!storage_isPolicyEnabled("AdvancedMode") &&
          !tron_confirmUnverified(msg->raw_data.bytes, msg->raw_data.size)) ||
         !confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON Blind Sign",
                  "Sign %u-byte TRON transaction?\nFrom: %s\nExpires: %s",

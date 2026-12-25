@@ -1366,7 +1366,7 @@ void fsm_msgZcashSignPCZT(const ZcashSignPCZT* msg) {
   }
 }
 
-void fsm_msgZcashGetOrchardFVK(const ZcashGetOrchardFVK* msg) {
+static void zcash_orchard_fvk(const ZcashGetOrchardFVK* msg) {
   RESP_INIT(ZcashOrchardFVK);
 
   CHECK_INITIALIZED
@@ -1427,6 +1427,12 @@ void fsm_msgZcashGetOrchardFVK(const ZcashGetOrchardFVK* msg) {
 
   msg_write(MessageType_MessageType_ZcashOrchardFVK, resp);
   layoutHome();
+}
+
+void fsm_msgZcashGetOrchardFVK(const ZcashGetOrchardFVK* msg) {
+  zcash_exporting = true;
+  zcash_orchard_fvk(msg);
+  zcash_exporting = false;
 }
 
 void fsm_msgZcashDisplayAddress(const ZcashDisplayAddress* msg) {

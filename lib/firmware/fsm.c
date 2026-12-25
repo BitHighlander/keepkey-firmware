@@ -597,6 +597,10 @@ static bool reject_stale_continuation(const char* text) {
  * without owning the arena. */
 static bool monero_initializing;
 #endif
+#if ZCASH_PRIVACY
+/* A viewing-key export is waiting for a PIN or its confirmation. */
+static bool zcash_exporting;
+#endif
 /* The preload is local until the last approval. Interrupt its prompt even
  * before an order exists in the contact slot. */
 static bool near_reviewing, near_interrupted;
@@ -608,6 +612,9 @@ bool keepkey_transport_interrupted(void) {
   solana_review_interrupt();
 #if MONERO_SIGNING
   if (monero_session_invalidate() || monero_initializing) return true;
+#endif
+#if ZCASH_PRIVACY
+  if (zcash_exporting) return true;
 #endif
   return near_interrupted || solana_review_interrupted();
 }

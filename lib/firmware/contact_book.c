@@ -121,8 +121,8 @@ void contact_book_store_order(const NearDeposit* deposit) {
 
 bool contact_book_is_order(void) { return is_order; }
 
-bool contact_book_is_sol_order(void) {
-  return is_order && proof.order.source->kind == NEAR_SOL;
+bool contact_book_is_order_on(NearKind kind) {
+  return is_order && proof.order.source->kind == kind;
 }
 
 bool contact_book_confirm_evm(uint32_t chain, const uint8_t recipient[20]) {

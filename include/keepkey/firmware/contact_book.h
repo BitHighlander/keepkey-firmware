@@ -84,8 +84,8 @@ static inline bool contact_book_covered(void) { return false; }
 #include "keepkey/firmware/near_swap.h"
 void contact_book_store_order(const NearDeposit* deposit);
 bool contact_book_is_order(void);
-/* An order whose deposit is on Solana. */
-bool contact_book_is_sol_order(void);
+/* An order whose deposit is on this kind of chain. */
+bool contact_book_is_order_on(NearKind kind);
 /* The payment to the recipient of the next confirm call: its token (contract
  * or mint, NULL for the coin) and big-endian base units, at most 32 bytes.
  * When the order's amount is known, that call refuses another asset or amount

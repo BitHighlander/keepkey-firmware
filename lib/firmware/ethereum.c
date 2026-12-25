@@ -1321,11 +1321,11 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       erc7730_workflow_allowance_checked(erc7730_workflow_state());
   const size_t selector_bytes =
       msg->data_initial_chunk.size < 4 ? msg->data_initial_chunk.size : 4;
-  /* The order compares both transfer words before requesting more data.
-   * Even a split selector must not send a payment down the raw-call path. */
-  if (data_total == 68 && msg->data_initial_chunk.size < data_total &&
-      msg->to.size == 20 && contact_book_is_order() &&
-      !memcmp(msg->data_initial_chunk.bytes, transfer_prefix, selector_bytes)) {
+  /* The order compares both words of a plain transfer. A split, padded, dirty
+   * or payable one must not take a payment down the raw-call path. */
+  if (data_total && msg->to.size == 20 && contact_book_is_order() &&
+      !memcmp(msg->data_initial_chunk.bytes, transfer_prefix, selector_bytes) &&
+      !(data_total == 68 && ethereum_isStandardERC20Transfer(msg))) {
     fsm_sendFailure(FailureType_Failure_SyntaxError,
                     _("Data arrived in a shape the device will not sign"));
     ethereum_signing_abort();
