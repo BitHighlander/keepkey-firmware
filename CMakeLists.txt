@@ -25,7 +25,14 @@ else()
   option(KK_ZCASH_PRIVACY "Build Zcash privacy support" ON)
 endif()
 
+# Full device and emulator builds compile the Monero signing primitives
+# (BP+ prover, CLSAG signer); never in Bitcoin-only builds.
+if(KK_BITCOIN_ONLY)
   set(KK_MONERO OFF)
+else()
+  option(KK_MONERO "Build the Monero signing primitives" ON)
+endif()
+
 # When building the dylib, every static lib it links (kkfirmware, kkboard,
 # trezorcrypto, kkrand, kktransport, qrcodegenerator, SecAESSTM32, ...) must
 # itself be compiled with -fPIC. macOS happens to be lenient and will produce
@@ -121,7 +128,13 @@ endif()
 add_definitions(-DUSE_KECCAK=1)
 add_definitions(-DUSE_GRAPHENE=0)
 add_definitions(-DUSE_CARDANO=0)
-add_definitions(-DUSE_MONERO=0)
+# trezor-crypto's Monero primitives (monero/xmr.c) back the BP+ prover and
+# CLSAG signer.
+if(KK_MONERO)
+  add_definitions(-DUSE_MONERO=1)
+else()
+  add_definitions(-DUSE_MONERO=0)
+endif()
 add_definitions(-DUSE_NEM=0)
 # Groestlcoin was dropped in 7.17: no coin uses Groestl hashing any more.
 add_definitions(-DUSE_GROESTL=0)
@@ -183,7 +196,9 @@ else()
   add_definitions(-DZCASH_PRIVACY=0)
 endif()
 
-  add_definitions(-DMONERO_SIGNING=0)
+# KK_MONERO builds the signing primitives only; no Monero signing handler is
+# compiled, so the Monero signing capability stays off.
+add_definitions(-DMONERO_SIGNING=0)
 if("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
   add_definitions(-DDEBUG_ON)
   add_definitions(-DMEMORY_PROTECT=0)

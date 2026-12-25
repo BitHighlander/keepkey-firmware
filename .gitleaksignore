@@ -13,3 +13,36 @@ ae5c38605cc548dcce0c9d83e796eabe834956f4:bootloader/local/baremetal/bootloader_m
 
 # Test wallet data from 2014
 e257a3ad1745bc2dffb38eae0f40dc52ba7de4a6:keepkey_app/test/keepkey_wallet.dat:generic-api-key:7
+
+# feat/717-tron first commit: public TRON mainnet transaction IDs and raw
+# transaction bytes in test vectors, flagged because the vector names held
+# the word "token". Renamed in the next commit. Not credentials.
+240271f2c205e4f510b3a0a8687c860e032ef543:scripts/tron_vectors.py:generic-api-key:35
+240271f2c205e4f510b3a0a8687c860e032ef543:scripts/tron_vectors.py:generic-api-key:36
+240271f2c205e4f510b3a0a8687c860e032ef543:unittests/firmware/tron_vectors.h:generic-api-key:26
+240271f2c205e4f510b3a0a8687c860e032ef543:unittests/firmware/tron_vectors.h:generic-api-key:27
+
+# 7.17 ERC-7730 embedded-call vectors: a public ERC-20 contract address
+# (0x8292bb45...17ed, the token of mainnet tx 0x1084535e...) next to the
+# word "token". Not a credential.
+8ea25a5528298298e42a6ca33be4668c97e72427:scripts/erc7730/gen_embedded_vectors.py:generic-api-key:31
+8ea25a5528298298e42a6ca33be4668c97e72427:unittests/firmware/erc7730_embedded_vectors.h:generic-api-key:18
+
+# Public USDC mint used as a pager test string (renamed to mint in the next commit); reviewed 2026-12-10
+4bdc1540297c5d69c0360c7dec39d04ec4971821:unittests/board/board.cpp:generic-api-key:552
+
+# Clear-sign coverage fixtures (cov/integration), reviewed 2026-12-10.
+# The CoW values below are public 20-byte token contract addresses.
+# real-data.json order fields sellToken/buyToken of public CoW orders on
+# Ethereum mainnet: line 12 USDT (0xdac17f95...1ec7), 13 and 57 USDC
+# (0xa0b86991...eb48), 34 ONDO (0xfaba6f8e...9be3), 56 WETH (0xc02aaa39...6cc2),
+# 78 WBTC (0x2260fac5...c599), 79 cbBTC (0xcbb7c000...33bf).
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:12
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:13
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:34
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:56
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:57
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:78
+9d3a2f518e441f77e4a71012a8f189165c11b652:scripts/emulator/typed_data_coverage/fixtures/real-data.json:generic-api-key:79
+# gen_evm_routers_fixture.py line 28 names the Base router fixture ur-uniswap-v212-8453.
+a4ab62b04138593997538c8117e08edb9b1890a2:scripts/emulator/gen_evm_routers_fixture.py:generic-api-key:28
