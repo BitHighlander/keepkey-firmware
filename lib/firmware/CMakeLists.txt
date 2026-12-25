@@ -90,9 +90,16 @@ if(KK_MONERO)
       monero/crypto_rng.c)
 endif()
 
-# The CONFIDENTIAL signing arena (signing_session.h). Zcash is its only user
-# while MONERO_SIGNING is 0.
-if(${KK_ZCASH_PRIVACY})
+# Monero: full builds only. The Monero sources need the trezor-crypto Monero
+# primitives, which are compiled only with USE_MONERO=1.
+if(${KK_MONERO})
+  list(APPEND sources monero.c monero_key_image.c monero_tx.c)
+  set_source_files_properties(monero.c monero_key_image.c monero_tx.c
+      PROPERTIES COMPILE_OPTIONS "-U__SSE__;-U__MMX__")
+endif()
+
+# The CONFIDENTIAL arena that Zcash and Monero share.
+if(${KK_ZCASH_PRIVACY} OR ${KK_MONERO})
   list(APPEND sources signing_session.c)
 endif()
 

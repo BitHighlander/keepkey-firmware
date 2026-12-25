@@ -27,6 +27,9 @@
 #include "keepkey/firmware/app_layout.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
+#if MONERO_SIGNING
+#include "keepkey/firmware/monero.h"
+#endif
 #include "keepkey/firmware/storage.h"
 #if !BITCOIN_ONLY
 #include "keepkey/firmware/solana_review.h"
@@ -237,6 +240,9 @@ void leave_home(void) {
  *     none
  */
 void toggle_screensaver(void) {
+#if MONERO_SIGNING
+  monero_session_expire();
+#endif
   /* Auto-lock is a session boundary even while the device is waiting for the
    * host between streamed signing messages. Confirmation handlers block the
    * main loop, so this check cannot interrupt a button hold. Only the user

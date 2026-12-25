@@ -8,6 +8,7 @@ services:
       # CI passes the base image it resolved (GHCR mirror, else Docker Hub);
       # unset, the Dockerfile's digest-pinned default applies.
       args:
+        - coinsupport=${COINSUPPORT:-}
         - BASE_IMAGE
     environment:
       # Certified test fixtures are signed by the alpha root (set by CI).
@@ -32,9 +33,11 @@ services:
       retries: 40
       start_period: 3s
   python-keepkey:
-    # Named so CI can build every service once (`docker compose build`) and
-    # then `up` without --build, which would otherwise rebuild kkemu — the
-    # expensive one.
+    # Named so a local run can build every service once (`docker compose
+    # build`) and then `up` without --build, which would otherwise rebuild
+    # kkemu — the expensive one. CI does not use Compose: build-python-tests
+    # builds this image, python-workers runs it, and python-integration-tests
+    # merges their results on the runner.
     image: kktech/kkemu-tests:latest
     build:
       context: '../../'
@@ -53,7 +56,9 @@ services:
     environment:
       KK_CI_REHEARSAL: ${KK_CI_REHEARSAL:-}
       # full | bitcoin-only, declared by the caller; the test script refuses
-      # to run without it rather than inferring it from the device.
+      # to run without it rather than inferring it from the device. The report
+      # gate reads the same variable, so the product CI intended to build is
+      # never inferred from Features (firmware identity is itself under test).
       KK_FIRMWARE_VARIANT: ${KK_FIRMWARE_VARIANT:-}
       KK_EMULATOR_BIN: /kkemu-emulator-bin/kkemu
       # Inherited by the emulators the storage tests restart.
@@ -63,9 +68,12 @@ services:
     depends_on:
       kkemu:
         condition: service_healthy
+      firmware-unit:
+        condition: service_completed_successfully
   firmware-unit:
-    # CI's python-integration job runs this service for the native unit
-    # reports and to publish the emulator binary the storage tests restart.
+    # Local Compose uses this service for native reports and the tools
+    # volume. CI runs the native job separately and extracts worker tools
+    # directly from the emulator image.
     image: kktech/kkemu:latest
     build:
       context: '../../'
@@ -73,6 +81,7 @@ services:
       # CI passes the base image it resolved (GHCR mirror, else Docker Hub);
       # unset, the Dockerfile's digest-pinned default applies.
       args:
+        - coinsupport=${COINSUPPORT:-}
         - BASE_IMAGE
     volumes:
       - test-reports:/kkemu/test-reports:rw
