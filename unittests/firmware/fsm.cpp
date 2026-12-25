@@ -6370,6 +6370,62 @@ TEST_F(ContactBookSigning, NearSwapUnknownSolanaInstructionIsRefused) {
   }
 }
 
+// Keys of a lookup table the host resolved are not proven, so a payment that
+// uses one cannot be compared either.
+TEST_F(ContactBookSigning, NearSwapHostLookupTableIsRefused) {
+  const auto order = verifiedOrder("sol-zec");
+  SolanaSignTx tx = {};
+  const uint32_t path[] = {0x8000002c, 0x800001f5, 0x80000000, 0x80000000};
+  tx.address_n_count = 4;
+  memcpy(tx.address_n, path, sizeof(path));
+  // v0: the signer and the System program, then a transfer to entry 0 of the
+  // table, which the host says is the deposit.
+  std::vector<uint8_t> raw = {SOL_VERSION_FLAG, 1, 0, 1, 2};
+  uint8_t signer[32], deposit[32];
+  size_t n = 32;
+  ASSERT_TRUE(b58tobin(signer, &n, order.refund));
+  n = 32;
+  ASSERT_TRUE(b58tobin(deposit, &n, order.deposit.address));
+  raw.insert(raw.end(), signer, signer + 32);
+  raw.insert(raw.end(), 32, 0);     // System program
+  raw.insert(raw.end(), 32, 0x44);  // blockhash
+  const uint8_t transfer[] = {1, 1, 2, 0, 2, 12, 2, 0, 0, 0};
+  raw.insert(raw.end(), transfer, transfer + sizeof(transfer));
+  uint64_t amount = orderUnits64(order, 1);
+  for (int i = 0; i < 8; i++, amount >>= 8) raw.push_back((uint8_t)amount);
+  raw.push_back(1);
+  raw.insert(raw.end(), 32, 0x55);  // table
+  raw.insert(raw.end(), {1, 0, 0});
+  tx.has_raw_tx = true;
+  tx.raw_tx.size = raw.size();
+  std::copy(raw.begin(), raw.end(), tx.raw_tx.bytes);
+  tx.lut_account_count = 1;
+  tx.lut_account[0].size = 32;
+  memcpy(tx.lut_account[0].bytes, deposit, 32);
+  for (const char* pair : {"", "eth-zec", "sol-zec"}) {
+    SCOPED_TRACE(pair);
+    const bool refused = !strcmp(pair, "sol-zec");
+    if (*pair) {
+      loadOrder(namedOrder(pair));
+      ASSERT_TRUE(contact_book_is_order());
+    }
+    fsm_test_clearLastFailure();
+    ASSERT_TRUE(kkconfirm_preload(20, 0));
+    bool signed_tx = false;
+    kk_test_set_message_hook([&](MessageType id, const void*) {
+      signed_tx |= id == MessageType_MessageType_SolanaSignedTx;
+    });
+    receiveMessage(MessageType_MessageType_SolanaSignTx, SolanaSignTx_fields,
+                   &tx);
+    kk_test_set_message_hook({});
+    kkconfirm_drain();
+    EXPECT_EQ(!refused, signed_tx);
+    EXPECT_STREQ(refused ? "Refused: not the signed 1Click payment" : "",
+                 fsm_test_lastFailureMessage());
+    expectEmptySlot();
+  }
+}
+
 // A blind TON request is refused for an order of the coin. A token order can
 // be paid only that way, so it is still reviewed as blind.
 TEST_F(ContactBookSigning, NearSwapBlindTonRequestIsRefused) {

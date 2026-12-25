@@ -1046,11 +1046,12 @@ static void solana_request_refresh(const uint8_t digest[32],
   memzero(resp, sizeof(*resp));
 }
 
-/* An instruction the device cannot read may pay a 1Click order's deposit, or
- * anyone else, any amount: with an order on Solana loaded it is refused. */
+/* An instruction the device cannot read, or one with host-supplied lookup
+ * table keys, may pay a 1Click order's deposit, or anyone else, any amount:
+ * with an order on Solana loaded it is refused. */
 static bool solana_refuse_unknown(const SolanaParsedTx* tx) {
   if (!contact_book_is_order_on(NEAR_SOL)) return false;
-  bool unknown = tx->num_instructions == 0;
+  bool unknown = tx->num_instructions == 0 || tx->lut_unverified;
   for (int i = 0; i < tx->num_instructions; i++)
     unknown |= tx->instructions[i].type == SOL_INSTR_UNKNOWN;
   return unknown && !contact_book_refuse_request();
