@@ -23,7 +23,7 @@ unset CDPATH
 #   0x00  4  magic 'KPKY'      0x08  1  sig_index1     0x40  64  signature 1
 #   0x04  4  codelen (LE)      0x09  1  sig_index2     0x80  64  signature 2
 #                              0x0A  1  sig_index3     0xC0  64  signature 3
-#                              0x0B  1  sig_flag
+#                              0x0B  1  sig_flag      0x0C  4  meta_flags
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 set -euo pipefail
 
@@ -174,7 +174,7 @@ self_test() {
   # alpha root is alpha-only and must never reach a production release.
   printf 'KPKY\100\000\000\000' > "$e/firmware.keepkey.v0.0.0.bin"
   dd if=/dev/zero bs=1 count=248 >> "$e/firmware.keepkey.v0.0.0.bin" 2>/dev/null
-  printf '\001\002\003' | dd of="$e/firmware.keepkey.v0.0.0.bin" bs=1 seek=8 conv=notrunc 2>/dev/null
+  printf '\001\002\003\001' | dd of="$e/firmware.keepkey.v0.0.0.bin" bs=1 seek=8 conv=notrunc 2>/dev/null
   sign_slot "$e/firmware.keepkey.v0.0.0.bin" 0
   sign_slot "$e/firmware.keepkey.v0.0.0.bin" 1
   sign_slot "$e/firmware.keepkey.v0.0.0.bin" 2
@@ -187,6 +187,12 @@ self_test() {
   printf 'f%s0' "$ALPHA_CLEARSIGN_ROOT_HEX" | xxd -r -p |
     dd of="$app.bin" bs=1 seek=256 conv=notrunc 2>/dev/null
   sh "$0" --require-signed "$e" 0.0.0 full >/dev/null || fail "half-byte root match"
+  # The signatures do not cover these header bytes, and the bootloader obeys them.
+  for flags in '\000\000' '\007\000' '\001\001'; do
+    printf "$flags" | dd of="$app.bin" bs=1 seek=11 conv=notrunc 2>/dev/null
+    expect_refusal "sig_flag must be 1 and meta_flags 0" --require-signed "$e" 0.0.0 full
+  done
+  printf '\001\000' | dd of="$app.bin" bs=1 seek=11 conv=notrunc 2>/dev/null
   echo invalid > "$app.elf"
   sh "$0" --require-signed "$e" 0.0.0 full >/dev/null 2>&1 && fail "invalid full ELF accepted"
   rm "$app.elf"
@@ -336,7 +342,17 @@ for f in "${artifacts[@]}"; do
     exit 1
   fi
   APPS=$((APPS + 1))
-  has_quorum "$f" || UNSIGNED=1
+  if ! has_quorum "$f"; then
+    UNSIGNED=1
+  elif [ "$REQUIRE_SIGNED" -eq 1 ]; then
+    # Outside the signed payload: sig_flag 0 makes the bootloader erase storage
+    # on update, and meta_flags bit 0 keeps it in update mode. See header.s.
+    FLAGS=$(od -v -An -tx1 -j11 -N5 "$f" | tr -d ' \n')
+    if [ "$FLAGS" != 0100000000 ]; then
+      echo "ERROR: '$f': sig_flag must be 1 and meta_flags 0 (bytes 11-15: $FLAGS)" >&2
+      exit 1
+    fi
+  fi
 done
 
 if [ "$APPS" -ne 1 ]; then

@@ -96,7 +96,8 @@
 
 /* out = Keccak256(pad32(domain) || le32(len) || secret || le32(len) ||
  *                 transcript || rng32), rng32 from random_buffer_checked().
- * domain is 1 to 32 bytes. Both lengths must fit in uint32_t.
+ * domain is 1 to 32 bytes. Both lengths must fit in uint32_t. out is cleared
+ * first, so it must not overlap secret or transcript.
  * Also used for other transaction secrets such as the per-transaction master
  * key. On invalid arguments or a failed draw, returns false and zeros out
  * when supplied. */
