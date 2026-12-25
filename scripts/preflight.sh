@@ -18,7 +18,8 @@ python3 -B scripts/preflight_checks.py whitespace ||
 step "submodules pinned and clean"
 # Local qualification must run the pinned dependencies CI runs. A dirty or
 # moved submodule makes a local pass describe a tree CI never builds.
-if ! pins=$(git submodule status); then
+# A nested one may stay uninitialised, as in CI, but not be moved.
+if ! pins=$(git submodule status && git submodule status --recursive | sed '/^-/d'); then
   fail "cannot inspect submodule pins"
 elif printf '%s\n' "$pins" | grep '^[-+U]'; then
   fail "submodule not at its pinned commit (or not initialised)"

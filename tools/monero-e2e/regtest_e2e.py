@@ -162,10 +162,11 @@ def main():
 
     processes, checks, report = [], [], {'transactions': []}
     report['sha256'] = {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in (args.bin_dir / 'monerod',
-                     args.bin_dir / 'monero-wallet-rpc', args.kkemu,
-                     args.adapter)}
+        role: hashlib.sha256(path.read_bytes()).hexdigest()
+        for role, path in {
+            'monerod': args.bin_dir / 'monerod',
+            'monero-wallet-rpc': args.bin_dir / 'monero-wallet-rpc',
+            'kkemu': args.kkemu, 'plan-adapter': args.adapter}.items()}
 
     def start(name, command, cwd=out, env=None):
         with open(out / (name + '.process.log'), 'w') as log:
