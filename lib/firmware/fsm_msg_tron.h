@@ -117,9 +117,11 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
     case TRON_TX_TRANSFER:
       tron_formatAmount(amount_str, sizeof(amount_str), p->amount);
       return tron_addressFromBytes(p->to, to_str, sizeof(to_str)) &&
+             contact_book_pay_u64(NULL, 0, p->amount) &&
              contact_book_confirm_address("tron:0x2b6653dc", to_str) &&
-             confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON",
-                     "Send %s to %s?", amount_str, to_str);
+             (contact_book_covered() ||
+              confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON",
+                      "Send %s to %s?", amount_str, to_str));
     case TRON_TX_FREEZE_V2:
       tron_formatAmount(amount_str, sizeof(amount_str), p->amount);
       return confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON Stake",
@@ -148,9 +150,12 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
                  "Token contract %s", contract_str))
       return false;
   }
-  if (!approve && token &&
-      !contact_book_confirm_address("tron:0x2b6653dc", to_str))
+  if (!approve && (token || contact_book_is_order()) &&
+      !(contact_book_pay(p->contract, TRON_RAW_ADDRESS_SIZE, p->trc20_amount,
+                         32) &&
+        contact_book_confirm_address("tron:0x2b6653dc", to_str)))
     return false;
+  const bool covered = !approve && contact_book_covered();
   const char* asset = approve && token ? token->symbol : NULL;
   if (asset && ethereum_allowanceAmountIsUnlimited(p->trc20_amount)) {
     return confirm(ButtonRequestType_ButtonRequest_SignTx, "UNLIMITED approval",
@@ -171,8 +176,9 @@ static bool tron_confirmParsed(const TronParsedTx* p, const TronToken* token) {
                            token ? "Allow %s to spend up to %s?"
                                  : "Allow %s amount or token ID: %s?",
                            to_str, amount_str)
-                 : confirm(ButtonRequestType_ButtonRequest_SignTx, title,
-                           "Send %s%s to %s?", amount_str, units, to_str);
+                 : covered ||
+                       confirm(ButtonRequestType_ButtonRequest_SignTx, title,
+                               "Send %s%s to %s?", amount_str, units, to_str);
 }
 
 /* The warning, and the contract call when raw_data states one unambiguously. */
@@ -282,7 +288,10 @@ void fsm_msgTronSignTx(TronSignTx* msg) {
     }
     char expires[32];
     eip712_format_utc(expiration / 1000, expires, sizeof(expires));
-    if ((!storage_isPolicyEnabled("AdvancedMode") &&
+    /* Nothing here can be compared with a 1Click order on TRON: refused. */
+    if ((contact_book_is_order_on(NEAR_TRX) &&
+         !contact_book_refuse_request()) ||
+        (!storage_isPolicyEnabled("AdvancedMode") &&
          !tron_confirmUnverified(msg->raw_data.bytes, msg->raw_data.size)) ||
         !confirm(ButtonRequestType_ButtonRequest_SignTx, "TRON Blind Sign",
                  "Sign %u-byte TRON transaction?\nFrom: %s\nExpires: %s",

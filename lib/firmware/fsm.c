@@ -558,19 +558,38 @@ static bool reject_stale_continuation(const char* text) {
   return false;
 }
 
-#if !BITCOIN_ONLY
+/* A Zcash viewing key or a CipherKeyValue result is waiting for a PIN or its
+ * confirmation. A USB reset cancels it: the next connection never asked. */
+static bool secret_pending;
+
+#if BITCOIN_ONLY
+bool keepkey_transport_interrupted(void) { return secret_pending; }
+#else
 #if MONERO_SIGNING
 /* An init or a view-key export can be waiting for a PIN or a confirmation
  * without owning the arena. */
 static bool monero_initializing;
 #endif
+/* The preload is local until the last approval. Interrupt its prompt even
+ * before an order exists in the contact slot. */
+static bool near_reviewing, near_interrupted;
 
 bool keepkey_transport_interrupted(void) {
+  if (near_reviewing || (contact_book_is_order() && contact_book_consuming()))
+    near_interrupted = true;
+  if (contact_book_is_order()) contact_book_clear();
   solana_review_interrupt();
 #if MONERO_SIGNING
   if (monero_session_invalidate() || monero_initializing) return true;
 #endif
-  return solana_review_interrupted();
+  return secret_pending || near_interrupted || solana_review_interrupted();
+}
+
+void fsm_abort_interrupted_order(void) {
+  if (!near_interrupted) return;
+  near_interrupted = false;
+  fsm_abort_signing_workflows();
+  layoutHome();
 }
 #endif
 
@@ -602,6 +621,7 @@ static bool fsm_dispatchGate(MessageType msg_id) {
       break;
   }
   if (msg_id != MessageType_MessageType_GetFeatures &&
+      msg_id != MessageType_MessageType_NearSwapOrder &&
       msg_id != MessageType_MessageType_EthereumTxMetadata &&
       msg_id != MessageType_MessageType_LoadClearsignSigner &&
       msg_id != MessageType_MessageType_GetCoinTable) {
@@ -612,6 +632,12 @@ static bool fsm_dispatchGate(MessageType msg_id) {
     case MessageType_MessageType_GetFeatures:
     case MessageType_MessageType_GetCoinTable:
     case MessageType_MessageType_Ping:
+#if !BITCOIN_ONLY
+      /* A poll invalidates an unused order. A signer already consuming it
+       * still needs the match history for every subsequent output. */
+      if (contact_book_is_order() && !contact_book_consuming())
+        contact_book_clear();
+#endif
       return true;
     case MessageType_MessageType_TxAck:
       if (!signing_is_active())
@@ -629,6 +655,11 @@ static bool fsm_dispatchGate(MessageType msg_id) {
     case MessageType_MessageType_SolanaReviewFinish:
       if (!solana_review_active())
         return reject_stale_continuation("No pending Solana review");
+      return true;
+    case MessageType_MessageType_NearSwapOrder:
+      if (fsm_workflowInProgress())
+        return reject_stale_continuation("Order not allowed during signing");
+      fsm_abort_signing_workflows();
       return true;
     case MessageType_MessageType_EthereumTxMetadata:
       /* Metadata must arrive before signing starts: signed_metadata_process()
@@ -852,6 +883,8 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
   if (signing && !fsm_workflowInProgress()) layoutHome();
   auto_lock_if_due();
 #if !BITCOIN_ONLY
+  near_reviewing = msg_id == MessageType_MessageType_NearSwapOrder ||
+                   (contact_book_is_order() && contact_book_consuming());
   local_replays = 2;
 #endif
   return true;
@@ -859,6 +892,8 @@ bool keepkey_before_message_dispatch(MessageType msg_id) {
 
 void keepkey_after_message_dispatch(void) {
 #if !BITCOIN_ONLY
+  near_reviewing = false;
+  fsm_abort_interrupted_order();
   drain_local_replays();
   local_replays = 0;
   if (contact_book_consuming() && !fsm_workflowInProgress())
@@ -914,7 +949,8 @@ static void write_failure(FailureType code, const char* text) {
 
 void fsm_sendFailure(FailureType code, const char* text) {
 #if !BITCOIN_ONLY
-  if (contact_book_consuming()) contact_book_clear();
+  if (contact_book_refused()) text = "Refused: not the signed 1Click payment";
+  if (contact_book_consuming() || contact_book_is_order()) contact_book_clear();
 #endif
   write_failure(code, text);
 }
@@ -967,7 +1003,8 @@ static void abort_signing_engines(void) {
  * Messages that return earlier in keepkey_before_message_dispatch() keep it:
  * the status requests answered there (GetFeatures, GetCoinTable, unprotected
  * Ping), an active workflow's own acks, and the preload's own chunks and
- * consumers. */
+ * consumers. A loaded NEAR 1Click order survives status requests only while
+ * being consumed. */
 void fsm_abort_signing_workflows(void) {
   abort_signing_engines();
 #if !BITCOIN_ONLY
@@ -1017,6 +1054,7 @@ static void step_reply(MessageType id, const void* response) {
 #include "fsm_msg_tron.h"
 #include "fsm_msg_ton.h"
 #include "fsm_msg_solana.h"
+#include "fsm_msg_near_swap.h"
 /* After fsm_msg_solana.h: reuses its base58 helper and the KKSOLSC1 parser. */
 #include "fsm_msg_clearsign_attestor.h"
 #include "fsm_msg_hive.h"

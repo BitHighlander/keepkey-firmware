@@ -131,12 +131,14 @@ static bool ethereum_valueIsZero(const EthereumSignTx* msg) {
   return true;
 }
 
+/* transfer(address,uint256) selector followed by the address padding. */
+static const uint8_t transfer_prefix[16] = {0xa9, 0x05, 0x9c, 0xbb};
+
 bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg) {
   if (msg->has_to && msg->to.size == 20 && ethereum_valueIsZero(msg) &&
       msg->data_initial_chunk.size == 68 &&
-      memcmp(msg->data_initial_chunk.bytes,
-             "\xa9\x05\x9c\xbb\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-             16) == 0) {
+      memcmp(msg->data_initial_chunk.bytes, transfer_prefix,
+             sizeof(transfer_prefix)) == 0) {
     return true;
   }
   return false;
@@ -1319,6 +1321,16 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       erc7730_workflow_allowance_checked(erc7730_workflow_state());
   const size_t selector_bytes =
       msg->data_initial_chunk.size < 4 ? msg->data_initial_chunk.size : 4;
+  /* The order compares both words of a plain transfer. A split, padded, dirty
+   * or payable one must not take a payment down the raw-call path. */
+  if (data_total && msg->to.size == 20 && contact_book_is_evm_order(chain_id) &&
+      !memcmp(msg->data_initial_chunk.bytes, transfer_prefix, selector_bytes) &&
+      !(data_total == 68 && ethereum_isStandardERC20Transfer(msg))) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("Data arrived in a shape the device will not sign"));
+    ethereum_signing_abort();
+    return;
+  }
   if (msg->has_to && msg->to.size == 20 && data_total >= 4 &&
       !allowance_checked && msg->data_initial_chunk.size < 68 &&
       ethereum_isAllowanceSelector(msg->data_initial_chunk.bytes,
@@ -1479,6 +1491,8 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
                  !signed_metadata_available() &&
                  erc7730_workflow_state()->phase == ERC7730_WORKFLOW_IDLE &&
                  (token == NULL ? data_total == 0 : token != UnknownToken);
+  const bool order = contact_book_is_order();
+  if (order) contact = false;
   const uint8_t* recipient = NULL;
   const char* call_title = NULL;
   if (needs_confirm) {
@@ -1540,7 +1554,24 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
       title = "Send";
       BRT = ButtonRequestType_ButtonRequest_ConfirmOutput;
     }
-    if (!confirm(BRT, title, "%s", confirm_body_message)) {
+    /* A transfer's word is its amount: the contract names the token. */
+    const bool deposit = order && !is_approve && wanchain_tx_type == 0 &&
+                         msg->has_chain_id && msg->to.size == 20 &&
+                         (data_total == 0 || token);
+    /* Any other request whose contract is the deposit (calldata, a Wanchain
+     * type) never pays it as signed, so it is refused. */
+    if ((order && msg->to.size == 20 &&
+         !((deposit
+                ? contact_book_pay(token ? msg->to.bytes : NULL, token ? 20 : 0,
+                                   token ? msg->data_initial_chunk.bytes + 36
+                                         : msg->value.bytes,
+                                   token ? 32 : msg->value.size)
+                : contact_book_refuse()) &&
+           contact_book_confirm_evm(chain_id,
+                                    deposit ? recipient : msg->to.bytes))) ||
+        // cppcheck-suppress knownConditionTrueFalse
+        (!(deposit && contact_book_covered()) &&
+         !confirm(BRT, title, "%s", confirm_body_message))) {
       contact_book_clear();
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Signing cancelled by user");

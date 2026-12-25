@@ -1,6 +1,14 @@
 # Keep the pinned implementation and word ordering. Build the re-packed
 # translation unit in the build tree so the submodule stays pristine.
 set(crypto_dir "${CMAKE_CURRENT_SOURCE_DIR}/trezor-firmware/crypto")
+if(NOT KK_BITCOIN_ONLY)
+  # 1Click uses Ed25519 verification on the ARM device. Use the pinned
+  # library's small-window verification path instead of pulling a 3,840-byte
+  # public basepoint table into flash. This option only affects the public
+  # double-scalar multiplication, not secret-key signing or key derivation.
+  set_property(SOURCE trezor-firmware/crypto/ed25519-donna/ed25519-donna-impl-base.c
+               APPEND PROPERTY COMPILE_DEFINITIONS ED25519_NO_PRECOMP)
+endif()
 set(bip39_src "${CMAKE_CURRENT_BINARY_DIR}/bip39_packed.c")
 add_custom_command(
     OUTPUT "${bip39_src}"

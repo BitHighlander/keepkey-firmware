@@ -1,9 +1,8 @@
 # Dice entropy: release-specific behavior
 
-The 7.15 implementation in this branch differs from 7.14.3. In particular,
-**the full dice digest is secret in 7.15: in dice-only mode it is the wallet's
-BIP-39 entropy before truncation to the selected strength.** Do not publish the
-roll sheet, digest, device entropy words, or final mnemonic.
+**Keep the full dice digest secret.** In dice-only mode it is the wallet's
+BIP-39 entropy before truncation to the selected strength. Do not publish
+the roll sheet, digest, device entropy words, or final mnemonic.
 
 ## Setup and retry order
 
@@ -12,11 +11,15 @@ ceremony begins. The PIN stays staged until setup completes. A mismatch aborts
 before dice; cancelling the ceremony clears staged settings, PIN, entropy,
 digest and secret display state. Retrying starts a new ceremony.
 
+Hosts must check `Features.supports_dice_modes` before offering either mode.
+If the field is absent or false, disable both options. Older firmware can
+silently ignore `dice_only` and derive a different wallet.
+
 The host selects `ResetDevice.dice_entropy`; `dice_only` additionally selects
 rolls alone and requires `dice_entropy`. The device explicitly identifies the
 selected mode for consent. Dice setup rejects `no_backup`.
 
-## 7.15 derivation
+## 7.17 derivation
 
 Rolls are entered on the device button, using short presses to select a value
 and a hold to commit it. There are 50 rolls for 12 words, 75 for 18, and 99 for
@@ -87,7 +90,7 @@ derived_entropy = SHA256(SHA256(device_draw || rolls) || host_entropy)
 
 It displays only the first eight bytes of `SHA256(rolls)` and does not disclose
 the device draw. That receipt checks roll capture; it does not give the user
-all inputs needed to recompute the final mnemonic. The 7.15 formulas, full
+all inputs needed to recompute the final mnemonic. The 7.17 formulas, full
 digest and dice-only option above must not be attributed to 7.14.3.
 
 ## Hardware RNG sampling before setup
@@ -100,12 +103,23 @@ approved grant. Workflow abort, idle lock and reboot also revoke it. A zero-byte
 request cannot open a grant. Initialized or compatibility-locked devices retain
 per-request confirmation; an armed reset or recovery refuses sampling.
 
-7.15 additionally has an initial 64 KiB allowance without approval, charged by
-returned bytes. Initialize and session changes do not replenish it; a confirmed
-factory wipe resets it, and a reboot starts a new in-memory allowance. The
-8 MiB approval applies once that allowance is exhausted. 7.14.3 does not have
-this initial allowance.
+In 7.17, eligible devices allow up to 64 KiB without approval. A chunk larger
+than the remaining allowance uses the 8 MiB grant. The device asks for
+approval if no active grant covers the chunk. Initialize and session changes
+do not replenish the allowance. A confirmed factory wipe or reboot resets it.
+7.14.3 does not have this initial allowance.
 
 A host must handle short chunks, cancellation and incomplete audits. Sampling
 can detect some broken RNG output; it does not measure secret entropy or prove
 unpredictability. Dice entry is a separate physical operation after sampling.
+
+## Debug diagnostics
+
+During dice setup, `DebugLinkGetState` returns an empty state and
+`DebugLinkFlashDump` returns no data. DebugLink cannot show the device draw,
+roll digest, mnemonic pages or screen layout. When driving the emulator over
+DebugLink, acknowledge each digest page until `EntropyRequest` arrives.
+
+Commit and cancellation clear the setup buffers and screen before diagnostics
+resume. A debug build can then report the stored wallet's mnemonic. Use only
+disposable wallets for testing.

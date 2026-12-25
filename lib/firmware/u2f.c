@@ -601,7 +601,7 @@ void send_u2fhid_msg(const uint8_t cmd, const uint8_t* data,
   // Init packet
   psz = MIN(sizeof(f.init.data), l);
   memcpy(f.init.data, p, psz);
-  queue_u2f_pkt(&f);
+  if (!queue_u2f_pkt(&f)) return;
   l -= psz;
   p += psz;
 
@@ -612,7 +612,7 @@ void send_u2fhid_msg(const uint8_t cmd, const uint8_t* data,
     f.cont.seq = seq++;
     psz = MIN(sizeof(f.cont.data), l);
     memcpy(f.cont.data, p, psz);
-    queue_u2f_pkt(&f);
+    if (!queue_u2f_pkt(&f)) return;
   }
 
   if (data + len != p) {

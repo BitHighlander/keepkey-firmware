@@ -2011,11 +2011,15 @@ TEST(Zcash, TxVersionSupported_OnlyV5AndV6Pairs) {
   EXPECT_FALSE(zcash_tx_version_supported(0, 0));
 }
 
-/* Ironwood exists from NU6.3 (0x37A5165B) and stays in NU7 (0x77190AD9);
+/* Ironwood exists from NU6.3 (0x37A5165B) through NU7 and NU8;
  * NU6.2 and earlier branches have no Ironwood pool. */
-TEST(Zcash, BranchHasIronwood_Nu63AndNu7Only) {
+TEST(Zcash, BranchHasIronwood_Nu63Nu7AndNu8Only) {
   EXPECT_TRUE(zcash_branch_has_ironwood(0x37A5165B));
   EXPECT_TRUE(zcash_branch_has_ironwood(0x77190AD9));
+  EXPECT_TRUE(zcash_branch_has_ironwood(0x42E13092));
+  EXPECT_TRUE(zcash_branch_supported(0x42E13092));
+  EXPECT_FALSE(zcash_branch_has_ironwood(0x9230E142)); /* NU8, byte-swapped */
+  EXPECT_FALSE(zcash_branch_supported(0x9230E142));
   EXPECT_FALSE(zcash_branch_has_ironwood(0x5437F330)); /* NU6.2 */
   EXPECT_FALSE(zcash_branch_has_ironwood(0xC8E71055)); /* NU6 */
   EXPECT_FALSE(zcash_branch_has_ironwood(0xC2D6D0B4)); /* NU5 */

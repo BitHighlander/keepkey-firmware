@@ -64,13 +64,27 @@ static bool solana_confirm_account(const char* title, const char* label,
                  label, s);
 }
 
-static bool solana_confirm_contact(const uint8_t key[SOL_PUBKEY_SIZE]) {
+/* amount, of mint or else lamports, is the payment to key, if stated. */
+static bool solana_confirm_paid(const uint8_t key[SOL_PUBKEY_SIZE],
+                                const uint8_t* mint, const uint64_t* amount) {
   if (solana_isHostLutKey(solana_review_host_lut, key)) return true;
   char address[45];
   size_t len = sizeof(address);
   return !solana_base58_encode(key, SOL_PUBKEY_SIZE, address, &len) ||
-         contact_book_confirm_address("solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
-                                      address);
+         ((!amount ||
+           contact_book_pay_u64(mint, mint ? SOL_PUBKEY_SIZE : 0, *amount)) &&
+          contact_book_confirm_address(
+              "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", address));
+}
+
+static bool solana_confirm_contact(const uint8_t key[SOL_PUBKEY_SIZE]) {
+  return solana_confirm_paid(key, NULL, NULL);
+}
+
+/* Lamports moved by anything but a transfer never pay a 1Click deposit. */
+static bool solana_confirm_move(const uint8_t key[SOL_PUBKEY_SIZE]) {
+  return solana_isHostLutKey(solana_review_host_lut, key) ||
+         (contact_book_refuse() && solana_confirm_contact(key));
 }
 
 /* Inline keys are signed bytes even if a lookup entry has the same value. */
@@ -310,7 +324,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
 
   switch (pi->type) {
     case SOL_INSTR_SYSTEM_TRANSFER: {
-      if (!solana_confirm_contact(pi->to)) return false;
+      if (!solana_confirm_paid(pi->to, NULL, &pi->lamports)) return false;
+      const bool covered = contact_book_covered();
       if (!solana_confirm_account(title, "Transfer from", pi->from)) {
         return false;
       }
@@ -318,8 +333,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       solana_formatAmount(amount_str, sizeof(amount_str), pi->lamports);
       char to_str[SOL_ADDR_STR_LEN];
       solana_pubkeyToStr(pi->to, to_str, sizeof(to_str));
-      return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                     "Send %s to %s?", amount_str, to_str);
+      return covered || confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                title, "Send %s to %s?", amount_str, to_str);
     }
 
     case SOL_INSTR_SYSTEM_CREATE_ACCOUNT_WITH_SEED:
@@ -346,7 +361,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
       return solana_confirm_account(title, "Advance nonce account", pi->from);
 
     case SOL_INSTR_SYSTEM_WITHDRAW_NONCE: {
-      if (!solana_confirm_contact(pi->to)) return false;
+      if (!solana_confirm_move(pi->to)) return false;
       /* Withdrawing the full balance can destroy the nonce account. */
       if (!solana_confirm_account(title, "Nonce account", pi->from)) {
         return false;
@@ -464,9 +479,12 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
           (verified_review || tx->lut_unverified) && can_derive &&
           solana_findTokenRecipientOwner(msg, pi->program_id, pi->mint, pi->to,
                                          recipient_owner);
+      bool covered = false;
       if (recipient_matches) {
-        if (!solana_confirm_contact(recipient_owner) ||
-            !solana_confirm_account(title, "Token account derived for wallet",
+        if (!solana_confirm_paid(recipient_owner, pi->mint, &pi->amount))
+          return false;
+        covered = contact_book_covered();
+        if (!solana_confirm_account(title, "Token account derived for wallet",
                                     recipient_owner)) {
           return false;
         }
@@ -485,7 +503,16 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
         }
       }
 
-      if (!recipient_matches && !solana_confirm_contact(pi->to)) return false;
+      if (!recipient_matches && !contact_book_is_order() &&
+          !solana_confirm_contact(pi->to))
+        return false;
+      if (!recipient_matches && can_derive && contact_book_is_order() &&
+          !solana_isHostLutKey(solana_review_host_lut, pi->program_id)) {
+        if (!(contact_book_pay_u64(pi->mint, SOL_PUBKEY_SIZE, pi->amount) &&
+              contact_book_confirm_ata(pi->program_id, pi->mint, pi->to)))
+          return false;
+        covered = contact_book_covered();
+      }
 
       /* Aliases are host-chosen and not unique; the fingerprint identifies the
        * attesting key. symbol_verified implies the signer is loaded, and that
@@ -528,8 +555,8 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                                symbol ? symbol : "tokens", pi->extra_u8);
       char to_str[SOL_ADDR_STR_LEN];
       solana_pubkeyToStr(pi->to, to_str, sizeof(to_str));
-      return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, title,
-                     "Send %s to %s?", amount_str, to_str);
+      return covered || confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
+                                title, "Send %s to %s?", amount_str, to_str);
     }
 
     case SOL_INSTR_TOKEN_REVOKE:
@@ -537,7 +564,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
                                     pi->from);
 
     case SOL_INSTR_TOKEN_CLOSE_ACCOUNT: {
-      if (!solana_confirm_contact(pi->to)) return false;
+      if (!solana_confirm_move(pi->to)) return false;
       /* Closing sweeps the ENTIRE lamport balance (invisible to the device). */
       if (memcmp(pi->program_id, SOL_TOKEN_2022_PROGRAM, SOL_PUBKEY_SIZE) ==
           0) {
@@ -585,6 +612,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
     }
 
     case SOL_INSTR_STAKE_WITHDRAW: {
+      if (contact_book_is_order() && !solana_confirm_move(pi->to)) return false;
       if (!solana_confirm_account(title, "Withdraw from stake", pi->from)) {
         return false;
       }
@@ -650,6 +678,7 @@ static bool solana_confirmInstruction(const SolanaParsedTx* tx,
     }
 
     case SOL_INSTR_VOTE_WITHDRAW: {
+      if (contact_book_is_order() && !solana_confirm_move(pi->to)) return false;
       if (!solana_confirm_account(title, "Withdraw from vote", pi->from)) {
         return false;
       }
@@ -1017,6 +1046,17 @@ static void solana_request_refresh(const uint8_t digest[32],
   memzero(resp, sizeof(*resp));
 }
 
+/* An instruction the device cannot read, or one with host-supplied lookup
+ * table keys, may pay a 1Click order's deposit, or anyone else, any amount:
+ * with an order on Solana loaded it is refused. */
+static bool solana_refuse_unknown(const SolanaParsedTx* tx) {
+  if (!contact_book_is_order_on(NEAR_SOL)) return false;
+  bool unknown = tx->num_instructions == 0 || tx->lut_unverified;
+  for (int i = 0; i < tx->num_instructions; i++)
+    unknown |= tx->instructions[i].type == SOL_INSTR_UNKNOWN;
+  return unknown && !contact_book_refuse_request();
+}
+
 /* All three requests take the same device parser, signer and certificate
  * checks. Only a matched, one-use Finish may skip an already shown review. */
 static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
@@ -1321,10 +1361,21 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
     }
   }
 
+  /* A Solana 1Click order is for the next request, its deposit: a certified
+   * or compact (Raydium, Jupiter) review never checks one, so it is refused. */
   if (step == SOL_REVIEW_FINISH) {
     /* The original Start completed every applicable screen below. */
+  } else if (solana_refuse_unknown(&parsed)) {
+    memzero(node, sizeof(*node));
+    memzero(&schema, sizeof(schema));
+    fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                    _("Signing cancelled"));
+    layoutHome();
+    return;
   } else if (compact) {
-    if (!review_immediate(ButtonRequestType_ButtonRequest_Other, swap.title,
+    if ((contact_book_is_order_on(NEAR_SOL) &&
+         !contact_book_refuse_request()) ||
+        !review_immediate(ButtonRequestType_ButtonRequest_Other, swap.title,
                           "%s", swap.terms)) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
@@ -1337,7 +1388,9 @@ static void solana_sign_request(const SolanaSignTx* msg, SolanaStep step,
     /* Summary, limits, side effects, details, provenance (SRS-7.16 §3.7). */
     const uint8_t* reviewed_signer =
         step == SOL_REVIEW_START ? parsed.accounts[0] : node->public_key + 1;
-    if (!(bundle
+    if ((contact_book_is_order_on(NEAR_SOL) &&
+         !contact_book_refuse_request()) ||
+        !(bundle
               ? solana_buildBundleReview(
                     msg, &parsed, msg->schema_payload.bytes,
                     msg->schema_payload.size, &bundle_match, &schema,

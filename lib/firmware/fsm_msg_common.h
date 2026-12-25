@@ -182,6 +182,8 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
       Features_Capability_CAPABILITY_UNVERIFIED_TX_CONFIRM,
       Features_Capability_CAPABILITY_EVM_SIGNED_TOKEN_IDENTITY,
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
+      Features_Capability_CAPABILITY_NEAR_SWAP_ORDER,
+      Features_Capability_CAPABILITY_NEAR_SWAP_MATCHED,
 #endif
 #if MONERO_SIGNING
       Features_Capability_CAPABILITY_MONERO_SIGNING,

@@ -141,17 +141,20 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
   }
 
   if (claims_transfer) {
-    /* Verified above. The full friendly address is shown as sent: its
-     * workchain and account hash are what was hashed, and its CRC and
-     * mainnet tag were checked. The final wallet screen shows bounce
-     * alongside the sequence number and expiry. */
+    /* The ordinary review shows the full friendly address as sent. A matched
+     * order shows the signed quote's spelling after comparing workchain and
+     * account hash. Both encodings require a valid CRC and mainnet tag. The
+     * final wallet screen shows bounce alongside the sequence number and
+     * expiry. */
     char amount[40];
     char contact[70];
     ton_formatAmount(amount, sizeof(amount), msg->amount);
     if (!ton_contact_address(msg->to_address, contact) ||
+        !contact_book_pay_u64(NULL, 0, msg->amount) ||
         !contact_book_confirm_address("ton:-239", contact) ||
-        !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Transfer",
-                 "Send %s to\n%s", amount, msg->to_address) ||
+        (!contact_book_covered() &&
+         !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "TON Transfer",
+                  "Send %s to\n%s", amount, msg->to_address)) ||
         (msg->has_memo && msg->memo[0] &&
          !confirm_bytes(ButtonRequestType_ButtonRequest_ConfirmOutput,
                         "TON Memo", (const uint8_t*)msg->memo,
@@ -175,7 +178,10 @@ void fsm_msgTonSignTx(TonSignTx* msg) {
     char blind_msg[48];
     snprintf(blind_msg, sizeof(blind_msg), "Sign %u-byte TON transaction?",
              (unsigned)msg->raw_tx.size);
-    if (!confirm(ButtonRequestType_ButtonRequest_SignTx, "TON Blind Sign", "%s",
+    /* Nor can a 1Click order be compared with them. */
+    if ((contact_book_is_order_on(NEAR_TON) &&
+         !contact_book_refuse_request()) ||
+        !confirm(ButtonRequestType_ButtonRequest_SignTx, "TON Blind Sign", "%s",
                  blind_msg)) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled, "Signing cancelled");
