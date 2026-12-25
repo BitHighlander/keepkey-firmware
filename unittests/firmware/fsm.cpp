@@ -3221,6 +3221,11 @@ TEST(Fsm, SolanaReviewExpiryRunsInMainLoopAndDuringFinalHold) {
   keepkey_user_activity();
   const uint8_t digest[32] = {1}, challenge[32] = {2};
   ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
+  // An interrupted refresh queued a home redraw. Start a replacement
+  // before the next idle tick, as when requests arrive back to back.
+  solana_review_interrupt();
+  ASSERT_FALSE(solana_review_active());
+  ASSERT_TRUE(solana_review_arm(digest, challenge, digest, home_clock_ms()));
   advance_clock(SOLANA_REVIEW_TIMEOUT_MS);
   toggle_screensaver();
   EXPECT_FALSE(solana_review_active());

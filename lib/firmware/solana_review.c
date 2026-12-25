@@ -173,6 +173,9 @@ bool solana_review_arm(const uint8_t digest[32], const uint8_t challenge[32],
   memcpy(pending.digest, digest, 32);
   memcpy(pending.challenge, challenge, 32);
   memcpy(pending.blockhash, blockhash, 32);
+  /* The new progress screen supersedes any queued home redraw from an
+   * earlier interrupted refresh. Do not defer this review's expiry tick. */
+  redraw = false;
   pending.started = now;
   pending.phase = WAITING;
   return true;
