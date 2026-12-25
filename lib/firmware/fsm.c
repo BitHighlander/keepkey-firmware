@@ -39,6 +39,7 @@
 #include "keepkey/firmware/coins.h"
 #include "keepkey/firmware/cosmos.h"
 #include "keepkey/firmware/crypto.h"
+#include "keepkey/firmware/digidollar.h"
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_workflow.h"
@@ -171,12 +172,16 @@ const char* fsm_test_lastFailureMessage(void) {
 }
 #endif
 
-#define CHECK_INITIALIZED                               \
-  if (!storage_isInitialized()) {                       \
-    fsm_sendFailure(FailureType_Failure_NotInitialized, \
-                    "Device not initialized");          \
-    return;                                             \
-  }
+/* CHECK_INITIALIZED and CHECK_PIN expand at 126 call sites across the
+ * message handlers, so each refusal is one out-of-line call. */
+static __attribute__((noinline)) bool fsm_checkInitialized(void) {
+  if (storage_isInitialized()) return true;
+  fsm_sendFailure(FailureType_Failure_NotInitialized, "Device not initialized");
+  return false;
+}
+
+#define CHECK_INITIALIZED \
+  if (!fsm_checkInitialized()) return;
 
 /* Both incompatible-wallet states leave a reset RAM shadow and inhibit
  * storage_commit(). Refuse all persistent changes before prompting or staging
@@ -243,11 +248,14 @@ const char* fsm_test_lastFailureMessage(void) {
     return;                                                         \
   }
 
-#define CHECK_PIN              \
-  if (!pin_protect_cached()) { \
-    layoutHome();              \
-    return;                    \
-  }
+static __attribute__((noinline)) bool fsm_checkPin(void) {
+  if (pin_protect_cached()) return true;
+  layoutHome();
+  return false;
+}
+
+#define CHECK_PIN \
+  if (!fsm_checkPin()) return;
 
 #define CHECK_PIN_UNCACHED       \
   if (!pin_protect_uncached()) { \

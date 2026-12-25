@@ -432,7 +432,8 @@ def firmware_version_tuple():
 # names capability-gated python-keepkey tests skip with.
 KNOWN_CAPABILITIES = frozenset((
     "certified-contacts-all-chains",
-    "certified-contacts", "eip712-chunked-values", "entropy-audit-budget", "erc20-unlimited-approve-review",
+    "certified-contacts", "digidollar-address", "digidollar-transfer",
+    "eip712-chunked-values", "entropy-audit-budget", "erc20-unlimited-approve-review",
     "erc20-unlimited-permit-review", "erc7730-runtime-review",
     "erc7730-typed-iteration", "erc7730-typed-settlement",
     "evm-certified-intent", "evm-max-amount-review", "evm-tx-metadata",
@@ -508,6 +509,7 @@ RELEASE_CAPABILITIES["7.17.0"] = {
         "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
         "unverified-tx-confirm", "evm-signed-token-identity",
         "solana-two-step-signing", "near-swap-order", "near-swap-matched",
+        "digidollar-address", "digidollar-transfer",
     },
 }
 
@@ -595,6 +597,9 @@ def device_controls(product, fw_version):
         native["review_handlers.cpp"] = {
             "ReviewHandlers.ZcashNear": 2,
             "ReviewHandlers.ZcashTexStep1PaysTheOwnOneTimeAddress": 1}
+        native["digidollar.cpp"] = {
+            "DigiDollarAddress": 2, "DigiDollar": 7, "DigiDollarRecord": 1,
+            "DigiDollarTransfer": 11, "DigiDollarDuplicate": 1}
     for source, suites in native.items():
         path = ROOT / "unittests" / "firmware" / source
         tests = re.findall(r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", path.read_text(), re.M)
@@ -623,6 +628,8 @@ def device_controls(product, fw_version):
         if refusal not in python_cases("test_msg_solana_two_step"):
             fail("missing pinned control " + refusal)
         required.add(refusal)
+        required.update(python_cases("test_msg_getaddress_digidollar"))
+        required.update(python_cases("test_msg_signtx_digidollar"))
     elif product == "bitcoin-only":
         required.remove("Storage.BitcoinOnlyBandRefused")
         required.remove("U2FWait.SolanaRefreshKeepsTheDisplayUntilFinish")
