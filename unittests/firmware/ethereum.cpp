@@ -507,18 +507,22 @@ TEST(Ethereum, TokenCallRevokeBoolAndUnlimitedIncrease) {
   EXPECT_FALSE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
 }
 
-TEST(Ethereum, NativeAmountsUseTheSigningChainsTicker) {
-  // The formatter uses the last request's Wanchain type. Establish a normal
-  // transfer even when the previous test ended with a Wanchain request.
+// Direct formatter and router tests bypass ethereum_signing_init(), which
+// normally replaces the previous request's Wanchain type before review.
+static void SetOrdinaryTransferContext(uint32_t chain_id) {
   EthereumSignTx msg{};
   msg.has_chain_id = true;
-  msg.chain_id = 43114;
+  msg.chain_id = chain_id;
   msg.has_value = true;
   msg.value.size = 1;
   msg.value.bytes[0] = 1;
   char rendered[32];
   ASSERT_TRUE(ethereumFormatTransferAmount(&msg, rendered, sizeof(rendered)));
+}
 
+TEST(Ethereum, NativeAmountsUseTheSigningChainsTicker) {
+  SetOrdinaryTransferContext(43114);
+  char rendered[32];
   bignum256 amount;
   bn_read_uint64(1500000000000000000ULL, &amount);
 
@@ -621,6 +625,7 @@ static const char kUSDC[] =
 // the deposit clear-sign UX and skipped the AdvancedMode blind-sign gate.
 static void MakeThorDeposit(EthereumSignTx* msg, const char* to_hex,
                             uint32_t chain_id) {
+  SetOrdinaryTransferContext(chain_id);
   *msg = EthereumSignTx{};
   msg->has_to = true;
   msg->to.size = 20;
@@ -2200,6 +2205,7 @@ static const size_t kThorMemoLen = 11;
 
 static EthereumSignTx thor_deposit_tx(const uint8_t asset[20],
                                       const uint8_t amount_word[32]) {
+  SetOrdinaryTransferContext(1);
   EthereumSignTx msg = EthereumSignTx{};
   msg.has_chain_id = true;
   msg.chain_id = 1;
