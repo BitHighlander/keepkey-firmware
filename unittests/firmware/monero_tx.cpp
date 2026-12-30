@@ -1953,6 +1953,18 @@ TEST_F(MoneroTx, SignInputAcceptsOnlyTheStateItIssued) {
        [](MoneroTxSignInputRequest& r) { r.orig_idx ^= 1; }},
       {MONERO_TX_ERR_MAC, /* a different ring than the one in the prefix */
        [](MoneroTxSignInputRequest& r) { r.src.ring[15].global_index += 1; }},
+      // Keep the real member, offsets and key image intact. A different
+      // well-formed decoy still changes the previously accepted source.
+      {MONERO_TX_ERR_MAC,
+       [](MoneroTxSignInputRequest& r) {
+         auto& decoy = r.src.ring[(r.src.real_index + 1) % MONERO_TX_RING_SIZE];
+         monero_tx_probe_point(decoy.dest.bytes, "other-destination", 1);
+       }},
+      {MONERO_TX_ERR_MAC,
+       [](MoneroTxSignInputRequest& r) {
+         auto& decoy = r.src.ring[(r.src.real_index + 1) % MONERO_TX_RING_SIZE];
+         monero_tx_probe_point(decoy.commitment.bytes, "other-commitment", 1);
+       }},
       {MONERO_TX_ERR_COMMITMENT, /* a different amount */
        [](MoneroTxSignInputRequest& r) { r.src.amount -= 1; }},
       {MONERO_TX_ERR_NOT_OWNED,
