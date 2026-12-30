@@ -72,7 +72,10 @@ class Rpc:
             self.url + path, json.dumps(params).encode(),
             {'Content-Type': 'application/json'})
         with self.opener.open(request, timeout=timeout) as response:
-            return json.loads(response.read())
+            reply = json.loads(response.read())
+        if not isinstance(reply, dict):
+            raise RuntimeError('%s%s: expected a JSON object' % (self.name, path))
+        return reply
 
     def call(self, method, params=None, timeout=180):
         reply = self.post('/json_rpc', {'jsonrpc': '2.0', 'id': '0',
@@ -81,6 +84,8 @@ class Rpc:
         if 'error' in reply:
             raise RuntimeError('%s.%s: %s' % (self.name, method,
                                               reply['error']))
+        if not isinstance(reply.get('result'), dict):
+            raise RuntimeError('%s.%s: missing JSON-RPC result' % (self.name, method))
         return reply['result']
 
 
@@ -179,14 +184,20 @@ def main():
         return processes[-1]
 
     def ready(rpc, method, process):
-        for _ in range(600):
-            if process.poll() is not None:
-                raise RuntimeError(rpc.name + ' stopped during startup')
+        deadline = time.monotonic() + 60
+        last_error = None
+        while time.monotonic() < deadline:
+            code = process.poll()
+            if code is not None:
+                raise RuntimeError('%s stopped during startup (exit %d, see %s.process.log)' %
+                                   (rpc.name, code, rpc.name)) from last_error
             try:
                 return rpc.call(method, timeout=2)
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, ValueError, RuntimeError) as error:
+                last_error = error
                 time.sleep(.1)
-        raise RuntimeError(rpc.name + ' did not start')
+        raise RuntimeError('%s.%s did not start: %s (see %s.process.log)' %
+                           (rpc.name, method, last_error, rpc.name)) from last_error
 
     def check(name, ok, **detail):
         checks.append({'check': name, 'ok': bool(ok), **detail})

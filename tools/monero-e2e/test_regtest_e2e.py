@@ -41,6 +41,35 @@ class RegtestDriver(unittest.TestCase):
                     self.assertIn('result.json', err.getvalue())
                     self.assertFalse(list(out.iterdir()))
 
+    def test_malformed_rpc_reply_reports_the_endpoint(self):
+        rpc = driver.Rpc('daemon', 1)
+        for body, message in [(b'[]', 'daemon/json_rpc'), (b'{}', 'daemon.get_info'),
+                              (b'{"result":null}', 'daemon.get_info')]:
+            with self.subTest(body=body), patch.object(rpc.opener, 'open',
+                                                       return_value=io.BytesIO(body)), \
+                    self.assertRaisesRegex(RuntimeError, message):
+                rpc.call('get_info')
+
+    def test_startup_timeout_records_last_rpc_error(self):
+        child = Mock()
+        child.poll.return_value = None
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('monerod', 'monero-wallet-rpc', 'kkemu', 'adapter'):
+                (root / name).touch()
+            argv = ['regtest', '--bin-dir', tmp, '--kkemu', str(root / 'kkemu'),
+                    '--adapter', str(root / 'adapter'), '--output', str(root / 'out')]
+            with patch('sys.argv', argv), patch.object(driver, 'free_ports', return_value=range(5)), \
+                    patch('subprocess.Popen', return_value=child), patch('time.sleep'), \
+                    patch('time.monotonic', side_effect=[0, 0, 65]), \
+                    patch.object(driver.Rpc, 'call', side_effect=OSError('connection refused')), \
+                    self.assertRaisesRegex(RuntimeError, 'daemon.*connection refused'):
+                driver.main()
+            report = json.loads((root / 'out' / 'result.json').read_text())
+            self.assertEqual(report['status'], 'error')
+            self.assertIn('connection refused', report['error'])
+            child.wait.assert_called_once()
+
     def test_adapter_requires_successful_exit_and_reply(self):
         done = subprocess.CompletedProcess(['adapter'], 3, b'{"status":"pass"}')
         with self.assertRaises(subprocess.CalledProcessError):
