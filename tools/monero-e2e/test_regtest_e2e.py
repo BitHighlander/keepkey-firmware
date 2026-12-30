@@ -5,6 +5,8 @@
 Needs the python-keepkey test environment (protobuf, pycryptodome). Not run by
 CI; run it after changing regtest_e2e.py.
 """
+import io
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -21,6 +23,24 @@ def check(name, ok, **detail):
 
 
 class RegtestDriver(unittest.TestCase):
+    def test_fixtures_cannot_replace_report_even_through_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / 'run'
+            out.mkdir()
+            alias = root / 'alias'
+            alias.symlink_to(out, target_is_directory=True)
+            for path in (out / 'result.json', alias / 'result.json', out / 'RESULT.JSON'):
+                argv = ['regtest', '--bin-dir', tmp, '--kkemu', 'missing', '--adapter', 'missing',
+                        '--output', str(out), '--fixtures', str(path)]
+                with self.subTest(path=path), patch('sys.argv', argv), \
+                        patch('sys.stderr', new_callable=io.StringIO) as err:
+                    with self.assertRaises(SystemExit) as caught:
+                        driver.main()
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn('result.json', err.getvalue())
+                    self.assertFalse(list(out.iterdir()))
+
     def test_adapter_requires_successful_exit_and_reply(self):
         done = subprocess.CompletedProcess(['adapter'], 3, b'{"status":"pass"}')
         with self.assertRaises(subprocess.CalledProcessError):

@@ -152,13 +152,16 @@ def main():
     parser.add_argument('--adapter', type=absolute_path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--udp-port', type=int, default=22100)
-    parser.add_argument('--fixtures', type=Path,
+    parser.add_argument('--fixtures', type=absolute_path,
                         help='write the signed plans as test fixtures')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         parser.error('the output directory must be empty')
+    if (args.fixtures and args.fixtures.name.casefold() == 'result.json'
+            and args.fixtures.parent.exists() and args.fixtures.parent.samefile(out)):
+        parser.error('--fixtures would overwrite the run report (result.json)')
 
     processes, checks, report = [], [], {'transactions': []}
     report['sha256'] = {
