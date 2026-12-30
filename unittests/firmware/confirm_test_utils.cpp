@@ -255,6 +255,16 @@ static bool kkconfirm_preload_impl(int nYes, int nNo, bool sentinel) {
     if (poll(&ready, 1, KKCONFIRM_DRAIN_GRACE_US / 1000) <= 0 ||
         !(ready.revents & POLLIN))
       return false;
+    // Finish both directions of the handshake. Otherwise a late PONGPONG
+    // can be the first frame read by a test expecting a firmware reply.
+    if (kkconfirm_pollTiny()) return false;
+    ready = {kkconfirm_fd, POLLIN, 0};
+    char pong[9];
+    if (poll(&ready, 1, KKCONFIRM_DRAIN_GRACE_US / 1000) <= 0 ||
+        !(ready.revents & POLLIN) ||
+        recv(kkconfirm_fd, pong, sizeof(pong), MSG_DONTWAIT) != 8 ||
+        memcmp(pong, "PONGPONG", 8) != 0)
+      return false;
     initialized = true;
   }
 
