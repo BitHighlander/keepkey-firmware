@@ -478,18 +478,26 @@ def instruction_test(marks, extents):
     return test
 
 
-def stored_pointers(data, base, is_code):
+def stored_pointers(data, base, is_code, aligned_objects=()):
     """Scan packed data too, but never combine a literal with Thumb bytes."""
     for off in range(len(data) - 3):
         value = struct.unpack_from("<I", data, off)[0]
-        if value & 1 and not any(is_code(base + off + i) for i in range(4)):
+        if not value & 1:
+            continue
+        addr = base + off
+        # Only ignore windows wholly inside a known, naturally aligned
+        # object. Keep aligned pointers and packed pointers everywhere else.
+        if addr % 4 and any(lo <= addr and addr + 4 <= hi for lo, hi in aligned_objects):
+            continue
+        if not any(is_code(addr + i) for i in range(4)):
             yield value & ~1
 
 
-def read_elf(path, byte_tables=None, data_objects=()):
+def read_elf(path, byte_tables=None, data_objects=(), aligned_arrays=None):
     """Function symbols, RAM symbols, and every word that could be a code
     address (odd, so a Thumb function pointer) stored in a loaded section,
-    outside the named byte tables and the data objects matching a pattern."""
+    outside the named byte tables and the data objects matching a pattern.
+    For arrays of known, word-aligned records also verify the record size."""
     byte_tables = byte_tables or {}
     from elftools.elf.elffile import ELFFile  # pip install pyelftools
 
@@ -505,6 +513,7 @@ def read_elf(path, byte_tables=None, data_objects=()):
         ram = {}
         marks, extents = [], []
         tables = set()
+        aligned_objects = []
         for sym in symtab.iter_symbols():
             kind = sym["st_info"]["type"]
             if kind == "STT_FUNC" and sym["st_value"]:
@@ -522,6 +531,13 @@ def read_elf(path, byte_tables=None, data_objects=()):
                     fnmatchcase(sym.name, p) for p in data_objects):
                 tables.update(range(sym["st_value"],
                                     sym["st_value"] + sym["st_size"]))
+            if kind == "STT_OBJECT" and aligned_arrays and sym.name in aligned_arrays:
+                stride = aligned_arrays[sym.name]
+                start, size = sym["st_value"], sym["st_size"]
+                if (type(stride) is not int or stride <= 0 or stride % 4 or
+                        start % 4 or not size or size % stride):
+                    raise Failure(f"{sym.name}: invalid word-aligned array layout")
+                aligned_objects.append((start, start + size))
             if sym.name in ("_ebss", "_stack"):
                 ram[sym.name] = sym["st_value"]
         missing = {"_ebss", "_stack"} - set(ram)
@@ -550,7 +566,7 @@ def read_elf(path, byte_tables=None, data_objects=()):
                 off += 2
             stored.update(stored_pointers(
                 data, section["sh_addr"],
-                lambda addr: is_code(addr) or addr in tables))
+                lambda addr: is_code(addr) or addr in tables, aligned_objects))
     return funcs, objects, ram, stored, required
 
 
@@ -933,7 +949,8 @@ def main(argv=None):
     try:
         tables = config.get("byte_tables", {})
         funcs, objects, ram, stored, required = read_elf(
-            args.elf, tables.get("sizes", {}), tables.get("data_objects", ()))
+            args.elf, tables.get("sizes", {}), tables.get("data_objects", ()),
+            tables.get("aligned_arrays", {}))
         with open(args.disasm) as stream:
             if any(re.match(r"^\s*[0-9a-f]+:\t[0-9a-f]{4}(?: [0-9a-f]{4})? *\t", line) for line in stream):
                 raise Failure("raw instruction bytes: use objdump -d --no-show-raw-insn")
