@@ -508,9 +508,19 @@ TEST(Ethereum, TokenCallRevokeBoolAndUnlimitedIncrease) {
 }
 
 TEST(Ethereum, NativeAmountsUseTheSigningChainsTicker) {
+  // The formatter uses the last request's Wanchain type. Establish a normal
+  // transfer even when the previous test ended with a Wanchain request.
+  EthereumSignTx msg{};
+  msg.has_chain_id = true;
+  msg.chain_id = 43114;
+  msg.has_value = true;
+  msg.value.size = 1;
+  msg.value.bytes[0] = 1;
+  char rendered[32];
+  ASSERT_TRUE(ethereumFormatTransferAmount(&msg, rendered, sizeof(rendered)));
+
   bignum256 amount;
   bn_read_uint64(1500000000000000000ULL, &amount);
-  char rendered[32];
 
   ASSERT_TRUE(ethereumFormatAmount(&amount, nullptr, 43114, rendered,
                                    sizeof(rendered)));
