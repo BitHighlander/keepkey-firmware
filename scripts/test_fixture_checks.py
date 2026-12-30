@@ -3,10 +3,14 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from xml.etree.ElementTree import Element
+from xml.etree.ElementTree import Element, ParseError
 
 from scripts.emulator import test_contacts_clearsign as contacts
 from scripts.emulator import test_safe_clearsign as safe
+from scripts.emulator.owned_emulator import pytest_cases
+
+REPORT = ('<testsuite tests="1" skipped="0" errors="0" failures="0">'
+          '<testcase classname="a.Test" name="one"/></testsuite>')
 
 
 class FixtureChecks(unittest.TestCase):
@@ -50,17 +54,54 @@ class FixtureChecks(unittest.TestCase):
     def test_contact_timeouts(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp) / "contacts.xml"
-            report.write_text('<testsuite><testcase classname="a.Test" name="one"/></testsuite>')
             argv = ["contacts", "--emulator", "unused", "--python-keepkey", tmp,
                     "--junit", str(report), "--tests", "a.py", "--minimum-cases", "1"]
             for options, case, overall in [([], 300, 1800), (["--case-timeout", "45"], 45, 1800),
                                            (["--timeout", "900"], 300, 900)]:
                 with self.subTest(options=options), patch("sys.argv", argv + options), \
                         patch.object(contacts, "owned_emulator"), patch("subprocess.run") as run:
+                    run.side_effect = lambda *a, **kw: report.write_text(REPORT)
                     contacts.main()
                     run.assert_called_once()
                     self.assertIn(f"--timeout={case}", run.call_args.args[0])
                     self.assertEqual(overall, run.call_args.kwargs["timeout"])
+
+    def test_stale_evidence_cannot_survive_a_noop_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "suite.xml"
+            argv = ["runner", "--emulator", "unused", "--python-keepkey", tmp,
+                    "--junit", str(report)]
+            for runner in (contacts, safe):
+                report.write_text(REPORT)
+                with patch("sys.argv", argv), patch.object(runner, "owned_emulator"), \
+                        patch("subprocess.run"), self.assertRaises(ParseError):
+                    runner.main()
+                self.assertFalse(report.read_bytes())
+
+    def test_rejects_failed_reports_and_disabled_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "suite.xml"
+            for old, new in [('errors="0"', 'errors="1"'), ('skipped="0"', 'skipped="1"'),
+                             ('tests="1"', 'tests="0"'), ('failures="0"', 'failures="1"'),
+                             ('name="one"', 'name="one" status="notrun"'),
+                             ('name="one"', 'name="one" result="suppressed"'),
+                             ('name="one"', 'name="one" disabled="true"'),
+                             ('/>', '><failure/></testcase>'), ('/>', '><error/></testcase>')]:
+                path.write_text(REPORT.replace(old, new))
+                with self.subTest(new=new), self.assertRaises(RuntimeError):
+                    pytest_cases(path)
+
+    def test_rejects_contact_padding_and_all_skipped(self):
+        for tag in ("failure", "error", "skipped"):
+            case = Element("testcase", classname="a.Test", name="bad")
+            case.append(Element(tag))
+            with self.subTest(tag=tag), self.assertRaises(RuntimeError):
+                contacts.check_cases([case], ["a.py"], 1, True)
+        real = Element("testcase", classname="a.Test", name="good")
+        for cls in ("a.unrelated.Test", "b.Test"):
+            other = Element("testcase", classname=cls, name="unrelated")
+            with self.subTest(cls=cls), self.assertRaises(RuntimeError):
+                contacts.check_cases([real, other], ["a.py"], 2, False)
 
     def test_contact_evidence(self):
         cases = [Element("testcase", classname="a.Test", name=str(i)) for i in range(27)]
@@ -90,6 +131,9 @@ class FixtureChecks(unittest.TestCase):
         with tempfile.NamedTemporaryFile() as log, patch("subprocess.Popen", return_value=child), \
                 patch("socket.socket") as sock, patch("time.monotonic", side_effect=[0, 1, 7]):
             probe = sock.return_value.__enter__.return_value
+            log.write(b"Not ready: Emulator listening on UDP ports 20000 (main) and "
+                      b"20001 (debug); both sockets bound\n")
+            log.flush()
             probe.recv.return_value = b"PONGPONG"
             with self.assertRaisesRegex(RuntimeError, "both sockets"):
                 with owned_emulator("unused", ".", {}, log, 20000):

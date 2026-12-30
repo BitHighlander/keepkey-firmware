@@ -10,22 +10,25 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 
 if __package__:
-    from .owned_emulator import owned_emulator
+    from .owned_emulator import owned_emulator, prepare_report, pytest_cases
 else:
-    from owned_emulator import owned_emulator
+    from owned_emulator import owned_emulator, prepare_report, pytest_cases
 
 
 def check_cases(cases, tests, minimum, allow_skips):
     ids = {(c.get("classname", ""), c.get("name", "")) for c in cases}
-    modules = {part for cls, _ in ids for part in cls.split(".")}
-    if (len(ids) != len(cases) or len(ids) < minimum or
-            any(not cls or not name for cls, name in ids) or
-            any(Path(t.split("::")[0]).stem not in modules for t in tests) or
+    expected = {Path(t.split("::")[0]).stem for t in tests}
+    modules = {part for cls, _ in ids for part in cls.split(".")[-2:] if part in expected}
+    if (minimum < 1 or len(ids) != len(cases) or len(ids) < minimum or
+            any(not cls.strip() or not name.strip() or
+                expected.isdisjoint(cls.split(".")[-2:]) for cls, name in ids) or
+            modules != expected or
+            any(c.find(tag) is not None for c in cases for tag in ("error", "failure")) or
+            all(c.find("skipped") is not None for c in cases) or
             (not allow_skips and any(c.find("skipped") is not None for c in cases))):
-        raise RuntimeError("Contact evidence is missing, duplicated or skipped")
+        raise RuntimeError("Contact evidence is missing, duplicated, failed or skipped")
 
 
 def main():
@@ -44,13 +47,14 @@ def main():
     args = parser.parse_args()
     emulator = args.emulator.resolve()
     pyk = args.python_keepkey.resolve()
-    report = args.junit.resolve()
-    report.parent.mkdir(parents=True, exist_ok=True)
+    report = prepare_report(args.junit)
     env = dict(os.environ, KK_FORCE_UDP="1", KEEPKEY_UDP_PORT="11984",
                KK_TRANSPORT_MAIN="127.0.0.1:11984",
                KK_TRANSPORT_DEBUG="127.0.0.1:11985",
                KK_CLEARSIGN_TEST_ROOT=args.test_root)
     env.pop("KK_TRANSPORT", None)
+    env.pop("PYTEST_ADDOPTS", None)
+    env["KEEPKEY_UDP_LOOPBACK"] = "1"
     env.pop("KK_SAFE_CERTIFIED_FIXTURE", None)
     env.pop("KK_SAFE_TEST_CHAIN", None)
     env["PYTHONPATH"] = str(pyk)
@@ -63,7 +67,7 @@ def main():
                     "--timeout=%d" % args.case_timeout, "--timeout-method=signal",
                     "--junitxml=" + str(report)] + args.tests, cwd=pyk / "tests", env=env,
                     check=True, timeout=args.timeout)
-                cases = list(ET.parse(report).iter("testcase"))
+                cases = pytest_cases(report)
                 check_cases(cases, args.tests, args.minimum_cases, args.allow_skips)
 
 

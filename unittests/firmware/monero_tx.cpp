@@ -4,6 +4,7 @@ extern "C" {
 #include "keepkey/board/keepkey_button.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/board/messages.h"
+#include "pb_encode.h"
 #include "keepkey/board/timer.h"
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
@@ -3213,6 +3214,58 @@ TEST_F(MoneroTxHandlers, UsbResetCancelsBothWatchKeyPrompts) {
     EXPECT_EQ(0, std::count(written.begin(), written.end(),
                             MessageType_MessageType_MoneroWatchKey));
     kkconfirm_drain();
+  }
+}
+
+TEST_F(MoneroTxHandlers, UsbResetCancelsWatchKeyDuringPinEntry) {
+  Flow f(simple_plan());
+  MoneroGetWatchKey request{};
+  request.address_n_count = f.plan.init.address_n_count;
+  memcpy(request.address_n, f.plan.init.address_n, sizeof(request.address_n));
+  storage_setPin("1234");
+  session_clear(true);
+  ASSERT_TRUE(storage_hasPin());
+  ASSERT_FALSE(session_isPinCached());
+  const auto failures = storage_getPinFails();
+  // Enter through dispatch so each request gets the real transport boundary.
+  // A direct handler call would retain the previous tiny-message rejection.
+  uint8_t frame[64] = {'?', '#', '#'};
+  const auto id = MessageType_MessageType_MoneroGetWatchKey;
+  frame[3] = static_cast<uint8_t>(id >> 8);
+  frame[4] = static_cast<uint8_t>(id);
+  pb_ostream_t stream = pb_ostream_from_buffer(frame + 9, sizeof(frame) - 9);
+  ASSERT_TRUE(pb_encode(&stream, MoneroGetWatchKey_fields, &request));
+  frame[8] = static_cast<uint8_t>(stream.bytes_written);
+  // A fresh request after disconnect must ask again. Do not supply a PIN.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    SCOPED_TRACE(attempt);
+    written.clear();
+    bool reset = false, watchdog = false;
+    int polls = 0;
+    kk_test_set_poll_hook([&] {
+      if (++polls > 32) {
+        watchdog = true;
+        kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr, 0);
+      } else if (!reset && last == MessageType_MessageType_PinMatrixRequest &&
+                 !written.empty()) {
+        reset = true;
+        msg_transport_reset();
+      }
+    });
+    MoneroWatchKey key{};
+    EXPECT_FALSE(reply(MessageType_MessageType_MoneroWatchKey, &key,
+                       [&] { handle_usb_rx(frame, sizeof(frame)); }));
+    kk_test_set_poll_hook(nullptr);
+    ASSERT_FALSE(watchdog);
+    ASSERT_TRUE(reset);
+    EXPECT_FALSE(msg_handler_rejected());
+    EXPECT_EQ(1, std::count(written.begin(), written.end(),
+                            MessageType_MessageType_PinMatrixRequest));
+    EXPECT_EQ(0, std::count(written.begin(), written.end(),
+                            MessageType_MessageType_ButtonRequest));
+    EXPECT_FALSE(session_isPinCached());
+    EXPECT_EQ(failures, storage_getPinFails());
+    EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
   }
 }
 
