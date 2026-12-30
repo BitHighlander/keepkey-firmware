@@ -91,6 +91,24 @@ const TonVector& desktop_vector(const char* memo) {
   return TON_VECTORS[0];
 }
 
+// @ton/ton 15.4.0 WalletContractV4.create with explicit walletId 698983191.
+// The workchain, test flag and bounce flag only affect the address encoding.
+TEST(TonAddress, WalletV4R2MatchesIndependentStateInit) {
+  ed25519_public_key key = {};
+  for (size_t i = 0; i < sizeof(key); ++i) key[i] = i;
+  const std::string hash =
+      "7c380f242a59749f692f522934c3dd60ff1def38555349861702bb1ca9258623";
+  char friendly[TON_ADDRESS_MAX_LEN], raw[TON_RAW_ADDRESS_MAX_LEN];
+  ASSERT_TRUE(ton_get_address(key, true, false, 0, friendly, sizeof(friendly),
+                              raw, sizeof(raw)));
+  EXPECT_STREQ("EQB8OA8kKll0n2kvUik0w91g_x3vOFVTSYYXArscqSWGI573", friendly);
+  EXPECT_EQ("0:" + hash, raw);
+  ASSERT_TRUE(ton_get_address(key, false, true, -1, friendly, sizeof(friendly),
+                              raw, sizeof(raw)));
+  EXPECT_STREQ("0f98OA8kKll0n2kvUik0w91g_x3vOFVTSYYXArscqSWGI4fw", friendly);
+  EXPECT_EQ("-1:" + hash, raw);
+}
+
 TEST(TonTransfer, MatchesIndependentCellHashesAtInlineAndReferenceBoundaries) {
   for (const auto& v : TON_VECTORS) {
     auto m = request(v);
