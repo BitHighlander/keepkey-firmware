@@ -2586,6 +2586,7 @@ TEST_F(MoneroTx, DispatchRefusesPreloadsDuringSigning) {
     SCOPED_TRACE(id);
     Flow f(simple_plan());
     ASSERT_EQ(MONERO_TX_OK, f.begin());
+    ASSERT_TRUE(fsm_workflowInProgress());
     fsm_test_clearLastFailure();
     EXPECT_FALSE(keepkey_before_message_dispatch(id));
     EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
