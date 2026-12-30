@@ -503,10 +503,7 @@ jobs:
       - name: Pull and cache base image
         if: steps.cache-base.outputs.cache-hit != 'true'
         run: |
-          for attempt in 1 2 3; do
-            docker pull ${{ env.BASE_IMAGE }} && break
-            echo "pull attempt $attempt failed"; sleep 15
-          done
+          bash scripts/ci/pull-base.sh --hub-only
           docker save ${{ env.BASE_IMAGE }} -o /tmp/base-image.tar
 
       - name: Load base image from cache

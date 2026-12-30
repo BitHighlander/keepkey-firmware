@@ -71,7 +71,7 @@ env:
   # and is not subject to Docker Hub's anonymous pull limits. Populate it
   # with the mirror-base-image workflow; CI falls back to Docker Hub
   # automatically when the mirror is absent or unreadable.
-  BASE_IMAGE_MIRROR: ghcr.io/${{ github.repository_owner }}/firmware:sha256-7438e53933d47d53157ed6d96d864cb208597e62dce26235ace09d1063427fa2
+  # scripts/ci/pull-base.sh derives the mirror from the owner and BASE_IMAGE.
   EMU_IMAGE: kkemu-ci
   FULL_PYTHON_SHARDS: 6
 
@@ -157,7 +157,7 @@ jobs:
           GITLEAKS_VERSION=8.30.1
           GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
           GITLEAKS_ARCHIVE=/tmp/gitleaks.tar.gz
-          curl --fail --show-error --location \
+          curl --fail --show-error --location --retry 2 --retry-all-errors --max-time 30 \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
             -o "${GITLEAKS_ARCHIVE}"
           echo "${GITLEAKS_SHA256}  ${GITLEAKS_ARCHIVE}" | sha256sum --check --strict
@@ -215,16 +215,7 @@ jobs:
         run: git submodule update --init -- deps/crypto/trezor-firmware deps/device-protocol
 
       - name: Install cppcheck
-        shell: bash
-        run: |
-          # The analyzer and its dependencies are Ubuntu packages. An outage
-          # on an unrelated runner feed must not block the pinned analysis.
-          opts=()
-          if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
-            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-          fi
-          sudo apt-get "${opts[@]}" update
-          sudo apt-get "${opts[@]}" install -y "cppcheck=$(cat scripts/cppcheck-version)"
+        run: bash scripts/ci/install-ubuntu-deps.sh "cppcheck=$(cat scripts/cppcheck-version)"
 
       - name: Cache cppcheck analysis
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -303,7 +294,7 @@ jobs:
 
       - name: Validate release report evidence gates
         run: |
-          python3 -B -m unittest tools/test_build_entrypoints.py
+          python3 -B -m unittest tools/test_build_entrypoints.py scripts/test_ci_inputs.py
           python3 -B -m unittest discover -s unittests/host -p test_emulator_release.py -v
           sh scripts/release/hash-manifest.sh --self-test
           python3 -B -m unittest scripts/emulator/test_ci_shard.py
@@ -391,7 +382,7 @@ jobs:
         run: git submodule update --init deps/crypto/trezor-firmware
 
       - name: Install crypto test dependencies
-        run: sudo apt-get update && sudo apt-get install -y check libssl-dev pkg-config valgrind
+        run: bash scripts/ci/install-ubuntu-deps.sh check libssl-dev pkg-config valgrind
 
       - name: Run optimized crypto suite
         working-directory: deps/crypto/trezor-firmware/crypto
@@ -495,27 +486,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pull base image
-        run: |
-          # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
-          # pulled, else the same digest from Docker Hub. Every consumer below
-          # gets RESOLVED_BASE itself, as a build argument or as the image it
-          # runs, rather than re-tagging, which would need an invalid
-          # digest-form tag.
-          #
-          # stderr is deliberately not suppressed: the fallback stops a mirror
-          # problem being fatal, but hiding the error makes auth vs missing tag
-          # vs transient network indistinguishable.
-          EXPECTED_DIGEST="${BASE_IMAGE#*@}"
-          MIRROR_IMAGE="${BASE_IMAGE_MIRROR%:*}@$EXPECTED_DIGEST"
-          if docker pull "$MIRROR_IMAGE"; then
-            echo "RESOLVED_BASE=$MIRROR_IMAGE" >> "$GITHUB_ENV"
-            echo "base image: digest-pinned GHCR mirror"
-          else
-            echo "::warning::GHCR mirror unavailable — falling back to Docker Hub. Run the mirror-base-image workflow to populate it."
-            docker pull "${{ env.BASE_IMAGE }}"
-            echo "RESOLVED_BASE=${{ env.BASE_IMAGE }}" >> "$GITHUB_ENV"
-            echo "base image: Docker Hub"
-          fi
+        run: bash scripts/ci/pull-base.sh
 
 
       - name: Build emulator image (${{ matrix.variant }})
@@ -633,27 +604,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pull base image
-        run: |
-          # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
-          # pulled, else the same digest from Docker Hub. Every consumer below
-          # gets RESOLVED_BASE itself, as a build argument or as the image it
-          # runs, rather than re-tagging, which would need an invalid
-          # digest-form tag.
-          #
-          # stderr is deliberately not suppressed: the fallback stops a mirror
-          # problem being fatal, but hiding the error makes auth vs missing tag
-          # vs transient network indistinguishable.
-          EXPECTED_DIGEST="${BASE_IMAGE#*@}"
-          MIRROR_IMAGE="${BASE_IMAGE_MIRROR%:*}@$EXPECTED_DIGEST"
-          if docker pull "$MIRROR_IMAGE"; then
-            echo "RESOLVED_BASE=$MIRROR_IMAGE" >> "$GITHUB_ENV"
-            echo "base image: digest-pinned GHCR mirror"
-          else
-            echo "::warning::GHCR mirror unavailable — falling back to Docker Hub. Run the mirror-base-image workflow to populate it."
-            docker pull "${{ env.BASE_IMAGE }}"
-            echo "RESOLVED_BASE=${{ env.BASE_IMAGE }}" >> "$GITHUB_ENV"
-            echo "base image: Docker Hub"
-          fi
+        run: bash scripts/ci/pull-base.sh
 
 
       - name: Extract firmware version
@@ -914,27 +865,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pull base image
-        run: |
-          # RESOLVED_BASE is the digest-pinned GHCR mirror when it can be
-          # pulled, else the same digest from Docker Hub. Every consumer below
-          # gets RESOLVED_BASE itself, as a build argument or as the image it
-          # runs, rather than re-tagging, which would need an invalid
-          # digest-form tag.
-          #
-          # stderr is deliberately not suppressed: the fallback stops a mirror
-          # problem being fatal, but hiding the error makes auth vs missing tag
-          # vs transient network indistinguishable.
-          EXPECTED_DIGEST="${BASE_IMAGE#*@}"
-          MIRROR_IMAGE="${BASE_IMAGE_MIRROR%:*}@$EXPECTED_DIGEST"
-          if docker pull "$MIRROR_IMAGE"; then
-            echo "RESOLVED_BASE=$MIRROR_IMAGE" >> "$GITHUB_ENV"
-            echo "base image: digest-pinned GHCR mirror"
-          else
-            echo "::warning::GHCR mirror unavailable — falling back to Docker Hub. Run the mirror-base-image workflow to populate it."
-            docker pull "${{ env.BASE_IMAGE }}"
-            echo "RESOLVED_BASE=${{ env.BASE_IMAGE }}" >> "$GITHUB_ENV"
-            echo "base image: Docker Hub"
-          fi
+        run: bash scripts/ci/pull-base.sh
 
 
       # Official ERC-7730 registry, pinned to an exact commit (never a moving
@@ -1199,19 +1130,18 @@ jobs:
 
       - name: Install MinGW-w64 and pinned Python deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mingw-w64
+          bash scripts/ci/install-ubuntu-deps.sh --no-install-recommends mingw-w64
           python -m pip install --upgrade pip
           pip install "protobuf==3.20.3" "nanopb==0.3.9.4.post3" requests
 
       - name: Install pinned protoc 3.21
         run: |
           PROTOC_VERSION=21.12
-          curl -sSL -fL -o /tmp/protoc.zip \
+          curl -fsSL --retry 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o /tmp/protoc.zip \
             "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
           sudo unzip -o /tmp/protoc.zip -d /usr/local
           sudo chmod +x /usr/local/bin/protoc
-          protoc --version
+          test "$(protoc --version)" = "libprotoc 3.21.12"
 
       - name: Build nanopb generator's own .pb2 files
         run: |
@@ -1281,14 +1211,14 @@ jobs:
           # both drop the leading 3.
           PROTOC_VERSION=21.12
           PROTOC_ASSET="protoc-${PROTOC_VERSION}-osx-aarch_64.zip"
-          curl -sSL -fL -o /tmp/protoc.zip \
+          curl -fsSL --retry 2 --retry-all-errors --connect-timeout 10 --max-time 60 -o /tmp/protoc.zip \
             "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/${PROTOC_ASSET}"
           # `-f` makes curl fail-fast on HTTP errors so we don't unzip
           # a 404 HTML page.
           file /tmp/protoc.zip
           sudo unzip -o /tmp/protoc.zip -d /usr/local
           sudo chmod +x /usr/local/bin/protoc
-          protoc --version
+          test "$(protoc --version)" = "libprotoc 3.21.12"
 
       - name: Build nanopb generator's own .pb2 files
         run: |
