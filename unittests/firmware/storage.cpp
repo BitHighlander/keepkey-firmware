@@ -1181,6 +1181,10 @@ TEST(Storage, PasskeyMetadataV20RoundTrip) {
 
 TEST(Storage, PasskeyResetRotatesGenerationAndClearsAllMetadata) {
   rng_health_force_verdict(true);
+  // A scoped test flash can leave a valid sector index for a different image.
+  // Select this image's active sector before committing any passkey updates.
+  if (!emulator_flash_base) setup();
+  storage_init();
   PasskeyStorage original;
   storage_getPasskeyData(&original);
 
