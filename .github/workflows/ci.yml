@@ -1395,14 +1395,12 @@ jobs:
           pip install -e .
           # python-keepkey's setup.py doesn't list pytest as a dep;
           # the python-workers job runs inside a Docker image that has
-          # it baked. We're running on a vanilla
-          # macos runner so we install it explicitly. Pin pytest-timeout
-          # too — even though pytest-timeout can't break the dylib's C
-          # busy-loop (documented at length in the test_dylib_confirm_flow
-          # skip rationale), it's a transitive dep some tests use.
+          # it baked. The confirmation test also bounds native waits
+          # in a separate process because a Python timeout cannot stop C.
           pip install pytest pytest-timeout
 
-      - name: Run dylib screenshot tests
+      - name: Run dylib screenshot and confirmation tests
+        timeout-minutes: 3
         working-directory: deps/python-keepkey/tests
         env:
           KK_TRANSPORT: dylib
@@ -1412,9 +1410,15 @@ jobs:
         run: |
           # `keepkeylib/` on PYTHONPATH so the package's relative-style
           # imports inside generated *_pb2.py files resolve.
-          PYTHONPATH=../keepkeylib:.. python -m pytest \
-            test_dylib_screenshot.py \
-            -v --tb=short --junit-xml=../../../test-reports/dylib-junit.xml
+          revision=$(git -C ../../.. rev-parse HEAD)
+          xml=../../../test-reports/dylib-junit.xml
+          test ! -e "$xml"
+          # The pinned Python suite skips auto-confirm. Run its bounded worker here.
+          PYTHONPATH=.:../keepkeylib:.. PYTEST_ADDOPTS='' KK_EXPECTED_FIRMWARE_REVISION="$revision" \
+            python -m pytest --rootdir=../../.. test_dylib_screenshot.py \
+            ../../../scripts/emulator/dylib/test_dylib_confirm_flow.py \
+            -v --tb=short --junit-prefix=ffi --junit-xml="$xml"
+          python ../../../scripts/generate-test-report.py --check-dylib "$xml"
 
       - name: Upload dylib test results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
