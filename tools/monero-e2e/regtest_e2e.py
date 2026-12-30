@@ -126,20 +126,37 @@ def adapter_reply(done):
     return reply
 
 
+def generate_blocks(daemon, address, count):
+    result = daemon.call('generateblocks', {'wallet_address': address,
+                                            'amount_of_blocks': count})
+    blocks = result.get('blocks')
+    mined = len(blocks) if isinstance(blocks, list) else None
+    if result.get('status') != 'OK' or mined != count:
+        raise RuntimeError('daemon.generateblocks: status %s, mined %s of %d blocks' %
+                           (result.get('status'), mined, count))
+
+
 def check_mined(check, daemon, name, plan, signed):
-    mined = daemon.post('/get_transactions', {
-        'txs_hashes': [signed.tx_hash.hex()], 'decode_as_json': False})['txs']
-    block = mined[0].get('block_height') if len(mined) == 1 else None
+    reply = daemon.post('/get_transactions', {
+        'txs_hashes': [signed.tx_hash.hex()], 'decode_as_json': False})
+    mined = reply.get('txs')
+    tx = (mined[0] if isinstance(mined, list) and len(mined) == 1
+          and isinstance(mined[0], dict) else {})
+    block = tx.get('block_height')
     check(name + ': exact signed bytes mined',
-          block is not None and not mined[0]['in_pool'] and
-          bytes.fromhex(mined[0]['as_hex']) == signed.blob,
-          block=block)
+          reply.get('status') == 'OK' and type(block) is int and block > 0
+          and tx.get('in_pool') is False and isinstance(tx.get('as_hex'), str)
+          and tx['as_hex'].lower() == signed.blob.hex(),
+          block=block, status=reply.get('status'))
     images = [k.hex() for k in signed.key_images]
     check(name + ': one distinct key image per input',
           0 < len(plan['inputs']) == len(images) == len(set(images)))
     spent = daemon.post('/is_key_image_spent', {'key_images': images})
+    states = spent.get('spent_status')
     check(name + ': input key images spent on chain',
-          spent['spent_status'] == [1] * len(images))
+          spent.get('status') == 'OK' and isinstance(states, list) and len(states) == len(images)
+          and all(type(state) is int and state == 1 for state in states),
+          status=spent.get('status'), spent=states)
     return block
 
 
@@ -247,8 +264,7 @@ def main():
                                      {'account_index': 0})['address']
 
         def mine(blocks):
-            daemon.call('generateblocks', {'wallet_address': faucet_address,
-                                           'amount_of_blocks': blocks})
+            generate_blocks(daemon, faucet_address, blocks)
 
         def balance(wallet, account=0):
             wallet.call('refresh', {'start_height': 0})
@@ -420,8 +436,7 @@ def main():
             if name == 'coinbase':
                 # A block reward straight to the emulator's wallet, as a
                 # miner is paid; spendable after 60 blocks.
-                daemon.call('generateblocks', {'wallet_address': address,
-                                               'amount_of_blocks': 1})
+                generate_blocks(daemon, address, 1)
                 mine(60)
                 reward = balance(watch)['unlocked_balance'] - \
                     expected_watch[0]

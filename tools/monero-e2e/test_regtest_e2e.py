@@ -70,6 +70,18 @@ class RegtestDriver(unittest.TestCase):
             self.assertIn('connection refused', report['error'])
             child.wait.assert_called_once()
 
+    def test_generate_blocks_requires_success_and_full_count(self):
+        daemon = Mock()
+        for reply in ({'status': 'BUSY', 'blocks': ['x', 'y']}, {'status': 'OK'},
+                      {'status': 'OK', 'blocks': ['x']}, {'status': 'OK', 'blocks': 'xy'}):
+            daemon.call.return_value = reply
+            with self.subTest(reply=reply), self.assertRaisesRegex(RuntimeError, 'generateblocks'):
+                driver.generate_blocks(daemon, 'faucet', 2)
+        daemon.call.return_value = {'status': 'OK', 'blocks': ['x', 'y']}
+        driver.generate_blocks(daemon, 'faucet', 2)
+        daemon.call.assert_called_with('generateblocks', {'wallet_address': 'faucet',
+                                                          'amount_of_blocks': 2})
+
     def test_adapter_requires_successful_exit_and_reply(self):
         done = subprocess.CompletedProcess(['adapter'], 3, b'{"status":"pass"}')
         with self.assertRaises(subprocess.CalledProcessError):
@@ -82,11 +94,27 @@ class RegtestDriver(unittest.TestCase):
 
     def test_empty_mining_response_records_failure(self):
         daemon = Mock()
-        daemon.post.return_value = {'txs': []}
         signed = SimpleNamespace(tx_hash=b'hash', blob=b'tx')
-        with self.assertRaisesRegex(RuntimeError, 'exact signed bytes mined') as error:
-            driver.check_mined(check, daemon, 'send', {}, signed)
-        self.assertEqual(error.exception.args[1], {'block': None})
+        for reply in ({'status': 'OK', 'txs': []}, {'status': 'BUSY'}, {},
+                      {'status': 'OK', 'txs': [None]}, {'status': 'OK', 'txs': [{}]},
+                      {'status': 'OK', 'txs': [{'block_height': 4, 'as_hex': 'bad', 'in_pool': False}]}):
+            daemon.post.return_value = reply
+            with self.subTest(reply=reply):
+                with self.assertRaisesRegex(RuntimeError, 'exact signed bytes mined') as error:
+                    driver.check_mined(check, daemon, 'send', {}, signed)
+                self.assertEqual(error.exception.args[1]['status'], reply.get('status'))
+
+    def test_spent_reply_must_confirm_the_exact_input_on_chain(self):
+        signed = SimpleNamespace(tx_hash=b'hash', blob=b'tx', key_images=[bytes(32)])
+        mined = {'status': 'OK', 'txs': [{'as_hex': signed.blob.hex(), 'in_pool': False,
+                                         'block_height': 42}]}
+        for reply in ({'status': 'BUSY', 'spent_status': [1]}, {'status': 'OK'},
+                      {'status': 'OK', 'spent_status': [True]}, {'status': 'OK', 'spent_status': [2]},
+                      {'status': 'OK', 'spent_status': [1, 1]}):
+            daemon = Mock()
+            daemon.post.side_effect = [mined, reply]
+            with self.subTest(reply=reply), self.assertRaisesRegex(RuntimeError, 'spent on chain'):
+                driver.check_mined(check, daemon, 'send', {'inputs': [{}]}, signed)
 
     def test_one_distinct_spent_image_per_input(self):
         a, b = bytes(32), b'b' * 32
@@ -95,8 +123,8 @@ class RegtestDriver(unittest.TestCase):
             with self.subTest(inputs=inputs, images=images):
                 daemon = Mock()
                 daemon.post.side_effect = [
-                    {'txs': [{'as_hex': 'abcd', 'in_pool': False, 'block_height': 42}]},
-                    {'spent_status': [1] * len(images)}]
+                    {'status': 'OK', 'txs': [{'as_hex': 'abcd', 'in_pool': False, 'block_height': 42}]},
+                    {'status': 'OK', 'spent_status': [1] * len(images)}]
                 plan = {'inputs': [{}] * inputs}
                 signed = SimpleNamespace(tx_hash=b'hash', blob=bytes.fromhex('abcd'),
                                          key_images=images)
