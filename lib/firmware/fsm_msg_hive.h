@@ -740,9 +740,15 @@ static bool hive_confirm_vsc_swap(const HiveVscSwap* sw, const char* name) {
                "Sell %s %s\nfrom @%s\nRC limit %.*s", in_a, in_sym, name,
                (int)(comma - rc), (const char*)rc))
     return false;
-  if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, "Magi Minimum",
-               "Receive at least\n%s %s%s%s", out_a, out_sym,
-               sw->dest_chain.n ? "\non " : "", dest))
+  // The router checks the minimum on the swap itself, then takes the bridge
+  // fees out of BTC it sends off Magi. MAGI or no chain keeps it there.
+  const bool bridged =
+      out_sym[0] == 'B' && dest[0] && strcasecmp(dest, "MAGI") != 0;
+  if (!confirm(
+          ButtonRequestType_ButtonRequest_ConfirmOutput, "Magi Minimum",
+          "%s\n%s %s%s%s",
+          bridged ? "Swap minimum, before bridge fees" : "Receive at least",
+          out_a, out_sym, dest[0] ? "\non " : "", dest))
     return false;
   if (!hive_confirm_slice(ButtonRequestType_ButtonRequest_ConfirmOutput,
                           "Magi Recipient", sw->recipient.p, sw->recipient.n))
