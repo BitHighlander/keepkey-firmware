@@ -79,6 +79,83 @@ int busy, sent;
 bool reset_pending;
 bool reset_on_attempt;
 int calls;  // attempts in the current test
+
+// Enough of the OTG_FS IN endpoint registers for a cancel. The core reacts
+// when the driver looks at the clock.
+#define OTG_DIEPCTL0_EPENA (1u << 31)
+#define OTG_DIEPCTL0_EPDIS (1u << 30)
+#define OTG_DIEPCTL0_SNAK (1u << 27)
+#define OTG_DIEPINTX_INEPNE (1u << 6)
+#define OTG_DIEPINTX_EPDISD (1u << 1)
+#define OTG_GRSTCTL_AHBIDL (1u << 31)
+#define OTG_GRSTCTL_TXFFLSH (1u << 5)
+#define OTG_DIEPSIZ0_PKTCNT (1u << 19)
+enum Core {
+  ABSENT,
+  WORKING,
+  DEAD,
+  COLLECTS_LATE,
+  NEVER_DISABLES,
+  NEVER_FLUSHES,
+  NEVER_IDLE
+};
+Core core = ABSENT;
+// Writing a 1 clears the flag, as in the core.
+struct Flags {
+  uint32_t bits;
+  void operator=(uint32_t v) { bits &= ~v; }
+  volatile uint32_t* operator&() { return &bits; }
+};
+Flags diepint[4];
+uint32_t diepctl[4], dieptsiz[4], grstctl;
+bool enabled[4];
+int disabling[4];  // clock reads a disable still takes
+int fifo[4], flushes;
+#define OTG_FS_DIEPCTL(n) diepctl[n]
+#define OTG_FS_DIEPINT(n) diepint[n]
+#define OTG_FS_DIEPTSIZ(n) dieptsiz[n]
+#define OTG_FS_GRSTCTL grstctl
+uint32_t clock_read() {
+  if (core == ABSENT) return now;
+  now++;
+  if (core == DEAD) {  // nothing answers, and a written 0 disarms nothing
+    for (int n = 1; n < 4; ++n)
+      diepctl[n] = enabled[n] ? OTG_DIEPCTL0_EPENA : 0;
+    return now;
+  }
+  if (core == NEVER_FLUSHES && (grstctl & OTG_GRSTCTL_TXFFLSH)) return now;
+  if (grstctl & OTG_GRSTCTL_TXFFLSH) {
+    const int n = (grstctl >> 6) & 0x1f;
+    EXPECT_FALSE(enabled[n]) << "flushed an armed endpoint";
+    fifo[n] = 0;
+    flushes++;
+  }
+  for (int n = 1; n < 4; ++n) {
+    EXPECT_FALSE((diepctl[n] & OTG_DIEPCTL0_SNAK) &&
+                 (diepctl[n] & OTG_DIEPCTL0_EPENA) && !enabled[n])
+        << "a collected packet armed the endpoint again";
+    if (diepctl[n] & OTG_DIEPCTL0_SNAK) {
+      diepint[n].bits |= OTG_DIEPINTX_INEPNE;
+      if (core == COLLECTS_LATE && enabled[n]) {
+        enabled[n] = false;
+        fifo[n] = 0;
+        dieptsiz[n] = 0;
+      }
+    }
+    if (diepctl[n] & OTG_DIEPCTL0_EPDIS) {
+      EXPECT_TRUE(diepint[n].bits & OTG_DIEPINTX_INEPNE);
+      EXPECT_TRUE(enabled[n]);
+      disabling[n] = core == NEVER_DISABLES ? 0 : 2;
+    }
+    if (disabling[n] && !--disabling[n]) {
+      enabled[n] = false;
+      diepint[n].bits |= OTG_DIEPINTX_EPDISD;
+    }
+    diepctl[n] = enabled[n] ? OTG_DIEPCTL0_EPENA : 0;
+  }
+  grstctl = core == NEVER_IDLE ? 0 : OTG_GRSTCTL_AHBIDL;
+  return now;
+}
 // Each attempt takes one tick, so a wait is measured in attempts.
 uint16_t usbd_ep_write_packet(usbd_device*, uint8_t ep, const void*,
                               uint16_t length) {
@@ -91,11 +168,22 @@ uint16_t usbd_ep_write_packet(usbd_device*, uint8_t ep, const void*,
   now++;
   if (reset_on_attempt) reset_pending = true;
   if (busy > 0 && busy--) return 0;
+  if (core != ABSENT) {
+    const int n = ep & 0x7f;
+    if (dieptsiz[n] & OTG_DIEPSIZ0_PKTCNT)
+      return 0;  // as the libopencm3 driver does
+    EXPECT_EQ(0, fifo[n]) << "a new packet follows a stale one";
+    dieptsiz[n] = OTG_DIEPSIZ0_PKTCNT | length;
+    diepctl[n] = OTG_DIEPCTL0_EPENA;
+    diepint[n].bits &= ~OTG_DIEPINTX_INEPNE;  // all the driver clears
+    enabled[n] = true;
+    fifo[n]++;
+  }
   sent++;
   return length;
 }
 bool usb_reset_pending() { return reset_pending; }
-#define getSysTime() now
+#define getSysTime() clock_read()
 #include "../../lib/board/usb_tx.h"
 #undef getSysTime
 }  // namespace
@@ -145,6 +233,70 @@ TEST_F(USBTransmit, ReplyDeadlineSpansPackets) {
       EXPECT_EQ(1, sent);
     }
   }
+}
+
+TEST_F(USBTransmit, ATimedOutReplyLeavesNoStalePacket) {
+  uint8_t packet[USB_SEGMENT_SIZE] = {};
+  for (uint8_t ep : {ENDPOINT_ADDRESS_IN, ENDPOINT_ADDRESS_DEBUG_IN}) {
+    for (Core kind : {WORKING, COLLECTS_LATE, DEAD, NEVER_DISABLES,
+                      NEVER_FLUSHES, NEVER_IDLE}) {
+      SCOPED_TRACE(kind);
+      const int n = ep & 0x7f;
+      memset(diepctl, 0, sizeof(diepctl));
+      for (auto& flags : diepint) flags.bits = 0;
+      memset(dieptsiz, 0, sizeof(dieptsiz));
+      memset(disabling, 0, sizeof(disabling));
+      diepint[n].bits = OTG_DIEPINTX_EPDISD;  // left by the driver's reset
+      memset(enabled, 0, sizeof(enabled));
+      memset(fifo, 0, sizeof(fifo));
+      grstctl = kind == NEVER_IDLE ? 0 : OTG_GRSTCTL_AHBIDL;
+      core = kind;
+      now = sent = busy = flushes = calls = 0;
+      EXPECT_TRUE(usb_write_reply(ENDPOINT_ADDRESS_U2F_IN, packet, now));
+      EXPECT_TRUE(usb_write_reply(ep, packet, now));
+      const uint32_t start = now;
+      EXPECT_FALSE(usb_write_reply(ep, packet, start));  // nobody reads
+      EXPECT_LT(now - start, USB_REPLY_TIMEOUT + 40u);
+      EXPECT_EQ(1, fifo[3]);  // the other endpoint keeps its packet
+      if (kind == DEAD || kind == NEVER_DISABLES || kind == NEVER_FLUSHES ||
+          kind == NEVER_IDLE) {
+        // Not finished: nothing is flushed under it or queued behind it.
+        EXPECT_EQ(0, flushes);
+        EXPECT_FALSE(usb_write_reply(ep, packet, now));
+        EXPECT_EQ(1, fifo[n]);
+        continue;
+      }
+      EXPECT_EQ(0u, dieptsiz[n]);
+      EXPECT_EQ(0, fifo[n]);
+      const int flushed = kind == COLLECTS_LATE ? 0 : 1;  // nothing left
+      EXPECT_EQ(flushed, flushes);
+      const uint32_t next = now;
+      EXPECT_TRUE(
+          usb_write_reply(ep, packet, next));  // the next reply is clean
+      EXPECT_LT(now - next, 5u);
+      EXPECT_EQ(3, sent);
+
+      reset_pending = true;  // the reset clears the endpoints, not a cancel
+      EXPECT_FALSE(usb_write_reply(ep, packet, now));
+      EXPECT_EQ(flushed, flushes);
+      reset_pending = false;
+    }
+  }
+  core = ABSENT;
+}
+
+TEST_F(USBTransmit, CancellingACollectedPacketArmsNothing) {
+  memset(diepctl, 0, sizeof(diepctl));
+  for (auto& flags : diepint) flags.bits = 0;
+  memset(enabled, 0, sizeof(enabled));
+  grstctl = OTG_GRSTCTL_AHBIDL;
+  core = WORKING;
+  // Read as armed, but collected before the write: clock_read() fails if the
+  // write carries EPENA back.
+  diepctl[ENDPOINT_ADDRESS_IN & 0x7f] = OTG_DIEPCTL0_EPENA;
+  usb_cancel_in(ENDPOINT_ADDRESS_IN);
+  EXPECT_FALSE(enabled[ENDPOINT_ADDRESS_IN & 0x7f]);
+  core = ABSENT;
 }
 
 TEST_F(USBTransmit, BusResetEndsTheWait) {
