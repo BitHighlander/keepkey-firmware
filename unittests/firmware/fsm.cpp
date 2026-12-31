@@ -7606,7 +7606,8 @@ TEST(Fsm, InputQuorumCheckedOnTxAck) {
 }
 // Both input amounts must be authenticated before the output shape is known.
 TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
-  kk_test_board_init();
+  // Bind the reply socket. The poll hook supplies the confirmations.
+  ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
   fsm_init();
   HDNode root = {};
   const uint8_t seed[32] = {1};
