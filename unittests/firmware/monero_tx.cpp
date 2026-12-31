@@ -347,8 +347,8 @@ struct Flow {
                           sizeof(MoneroTxSignInputRequest{}.vini.bytes),
                   "requests carry every vini");
     if (!ack.has_vini || ack.vini.size < MONERO_TX_VINI_MIN_BYTES ||
-        ack.vini.size > MONERO_TX_VINI_MAX_BYTES ||
-        !ack.has_vini_hmac || ack.vini_hmac.size != 32 || !ack.has_pseudo_out ||
+        ack.vini.size > MONERO_TX_VINI_MAX_BYTES || !ack.has_vini_hmac ||
+        ack.vini_hmac.size != 32 || !ack.has_pseudo_out ||
         ack.pseudo_out.size != 32 || !ack.has_pseudo_out_hmac ||
         ack.pseudo_out_hmac.size != 32)
       return false;
@@ -1325,7 +1325,8 @@ TEST_F(MoneroTx, SweepCannotDeclareForeignChangeOrAZeroIntegratedDummy) {
           integrated ? MONERO_TX_ERR_REQUEST : MONERO_TX_ERR_CHANGE;
       MoneroTxReview review;
       MoneroTxInitAck ack;
-      const uint8_t zero_review[sizeof(review)] = {}, zero_ack[sizeof(ack)] = {};
+      const uint8_t zero_review[sizeof(review)] = {},
+                    zero_ack[sizeof(ack)] = {};
       memset(&review, 0xa5, sizeof(review));
       memset(&ack, 0xa5, sizeof(ack));
       EXPECT_EQ(expected,
@@ -3329,8 +3330,9 @@ T export_tx(const char* chain) {
 }
 
 /* Send a real positive control, then reset at the first approval while
- * acceptance is queued. Record counts only, never the returned material. */
-TEST_F(MoneroTxHandlers, UsbResetCancelsEveryExport) {
+ * acceptance is queued. View keys and decrypted values must be cancelled. The
+ * rest only get their reply count recorded, never the returned material. */
+TEST_F(MoneroTxHandlers, UsbResetCancelsSecretExports) {
   struct Request {
     MessageType type;
     const void* message;
@@ -3425,7 +3427,8 @@ TEST_F(MoneroTxHandlers, UsbResetCancelsEveryExport) {
                      MessageType_MessageType_CipheredKeyValue,
                      {{MessageType_MessageType_CipherKeyValue, &ckv}}));
 
-  // Fresh randomness, public keys and signatures are outside the wallet
+  // Fresh randomness, public keys, signatures, one-time codes and the BIP-85
+  // acknowledgement (its words stay on the screen) are outside the wallet
   // secret guards. Report any replies without requiring them to persist.
   GetEntropy entropy{};
   entropy.size = 32;

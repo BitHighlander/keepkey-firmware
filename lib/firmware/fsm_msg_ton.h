@@ -57,15 +57,13 @@ void fsm_msgTonGetAddress(const TonGetAddress* msg) {
   }
 
   // The friendly form holds the workchain in one signed byte. Beyond that only
-  // the raw form names this account. Never return either one cut short.
+  // the raw form names this account, and its field holds any workchain.
   resp->has_address = workchain >= INT8_MIN && workchain <= INT8_MAX;
   if (resp->has_address) {
     strlcpy(resp->address, address, sizeof(resp->address));
   }
-  resp->has_raw_address = strlen(raw_address) < sizeof(resp->raw_address);
-  if (resp->has_raw_address) {
-    strlcpy(resp->raw_address, raw_address, sizeof(resp->raw_address));
-  }
+  resp->has_raw_address = true;
+  strlcpy(resp->raw_address, raw_address, sizeof(resp->raw_address));
 
   // Show address on display if requested
   if (msg->has_show_display && msg->show_display) {

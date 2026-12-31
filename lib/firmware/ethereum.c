@@ -104,7 +104,7 @@ static struct SHA3_CTX data_keccak_ctx;
  * read as it streams, is reviewed at the calldata's last byte. The fee screen
  * is the final confirm, so it waits here until then. */
 static bool fee_confirm_deferred = false;
-/* AdvancedMode, a Safe exec whose `operation` word was not wholly in the
+/* A Safe exec whose `operation` word was not wholly in the
  * first chunk: read as the rest streams in, warned of before signing. */
 static bool safe_op_pending = false, safe_op_nonzero = false;
 static char deferred_fee_title[24];

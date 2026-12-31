@@ -99,7 +99,7 @@ static bool verify_runtime_delegate(
 
 /* Root-certified tier (D-007): a verified KeepKey certificate for this chain,
  * with MAY_SUPPRESS_RAW, signs without AdvancedMode and replaces the raw-data
- * review. Every other tier still needs AdvancedMode. */
+ * review. Any other definition needs AdvancedMode unless it is root_signed. */
 _Static_assert(ERC7730_DELEGATE_RECORD_LEN == CLEARSIGN_CERT_LEN &&
                    ERC7730_DELEGATE_ALIAS_LEN == CLEARSIGN_ALIAS_LEN &&
                    ERC7730_DELEGATE_OFF_PUBKEY == CLEARSIGN_CERT_OFF_PUBKEY,

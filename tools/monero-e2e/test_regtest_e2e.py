@@ -97,7 +97,8 @@ class RegtestDriver(unittest.TestCase):
         signed = SimpleNamespace(tx_hash=b'hash', blob=b'tx')
         for reply in ({'status': 'OK', 'txs': []}, {'status': 'BUSY'}, {},
                       {'status': 'OK', 'txs': [None]}, {'status': 'OK', 'txs': [{}]},
-                      {'status': 'OK', 'txs': [{'block_height': 4, 'as_hex': 'bad', 'in_pool': False}]}):
+                      {'status': 'OK', 'txs': [{'block_height': 4, 'as_hex': 'bad', 'in_pool': False}]},
+                      {'status': 'OK', 'txs': [{'block_height': 4, 'as_hex': b'tx'.hex(), 'in_pool': True}]}):
             daemon.post.return_value = reply
             with self.subTest(reply=reply):
                 with self.assertRaisesRegex(RuntimeError, 'exact signed bytes mined') as error:

@@ -724,8 +724,8 @@ TEST_F(TonSignTxHandler, GetAddressShowsNetworkOrFullDerivationPath) {
 }
 
 // Any workchain gets an accurate address. The friendly form holds one signed
-// byte, so beyond that only the raw form exists, and a reply field that cannot
-// hold an address whole is left out. Screens warn and show it in full.
+// byte, so beyond that only the raw form exists. Screens warn and show it in
+// full.
 TEST_F(TonSignTxHandler, GetAddressWarnsAndNeverMisstatesTheWorkchain) {
   const uint32_t h = 0x80000000;
   const uint32_t path[] = {h | 44, h | 607, h | 1, h, h, h};
@@ -758,9 +758,8 @@ TEST_F(TonSignTxHandler, GetAddressWarnsAndNeverMisstatesTheWorkchain) {
       if (account.empty()) account = std::string(result.raw_address).substr(1);
       ASSERT_EQ(65u, account.size());
       const std::string raw = std::to_string(wc) + account;
-      EXPECT_EQ(raw.size() < sizeof(result.raw_address),
-                static_cast<bool>(result.has_raw_address));
-      if (result.has_raw_address) EXPECT_EQ(raw, result.raw_address);
+      ASSERT_TRUE(result.has_raw_address);
+      EXPECT_EQ(raw, result.raw_address);
       const bool friendly = wc >= -128 && wc <= 127;
       EXPECT_EQ(friendly, static_cast<bool>(result.has_address));
 
@@ -794,9 +793,13 @@ TEST_F(TonSignTxHandler, DecliningTheWorkchainWarningReturnsNoAddress) {
   kk_test_set_message_hook([&](MessageType type, const void*) {
     replied |= type == MessageType_MessageType_TonAddress;
   });
+  kkconfirm_capture_start();
   fsm_msgTonGetAddress(&m);
+  bodies = kkconfirm_capture_finish();
   kk_test_set_message_hook(nullptr);
   EXPECT_EQ(0, kkconfirm_drain());
+  ASSERT_EQ(1u, bodies.size());  // nothing follows the declined warning
+  EXPECT_NE(std::string::npos, shown().find("Workchain 5 is not"));
   EXPECT_FALSE(replied);
   EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
 }

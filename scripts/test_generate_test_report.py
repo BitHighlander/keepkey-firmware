@@ -484,9 +484,12 @@ class JunitInputs(unittest.TestCase):
                 with unittest.mock.patch.object(report, "python_cases", return_value=frozenset()):
                     return report.require_dylib(path)
             self.assertEqual(check(fixture()), path)
-            for fault in ("missing", "disabled", "skipped", "failure", "duplicate", "count", "udp"):
+            for fault in ("nested", "missing", "disabled", "skipped", "failure", "duplicate", "count", "udp"):
                 suite = fixture()
-                if fault == "missing":
+                if fault == "nested":
+                    ET.SubElement(suite, "testsuite").append(suite[0])
+                    suite.remove(suite[0])
+                elif fault == "missing":
                     del suite[0]
                     suite.set("tests", str(len(suite)))
                 elif fault == "disabled":

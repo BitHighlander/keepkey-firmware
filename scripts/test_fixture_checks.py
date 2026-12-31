@@ -7,7 +7,7 @@ from xml.etree.ElementTree import Element, ParseError
 
 from scripts.emulator import test_contacts_clearsign as contacts
 from scripts.emulator import test_safe_clearsign as safe
-from scripts.emulator.owned_emulator import pytest_cases
+from scripts.emulator.owned_emulator import prepare_report, pytest_cases
 
 REPORT = ('<testsuite tests="1" skipped="0" errors="0" failures="0">'
           '<testcase classname="a.Test" name="one"/></testsuite>')
@@ -90,6 +90,20 @@ class FixtureChecks(unittest.TestCase):
                 path.write_text(REPORT.replace(old, new))
                 with self.subTest(new=new), self.assertRaises(RuntimeError):
                     pytest_cases(path)
+            path.write_text('<testsuite tests="0" skipped="0" errors="0" failures="0"/>')
+            with self.assertRaises(RuntimeError):
+                pytest_cases(path)
+
+    def test_report_path_must_be_a_regular_xml_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kept = Path(tmp) / "kept.xml"
+            kept.write_text("evidence")
+            link = Path(tmp) / "link.xml"
+            link.symlink_to(kept)
+            for path in (link, Path(tmp) / "report.txt"):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    prepare_report(path)
+            self.assertEqual("evidence", kept.read_text())
 
     def test_rejects_contact_padding_and_all_skipped(self):
         for tag in ("failure", "error", "skipped"):
@@ -98,6 +112,8 @@ class FixtureChecks(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(RuntimeError):
                 contacts.check_cases([case], ["a.py"], 1, True)
         real = Element("testcase", classname="a.Test", name="good")
+        with self.assertRaises(RuntimeError):
+            contacts.check_cases([real], ["a.py"], 0, False)
         for cls in ("a.unrelated.Test", "b.Test"):
             other = Element("testcase", classname=cls, name="unrelated")
             with self.subTest(cls=cls), self.assertRaises(RuntimeError):

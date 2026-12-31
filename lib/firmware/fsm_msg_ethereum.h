@@ -388,8 +388,10 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
                                           : "this transaction"))
         return ERC7730_UI_CANCELLED;
     } else if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                        inner ? "Inner signer" : "Runtime signer", "%s (%s)",
-                        workflow->identity.delegate_alias,
+                        inner                   ? "Inner signer"
+                        : workflow->root_signed ? "Definition signer"
+                                                : "Runtime signer",
+                        "%s (%s)", workflow->identity.delegate_alias,
                         workflow->identity.delegate_fingerprint) ||
                !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                         "Unverified data", "%s",

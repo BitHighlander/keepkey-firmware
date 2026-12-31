@@ -37,7 +37,7 @@
  * @param public_key Ed25519 public key (32 bytes)
  * @param bounceable Bounceable flag for address encoding
  * @param testnet Testnet flag for address encoding
- * @param workchain Workchain ID (-1 or 0)
+ * @param workchain Workchain ID (any; the handler warns outside -1 and 0)
  * @param address Output buffer for user-friendly Base64 encoded address
  * @param address_len Length of address output buffer
  * @param raw_address Output buffer for raw address format (workchain:hash)
