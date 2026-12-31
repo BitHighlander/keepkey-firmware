@@ -228,6 +228,7 @@ typedef struct {
   uint8_t embedded_calls; /* reached so far, ERC7730_EMBED_MAX_CALLS at most */
   uint8_t fetch_depth;    /* the level whose definition is being fetched */
   uint8_t review_tier;    /* the lowest tier of every definition loaded */
+  bool root_signed;       /* every definition loaded is root_signed */
   bool resuming;          /* a level restarts after its inner call */
   /* Inner definition refused: the embedded field is refused. */
   bool inner_refused;
