@@ -2737,6 +2737,7 @@ TEST(Fsm, TypedDataContinuationAndSessionBoundariesAreExplicit) {
 TEST(Fsm, TypedDataStreamRefusesMetadataAndSignerLoads) {
   kk_test_board_init();
   fsm_init();
+  keepkey_user_activity();  // Dispatch must see a live stream, before auto-lock.
   for (auto load : {MessageType_MessageType_EthereumTxMetadata,
                     MessageType_MessageType_LoadClearsignSigner}) {
     EthereumSignTypedData start{};
@@ -2924,6 +2925,7 @@ TEST(Fsm, PingKeepsAWaitingTypedDataStreamOnScreen) {
 TEST(Fsm, PingKeepsALiveErc7730WorkflowOnScreen) {
   kk_test_board_init();
   fsm_init();
+  keepkey_user_activity();
   for (auto phase : {ERC7730_WORKFLOW_REPLAY, ERC7730_WORKFLOW_SELECT,
                      ERC7730_WORKFLOW_FETCH, ERC7730_WORKFLOW_CALLDATA}) {
     auto* workflow = erc7730_workflow_state();
@@ -3824,6 +3826,7 @@ TEST(Fsm, StaleAckTakesTheAbortedSignersScreenDown) {
 TEST(Fsm, StaleEthereumAckCannotReplaceARecoveryCeremony) {
   kk_test_board_init();
   fsm_init();
+  keepkey_user_activity();
   setup_abort();
   fsm_test_clearLastFailure();
 
