@@ -3598,7 +3598,9 @@ TEST_F(MoneroTxHandlers, UsbResetCancelsEveryExport) {
   authenticator_clear_cache();
   Ping otp{};
   otp.has_message = true;
-  strcpy(otp.message, "\x16generateOTPFrom:example:alice:1:5");
+  // A full window: the clock below advances on every read, so a slow approval
+  // must not reach the last 4 s, where the firmware refuses the code.
+  strcpy(otp.message, "\x16generateOTPFrom:example:alice:1:30");
   timer_set_monotonic_clock([]() -> uint64_t {
     static uint64_t tick;
     return ++tick;
