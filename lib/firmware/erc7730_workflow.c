@@ -62,6 +62,7 @@ bool erc7730_workflow_begin(Erc7730Workflow* workflow,
     return false;
   }
   workflow->review_tier = identity->tier;
+  workflow->root_signed = identity->root_signed;
   memcpy(workflow->tx_to, tx->to.bytes, 20);
   if (ethereum_isAllowanceSelector(tx->data_initial_chunk.bytes, 4)) {
     if (tx->data_length < 68) {
@@ -84,6 +85,7 @@ bool erc7730_workflow_begin_eip712(Erc7730Workflow* workflow,
   workflow->typed_data = true;
   workflow->typed_root = true;
   workflow->review_tier = identity->tier;
+  workflow->root_signed = identity->root_signed;
   if (!begin_replay(workflow, identity)) return false;
   /* The definition applies only at a signed deployment on the typed data's
    * own chain; the loader refuses the replay unless one lists it. */
@@ -1539,6 +1541,7 @@ bool erc7730_workflow_fetch_complete(Erc7730Workflow* workflow) {
       workflow->typed_data = false;
       if (identity.tier < workflow->review_tier)
         workflow->review_tier = identity.tier;
+      if (!identity.root_signed) workflow->root_signed = false;
       workflow->identity_confirmed = false;
       workflow->intent_confirmed = false;
       workflow->calldata_validated = false;

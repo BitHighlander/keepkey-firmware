@@ -1520,6 +1520,20 @@ TEST(Erc7730Catalog, CertifiedWildcardRemainsAnAnnotation) {
   Erc7730CatalogIdentity identity{};
   ASSERT_EQ(feedIdentity(e, &identity), ERC7730_CATALOG_COMPLETE);
   EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
+  // KeepKey signed it, so it needs no AdvancedMode.
+  EXPECT_TRUE(identity.root_signed);
+
+  // The same words from a signer the user loaded still do.
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  ASSERT_TRUE(signed_metadata_store_signer(
+      3, fixture.delegate.pubkey, "Approved signer", nullptr, 0, 0, 0, false));
+  identity = {};
+  ASSERT_EQ(feedIdentity(signedEnvelope(fixture.delegate, program), &identity),
+            ERC7730_CATALOG_COMPLETE);
+  EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
+  EXPECT_FALSE(identity.root_signed);
+  signed_metadata_clear_signers();
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
 }
 
 /* A zero header contract describes a call at any address, but only for the
@@ -3058,7 +3072,7 @@ void signingMessage(bool dispatch, MessageType type, Handler handler,
   EXPECT_TRUE(allowed);
 }
 
-// Preloads `e`, then signs a call of minimalProgram()'s selector with
+// Preloads `e`, then signs a call of its program's selector with
 // `args` on `chain`. `tamper_signing_pass` changes one byte the host sends on
 // the final, signing pass. `interrupt`, when set, runs once in place of the
 // host's answer to the first definition chunk the device asks for.
@@ -3107,7 +3121,9 @@ SignRun signWithDefinition(
     tx.has_data_length = tx.has_data_initial_chunk = true;
     tx.data_length = 4 + (uint32_t)args.size();
     tx.data_initial_chunk.size = 4;
-    memcpy(tx.data_initial_chunk.bytes, "\xaa\xbb\xcc\xdd", 4);
+    const char magic[] = {'C', '7', '7', '3'};
+    const auto program = std::search(e.begin(), e.end(), magic, magic + 4);
+    memcpy(tx.data_initial_chunk.bytes, &*program + 38, 4);
     signingMessage(dispatch, MessageType_MessageType_EthereumSignTx,
                    fsm_msgEthereumSignTx, &tx);
   }
@@ -3337,6 +3353,41 @@ TEST(Erc7730Certified, RuntimeSignerStaysOnTheAdvancedModePath) {
   EXPECT_EQ(off.message, "AdvancedMode required for ERC-7730");
   EXPECT_EQ(off.screens, 0);
   EXPECT_FALSE(off.signature);
+}
+
+TEST(Erc7730Certified, AnyAddressNeedsNoAdvancedModeAndKeepsTheRawReview) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  TestRoot root(fixture.root_pubkey);
+  ScopedWallet wallet;
+  auto program = minimalProgram();
+  program[18] = 0;
+  memcpy(program.data() + 38, "\x6e\x55\x3f\x65", 4);  // ERC-4626 deposit
+  auto e = certifiedEnvelope(
+      fixture, program, rootCert(fixture.root_key, fixture.delegate.pubkey));
+  for (bool advanced : {false, true}) {
+    ASSERT_TRUE(storage_setPolicy("AdvancedMode", advanced));
+    const SignRun run = signWithDefinition(e, word(42));
+    EXPECT_TRUE(run.signature) << advanced << run.message;
+    EXPECT_TRUE(shows(run, "Unknown contract. Its behavior is NOT verified."));
+    EXPECT_FALSE(shows(run, "describes this transaction."));
+    // The calldata's Keccak-256, after the one-off warning in default mode.
+    EXPECT_EQ(run.bodies.back().size(), 64u);
+    EXPECT_EQ(shows(run, "Selector 0x6E553F65"), !advanced);
+    // One byte changed after the review is never signed.
+    EXPECT_FALSE(signWithDefinition(e, word(42), 1, true).signature);
+  }
+  // A signer the user loaded gets no such exception.
+  signed_metadata_clear_signers();
+  ASSERT_TRUE(signed_metadata_store_signer(
+      3, fixture.delegate.pubkey, "Approved signer", nullptr, 0, 0, 0, false));
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const SignRun off =
+      signWithDefinition(signedEnvelope(fixture.delegate, program), word(42));
+  EXPECT_EQ(off.message, "AdvancedMode required for ERC-7730");
+  EXPECT_EQ(off.screens, 0);
+  EXPECT_FALSE(off.signature);
+  signed_metadata_clear_signers();
 }
 
 TEST(Erc7730Certified, UnverifiedCertificatesStayOnTheAdvancedModePath) {

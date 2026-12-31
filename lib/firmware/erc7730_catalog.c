@@ -1426,6 +1426,7 @@ static Erc7730CatalogResult finish(Erc7730CatalogVerifier* v,
     return ERC7730_CATALOG_BAD_PROGRAM;
   }
   identity->tier = tier;
+  identity->root_signed = tier == METADATA_TIER_KEEPKEY;
   memcpy(identity->definition_id, actual_id, sizeof(actual_id));
   identity->kind = v->header[7];
   identity->chain_id = read_be64(v->header + 10);

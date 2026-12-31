@@ -113,6 +113,10 @@ typedef struct {
    * token, never an amount (fsm_msg_ethereum.h erc7730_allowance_policy). */
   bool second_word_token_id;
   uint8_t tier; /* METADATA_TIER_RUNTIME or METADATA_TIER_KEEPKEY */
+  /* Signed under KeepKey's root, so usable without AdvancedMode. An any-address
+   * definition is, yet stays METADATA_TIER_RUNTIME: its words are KeepKey's,
+   * the contract is unknown. Only `tier` may say verified or drop raw data. */
+  bool root_signed;
 } Erc7730CatalogIdentity;
 
 /* Incremental verifier. Its size is bounded independently of descriptor size;
