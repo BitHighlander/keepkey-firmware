@@ -704,6 +704,84 @@ TEST_F(TonSignTxHandler, GetAddressShowsNetworkOrFullDerivationPath) {
     }
   }
 }
+
+// Any workchain gets an accurate address. The friendly form holds one signed
+// byte, so beyond that only the raw form exists, and a reply field that cannot
+// hold an address whole is left out. Screens warn and show it in full.
+TEST_F(TonSignTxHandler, GetAddressWarnsAndNeverMisstatesTheWorkchain) {
+  const uint32_t h = 0x80000000;
+  const uint32_t path[] = {h | 44, h | 607, h | 1, h, h, h};
+  std::string account;  // ":" and the 64-digit hash, equal for every workchain
+  for (const int32_t wc : {0, -1, 1, 127, -128, 128, 255, 256, -129, -257, 9999,
+                           10000, INT32_MAX, INT32_MIN}) {
+    for (const bool show : {true, false}) {
+      SCOPED_TRACE(::testing::Message() << wc << " show=" << show);
+      TonGetAddress m{};
+      m.address_n_count = 6;
+      std::copy_n(path, 6, m.address_n);
+      m.has_workchain = m.has_show_display = true;
+      m.workchain = wc;
+      m.show_display = show;
+      ASSERT_TRUE(kkconfirm_preload(12, 0));
+      TonAddress result{};
+      int replies = 0;
+      kk_test_set_message_hook([&](MessageType type, const void* msg) {
+        if (type != MessageType_MessageType_TonAddress) return;
+        result = *static_cast<const TonAddress*>(msg);
+        ++replies;
+      });
+      kkconfirm_capture_start();
+      fsm_msgTonGetAddress(&m);
+      bodies = kkconfirm_capture_finish();
+      kk_test_set_message_hook(nullptr);
+      kkconfirm_drain();
+      ASSERT_EQ(1, replies);
+
+      if (account.empty()) account = std::string(result.raw_address).substr(1);
+      ASSERT_EQ(65u, account.size());
+      const std::string raw = std::to_string(wc) + account;
+      EXPECT_EQ(raw.size() < sizeof(result.raw_address),
+                static_cast<bool>(result.has_raw_address));
+      if (result.has_raw_address) EXPECT_EQ(raw, result.raw_address);
+      const bool friendly = wc >= -128 && wc <= 127;
+      EXPECT_EQ(friendly, static_cast<bool>(result.has_address));
+
+      if (!show) {
+        EXPECT_TRUE(bodies.empty());
+        continue;
+      }
+      const std::string all = shown();
+      EXPECT_NE(std::string::npos,
+                all.find(friendly ? std::string(result.address) : raw))
+          << all;
+      const std::string warning =
+          "Workchain " + std::to_string(wc) + " is not a live TON network";
+      EXPECT_EQ(wc != 0 && wc != -1, all.find(warning) != std::string::npos)
+          << all;
+    }
+  }
+}
+
+// Declining the warning releases no address.
+TEST_F(TonSignTxHandler, DecliningTheWorkchainWarningReturnsNoAddress) {
+  TonGetAddress m{};
+  m.address_n_count = 3;
+  m.address_n[0] = 0x80000000 | 44;
+  m.address_n[1] = 0x80000000 | 607;
+  m.address_n[2] = 0x80000000;
+  m.has_workchain = m.has_show_display = m.show_display = true;
+  m.workchain = 5;
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  bool replied = false;
+  kk_test_set_message_hook([&](MessageType type, const void*) {
+    replied |= type == MessageType_MessageType_TonAddress;
+  });
+  fsm_msgTonGetAddress(&m);
+  kk_test_set_message_hook(nullptr);
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_FALSE(replied);
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+}
 }  // namespace
 
 TEST(Ton, AddressScreenNamesTheNetworkForStandardPaths) {
