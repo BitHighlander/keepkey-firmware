@@ -37,6 +37,18 @@ namespace {
 
 constexpr uint32_t H = 0x80000000u;
 
+// Copies test data into a fixed wire field. Too long stops the run.
+template <typename T, size_t N, typename C>
+void fill(T (&to)[N], const C& from) {
+  GTEST_CHECK_(from.size() <= N) << from.size() << " > " << N;
+  std::copy(from.begin(), from.end(), to);
+}
+template <size_t N>
+void fill(char (&to)[N], const char* from) {
+  GTEST_CHECK_(std::strlen(from) < N) << from;
+  std::strcpy(to, from);
+}
+
 // m/86'/20'/0'/0/0 on "all" x12: the BIP-86 output key (the dgb1p witness
 // program), its DigiDollar address, and the encoding of the internal key,
 // which is NOT the address. Recomputed from the mnemonic by a stdlib-only
@@ -129,9 +141,9 @@ class DigiDollar : public ::testing::Test {
       bool digidollar = true, bool explicit_false = false) {
     GetAddress msg = {};
     msg.has_coin_name = true;
-    std::strcpy(msg.coin_name, coin);
+    fill(msg.coin_name, coin);
     msg.address_n_count = path.size();
-    std::copy(path.begin(), path.end(), msg.address_n);
+    fill(msg.address_n, path);
     msg.has_script_type = true;
     msg.script_type = script;
     msg.has_digidollar = digidollar || explicit_false;
@@ -148,7 +160,7 @@ class DigiDollar : public ::testing::Test {
                                   bool explicit_false = false) {
     SignTx msg = {};
     msg.has_coin_name = true;
-    std::strcpy(msg.coin_name, coin);
+    fill(msg.coin_name, coin);
     msg.inputs_count = 1;
     msg.outputs_count = 1;
     msg.has_version = true;
@@ -174,7 +186,7 @@ class DigiDollar : public ::testing::Test {
     in.has_amount = true;
     in.amount = amount;
     in.address_n_count = path.size();
-    std::copy(path.begin(), path.end(), in.address_n);
+    fill(in.address_n, path);
     return send(MessageType_MessageType_TxAck, TxAck_fields, ack);
   }
 
@@ -267,6 +279,24 @@ TEST_F(DigiDollar, GetAddressShowsTheWholeAddressUnderItsPath) {
   EXPECT_EQ((std::vector<std::string>{"DigiDollar m/86'/20'/0'/0/0", kAddress,
                                       kAddress}),
             bodies);
+}
+
+// Declining any page returns no address. The dispatcher leaves the key wiped.
+TEST_F(DigiDollar, DecliningAnyAddressPageReturnsNothing) {
+  GetAddress msg = request({H | 86, H | 20, H, 0, 0});
+  msg.has_show_display = msg.show_display = true;
+  for (int declined = 0; declined < 3; declined++) {
+    SCOPED_TRACE(declined);
+    ASSERT_TRUE(kkconfirm_preload(declined, 1));
+    kkconfirm_capture_start();
+    EXPECT_EQ(kFailure, getAddress(msg));
+    EXPECT_EQ(declined + 1u, kkconfirm_captured_titles().size());
+    kkconfirm_capture_finish();
+    EXPECT_EQ(0, kkconfirm_drain());
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_STREQ("Show address cancelled", fsm_test_lastFailureMessage());
+    EXPECT_TRUE(fsm_test_derivedNodeIsZero());
+  }
 }
 
 TEST_F(DigiDollar, GetAddressRefusesEveryOtherRequest) {
@@ -449,6 +479,11 @@ const char kShortAddress[] =
     "3mQtuz7RMVRE5xGPC2s1rgbmEVTvpUUZmYVbHNXoEu6c7zhZnZt";
 const char kLongAddress[] =
     "vt5Umi292XF2GbNtGQXJEu5YNndfgD29WZVrwbMXkb2cqtsL1goMv";
+// The vector key under version bytes that differ in one byte only.
+const char kFirstByteAddress[] =
+    "DMc6i2SEfbM4jNwfVmceaTsvUyqWNxYPo3dKsiP2aphTHzJvRVxe";
+const char kSecondByteAddress[] =
+    "DD4Qt3JnXHrbyzkUeboNnF731TkUGByWWPeGRWBczLbkQ9gaQTFS";
 // The vector address with its last character changed: same length and
 // payload, a checksum that does not match.
 const char kBadChecksumAddress[] =
@@ -498,7 +533,7 @@ class DigiDollarTransfer : public DigiDollar {
       out.amount = outs[i].amount;
       const auto script = unhex(outs[i].script);
       out.script_pubkey.size = script.size();
-      std::copy(script.begin(), script.end(), out.script_pubkey.bytes);
+      fill(out.script_pubkey.bytes, script);
       if (!dd_prev_output(i, spent, &out)) {
         refused_at = i;
         return false;
@@ -510,7 +545,7 @@ class DigiDollarTransfer : public DigiDollar {
   static TxOutputType payee(const char* address, uint64_t amount = 0) {
     TxOutputType out = {};
     out.has_address = true;
-    std::strcpy(out.address, address);
+    fill(out.address, address);
     out.amount = amount;
     out.script_type = OutputScriptType_PAYTOADDRESS;
     return out;
@@ -531,7 +566,7 @@ class DigiDollarTransfer : public DigiDollar {
     out.script_type = OutputScriptType_PAYTOOPRETURN;
     out.has_op_return_data = true;
     out.op_return_data.size = body.size();
-    std::copy(body.begin(), body.end(), out.op_return_data.bytes);
+    fill(out.op_return_data.bytes, body);
     return out;
   }
 
@@ -638,6 +673,19 @@ TEST(DigiDollarRecord, MatchesFrozenFirmwareVectors) {
   }
 }
 
+// The script ends where its size says: bytes after it, left from an earlier
+// output, are never read as the rest of an amount.
+TEST(DigiDollarRecord, StopsAtTheEndOfTheScript) {
+  const auto s = unhex("6a024444010202e80302a00f");
+  uint64_t value = 0;
+  EXPECT_EQ(2u, dd_record(s.data(), s.size(), 1, &value));
+  EXPECT_EQ(4000u, value);
+  for (uint32_t size : {7u, 8u, 10u, 11u}) {
+    SCOPED_TRACE(size);
+    EXPECT_EQ(0u, dd_record(s.data(), size, 0, &value));
+  }
+}
+
 // T1's carriers prove their cents: $10.00 at output 0 (k = 0) and $40.00 at
 // output 1 (k = 1), and together $50.00.
 TEST_F(DigiDollarTransfer, ProvesTheRegtestTransferCarriers) {
@@ -663,6 +711,33 @@ TEST_F(DigiDollarTransfer, CountsOnlyCarriersBeforeTheSpentOne) {
   dd_sign_init(dgb, 0x02000770);
   ASSERT_TRUE(prove(0x02000770, kDgbFirst, 3));
   EXPECT_TRUE(balances(4000));
+}
+
+// The count starts again for each input: a later input that spends an earlier
+// carrier still gets its own amount.
+TEST_F(DigiDollarTransfer, CountsCarriersAfreshForEachInput) {
+  ASSERT_TRUE(prove(0x02000770, kT1, 1));
+  ASSERT_TRUE(prove(0x02000770, kT1, 0));
+  EXPECT_TRUE(balances(5000));
+}
+
+// Only 51 20 <32> is a carrier. Other zero-value scripts before the carriers
+// take no amount (src/digidollar/validation.cpp:396-412).
+TEST_F(DigiDollarTransfer, OtherZeroValueOutputsAreNotCarriers) {
+  const std::string key(64, '1');
+  for (const std::string& script :
+       {"0020" + key, "5220" + key, "511f" + key, "5120" + key + "11",
+        "5120" + key.substr(2), std::string("51024e73")}) {
+    SCOPED_TRACE(script);
+    std::vector<PrevOut> outs = kT1;
+    outs.insert(outs.begin(), {0, script});
+    dd_sign_init(dgb, 0x02000770);
+    ASSERT_TRUE(prove(0x02000770, outs, 2));
+    EXPECT_TRUE(balances(4000));
+    dd_sign_init(dgb, 0x02000770);
+    EXPECT_FALSE(prove(0x02000770, outs, 0));
+    expectRefused("DigiDollar input not proven");
+  }
 }
 
 // Consensus ignores the flags byte, and so does the proof.
@@ -692,8 +767,8 @@ TEST_F(DigiDollarTransfer, RefusesUnprovenCarriers) {
   // A second valid record: only the one-record rule refuses it.
   std::vector<PrevOut> second = kT1;
   second.push_back(kT1[3]);
-  std::vector<PrevOut> malformed = kT1;
-  malformed.push_back({0, "6a0164"});
+  std::vector<PrevOut> other = kT1;
+  other.push_back({0, "6a0164"});
   struct Case {
     const char* name;
     uint32_t version;
@@ -707,7 +782,7 @@ TEST_F(DigiDollarTransfer, RefusesUnprovenCarriers) {
       {"plain version", 2, kT1, 0},
       {"record before the carrier", 0x02000770, early, 1},
       {"second record", 0x02000770, second, 0},
-      {"malformed second OP_RETURN", 0x02000770, malformed, 0},
+      {"second OP_RETURN that is no record", 0x02000770, other, 0},
       {"spent output is DGB", 0x02000770, kT1, 2},
       {"spent output is the record", 0x02000770, kT1, 3},
       {"spent output is valued taproot", 0x02000770, kDgbFirst, 1},
@@ -785,6 +860,9 @@ TEST_F(DigiDollarTransfer, RefusesOtherPayees) {
   const std::vector<Case> cases = {
       {"testnet prefix", payee(kTestnetAddress), "Invalid DigiDollar address"},
       {"regtest prefix", payee(kRegtestAddress), "Invalid DigiDollar address"},
+      {"version 53 85", payee(kFirstByteAddress), "Invalid DigiDollar address"},
+      {"version 52 86", payee(kSecondByteAddress),
+       "Invalid DigiDollar address"},
       {"off the curve", payee(kOffCurveAddress), "Invalid DigiDollar address"},
       {"bad checksum", payee(kBadChecksumAddress),
        "Invalid DigiDollar address"},
@@ -1023,13 +1101,73 @@ TEST(DigiDollarDuplicate, KeyedByCurrency) {
   txin_dgst_initialize();
 }
 
-// Core's 0.1 DGB fee floor widens the fee warning in a transfer only.
-TEST_F(DigiDollarTransfer, FeeAllowanceOnlyInATransfer) {
-  EXPECT_EQ(10000000u, dd_sign_fee_allowance());
+// The review asks the duplicate check about this payment: its cents, its payee
+// and its currency. Only the same three from other inputs warn.
+TEST_F(DigiDollarTransfer, DuplicateWarningNeedsTheSamePayment) {
+  const std::vector<PrevOut> prev = {kT1[0], kT1[1], kT1[3]};
+  const auto from = [](uint8_t inputs) {
+    txin_dgst_reset_current();
+    txin_dgst_addto(&inputs, 1);
+    txin_dgst_final();
+  };
+  const auto pay = [&](uint8_t inputs, const char* to, uint32_t carrier,
+                       uint64_t cents, int yes) {
+    from(inputs);
+    dd_sign_init(dgb, 0x02000770);
+    EXPECT_TRUE(prove(0x02000770, prev, carrier));
+    EXPECT_TRUE(output(payee(to)));
+    EXPECT_TRUE(output(record(recordBody({cents})), false, true));
+    EXPECT_TRUE(kkconfirm_preload(yes, 0));
+    const bool reviewed = dd_sign_review(dgb, &bin);
+    EXPECT_EQ(0, kkconfirm_drain());
+    return reviewed;
+  };
+  txin_dgst_initialize();
+  ASSERT_TRUE(pay(1, kAddress, 0, 1000, 1));
+  txin_dgst_commit();
+  EXPECT_TRUE(pay(2, kInternalAddress, 0, 1000, 1));
+  EXPECT_TRUE(pay(3, kAddress, 1, 4000, 1));
+  from(4);
+  ASSERT_EQ(34, bin.script_pubkey.size);
+  std::memcpy(bin.script_pubkey.bytes + 2, kOutputKey, 32);
+  bin.amount = 1000;
+  ASSERT_TRUE(kkconfirm_preload(0, 0));
+  EXPECT_EQ(34, reviewed_payment(dgb, &bin, false));
+  EXPECT_EQ(0, kkconfirm_drain());
+  EXPECT_FALSE(pay(5, kAddress, 0, 1000, 2));
+  EXPECT_STREQ("Transaction cancelled", fsm_test_lastFailureMessage());
+  txin_dgst_initialize();
+}
+
+// A fee as DigiByte Core's own builder pays it never warns, whatever the number
+// of inputs; outside a transfer the coin's usual rate stays.
+TEST_F(DigiDollarTransfer, CoreFeesNeverWarn) {
+  const uint64_t rate = dd_sign_maxfee_kb(dgb);
+  EXPECT_EQ(60000000u, rate);
+  for (uint64_t inputs = 2; inputs <= 400; inputs++) {
+    for (uint64_t carriers : {1, 2}) {
+      SCOPED_TRACE(std::to_string(inputs) + " " + std::to_string(carriers));
+      // Core: 41 bytes and a 110-byte witness per input, 43 bytes per carrier,
+      // plus 35%, before the record and the DigiByte change are added
+      // (src/digidollar/txbuilder.cpp:768-769, 1469-1491).
+      const uint64_t base =
+          (inputs < 253 ? 10 : 12) + 41 * inputs + 43 * carriers;
+      const uint64_t vsize = (base * 4 + 110 * inputs) / 4;
+      const uint64_t padded = vsize + vsize * 35 / 100;
+      const uint64_t core = std::max<uint64_t>(padded * 35000, 10000000);
+      // Here: no DigiByte change and the shortest record, the smallest size
+      // this transfer can have.
+      const uint64_t record_size = 9 + 6 + 2 * carriers;
+      const uint64_t weight =
+          4 * (10 + 41 * inputs + 43 * carriers + record_size) + 66 * inputs;
+      EXPECT_LE(core, weight * rate / 4000);
+    }
+  }
   dd_sign_init(dgb, 2);
-  EXPECT_EQ(0u, dd_sign_fee_allowance());
-  dd_sign_init(coinByName("Bitcoin"), 0x02000770);
-  EXPECT_EQ(0u, dd_sign_fee_allowance());
+  EXPECT_EQ(dgb->network->maxfee_kb, dd_sign_maxfee_kb(dgb));
+  const CoinInfo* btc = coinByName("Bitcoin");
+  dd_sign_init(btc, 0x02000770);
+  EXPECT_EQ(btc->network->maxfee_kb, dd_sign_maxfee_kb(btc));
 }
 
 // In a transfer only taproot inputs with amounts are signed, and a

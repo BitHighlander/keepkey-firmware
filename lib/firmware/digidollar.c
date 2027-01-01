@@ -284,9 +284,13 @@ bool dd_sign_confirm(const char* fee) {
                  "Send %s? DigiByte network fee %s", amount, fee);
 }
 
-/* Core's builder pays at least 0.1 DGB (src/digidollar/txbuilder.cpp:37), so
- * only a fee above that and the usual rate warns. */
-uint64_t dd_sign_fee_allowance(void) { return dd.active ? 10000000 : 0; }
+/* Core's builder pays 0.35 DGB per kB of an estimate that is well above the
+ * real size, at least 0.1 DGB in all (src/digidollar/txbuilder.cpp:768-769,
+ * 1469-1491; src/wallet/digidollarwallet.cpp:41-42). That is never more than
+ * 0.6 DGB per kB of the size estimated here, so only a higher fee warns. */
+uint64_t dd_sign_maxfee_kb(const CoinInfo* coin) {
+  return dd.active ? 60000000 : coin->network->maxfee_kb;
+}
 
 #if DEBUG_LINK
 void dd_test_seed_state(void) { memset(&dd, 0xA5, sizeof(dd)); }

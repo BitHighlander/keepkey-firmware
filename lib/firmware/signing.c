@@ -1326,19 +1326,14 @@ static bool signing_check_fee(void) {
     signing_abort();
     return false;
   }
-  if (fee > ((uint64_t)tx_weight * coin->network->maxfee_kb) / 4000 +
-                dd_sign_fee_allowance()) {
+  const uint64_t maxfee_kb = dd_sign_maxfee_kb(coin);
+  if (fee > ((uint64_t)tx_weight * maxfee_kb) / 4000) {
     if (!confirm(ButtonRequestType_ButtonRequest_FeeOverThreshold,
                  "Confirm Fee",
-                 "Really spend %s on fees? %s%" PRIu64 " sat/byte.", fee_str,
-                 /* A transfer's threshold includes Core's 0.1 DGB floor. */
-                 // cppcheck-suppress knownConditionTrueFalse -- 0 on btc-only
-                 dd_sign_fee_allowance()
-                     ? "DigiDollar transfer fees should be less than 0.1 DGB "
-                       "plus "
-                     : "Except in times of high network congestion, fees "
-                       "should be less than ",
-                 coin->network->maxfee_kb / 1000)) {
+                 "Really spend %s on fees? Except in times of high "
+                 "network congestion, fees should be less than %" PRIu64
+                 " sat/byte.",
+                 fee_str, maxfee_kb / 1000)) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Fee over threshold. Signing cancelled.");
       signing_abort();
