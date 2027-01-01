@@ -1832,6 +1832,7 @@ TEST(Fsm, WrongPinAfterAutoLockDoesNotRenewTheDeadline) {
   lockThenEnterPin("5678");
   ASSERT_EQ(FailureType_Failure_PinInvalid, fsm_test_lastFailureCode());
   ASSERT_FALSE(session_isPinCached());
+  EXPECT_EQ(AT_HOME, home_get_state());
 
   toggle_screensaver();
   EXPECT_EQ(SCREENSAVER, home_get_state());
@@ -8047,6 +8048,8 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_SOLANA_TWO_STEP_SIGNING,
       Features_Capability_CAPABILITY_NEAR_SWAP_ORDER,
       Features_Capability_CAPABILITY_NEAR_SWAP_MATCHED,
+      Features_Capability_CAPABILITY_DIGIDOLLAR_ADDRESS,
+      Features_Capability_CAPABILITY_DIGIDOLLAR_TRANSFER,
 #endif
 #if MONERO_SIGNING
       Features_Capability_CAPABILITY_MONERO_SIGNING,

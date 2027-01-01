@@ -28,6 +28,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       eip712.c
       eip712_stream.c
       ethereum.c
+      digidollar.c
       near_swap.c
       ethereum_contracts.c
       erc7730_abi.c

@@ -151,6 +151,10 @@
       "_why": "in tables nothing in this image calls through: newlib's locale conversion hooks (no newlib function makes an indirect call) and the USB driver's disconnect hook (usbd_disconnect is not linked)",
       "functions": ["__ascii_mbtowc", "__ascii_wctomb", "dwc_disconnect"]
     },
+    "coincidental_data": {
+      "_why": "a data word in the CI bitcoin-only image of alpha 24bbaf74e equals this function's address plus the Thumb bit. Nothing stores its address: qrcodegen.c calls it directly (lines 261, 302, 333), so its frames are counted on those edges",
+      "functions": ["getNumRawDataModules"]
+    },
     "fatal": {
       "_why": "the memory-fault user handler draws an error screen and halts",
       "functions": ["mmhisr"]

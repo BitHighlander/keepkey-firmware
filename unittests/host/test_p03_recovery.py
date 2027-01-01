@@ -1,5 +1,7 @@
 """Block 3 wire checks for on-device BIP-85 disclosure."""
 
+import time
+
 import common
 from keepkeylib import messages_pb2 as proto
 
@@ -41,6 +43,29 @@ class TestP03Recovery(common.KeepKeyTest):
         response = self.client.call_raw(proto.CharacterAck(character=' '))
         self.assertIsInstance(response, proto.Failure)
         self.assertIn('Word not found', response.message)
+
+    def _layout(self):
+        return self.client.debug._call(proto.DebugLinkGetState()).layout
+
+    def _home_layout(self):
+        # The home logo fades in for half a second: 20 equal reads are a
+        # settled screen, and a slow read counts only once.
+        layout, same = self._layout(), 0
+        for _ in range(200):
+            time.sleep(0.05)
+            now = self._layout()
+            layout, same = now, same + 1 if now == layout else 0
+            if same == 20:
+                self.assertEqual(256 * 64 // 8, len(layout))
+                self.assertTrue(any(layout))
+                return layout
+        self.fail('the home screen never settled')
+
+    def _assert_home(self, home, layout):
+        # The first screen debug can read lights nothing that home does not.
+        self.assertEqual(len(home), len(layout))
+        self.assertFalse(any(a & ~b for a, b in zip(layout, home)))
+        self.assertEqual(home, self._home_layout())
 
     def _start_recovery(self, dry_run):
         response = self.client.call_raw(proto.RecoveryDevice(
@@ -148,7 +173,7 @@ class TestP03Recovery(common.KeepKeyTest):
 
     def test_bip85_child_words_stay_off_debuglink_through_completion(self):
         self.setup_mnemonic_allallall()
-        home_layout = self.client.debug._call(proto.DebugLinkGetState()).layout
+        home_layout = self._home_layout()
         response = self.client.call_raw(
             proto.GetBip85Mnemonic(word_count=12, index=0))
         self.assertIsInstance(response, proto.ButtonRequest)
@@ -174,11 +199,11 @@ class TestP03Recovery(common.KeepKeyTest):
         self.assertIsInstance(response, proto.Success)
         state = self.client.debug._call(proto.DebugLinkGetState())
         self.assertTrue(state.HasField('layout'))
-        self.assertEqual(home_layout, state.layout)
+        self._assert_home(home_layout, state.layout)
 
     def test_bip85_cancel_clears_private_page_before_debug_resumes(self):
         self.setup_mnemonic_allallall()
-        home_layout = self.client.debug._call(proto.DebugLinkGetState()).layout
+        home_layout = self._home_layout()
         response = self.client.call_raw(
             proto.GetBip85Mnemonic(word_count=24, index=1))
         self.assertIsInstance(response, proto.ButtonRequest)
@@ -193,4 +218,4 @@ class TestP03Recovery(common.KeepKeyTest):
         self.assertIsInstance(response, proto.Failure)
         state = self.client.debug._call(proto.DebugLinkGetState())
         self.assertTrue(state.HasField('layout'))
-        self.assertEqual(home_layout, state.layout)
+        self._assert_home(home_layout, state.layout)
