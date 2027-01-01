@@ -135,8 +135,8 @@
     "_why": "Plain data the scan must skip. Four bytes of an AES table, or a font glyph's data pointer and width read at an odd offset, can spell a function address",
     "sizes": {"sbox": 512, "t_shiftRows": 16, "t_shiftRows_D": 16},
     "data_objects": ["*_font_0x*"],
-    "_aligned_why": "TokenType has two aligned string pointers, uint32_t chain_id and uint8_t decimals with padding. An unaligned window across the two pointers can look like a Thumb callback. Keep scanning every aligned word.",
-    "aligned_arrays": {"tokens": 16}
+    "_aligned_why": "TokenType has two aligned string pointers, uint32_t chain_id and uint8_t decimals with padding. An unaligned window across the two pointers can look like a Thumb callback. The AES lookup tables hold uint32_t values, whose unaligned bytes can too. Keep scanning every aligned word.",
+    "aligned_arrays": {"tokens": 16, "t_fn": 4, "t_fl": 4, "t_in": 4, "t_il": 4, "t_im": 4}
   },
 
   "not_called": {
