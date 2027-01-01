@@ -301,7 +301,7 @@ class DeviceControls(unittest.TestCase):
         source = (report.ROOT / "unittests" / "firmware" / "digidollar.cpp").read_text()
         native = {f"{suite}.{method}" for suite, method in re.findall(
             r"^TEST(?:_F)?\(\s*(\w+),\s*(\w+)\s*\)", source, re.M)}
-        self.assertGreaterEqual(len(native), 22)
+        self.assertGreaterEqual(len(native), 27)
         wire = (report.python_cases("test_msg_getaddress_digidollar") |
                 report.python_cases("test_msg_signtx_digidollar"))
         controls = native | wire
