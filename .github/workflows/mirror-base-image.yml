@@ -45,7 +45,7 @@ jobs:
           # The source is constrained to the upstream base image, and the
           # destination name is fixed rather than derived from the input.
           #
-          # Both matter. ci.yml pulls BASE_IMAGE_MIRROR and builds firmware
+          # Both matter. ci.yml pulls the pinned digest and builds firmware
           # from it, so whatever lands at ghcr.io/<owner>/firmware:<digest> is
           # trusted by every subsequent build. Deriving the destination from
           # the input -- as this previously did, via ${SOURCE##*/} -- meant a
@@ -59,10 +59,9 @@ jobs:
           fi
 
           DIGEST="${SOURCE##*@sha256:}"
-          DEST="ghcr.io/${{ github.repository_owner }}/firmware:sha256-${DIGEST}"
+          DEST="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/firmware:sha256-${DIGEST}"
           echo "mirroring ${SOURCE} -> ${DEST}"
           docker pull "${SOURCE}"
           docker tag  "${SOURCE}" "${DEST}"
           docker push "${DEST}"
           echo "::notice::Mirrored ${SOURCE} to ${DEST}"
-          echo "Set BASE_IMAGE_MIRROR in ci.yml to ${DEST} if it differs."

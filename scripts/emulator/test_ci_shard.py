@@ -43,6 +43,7 @@ class Shards(unittest.TestCase):
     def worker(self, index, cases):
         worker = self.parts / ("broad-%d" % index)
         (worker / "python-keepkey").mkdir(parents=True)
+        (worker / "python-keepkey/status").write_text("0\n")
         items = [SimpleNamespace(nodeid=n) for n in self.nodes]
         session = SimpleNamespace(config=Mock())
         with patch.dict(os.environ, KK_SHARD_INDEX=str(index), KK_SHARD_COUNT="2",
@@ -105,6 +106,22 @@ class Shards(unittest.TestCase):
     def test_nonzero_worker_status(self):
         self.xml.with_name("status").write_text("1\n")
         self.reject()
+
+    def test_missing_worker_status(self):
+        self.xml.with_name("status").unlink()
+        self.reject()
+
+    def test_subtests_must_match_observed_count_without_padding_the_merge(self):
+        path = self.parts / "broad-0/python-keepkey/junit.xml"
+        metadata = self.parts / "broad-0/manifest.json"
+        original = json.loads(metadata.read_text())
+        path.write_text(path.read_text().replace('tests="2"', 'tests="3"'))
+        for bad in (True, 1.0, -1, 0, 2, "1"):
+            metadata.write_text(json.dumps(dict(original, passed_subtests=bad)))
+            self.reject()
+        metadata.write_text(json.dumps(dict(original, passed_subtests=1)))
+        ci_shard.merge(self.parts, 2, self.output)
+        self.assertEqual("3", ET.parse(self.output).find("testsuite").get("tests"))
 
     def test_duplicate_collection(self):
         path = self.parts / "broad-0/manifest.json"

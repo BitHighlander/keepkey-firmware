@@ -31,6 +31,7 @@ void setup(void);
 bool kkconfirm_preload(int, int);
 int kkconfirm_drain(void);
 void kkconfirm_capture_start(void);
+std::vector<std::string> kkconfirm_captured_titles(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 bool kkconfirm_readResponse(uint16_t, const pb_field_t*, void*);
 
@@ -1520,6 +1521,20 @@ TEST(Erc7730Catalog, CertifiedWildcardRemainsAnAnnotation) {
   Erc7730CatalogIdentity identity{};
   ASSERT_EQ(feedIdentity(e, &identity), ERC7730_CATALOG_COMPLETE);
   EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
+  // KeepKey signed it, so it needs no AdvancedMode.
+  EXPECT_TRUE(identity.root_signed);
+
+  // The same words from a signer the user loaded still do.
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  ASSERT_TRUE(signed_metadata_store_signer(
+      3, fixture.delegate.pubkey, "Approved signer", nullptr, 0, 0, 0, false));
+  identity = {};
+  ASSERT_EQ(feedIdentity(signedEnvelope(fixture.delegate, program), &identity),
+            ERC7730_CATALOG_COMPLETE);
+  EXPECT_EQ(identity.tier, (uint8_t)METADATA_TIER_RUNTIME);
+  EXPECT_FALSE(identity.root_signed);
+  signed_metadata_clear_signers();
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
 }
 
 /* A zero header contract describes a call at any address, but only for the
@@ -3032,7 +3047,7 @@ struct SignRun {
   int wire_chunks = 0;
   bool first_request = false;
   std::vector<uint8_t> signed_hash;
-  std::vector<std::string> bodies;
+  std::vector<std::string> bodies, titles;
 };
 
 std::vector<uint8_t> word(uint8_t low) {
@@ -3058,21 +3073,8 @@ void signingMessage(bool dispatch, MessageType type, Handler handler,
   EXPECT_TRUE(allowed);
 }
 
-// Preloads `e`, then signs a call of minimalProgram()'s selector with
-// `args` on `chain`. `tamper_signing_pass` changes one byte the host sends on
-// the final, signing pass. `interrupt`, when set, runs once in place of the
-// host's answer to the first definition chunk the device asks for.
-SignRun signWithDefinition(
-    const std::vector<uint8_t>& e, const std::vector<uint8_t>& args,
-    uint64_t chain = 1, bool tamper_signing_pass = false, bool dispatch = false,
-    std::function<void(const EthereumClearSignDefinitionChunk&)> interrupt =
-        {}) {
-  SignRun run;
-  fsm_test_clearLastFailure();
-  EXPECT_TRUE(kkconfirm_preload(kScreenBudget, 0));
-  kkconfirm_capture_start();
+void preloadDefinition(const std::vector<uint8_t>& e, bool dispatch) {
   const auto id = digest(e);
-
   for (size_t offset = 0; offset < e.size();) {
     EthereumClearSignDefinition chunk{};
     chunk.definition_id.size = 32;
@@ -3088,6 +3090,25 @@ SignRun signWithDefinition(
     if (fsm_test_lastFailureCode() != 0) break;
     offset += chunk.data.size;
   }
+}
+
+// Preloads `e`, then signs a call of its program's selector with
+// `args` on `chain`. `tamper_signing_pass` changes one byte the host sends on
+// the final, signing pass. `interrupt`, when set, runs once in place of the
+// host's answer to the first definition chunk the device asks for. The first
+// `accept` pages are approved and the next one is declined.
+SignRun signWithDefinition(
+    const std::vector<uint8_t>& e, const std::vector<uint8_t>& args,
+    uint64_t chain = 1, bool tamper_signing_pass = false, bool dispatch = false,
+    std::function<void(const EthereumClearSignDefinitionChunk&)> interrupt = {},
+    int accept = kScreenBudget) {
+  SignRun run;
+  fsm_test_clearLastFailure();
+  EXPECT_TRUE(kkconfirm_preload(accept, 0));
+  kkconfirm_capture_start();
+  const auto id = digest(e);
+
+  preloadDefinition(e, dispatch);
 
   if (fsm_test_lastFailureCode() == 0) {
     EthereumSignTx tx{};
@@ -3107,7 +3128,9 @@ SignRun signWithDefinition(
     tx.has_data_length = tx.has_data_initial_chunk = true;
     tx.data_length = 4 + (uint32_t)args.size();
     tx.data_initial_chunk.size = 4;
-    memcpy(tx.data_initial_chunk.bytes, "\xaa\xbb\xcc\xdd", 4);
+    const char magic[] = {'C', '7', '7', '3'};
+    const auto program = std::search(e.begin(), e.end(), magic, magic + 4);
+    memcpy(tx.data_initial_chunk.bytes, &*program + 38, 4);
     signingMessage(dispatch, MessageType_MessageType_EthereumSignTx,
                    fsm_msgEthereumSignTx, &tx);
   }
@@ -3156,6 +3179,7 @@ SignRun signWithDefinition(
   run.code = fsm_test_lastFailureCode();
   run.message = fsm_test_lastFailureMessage();
   run.bodies = kkconfirm_capture_finish();
+  run.titles = kkconfirm_captured_titles();
   run.screens = kScreenBudget - kkconfirm_drain() / 2;
   if (run.code == 0) {
     for (int i = 0; i < 64 && !run.signature; i++) {
@@ -3325,6 +3349,7 @@ TEST(Erc7730Certified, RuntimeSignerStaysOnTheAdvancedModePath) {
   EXPECT_EQ(on.code, (FailureType)0) << on.message;
   EXPECT_TRUE(on.signature);
   EXPECT_TRUE(shows(on, "NOT verified by KeepKey"));
+  EXPECT_EQ("Runtime signer", on.titles.at(0));
   // Signer, warning, intent, amount, fee and the calldata's Keccak-256.
   EXPECT_EQ(on.screens, 6);
   ASSERT_EQ(on.bodies.size(), 6u);
@@ -3337,6 +3362,109 @@ TEST(Erc7730Certified, RuntimeSignerStaysOnTheAdvancedModePath) {
   EXPECT_EQ(off.message, "AdvancedMode required for ERC-7730");
   EXPECT_EQ(off.screens, 0);
   EXPECT_FALSE(off.signature);
+}
+
+// Starting and continuing check the policy themselves, not only the load. At
+// the load a loaded signer's signature does not even verify with it off.
+TEST(Erc7730Certified, EveryEntryRefusesARuntimeDefinition) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  ScopedWallet wallet;
+  // Turning the policy off also forgets the signers the user loaded.
+  // Storing one directly afterwards leaves only the gate under test.
+  auto policy = [&](bool enabled) {
+    return storage_setPolicy("AdvancedMode", enabled) &&
+           signed_metadata_store_signer(3, fixture.delegate.pubkey,
+                                        "Approved signer", nullptr, 0, 0, 0,
+                                        false);
+  };
+  const auto e = signedEnvelope(fixture.delegate, minimalProgram());
+  const std::string refusal = "AdvancedMode required for ERC-7730";
+
+  // Loading.
+  ASSERT_TRUE(policy(false));
+  fsm_test_clearLastFailure();
+  preloadDefinition(e, false);
+  EXPECT_EQ(refusal, fsm_test_lastFailureMessage());
+  Erc7730CatalogIdentity identity;
+  EXPECT_FALSE(erc7730_catalog_preloaded(&identity));
+
+  // Starting a transaction or typed data with one already loaded.
+  for (bool typed : {false, true}) {
+    SCOPED_TRACE(typed);
+    ASSERT_TRUE(policy(true));
+    fsm_test_clearLastFailure();
+    preloadDefinition(e, false);
+    ASSERT_TRUE(erc7730_catalog_preloaded(&identity));
+    ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+    if (typed) {
+      EthereumSignTypedData start{};
+      strcpy(start.primary_type, "Mail");
+      fsm_msgEthereumSignTypedData(&start);
+    } else {
+      EthereumSignTx tx{};
+      tx.has_chain_id = true;
+      tx.chain_id = 1;
+      fsm_msgEthereumSignTx(&tx);
+    }
+    EXPECT_EQ(refusal, fsm_test_lastFailureMessage());
+    EXPECT_FALSE(erc7730_catalog_preloaded(&identity));
+    fsm_abort_workflows();
+  }
+
+  // Continuing a review.
+  ASSERT_TRUE(policy(true));
+  const SignRun run = signWithDefinition(
+      e, word(42), 1, false, false,
+      [](const EthereumClearSignDefinitionChunk& chunk) {
+        ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+        fsm_msgEthereumClearSignDefinitionChunk(&chunk);
+      });
+  EXPECT_EQ(refusal, run.message);
+  EXPECT_FALSE(run.signature);
+}
+
+TEST(Erc7730Certified, AnyAddressNeedsNoAdvancedModeAndKeepsTheRawReview) {
+  CertifiedFixture fixture;
+  makeCertifiedFixture(&fixture);
+  TestRoot root(fixture.root_pubkey);
+  ScopedWallet wallet;
+  auto program = minimalProgram();
+  program[18] = 0;
+  memcpy(program.data() + 38, "\x6e\x55\x3f\x65", 4);  // ERC-4626 deposit
+  auto e = certifiedEnvelope(
+      fixture, program, rootCert(fixture.root_key, fixture.delegate.pubkey));
+  for (bool advanced : {false, true}) {
+    ASSERT_TRUE(storage_setPolicy("AdvancedMode", advanced));
+    const SignRun run = signWithDefinition(e, word(42));
+    EXPECT_TRUE(run.signature) << advanced << run.message;
+    EXPECT_TRUE(shows(run, "Unknown contract. Its behavior is NOT verified."));
+    EXPECT_EQ("Definition signer", run.titles.at(0));
+    EXPECT_FALSE(shows(run, "describes this transaction."));
+    // The calldata's Keccak-256, after the one-off warning in default mode.
+    EXPECT_EQ(run.bodies.back().size(), 64u);
+    EXPECT_EQ(shows(run, "Selector 0x6E553F65"), !advanced);
+    // One byte changed after the review is never signed.
+    EXPECT_FALSE(signWithDefinition(e, word(42), 1, true).signature);
+    // Nor is anything after a declined page, whichever page it is.
+    for (int page = 0; page < run.screens; page++) {
+      const SignRun declined =
+          signWithDefinition(e, word(42), 1, false, false, {}, page);
+      EXPECT_EQ(FailureType_Failure_ActionCancelled, declined.code) << page;
+      EXPECT_FALSE(declined.signature) << page;
+    }
+  }
+  // A signer the user loaded gets no such exception.
+  signed_metadata_clear_signers();
+  ASSERT_TRUE(signed_metadata_store_signer(
+      3, fixture.delegate.pubkey, "Approved signer", nullptr, 0, 0, 0, false));
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  const SignRun off =
+      signWithDefinition(signedEnvelope(fixture.delegate, program), word(42));
+  EXPECT_EQ(off.message, "AdvancedMode required for ERC-7730");
+  EXPECT_EQ(off.screens, 0);
+  EXPECT_FALSE(off.signature);
+  signed_metadata_clear_signers();
 }
 
 TEST(Erc7730Certified, UnverifiedCertificatesStayOnTheAdvancedModePath) {
@@ -3420,8 +3548,8 @@ TEST(Erc7730Certified, CertifiedDefinitionStillBindsChainAndCalldata) {
 
 #include "erc7730_embedded_vectors.h"
 
+void kk_test_set_poll_hook(std::function<void()> hook);
 void kk_test_set_message_hook(std::function<void(MessageType, const void*)>);
-std::vector<std::string> kkconfirm_captured_titles(void);
 
 namespace {
 
@@ -4229,6 +4357,40 @@ TEST_F(EmbeddedTest, ASafeCallingItselfIsBoundToThatSafe) {
       << dump(refused);
   EXPECT_FALSE(refused.signature);
   EXPECT_FALSE(refused.shows("Add signer"));
+}
+
+// A KeepKey-signed outer call lends nothing to an inner definition from a
+// signer the user loaded: not on arrival, and not later in the same review.
+TEST_F(EmbeddedTest, ACertifiedOuterCallDoesNotLiftTheInnerGate) {
+  TestRoot root(catalog.fixture.root_pubkey);
+  ScopedWallet wallet;
+  catalog.add("safe_exec_c");
+  catalog.certified = false;
+  catalog.add("safe_add_owner");
+  for (bool arrives_advanced : {false, true}) {
+    SCOPED_TRACE(arrives_advanced);
+    ASSERT_TRUE(storage_setPolicy("AdvancedMode", arrives_advanced));
+    ASSERT_TRUE(signed_metadata_store_signer(3, catalog.fixture.delegate.pubkey,
+                                             "Approved signer", nullptr, 0, 0,
+                                             0, false));
+    bool turned_off = false;
+    kk_test_set_poll_hook([&] {
+      if (arrives_advanced && !turned_off &&
+          erc7730_workflow_state()->depth == 1)
+        turned_off = storage_setPolicy("AdvancedMode", false);
+    });
+    const EmbeddedRun run =
+        signEmbedded(catalog, "safe_exec_c", realTx("safe_exec_self"));
+    kk_test_set_poll_hook(nullptr);
+    EXPECT_EQ(arrives_advanced, turned_off);
+    // With the policy off a loaded signer's signature does not even verify.
+    EXPECT_EQ(run.message, arrives_advanced
+                               ? "AdvancedMode required for ERC-7730"
+                               : "Inner call cannot be clear-signed")
+        << dump(run);
+    EXPECT_FALSE(run.signature);
+    EXPECT_EQ(arrives_advanced, hasScreen(run, "Inner action", "Add signer"));
+  }
 }
 
 // An empty inner call is described only where the device knows what it does:

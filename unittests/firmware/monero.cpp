@@ -558,6 +558,7 @@ TEST_F(MoneroSession, DispatchRefusesPreloadsDuringSync) {
                          MessageType_MessageType_LoadClearsignSigner}) {
     SCOPED_TRACE(id);
     ASSERT_TRUE(monero_key_image_begin(c.key_seed, &request));
+    ASSERT_TRUE(fsm_workflowInProgress());
     fsm_test_clearLastFailure();
     EXPECT_FALSE(keepkey_before_message_dispatch(id));
     EXPECT_EQ(FailureType_Failure_UnexpectedMessage,

@@ -10,12 +10,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 
 if __package__:
-    from .owned_emulator import owned_emulator
+    from .owned_emulator import owned_emulator, prepare_report, pytest_cases
 else:
-    from owned_emulator import owned_emulator
+    from owned_emulator import owned_emulator, prepare_report, pytest_cases
 
 
 SAFE_MODULE = "test_msg_ethereum_erc7730_safe"
@@ -32,7 +31,7 @@ def check_cases(cases):
     ids = {(c.get("classname", ""), c.get("name", "")) for c in cases}
     incident = {name for cls, name in ids if cls.split(".")[-2:] == [SAFE_MODULE, INCIDENT_CLASS]}
     if (len(ids) != len(cases) or len(ids) < 15 or
-            any(not name or SAFE_MODULE not in cls.split(".") for cls, name in ids) or
+            any(not name.strip() or SAFE_MODULE not in cls.split(".")[-2:] for cls, name in ids) or
             not INCIDENT_TESTS <= incident or
             any(c.find(tag) is not None for c in cases for tag in ("skipped", "failure", "error"))):
         raise RuntimeError("Expected at least 15 distinct passing Safe regression cases, "
@@ -47,14 +46,16 @@ def main():
     args = parser.parse_args()
     emulator = args.emulator.resolve()
     pyk = args.python_keepkey.resolve()
-    report = args.junit.resolve()
-    report.parent.mkdir(parents=True, exist_ok=True)
+    report = prepare_report(args.junit)
     env = dict(os.environ, KK_FORCE_UDP="1", KEEPKEY_UDP_PORT="11964",
                KK_TRANSPORT_MAIN="127.0.0.1:11964",
                KK_TRANSPORT_DEBUG="127.0.0.1:11965",
                KK_CLEARSIGN_TEST_ROOT=(
                    "0288bbff17897c34aa5c0e92c2068f3396e3786fb0356f589417111db59016d147"))
     env.pop("KK_TRANSPORT", None)
+    env.pop("PYTEST_ADDOPTS", None)
+    env["KEEPKEY_UDP_LOOPBACK"] = "1"
+    env["KK_EMULATOR_BIN"] = str(emulator)
     env.pop("KK_SAFE_CERTIFIED_FIXTURE", None)
     env.pop("KK_SAFE_TEST_CHAIN", None)
     env["PYTHONPATH"] = str(pyk)
@@ -66,7 +67,7 @@ def main():
                     SAFE_MODULE + ".py",
                     "--junitxml=" + str(report)], cwd=pyk / "tests", env=env,
                     check=True, timeout=300)
-                check_cases(list(ET.parse(report).iter("testcase")))
+                check_cases(pytest_cases(report))
 
 
 if __name__ == "__main__":

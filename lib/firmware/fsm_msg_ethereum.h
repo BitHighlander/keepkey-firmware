@@ -388,8 +388,10 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
                                           : "this transaction"))
         return ERC7730_UI_CANCELLED;
     } else if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-                        inner ? "Inner signer" : "Runtime signer", "%s (%s)",
-                        workflow->identity.delegate_alias,
+                        inner                   ? "Inner signer"
+                        : workflow->root_signed ? "Definition signer"
+                                                : "Runtime signer",
+                        "%s (%s)", workflow->identity.delegate_alias,
                         workflow->identity.delegate_fingerprint) ||
                !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                         "Unverified data", "%s",
@@ -1581,9 +1583,8 @@ static void start_ethereum_tx(EthereumSignTx* msg) {
    * back to blind signing. */
   Erc7730CatalogIdentity definition;
   if (erc7730_catalog_preloaded(&definition)) {
-    /* D-007: KeepKey-certified needs no AdvancedMode; any other tier does. */
-    if (definition.tier != METADATA_TIER_KEEPKEY &&
-        !storage_isPolicyEnabled("AdvancedMode")) {
+    /* D-007: a KeepKey signature needs no AdvancedMode; any other does. */
+    if (!definition.root_signed && !storage_isPolicyEnabled("AdvancedMode")) {
       memzero(&definition, sizeof(definition));
       erc7730_catalog_clear_preload();
       fsm_sendFailure(FailureType_Failure_SyntaxError,
@@ -1666,8 +1667,8 @@ void fsm_msgEthereumTxAck(EthereumTxAck* msg) {
   memzero(&tx, sizeof(tx));
 }
 
-/* D-007: without AdvancedMode only a definition that verifies as
- * KeepKey-certified is accepted. Any other outcome refuses as 7.15 did, on
+/* D-007: without AdvancedMode only a definition signed under KeepKey's
+ * root is accepted. Any other outcome refuses as 7.15 did, on
  * the AdvancedMode path. */
 static void refuse_erc7730_definition(const char* reason) {
   erc7730_catalog_clear_preload();
@@ -1700,7 +1701,7 @@ void fsm_msgEthereumClearSignDefinition(
   Erc7730CatalogIdentity accepted;
   const bool certified = result == ERC7730_CATALOG_COMPLETE &&
                          erc7730_catalog_preloaded(&accepted) &&
-                         accepted.tier == METADATA_TIER_KEEPKEY;
+                         accepted.root_signed;
   memzero(&accepted, sizeof(accepted));
   if ((result != ERC7730_CATALOG_MORE && result != ERC7730_CATALOG_COMPLETE) ||
       (result == ERC7730_CATALOG_COMPLETE && !certified &&
@@ -1752,7 +1753,8 @@ void fsm_msgEthereumClearSignDefinitionChunk(
     const EthereumClearSignDefinitionChunk* msg) {
   Erc7730Workflow* workflow = erc7730_workflow_state();
   if (!storage_isPolicyEnabled("AdvancedMode") &&
-      !erc7730_workflow_certified(workflow)) {
+      !(workflow->root_signed && (erc7730_workflow_active(workflow) ||
+                                  erc7730_workflow_complete(workflow)))) {
     /* Refuse as the SignTx-time gate does: end the workflow, its typed-data
      * stream and the preload, never leave them armed behind a Failure. */
     erc7730_catalog_clear_preload();
@@ -1795,8 +1797,8 @@ void fsm_msgEthereumClearSignDefinitionChunk(
     if (descend && !storage_isPolicyEnabled("AdvancedMode")) {
       /* A certified outer call does not lift AdvancedMode for its inner one. */
       Erc7730CatalogIdentity inner;
-      const bool certified = erc7730_catalog_preloaded(&inner) &&
-                             inner.tier == METADATA_TIER_KEEPKEY;
+      const bool certified =
+          erc7730_catalog_preloaded(&inner) && inner.root_signed;
       memzero(&inner, sizeof(inner));
       if (!certified) {
         fail_erc7730_field(workflow, FailureType_Failure_Other,
@@ -2962,7 +2964,7 @@ static void start_typed_data(const EthereumSignTypedData* msg) {
 
   Erc7730CatalogIdentity definition;
   const bool certified = erc7730_catalog_preloaded(&definition);
-  if (certified && definition.tier != METADATA_TIER_KEEPKEY &&
+  if (certified && !definition.root_signed &&
       !storage_isPolicyEnabled("AdvancedMode")) {
     memzero(&definition, sizeof(definition));
     erc7730_catalog_clear_preload();

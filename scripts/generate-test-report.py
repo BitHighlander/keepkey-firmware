@@ -746,6 +746,39 @@ def read_junit_cases(path, merged=False):
     return cases
 
 
+DYLIB_REQUIRED = {
+    "test_dylib_screenshot.TestDylibScreenshot.test_layout_features_dont_corrupt_capture",
+    "test_dylib_screenshot.TestDylibScreenshot.test_layout_repeated_reads_no_truncation",
+    "test_dylib_screenshot.TestDylibScreenshot.test_layout_round_trip_fits_through_ring",
+    "test_dylib_screenshot.TestDylibScreenshot.test_layout_stable_across_idle_reads",
+    "test_dylib_confirm_flow.TestDylibConfirmFlow.test_features_round_trip",
+    "test_dylib_confirm_flow.TestDylibConfirmFlow.test_load_device_with_auto_confirm",
+}
+
+
+def require_dylib(path):
+    # Broad UDP runs intentionally skip these names. A dedicated FFI input
+    # must prove all six ran, independently of the rest of the merged report.
+    results = read_junit_cases(path)
+    root = ET.parse(path).getroot()
+    suite = root[0] if root.tag == "testsuites" and len(root) == 1 else root
+    if (suite.tag != "testsuite" or list(suite) != list(root.iter("testcase")) or
+            any(suite.get(field) != "0" for field in ("errors", "failures", "skipped")) or
+            suite.get("tests") != str(len(results)) or
+            any(child.tag not in ("properties", "system-out", "system-err")
+                for case in suite for child in case)):
+        fail("Invalid dylib JUnit structure or totals")
+    expected = (DYLIB_REQUIRED | python_cases("test_dylib_screenshot") |
+                python_cases("test_dylib_confirm_flow", ROOT / "scripts/emulator/dylib"))
+    # Run pytest with the firmware root so the bounded confirmation worker
+    # cannot be substituted by its skipped namesake in python-keepkey.
+    required = {("ffi.scripts.emulator.dylib." if name.startswith("test_dylib_confirm_flow.")
+                 else "ffi.deps.python-keepkey.tests.") + name for name in expected}
+    if set(results) != required or any(status != "pass" for status, _ in results.values()):
+        fail("Missing, duplicate or unexpected dylib cases")
+    return path
+
+
 def require_cosmos(path):
     cases = read_junit_cases(path)
     for name in ("btc_maya_only_memo_is_titled_mayachain", "btc_shared_chain_memo_keeps_thorchain_title",
@@ -1046,7 +1079,7 @@ def main():
     junit_paths = [ROOT / "test-reports" / "python-keepkey" / "junit.xml"]
     junit_paths.append(require_cosmos(junit_paths[0].with_name("junit-cosmos-memos.xml")))
     junit_paths += require_native_junit(ROOT)
-    junit_paths.append(ROOT / "test-reports" / "dylib-junit.xml")
+    junit_paths.append(require_dylib(ROOT / "test-reports" / "dylib-junit.xml"))
     junit_paths.append(ROOT / "test-reports" / "emulator" / "lifecycle.xml")
     missing_junit = [str(path) for path in junit_paths if not path.is_file()]
     if missing_junit:
@@ -1205,7 +1238,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) == 3 and sys.argv[1] == "--check-dylib":
+            require_dylib(Path(sys.argv[2]))
+        else:
+            main()
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)

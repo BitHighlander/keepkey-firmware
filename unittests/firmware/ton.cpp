@@ -91,6 +91,24 @@ const TonVector& desktop_vector(const char* memo) {
   return TON_VECTORS[0];
 }
 
+// @ton/ton 15.4.0 WalletContractV4.create with explicit walletId 698983191.
+// The workchain, test flag and bounce flag only affect the address encoding.
+TEST(TonAddress, WalletV4R2MatchesIndependentStateInit) {
+  ed25519_public_key key = {};
+  for (size_t i = 0; i < sizeof(key); ++i) key[i] = i;
+  const std::string hash =
+      "7c380f242a59749f692f522934c3dd60ff1def38555349861702bb1ca9258623";
+  char friendly[TON_ADDRESS_MAX_LEN], raw[TON_RAW_ADDRESS_MAX_LEN];
+  ASSERT_TRUE(ton_get_address(key, true, false, 0, friendly, sizeof(friendly),
+                              raw, sizeof(raw)));
+  EXPECT_STREQ("EQB8OA8kKll0n2kvUik0w91g_x3vOFVTSYYXArscqSWGI573", friendly);
+  EXPECT_EQ("0:" + hash, raw);
+  ASSERT_TRUE(ton_get_address(key, false, true, -1, friendly, sizeof(friendly),
+                              raw, sizeof(raw)));
+  EXPECT_STREQ("0f98OA8kKll0n2kvUik0w91g_x3vOFVTSYYXArscqSWGI4fw", friendly);
+  EXPECT_EQ("-1:" + hash, raw);
+}
+
 TEST(TonTransfer, MatchesIndependentCellHashesAtInlineAndReferenceBoundaries) {
   for (const auto& v : TON_VECTORS) {
     auto m = request(v);
@@ -703,6 +721,87 @@ TEST_F(TonSignTxHandler, GetAddressShowsNetworkOrFullDerivationPath) {
       EXPECT_EQ(std::vector<std::string>{result.address}, bodies);
     }
   }
+}
+
+// Any workchain gets an accurate address. The friendly form holds one signed
+// byte, so beyond that only the raw form exists. Screens warn and show it in
+// full.
+TEST_F(TonSignTxHandler, GetAddressWarnsAndNeverMisstatesTheWorkchain) {
+  const uint32_t h = 0x80000000;
+  const uint32_t path[] = {h | 44, h | 607, h | 1, h, h, h};
+  std::string account;  // ":" and the 64-digit hash, equal for every workchain
+  for (const int32_t wc : {0, -1, 1, 127, -128, 128, 255, 256, -129, -257, 9999,
+                           10000, INT32_MAX, INT32_MIN}) {
+    for (const bool show : {true, false}) {
+      SCOPED_TRACE(::testing::Message() << wc << " show=" << show);
+      TonGetAddress m{};
+      m.address_n_count = 6;
+      std::copy_n(path, 6, m.address_n);
+      m.has_workchain = m.has_show_display = true;
+      m.workchain = wc;
+      m.show_display = show;
+      ASSERT_TRUE(kkconfirm_preload(12, 0));
+      TonAddress result{};
+      int replies = 0;
+      kk_test_set_message_hook([&](MessageType type, const void* msg) {
+        if (type != MessageType_MessageType_TonAddress) return;
+        result = *static_cast<const TonAddress*>(msg);
+        ++replies;
+      });
+      kkconfirm_capture_start();
+      fsm_msgTonGetAddress(&m);
+      bodies = kkconfirm_capture_finish();
+      kk_test_set_message_hook(nullptr);
+      kkconfirm_drain();
+      ASSERT_EQ(1, replies);
+
+      if (account.empty()) account = std::string(result.raw_address).substr(1);
+      ASSERT_EQ(65u, account.size());
+      const std::string raw = std::to_string(wc) + account;
+      ASSERT_TRUE(result.has_raw_address);
+      EXPECT_EQ(raw, result.raw_address);
+      const bool friendly = wc >= -128 && wc <= 127;
+      EXPECT_EQ(friendly, static_cast<bool>(result.has_address));
+
+      if (!show) {
+        EXPECT_TRUE(bodies.empty());
+        continue;
+      }
+      const std::string all = shown();
+      EXPECT_NE(std::string::npos,
+                all.find(friendly ? std::string(result.address) : raw))
+          << all;
+      const std::string warning =
+          "Workchain " + std::to_string(wc) + " is not a live TON network";
+      EXPECT_EQ(wc != 0 && wc != -1, all.find(warning) != std::string::npos)
+          << all;
+    }
+  }
+}
+
+// Declining the warning releases no address.
+TEST_F(TonSignTxHandler, DecliningTheWorkchainWarningReturnsNoAddress) {
+  TonGetAddress m{};
+  m.address_n_count = 3;
+  m.address_n[0] = 0x80000000 | 44;
+  m.address_n[1] = 0x80000000 | 607;
+  m.address_n[2] = 0x80000000;
+  m.has_workchain = m.has_show_display = m.show_display = true;
+  m.workchain = 5;
+  ASSERT_TRUE(kkconfirm_preload(0, 1));
+  bool replied = false;
+  kk_test_set_message_hook([&](MessageType type, const void*) {
+    replied |= type == MessageType_MessageType_TonAddress;
+  });
+  kkconfirm_capture_start();
+  fsm_msgTonGetAddress(&m);
+  bodies = kkconfirm_capture_finish();
+  kk_test_set_message_hook(nullptr);
+  EXPECT_EQ(0, kkconfirm_drain());
+  ASSERT_EQ(1u, bodies.size());  // nothing follows the declined warning
+  EXPECT_NE(std::string::npos, shown().find("Workchain 5 is not"));
+  EXPECT_FALSE(replied);
+  EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
 }
 }  // namespace
 

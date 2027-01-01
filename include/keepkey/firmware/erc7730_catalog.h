@@ -31,7 +31,9 @@
  * its scope equals the header chain id, and the envelope signature verifies
  * under its delegate pubkey. The alias shown is the certificate's.
  *
- * METADATA_TIER_RUNTIME, otherwise, where the record is authenticated only as:
+ * METADATA_TIER_RUNTIME, otherwise. A root_signed any-address definition passed
+ * every check above and shows the certificate's alias, but keeps the raw-data
+ * review. Any other record is authenticated only as:
  *   [0]        version, must be 1 (checked, not signed);
  *   [2..5]     scope, must equal the header chain id (checked, not signed);
  *   [10..41]   alias, format-checked only; the alias shown to the user is the
@@ -41,9 +43,10 @@
  * and bytes 1, 6..9 and 75..138 are ignored.
  *
  * D-007: KEEPKEY needs no AdvancedMode and its review replaces the raw-data
- * review; RUNTIME requires AdvancedMode and keeps the raw-data review. The
- * envelope signature covers only the purpose tag and the Merkle root, which
- * commits to the program; it does not cover any certificate byte. */
+ * review; RUNTIME keeps the raw-data review, and requires AdvancedMode unless
+ * it is a root_signed any-address definition. The envelope signature covers
+ * only the purpose tag and the Merkle root, which commits to the program; it
+ * does not cover any certificate byte. */
 #define ERC7730_DELEGATE_RECORD_LEN 139u
 #define ERC7730_DELEGATE_ALIAS_LEN 32u
 #define ERC7730_DELEGATE_PUBKEY_LEN 33u
@@ -113,6 +116,10 @@ typedef struct {
    * token, never an amount (fsm_msg_ethereum.h erc7730_allowance_policy). */
   bool second_word_token_id;
   uint8_t tier; /* METADATA_TIER_RUNTIME or METADATA_TIER_KEEPKEY */
+  /* Signed under KeepKey's root, so usable without AdvancedMode. An any-address
+   * definition is, yet stays METADATA_TIER_RUNTIME: its words are KeepKey's,
+   * the contract is unknown. Only `tier` may say verified or drop raw data. */
+  bool root_signed;
 } Erc7730CatalogIdentity;
 
 /* Incremental verifier. Its size is bounded independently of descriptor size;

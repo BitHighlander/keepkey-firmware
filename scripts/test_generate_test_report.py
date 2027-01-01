@@ -465,6 +465,46 @@ class BitcoinOnlyControls(unittest.TestCase):
 
 
 class JunitInputs(unittest.TestCase):
+    def test_require_separate_passing_dylib_cases(self):
+        expected = set(report.DYLIB_REQUIRED)
+        self.assertGreaterEqual(len(expected), 6)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dylib-junit.xml"
+            def fixture():
+                suite = ET.Element("testsuite", errors="0", failures="0", skipped="0",
+                                   tests=str(len(expected)))
+                for name in sorted(expected):
+                    cls, method = name.rsplit(".", 1)
+                    prefix = ("ffi.scripts.emulator.dylib." if cls.startswith("test_dylib_confirm_flow.")
+                              else "ffi.deps.python-keepkey.tests.")
+                    ET.SubElement(suite, "testcase", classname=prefix + cls, name=method)
+                return suite
+            def check(suite):
+                ET.ElementTree(suite).write(path)
+                with unittest.mock.patch.object(report, "python_cases", return_value=frozenset()):
+                    return report.require_dylib(path)
+            self.assertEqual(check(fixture()), path)
+            for fault in ("nested", "missing", "disabled", "skipped", "failure", "duplicate", "count", "udp"):
+                suite = fixture()
+                if fault == "nested":
+                    ET.SubElement(suite, "testsuite").append(suite[0])
+                    suite.remove(suite[0])
+                elif fault == "missing":
+                    del suite[0]
+                    suite.set("tests", str(len(suite)))
+                elif fault == "disabled":
+                    suite[0].set("status", "notrun")
+                elif fault == "duplicate":
+                    suite[0].attrib.update(suite[1].attrib)
+                elif fault == "count":
+                    suite.set("tests", "0")
+                elif fault == "udp":
+                    suite[0].set("classname", suite[0].get("classname")[4:])
+                else:
+                    ET.SubElement(suite[0], fault)
+                with self.subTest(fault=fault), self.assertRaises(RuntimeError):
+                    check(suite)
+
     def test_a_case_outside_the_serialized_suites_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

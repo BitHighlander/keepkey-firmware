@@ -283,6 +283,8 @@ struct U2FWait : ::testing::Test {
     strcpy(load.mnemonic, "all all all all all all all all all all all all");
     storage_loadDevice(&load);
     storage_commit();
+    // Direct signer tests can leave a session open; the handlers always end it.
+    fsm_abort_workflows();
     usb_set_u2f_rx_callback(u2fhid_read);  // as u2fInit() does
     poll_script.clear();
     u2f_replies.clear();

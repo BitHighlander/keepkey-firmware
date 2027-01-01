@@ -458,8 +458,7 @@ MsgWriteResult msg_write_result(MessageType msg_id, const void* msg) {
            sizeof(tmp_buffer) - 1);
 
 #ifndef EMULATOR
-    if (!usb_write_packet(ENDPOINT_ADDRESS_IN, tmp_buffer, start,
-                          USB_REPLY_TIMEOUT))
+    if (!usb_write_reply(ENDPOINT_ADDRESS_IN, tmp_buffer, start))
       return pos == 1 ? MSG_WRITE_NOT_SENT : MSG_WRITE_UNCERTAIN;
 #else
     if (emulatorSocketWrite(0, tmp_buffer, sizeof(tmp_buffer)) !=
@@ -508,8 +507,7 @@ bool msg_debug_write(MessageType msg_id, const void* msg) {
            sizeof(tmp_buffer) - 1);
 
 #ifndef EMULATOR
-    if (!usb_write_packet(ENDPOINT_ADDRESS_DEBUG_IN, tmp_buffer, start,
-                          USB_REPLY_TIMEOUT))
+    if (!usb_write_reply(ENDPOINT_ADDRESS_DEBUG_IN, tmp_buffer, start))
       return false;
 #else
     emulatorSocketWrite(1, tmp_buffer, sizeof(tmp_buffer));

@@ -104,7 +104,7 @@ static struct SHA3_CTX data_keccak_ctx;
  * read as it streams, is reviewed at the calldata's last byte. The fee screen
  * is the final confirm, so it waits here until then. */
 static bool fee_confirm_deferred = false;
-/* AdvancedMode, a Safe exec whose `operation` word was not wholly in the
+/* A Safe exec whose `operation` word was not wholly in the
  * first chunk: read as the rest streams in, warned of before signing. */
 static bool safe_op_pending = false, safe_op_nonzero = false;
 static char deferred_fee_title[24];
@@ -1071,7 +1071,8 @@ static void confirm_deferred_fee_and_sign(void) {
 
 /* Calldata the first chunk must carry, with AdvancedMode off, when the
  * device cannot decode it: the selector and four words, through a Safe exec's
- * `operation`. AdvancedMode needs only the selector. */
+ * `operation`. AdvancedMode, or a root-signed ERC-7730 review of the same
+ * bytes, needs only the selector. */
 #define ETHEREUM_UNVERIFIED_PREFIX 132u
 
 /* execTransaction and the module and Roles execs: `operation` is argument 3.
@@ -1083,10 +1084,10 @@ static bool confirm_delegatecall(void) {
                  "Safe holds.");
 }
 
-/* A first chunk that stops short of `operation`'s end (AdvancedMode only) arms
- * safe_op_pending: the bytes of the word it holds are read here, the rest as
- * they stream in, and a nonzero word is warned of at the calldata's last
- * byte, before the hash and fee screens. */
+/* A first chunk that stops short of `operation`'s end arms safe_op_pending: the
+ * bytes of the word it holds are read here, the rest as they stream in, and a
+ * nonzero word is warned of at the calldata's last byte, before the hash and
+ * fee screens. */
 static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
   static const uint8_t zero[32] = {0};
   const uint8_t* data = msg->data_initial_chunk.bytes;
@@ -1604,10 +1605,14 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   // reviewed above in full: contract, counterparty and base units.
   if (token == NULL && data_total > 0 && data_needs_confirm) {
     /* A host may not keep the selector or a Safe's operation off the review
-     * by sending a tiny first chunk. AdvancedMode needs only the selector
-     * (ERC-7730 streams start with it alone); a Safe exec's `operation` is
-     * then read as it streams. A refusal, not a decline. */
-    const uint32_t prefix = storage_isPolicyEnabled("AdvancedMode")
+     * by sending a tiny first chunk. AdvancedMode needs only the selector, as
+     * does the signing pass of a root-signed ERC-7730 review: it starts with
+     * that alone, and every byte must match the reviewed digest. A Safe exec's
+     * `operation` is then read as it streams. A refusal, not a decline. */
+    const bool replayed = certified->signing_pass && certified->root_signed &&
+                          !certified->typed_data &&
+                          certified->phase == ERC7730_WORKFLOW_CALLDATA;
+    const uint32_t prefix = storage_isPolicyEnabled("AdvancedMode") || replayed
                                 ? 4u
                                 : ETHEREUM_UNVERIFIED_PREFIX;
     if (msg->data_initial_chunk.size <

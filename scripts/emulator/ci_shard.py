@@ -14,10 +14,23 @@ def manifest(nodes, index, count):
     return dict(index=index, count=count, collected=nodes, assigned=nodes[index::count])
 
 
+class SubtestCount:
+    """Pytest 9 counts passing subtests in tests= without adding testcase nodes."""
+    def __init__(self):
+        self.passed = 0
+
+    def pytest_runtest_logreport(self, report):
+        if (report.when == "call" and report.passed and
+                type(report).__name__ == "SubtestReport"):
+            self.passed += 1
+
+
 def pytest_collection_modifyitems(session, items):
     index = int(os.environ["KK_SHARD_INDEX"])
     count = int(os.environ["KK_SHARD_COUNT"])
     session.kk_shard = manifest([item.nodeid for item in items], index, count)
+    session.kk_subtests = SubtestCount()
+    session.config.pluginmanager.register(session.kk_subtests)
     omitted = [item for i, item in enumerate(items) if i % count != index]
     items[:] = items[index::count]
     if omitted:
@@ -27,6 +40,8 @@ def pytest_collection_modifyitems(session, items):
 def pytest_sessionfinish(session, exitstatus):
     if hasattr(session, "kk_shard"):
         path = Path(os.environ["KK_SHARD_MANIFEST"])
+        if session.kk_subtests.passed:
+            session.kk_shard["passed_subtests"] = session.kk_subtests.passed
         path.write_text(json.dumps(dict(session.kk_shard, exitstatus=int(exitstatus))))
 
 
@@ -56,7 +71,7 @@ def merge(parts, count, output):
         status = path.with_name("status")
         if (list(worker.rglob("*.xml")) != [path] or
                 list(worker.rglob("manifest.json")) != [metadata] or
-                (status.exists() and status.read_text().strip() != "0")):
+                not status.is_file() or status.read_text().strip() != "0"):
             raise ValueError("missing, unexpected or failed worker input in %s" % worker)
         data = json.loads(metadata.read_text())
         if ordered is None:
@@ -68,7 +83,9 @@ def merge(parts, count, output):
                 raise ValueError("duplicate pytest identity")
             ordered = [None] * len(nodes)
         # JSON true and 2.0 compare equal to 1 and 2: require real integers.
-        if (any(type(data.get(k)) is not int for k in ("index", "count", "exitstatus")) or
+        passed_subtests = data.pop("passed_subtests", 0)
+        if (type(passed_subtests) is not int or passed_subtests < 0 or
+                any(type(data.get(k)) is not int for k in ("index", "count", "exitstatus")) or
                 data != dict(manifest(nodes, index, count), exitstatus=0)):
             raise ValueError("failed shard or inconsistent collection/assignment in %s" % worker)
 
@@ -80,7 +97,7 @@ def merge(parts, count, output):
                 [(c.get("classname"), c.get("name")) for c in cases] != expected[index::count]):
             raise ValueError("JUnit does not match assigned tests in %s" % path)
         skips = sum(case_status(c) == "skip" for c in cases)
-        counts = dict(tests=len(cases), skipped=skips, failures=0, errors=0)
+        counts = dict(tests=len(cases) + passed_subtests, skipped=skips, failures=0, errors=0)
         duration = float(suite.get("time", "0"))
         if (not math.isfinite(duration) or duration < 0 or
                 any(suite.get(k) != str(v) for k, v in counts.items()) or

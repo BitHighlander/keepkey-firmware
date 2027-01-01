@@ -1833,6 +1833,30 @@ TEST_F(HiveScreens, MagiSwapShowsDecodedFieldsAndFullRecipient) {
   EXPECT_EQ("Referral fee 100 bps\nto hive:sopadevs", body("Magi Referral"));
 }
 
+// The router checks the minimum on the swap, then takes bridge fees out of BTC
+// it sends to the Bitcoin network. BTC kept on Magi and HIVE pay no such fee.
+TEST_F(HiveScreens, MagiMinimumSaysWhenBridgeFeesComeOffLater) {
+  const auto minimum = [&](const char* chain) {
+    const std::string json = vsc_json(
+        "alice", "HIVE", "btc", "100000", "6096", kBtc,
+        *chain ? ",\\\"destination_chain\\\":\\\"" + std::string(chain) + "\\\""
+               : "",
+        "100.000", "hive");
+    refuse_after(3, [&] {
+      sign_ops(wrap_ops({custom_json_op({"alice"}, {}, "vsc.call", json)}),
+               HIVE_ROLE_ACTIVE, 0);
+    });
+    return body("Magi Minimum");
+  };
+  EXPECT_EQ("Swap minimum, before bridge fees\n0.00006096 BTC\non BTC",
+            minimum("BTC"));
+  EXPECT_EQ("Swap minimum, before bridge fees\n0.00006096 BTC\non btc",
+            minimum("btc"));
+  EXPECT_EQ("Receive at least\n0.00006096 BTC\non MAGI", minimum("MAGI"));
+  EXPECT_EQ("Receive at least\n0.00006096 BTC\non magi", minimum("magi"));
+  EXPECT_EQ("Receive at least\n0.00006096 BTC", minimum(""));
+}
+
 TEST_F(HiveScreens, MagiSwapRefusalStopsBeforeSigning) {
   std::string json = vsc_json("alice", "HBD", "HIVE", "10000", "276198",
                                     "hive:alice", kDestHive, "10.000", "hbd");

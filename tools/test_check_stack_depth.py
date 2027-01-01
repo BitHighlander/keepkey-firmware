@@ -414,12 +414,39 @@ class CallGraph(unittest.TestCase):
                 "st_info": {"type": "STT_OBJECT"}}.__getitem__
             self.assertNotIn(0x1600, read_elf(__file__, {}, ["*_font_0x*"])[3])
             self.assertIn(0x1600, read_elf(__file__, {}, ["*_tables"])[3])
+            table.name = "tokens"
+            for start, size in [(5, 16), (4, 15), (4, 0)]:
+                table.__getitem__.side_effect = {
+                    "st_value": start, "st_size": size,
+                    "st_info": {"type": "STT_OBJECT"}}.__getitem__
+                with self.assertRaisesRegex(Failure, "array layout"):
+                    read_elf(__file__, aligned_arrays={"tokens": 16})
+            table.__getitem__.side_effect = {
+                "st_value": 4, "st_size": 16,
+                "st_info": {"type": "STT_OBJECT"}}.__getitem__
+            self.assertNotIn(0x1600, read_elf(__file__, aligned_arrays={"tokens": 16})[3])
+            self.assertIn(0x1600, read_elf(__file__, aligned_arrays={"other": 16})[3])
             # A configured table the image lacks is an error, not a skip.
             table.name = "sbox"
             read_elf(__file__, {"sbox": 4})  # present: no error
             symbols.remove(table)
             with self.assertRaisesRegex(Failure, "missing byte tables.*sbox"):
                 read_elf(__file__, {"sbox": 4})
+
+    def test_aligned_token_records_preserve_callback_evidence(self):
+        # At +1 the RC24 Monero-off build spells zcash_final_gate | 1.
+        blob = bytes.fromhex("f3 01 0d 08 08 02 0d 08")
+
+        def scan(*ranges):
+            return list(stored_pointers(blob, 0x1000, lambda _: False, ranges))
+
+        self.assertIn(0x08080d00, scan())
+        self.assertNotIn(0x08080d00, scan((0x1000, 0x1008)))
+        self.assertIn(0x080d01f2, scan((0x1000, 0x1008)))
+        # Crossing a boundary or in an unrelated packed table is still evidence.
+        self.assertIn(0x08080d00, scan((0x1000, 0x1004)))
+        self.assertIn(0x08080d00, scan((0x1004, 0x1008)))
+        self.assertIn(0x08080d00, scan((0x2000, 0x2010)))
 
     def test_stored_function_pointer_must_be_wired(self):
         with self.assertRaisesRegex(Failure, "neither wired.*fsm_msgPing"):

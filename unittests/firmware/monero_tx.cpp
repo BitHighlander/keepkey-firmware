@@ -4,8 +4,11 @@ extern "C" {
 #include "keepkey/board/keepkey_button.h"
 #include "keepkey/board/memory.h"
 #include "keepkey/board/messages.h"
+#include "pb_encode.h"
 #include "keepkey/board/timer.h"
+#include "keepkey/firmware/authenticator.h"
 #include "keepkey/firmware/fsm.h"
+#include "keepkey/firmware/hive.h"
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/monero.h"
 #include "keepkey/firmware/monero_tx.h"
@@ -29,6 +32,7 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -343,8 +347,8 @@ struct Flow {
                           sizeof(MoneroTxSignInputRequest{}.vini.bytes),
                   "requests carry every vini");
     if (!ack.has_vini || ack.vini.size < MONERO_TX_VINI_MIN_BYTES ||
-        ack.vini.size > MONERO_TX_VINI_MAX_BYTES ||
-        !ack.has_vini_hmac || ack.vini_hmac.size != 32 || !ack.has_pseudo_out ||
+        ack.vini.size > MONERO_TX_VINI_MAX_BYTES || !ack.has_vini_hmac ||
+        ack.vini_hmac.size != 32 || !ack.has_pseudo_out ||
         ack.pseudo_out.size != 32 || !ack.has_pseudo_out_hmac ||
         ack.pseudo_out_hmac.size != 32)
       return false;
@@ -1321,7 +1325,8 @@ TEST_F(MoneroTx, SweepCannotDeclareForeignChangeOrAZeroIntegratedDummy) {
           integrated ? MONERO_TX_ERR_REQUEST : MONERO_TX_ERR_CHANGE;
       MoneroTxReview review;
       MoneroTxInitAck ack;
-      const uint8_t zero_review[sizeof(review)] = {}, zero_ack[sizeof(ack)] = {};
+      const uint8_t zero_review[sizeof(review)] = {},
+                    zero_ack[sizeof(ack)] = {};
       memset(&review, 0xa5, sizeof(review));
       memset(&ack, 0xa5, sizeof(ack));
       EXPECT_EQ(expected,
@@ -1949,6 +1954,18 @@ TEST_F(MoneroTx, SignInputAcceptsOnlyTheStateItIssued) {
        [](MoneroTxSignInputRequest& r) { r.orig_idx ^= 1; }},
       {MONERO_TX_ERR_MAC, /* a different ring than the one in the prefix */
        [](MoneroTxSignInputRequest& r) { r.src.ring[15].global_index += 1; }},
+      // Keep the real member, offsets and key image intact. A different
+      // well-formed decoy still changes the previously accepted source.
+      {MONERO_TX_ERR_MAC,
+       [](MoneroTxSignInputRequest& r) {
+         auto& decoy = r.src.ring[(r.src.real_index + 1) % MONERO_TX_RING_SIZE];
+         monero_tx_probe_point(decoy.dest.bytes, "other-destination", 1);
+       }},
+      {MONERO_TX_ERR_MAC,
+       [](MoneroTxSignInputRequest& r) {
+         auto& decoy = r.src.ring[(r.src.real_index + 1) % MONERO_TX_RING_SIZE];
+         monero_tx_probe_point(decoy.commitment.bytes, "other-commitment", 1);
+       }},
       {MONERO_TX_ERR_COMMITMENT, /* a different amount */
        [](MoneroTxSignInputRequest& r) { r.src.amount -= 1; }},
       {MONERO_TX_ERR_NOT_OWNED,
@@ -2570,6 +2587,7 @@ TEST_F(MoneroTx, DispatchRefusesPreloadsDuringSigning) {
     SCOPED_TRACE(id);
     Flow f(simple_plan());
     ASSERT_EQ(MONERO_TX_OK, f.begin());
+    ASSERT_TRUE(fsm_workflowInProgress());
     fsm_test_clearLastFailure();
     EXPECT_FALSE(keepkey_before_message_dispatch(id));
     EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
@@ -3214,6 +3232,389 @@ TEST_F(MoneroTxHandlers, UsbResetCancelsBothWatchKeyPrompts) {
                             MessageType_MessageType_MoneroWatchKey));
     kkconfirm_drain();
   }
+}
+
+/* Enter through the real dispatcher. In particular each new request clears
+ * the preceding tiny-message rejection, even across different protocols. */
+void receive_export(MessageType type, const void* request) {
+  const auto* fields = message_fields(NORMAL_MSG, type, IN_MSG);
+  ASSERT_NE(nullptr, fields);
+  uint8_t bytes[256];
+  auto stream = pb_ostream_from_buffer(bytes, sizeof(bytes));
+  ASSERT_TRUE(pb_encode(&stream, fields, request));
+  const size_t size = stream.bytes_written;
+  uint8_t frame[64] = {'?', '#', '#', static_cast<uint8_t>(type >> 8),
+                       static_cast<uint8_t>(type)};
+  frame[7] = static_cast<uint8_t>(size >> 8);
+  frame[8] = static_cast<uint8_t>(size);
+  size_t offset = 0, header = 9;
+  do {
+    const auto n = std::min(size - offset, sizeof(frame) - header);
+    memcpy(frame + header, bytes + offset, n);
+    handle_usb_rx(frame, sizeof(frame));
+    offset += n;
+    memset(frame + 1, 0, sizeof(frame) - 1);
+    header = 1;
+  } while (offset < size);
+}
+
+TEST_F(MoneroTxHandlers, UsbResetCancelsWatchKeyDuringPinEntry) {
+  Flow f(simple_plan());
+  MoneroGetWatchKey request{};
+  request.address_n_count = f.plan.init.address_n_count;
+  memcpy(request.address_n, f.plan.init.address_n, sizeof(request.address_n));
+  storage_setPin("1234");
+  session_clear(true);
+  ASSERT_TRUE(storage_hasPin());
+  ASSERT_FALSE(session_isPinCached());
+  const auto failures = storage_getPinFails();
+  // A fresh request after disconnect must ask again. Do not supply a PIN.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    SCOPED_TRACE(attempt);
+    written.clear();
+    bool reset = false, watchdog = false;
+    int polls = 0;
+    kk_test_set_poll_hook([&] {
+      if (++polls > 32) {
+        watchdog = true;
+        kkconfirm_sendTiny(MessageType_MessageType_Cancel, nullptr, 0);
+      } else if (!reset && last == MessageType_MessageType_PinMatrixRequest &&
+                 !written.empty()) {
+        reset = true;
+        msg_transport_reset();
+      }
+    });
+    MoneroWatchKey key{};
+    EXPECT_FALSE(reply(MessageType_MessageType_MoneroWatchKey, &key, [&] {
+      receive_export(MessageType_MessageType_MoneroGetWatchKey, &request);
+    }));
+    kk_test_set_poll_hook(nullptr);
+    ASSERT_FALSE(watchdog);
+    ASSERT_TRUE(reset);
+    EXPECT_FALSE(msg_handler_rejected());
+    EXPECT_EQ(1, std::count(written.begin(), written.end(),
+                            MessageType_MessageType_PinMatrixRequest));
+    EXPECT_EQ(0, std::count(written.begin(), written.end(),
+                            MessageType_MessageType_ButtonRequest));
+    EXPECT_FALSE(session_isPinCached());
+    EXPECT_EQ(failures, storage_getPinFails());
+    EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
+  }
+}
+
+template <typename T>
+T export_path(const std::vector<uint32_t>& path) {
+  T msg{};
+  msg.address_n_count = path.size();
+  std::copy(path.begin(), path.end(), msg.address_n);
+  return msg;
+}
+
+template <typename T>
+T export_message(const std::vector<uint32_t>& path) {
+  auto msg = export_path<T>(path);
+  msg.message.size = 4;
+  memcpy(msg.message.bytes, "test", 4);
+  return msg;
+}
+
+template <typename T>
+T export_tx(const char* chain) {
+  T tx{};
+  tx.has_account_number = tx.has_sequence = tx.has_chain_id = true;
+  tx.has_gas = tx.has_fee_amount = tx.has_msg_count = true;
+  tx.msg_count = tx.fee_amount = 1;
+  tx.gas = 200000;
+  strcpy(tx.chain_id, chain);
+  return tx;
+}
+
+/* Send a real positive control, then reset at the first approval while
+ * acceptance is queued. View keys and decrypted values must be cancelled. The
+ * rest only get their reply count recorded, never the returned material. */
+TEST_F(MoneroTxHandlers, UsbResetCancelsSecretExports) {
+  struct Request {
+    MessageType type;
+    const void* message;
+  };
+  auto probe = [&](const char* name, MessageType out,
+                   std::initializer_list<Request> requests) {
+    SCOPED_TRACE(name);
+    int sent = 0;
+    for (bool disconnect : {false, true}) {
+      SCOPED_TRACE(disconnect);
+      if (!kkconfirm_preload(10, 0)) {
+        ADD_FAILURE() << "approval queue unavailable";
+        return -1;
+      }
+      fsm_test_clearLastFailure();
+      bool reset = false;
+      int prompts = 0;
+      sent = 0;
+      kk_test_set_message_hook([&](MessageType type, const void* msg) {
+        if (type == MessageType_MessageType_ButtonRequest) ++prompts;
+        EXPECT_NE(type, MessageType_MessageType_Bip85Mnemonic);
+        if (type != out) return;
+        if (out == MessageType_MessageType_Success) {
+          const auto* success = static_cast<const Success*>(msg);
+          if (requests.begin()->type == MessageType_MessageType_Ping) {
+            // Count only replies with authenticator data, not an empty status.
+            if (disconnect && (!success->has_message || !success->message[0]))
+              return;
+          } else {
+            // BIP-85 acknowledges the display. Do not print the payload on
+            // failure.
+            EXPECT_TRUE(
+                success->has_message &&
+                !strcmp(success->message, "BIP-85 seed displayed on device"));
+          }
+        }
+        EXPECT_GT(prompts, 0);
+        EXPECT_EQ(disconnect, reset);
+        ++sent;
+      });
+      kk_test_set_poll_hook([&] {
+        if (disconnect && !reset && prompts) {
+          reset = true;
+          msg_transport_reset();
+        }
+      });
+      for (const auto& req : requests) receive_export(req.type, req.message);
+      kk_test_set_poll_hook(nullptr);
+      kk_test_set_message_hook(nullptr);
+      kkconfirm_drain();
+      EXPECT_GT(prompts, 0) << fsm_test_lastFailureMessage();
+      EXPECT_EQ(disconnect, reset);
+      EXPECT_FALSE(msg_handler_rejected());
+      if (!disconnect) {
+        EXPECT_EQ(1, sent) << fsm_test_lastFailureMessage();
+      }
+    }
+    RecordProperty(name, sent);
+    return sent;
+  };
+
+  Flow f(simple_plan());
+  MoneroGetWatchKey xmr{};
+  xmr.address_n_count = f.plan.init.address_n_count;
+  memcpy(xmr.address_n, f.plan.init.address_n, sizeof(xmr.address_n));
+  EXPECT_EQ(0,
+            probe("MoneroGetWatchKey", MessageType_MessageType_MoneroWatchKey,
+                  {{MessageType_MessageType_MoneroGetWatchKey, &xmr}}));
+#if ZCASH_PRIVACY
+  ZcashGetOrchardFVK zec{};
+  zec.address_n_count = 3;
+  zec.address_n[0] = 0x80000020;
+  zec.address_n[1] = 0x80000085;
+  zec.address_n[2] = 0x80000000;
+  EXPECT_EQ(0,
+            probe("ZcashGetOrchardFVK", MessageType_MessageType_ZcashOrchardFVK,
+                  {{MessageType_MessageType_ZcashGetOrchardFVK, &zec}}));
+#endif
+  CipherKeyValue ckv{};
+  ckv.address_n_count = 1;
+  ckv.address_n[0] = 0x80000001;
+  ckv.has_key = ckv.has_value = true;
+  strcpy(ckv.key, "probe");
+  ckv.value.size = 16;
+  ckv.has_ask_on_decrypt = ckv.ask_on_decrypt = true;
+  EXPECT_EQ(0, probe("CipherKeyValue_decrypt",
+                     MessageType_MessageType_CipheredKeyValue,
+                     {{MessageType_MessageType_CipherKeyValue, &ckv}}));
+  ckv.has_encrypt = ckv.encrypt = true;
+  ckv.has_ask_on_encrypt = ckv.ask_on_encrypt = true;
+  EXPECT_EQ(0, probe("CipherKeyValue_encrypt",
+                     MessageType_MessageType_CipheredKeyValue,
+                     {{MessageType_MessageType_CipherKeyValue, &ckv}}));
+
+  // Fresh randomness, public keys, signatures, one-time codes and the BIP-85
+  // acknowledgement (its words stay on the screen) are outside the wallet
+  // secret guards. Report any replies without requiring them to persist.
+  GetEntropy entropy{};
+  entropy.size = 32;
+  probe("GetEntropy", MessageType_MessageType_Entropy,
+        {{MessageType_MessageType_GetEntropy, &entropy}});
+  GetPublicKey xpub{};
+  xpub.has_show_display = xpub.show_display = true;
+  xpub.address_n_count = 1;
+  xpub.address_n[0] = 0x80000000;
+  probe("GetPublicKey", MessageType_MessageType_PublicKey,
+        {{MessageType_MessageType_GetPublicKey, &xpub}});
+  const std::vector<uint32_t> hive_path = {
+      HIVE_SLIP48_PURPOSE, HIVE_SLIP48_NETWORK, HIVE_ROLE_POSTING, 0x80000000u,
+      0x80000000u};
+  auto key = export_path<HiveGetPublicKey>(hive_path);
+  key.has_show_display = key.show_display = true;
+  probe("HiveGetPublicKey", MessageType_MessageType_HivePublicKey,
+        {{MessageType_MessageType_HiveGetPublicKey, &key}});
+  HiveGetPublicKeys keys{};
+  keys.has_show_display = keys.show_display = true;
+  probe("HiveGetPublicKeys", MessageType_MessageType_HivePublicKeys,
+        {{MessageType_MessageType_HiveGetPublicKeys, &keys}});
+  // Include display paths. Some addresses encode public keys directly.
+  auto bip44 = [](uint32_t coin, size_t depth = 5) {
+    std::vector<uint32_t> path = {0x8000002cu, 0x80000000u | coin, 0x80000000u,
+                                  0u, 0u};
+    if (depth == 4) path[3] = 0x80000000u;  // Solana change is hardened.
+    path.resize(depth);
+    return path;
+  };
+#define PROBE_DISPLAY(In, Out, Path)                        \
+  do {                                                      \
+    auto request = export_path<In>(Path);                   \
+    request.has_show_display = request.show_display = true; \
+    probe(#In, MessageType_MessageType_##Out,               \
+          {{MessageType_MessageType_##In, &request}});      \
+  } while (0)
+  PROBE_DISPLAY(GetAddress, Address, bip44(0));
+  PROBE_DISPLAY(EthereumGetAddress, EthereumAddress, bip44(60));
+  PROBE_DISPLAY(TronGetAddress, TronAddress, bip44(195));
+  PROBE_DISPLAY(SolanaGetAddress, SolanaAddress, bip44(501, 4));
+  PROBE_DISPLAY(TonGetAddress, TonAddress, bip44(607, 3));
+  PROBE_DISPLAY(CosmosGetAddress, CosmosAddress, bip44(118));
+  PROBE_DISPLAY(OsmosisGetAddress, OsmosisAddress, bip44(118));
+  PROBE_DISPLAY(ThorchainGetAddress, ThorchainAddress, bip44(931));
+  PROBE_DISPLAY(MayachainGetAddress, MayachainAddress, bip44(931));
+  PROBE_DISPLAY(NanoGetAddress, NanoAddress, bip44(165, 3));
+  PROBE_DISPLAY(MoneroGetAddress, MoneroAddress, bip44(128, 3));
+  PROBE_DISPLAY(RippleGetAddress, RippleAddress, bip44(144));
+#undef PROBE_DISPLAY
+#if ZCASH_PRIVACY
+  ZcashDisplayAddress zaddr{};
+  zaddr.has_account = true;
+  probe("ZcashDisplayAddress", MessageType_MessageType_ZcashAddress,
+        {{MessageType_MessageType_ZcashDisplayAddress, &zaddr}});
+#endif
+
+  auto btc_msg = export_message<SignMessage>(bip44(0));
+  probe("SignMessage", MessageType_MessageType_MessageSignature,
+        {{MessageType_MessageType_SignMessage, &btc_msg}});
+  auto eth_msg = export_message<EthereumSignMessage>(bip44(60));
+  probe("EthereumSignMessage", MessageType_MessageType_EthereumMessageSignature,
+        {{MessageType_MessageType_EthereumSignMessage, &eth_msg}});
+  auto tron_msg = export_message<TronSignMessage>(bip44(195));
+  tron_msg.has_message = true;
+  probe("TronSignMessage", MessageType_MessageType_TronMessageSignature,
+        {{MessageType_MessageType_TronSignMessage, &tron_msg}});
+  SignIdentity identity{};
+  identity.has_identity = true;
+  identity.identity.has_proto = identity.identity.has_host = true;
+  strcpy(identity.identity.proto, "ssh");
+  strcpy(identity.identity.host, "example.org");
+  identity.has_challenge_hidden = true;
+  identity.challenge_hidden.size = 32;
+  probe("SignIdentity", MessageType_MessageType_SignedIdentity,
+        {{MessageType_MessageType_SignIdentity, &identity}});
+  auto hive = export_message<HiveSignMessage>(hive_path);
+  hive.has_message = true;
+  probe("HiveSignMessage", MessageType_MessageType_HiveSignedMessage,
+        {{MessageType_MessageType_HiveSignMessage, &hive}});
+  auto sol = export_message<SolanaSignMessage>(bip44(501, 4));
+  sol.has_message = true;
+  probe("SolanaSignMessage", MessageType_MessageType_SolanaMessageSignature,
+        {{MessageType_MessageType_SolanaSignMessage, &sol}});
+  auto offchain = export_message<SolanaSignOffchainMessage>(bip44(501, 4));
+  offchain.has_message = true;
+  probe("SolanaSignOffchainMessage",
+        MessageType_MessageType_SolanaOffchainMessageSignature,
+        {{MessageType_MessageType_SolanaSignOffchainMessage, &offchain}});
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", true));
+  auto eth_hash = export_path<EthereumSignTypedHash>(bip44(60));
+  eth_hash.domain_separator_hash.size = 32;
+  probe("EthereumSignTypedHash",
+        MessageType_MessageType_EthereumTypedDataSignature,
+        {{MessageType_MessageType_EthereumSignTypedHash, &eth_hash}});
+  auto tron_hash = export_path<TronSignTypedHash>(bip44(195));
+  tron_hash.domain_separator_hash.size = 32;
+  probe("TronSignTypedHash", MessageType_MessageType_TronTypedDataSignature,
+        {{MessageType_MessageType_TronSignTypedHash, &tron_hash}});
+  auto ton = export_message<TonSignMessage>(bip44(607, 3));
+  ton.has_message = true;
+  probe("TonSignMessage", MessageType_MessageType_TonMessageSignature,
+        {{MessageType_MessageType_TonSignMessage, &ton}});
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+
+  // One contact in an address book. Its attestation includes a public key.
+  ClearsignAttestorSign attest{};
+  Bytes book = {'K', 'K', 'A', 'B', 'R', 'E', 'Q', '1', 1,   0,   0, 0, 1,
+                1,   8,   'e', 'i', 'p', '1', '5', '5', ':', '1', 1, 20};
+  book.insert(book.end(), 20, 0x11);
+  book.insert(book.end(), {5, 'A', 'l', 'i', 'c', 'e'});
+  attest.has_payload = true;
+  attest.payload.size = book.size();
+  memcpy(attest.payload.bytes, book.data(), book.size());
+  probe("ClearsignAttestorSign",
+        MessageType_MessageType_ClearsignAttestorSignature,
+        {{MessageType_MessageType_ClearsignAttestorSign, &attest}});
+
+  // These four final acknowledgements return both the signer key and signature.
+  auto cosmos = export_tx<CosmosSignTx>("cosmoshub-4");
+  CosmosMsgAck atom{};
+  atom.has_send = atom.send.has_to_address = atom.send.has_amount = true;
+  atom.send.amount = 1;
+  strcpy(atom.send.to_address, "cosmos18vhdczjut44gpsy804crfhnd5nq003nz0nf20v");
+  probe("CosmosMsgAck", MessageType_MessageType_CosmosSignedTx,
+        {{MessageType_MessageType_CosmosSignTx, &cosmos},
+         {MessageType_MessageType_CosmosMsgAck, &atom}});
+  auto osmosis = export_tx<OsmosisSignTx>("osmosis-1");
+  OsmosisMsgAck osmo{};
+  osmo.has_send = osmo.send.has_to_address = true;
+  osmo.send.has_amount = osmo.send.has_denom = true;
+  strcpy(osmo.send.amount, "1");
+  strcpy(osmo.send.denom, "uosmo");
+  strcpy(osmo.send.to_address, "osmo1rs7fckgznkaxs4sq02pexwjgar43p5wnkx9s92");
+  probe("OsmosisMsgAck", MessageType_MessageType_OsmosisSignedTx,
+        {{MessageType_MessageType_OsmosisSignTx, &osmosis},
+         {MessageType_MessageType_OsmosisMsgAck, &osmo}});
+  auto thor = export_tx<ThorchainSignTx>("thorchain-1");
+  ThorchainMsgAck rune{};
+  rune.has_send = rune.send.has_to_address = rune.send.has_amount = true;
+  rune.send.amount = 1;
+  strcpy(rune.send.to_address, "thor1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5e949nr");
+  probe("ThorchainMsgAck", MessageType_MessageType_ThorchainSignedTx,
+        {{MessageType_MessageType_ThorchainSignTx, &thor},
+         {MessageType_MessageType_ThorchainMsgAck, &rune}});
+  auto maya = export_tx<MayachainSignTx>("mayachain-mainnet-v1");
+  MayachainMsgAck cacao{};
+  cacao.has_send = cacao.send.has_to_address = true;
+  cacao.send.has_amount = cacao.send.has_denom = true;
+  cacao.send.amount = 1;
+  strcpy(cacao.send.denom, "cacao");
+  strcpy(cacao.send.to_address, "maya1g9el7lzjwh9yun2c4jjzhy09j98vkhfxfqkl5k");
+  probe("MayachainMsgAck", MessageType_MessageType_MayachainSignedTx,
+        {{MessageType_MessageType_MayachainSignTx, &maya},
+         {MessageType_MessageType_MayachainMsgAck, &cacao}});
+  GetBip85Mnemonic child{};
+  child.word_count = 12;
+  probe("GetBip85Mnemonic_status", MessageType_MessageType_Success,
+        {{MessageType_MessageType_GetBip85Mnemonic, &child}});
+
+#if DEBUG_LINK
+  // Only the debug build returns OTP and slot data over Ping. Use a
+  // synthetic fixture and a deterministic clock for the display countdown.
+  authType slots[AUTHDATA_SIZE]{};
+  strcpy(slots[0].domain, "example");
+  strcpy(slots[0].account, "alice");
+  slots[0].secretSize = sizeof(slots[0].authSecret);
+  memset(slots[0].authSecret, 1, slots[0].secretSize);
+  storage_setAuthData(slots);
+  authenticator_clear_cache();
+  Ping otp{};
+  otp.has_message = true;
+  // A full window: the clock below advances on every read, so a slow approval
+  // must not reach the last 4 s, where the firmware refuses the code.
+  strcpy(otp.message, "\x16generateOTPFrom:example:alice:1:30");
+  timer_set_monotonic_clock([]() -> uint64_t {
+    static uint64_t tick;
+    return ++tick;
+  });
+  timer_set_poll_driven(true);
+  probe("Ping_debug_otp", MessageType_MessageType_Success,
+        {{MessageType_MessageType_Ping, &otp}});
+  timer_set_poll_driven(false);
+  timer_set_monotonic_clock(nullptr);
+  authenticator_clear_cache();
+#endif
 }
 
 TEST_F(MoneroTxHandlers, UsbResetUnwindsBothProversWithoutReply) {

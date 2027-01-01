@@ -42,7 +42,6 @@ extern "C" {
 #include "keepkey/firmware/reset.h"
 #include "keepkey/firmware/txin_check.h"
 #include "keepkey/firmware/signing.h"
-#include "keepkey/firmware/signing_session.h"
 #include "keepkey/firmware/transaction.h"
 #include "keepkey/firmware/solana.h"
 #include "keepkey/firmware/solana_review.h"
@@ -2739,19 +2738,9 @@ TEST(Fsm, TypedDataContinuationAndSessionBoundariesAreExplicit) {
 TEST(Fsm, TypedDataStreamRefusesMetadataAndSignerLoads) {
   kk_test_board_init();
   fsm_init();
+  keepkey_user_activity();  // Dispatch must see a live stream, before auto-lock.
   for (auto load : {MessageType_MessageType_EthereumTxMetadata,
                     MessageType_MessageType_LoadClearsignSigner}) {
-#if MONERO_SIGNING
-    for (auto owner :
-         {SIGNING_SESSION_MONERO_TX, SIGNING_SESSION_MONERO_KEY_IMAGE}) {
-      ASSERT_NE(nullptr, signing_session_claim(owner));
-      ASSERT_TRUE(fsm_workflowInProgress());
-      EXPECT_FALSE(keepkey_before_message_dispatch(load));
-      EXPECT_EQ(FailureType_Failure_UnexpectedMessage,
-                fsm_test_lastFailureCode());
-      EXPECT_EQ(SIGNING_SESSION_FREE, signing_session_owner());
-    }
-#endif
     EthereumSignTypedData start{};
     std::strcpy(start.primary_type, "Mail");
     ASSERT_TRUE(eip712_stream_begin(&start, false));
@@ -2937,6 +2926,7 @@ TEST(Fsm, PingKeepsAWaitingTypedDataStreamOnScreen) {
 TEST(Fsm, PingKeepsALiveErc7730WorkflowOnScreen) {
   kk_test_board_init();
   fsm_init();
+  keepkey_user_activity();
   for (auto phase : {ERC7730_WORKFLOW_REPLAY, ERC7730_WORKFLOW_SELECT,
                      ERC7730_WORKFLOW_FETCH, ERC7730_WORKFLOW_CALLDATA}) {
     auto* workflow = erc7730_workflow_state();
@@ -3837,6 +3827,7 @@ TEST(Fsm, StaleAckTakesTheAbortedSignersScreenDown) {
 TEST(Fsm, StaleEthereumAckCannotReplaceARecoveryCeremony) {
   kk_test_board_init();
   fsm_init();
+  keepkey_user_activity();
   setup_abort();
   fsm_test_clearLastFailure();
 
@@ -4812,8 +4803,7 @@ std::vector<uint8_t> contactHex(const char* value) {
 
 const char kAliceChecksum[] = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
 
-void sendContactProof(const char* proof) {
-  const auto bytes = contactHex(proof);
+void sendContactProof(const std::vector<uint8_t>& bytes) {
   EthereumTxMetadata meta = {};
   meta.has_signed_payload = true;
   meta.signed_payload.size = bytes.size();
@@ -4821,6 +4811,10 @@ void sendContactProof(const char* proof) {
   meta.has_metadata_version = true;  // hdwallet always writes it (as 0)
   receiveMessage(MessageType_MessageType_EthereumTxMetadata,
                  EthereumTxMetadata_fields, &meta);
+}
+
+void sendContactProof(const char* proof) {
+  sendContactProof(contactHex(proof));
 }
 
 EthereumSignTx contactTx(const uint8_t to[20]) {
@@ -7375,6 +7369,99 @@ TEST_F(ContactBookSigning, CertificationReviewsEveryContact) {
   EXPECT_EQ(0, kkconfirm_drain());
 }
 
+// Vault's three network IDs are not the first 16 bytes of each genesis
+// hash. A valid witness for another namespace must leave the ordinary
+// output review intact, even where two coins share an address prefix.
+TEST_F(ContactBookSigning, NativeContactProofIsScopedToTheHostNetwork) {
+  const char* shared = "D597kHXGdkwkryF9oGhz9Bp1ypTpD1u99Z";
+  const struct {
+    const char *coin, *address, *host, *genesis;
+  } cases[] = {
+      {"Dogecoin", shared, "00000000001a91e3dace36e2be3bf030",
+       "1a91e3dace36e2be3bf030a65679fe82"},
+      {"Dash", "Xags3HEXJ4G4Uuf8va2eSxLCw2KCyEhiJ7",
+       "000007d91d1254d60e2dd1ae58038307", "00000ffd590b1485b3caadc19b22e637"},
+      {"DigiByte", shared, "4da631f2ac1bed857bd968c67c913978",
+       "7497ea1b465eb39f1c8f507bc877078f"},
+  };
+  for (const auto& c : cases) {
+    const auto* coin = coinByName(c.coin);
+    ASSERT_NE(nullptr, coin);
+    const char* other =
+        !strcmp(c.host, cases[0].host) ? cases[2].host : cases[0].host;
+    for (const auto* id : {c.host, c.genesis, other}) {
+      const std::string network = std::string("bip122:") + id;
+      SCOPED_TRACE(std::string(c.coin) + " " + network);
+      std::vector<uint8_t> req = contactHex("4b4b414252455131010000000101");
+      req.push_back(network.size());
+      req.insert(req.end(), network.begin(), network.end());
+      req.push_back(CONTACT_BOOK_DEST_ADDRESS_TEXT);
+      req.push_back(strlen(c.address));
+      req.insert(req.end(), c.address, c.address + strlen(c.address));
+      req.insert(req.end(), {1, 'A'});
+
+      // Certify the one-entry book on the fixture wallet.
+      ClearsignAttestorSign sign = {};
+      sign.has_payload = true;
+      sign.payload.size = req.size();
+      std::memcpy(sign.payload.bytes, req.data(), req.size());
+      ClearsignAttestorSignature reply = {};
+      kk_test_set_message_hook([&](MessageType type, const void* msg) {
+        if (type == MessageType_MessageType_ClearsignAttestorSignature)
+          reply = *static_cast<const ClearsignAttestorSignature*>(msg);
+      });
+      kkconfirm_drain();
+      EXPECT_TRUE(kkconfirm_preload(3, 0));
+      receiveMessage(MessageType_MessageType_ClearsignAttestorSign,
+                     ClearsignAttestorSign_fields, &sign);
+      kk_test_set_message_hook({});
+      ASSERT_EQ(33u, reply.public_key.size);
+      ASSERT_EQ(64u, reply.signature.size);
+      auto proof = contactHex("4b4b414250524631010000000101");
+      std::vector<uint8_t> leaf = {'K', 'K', 'A', 'B', 'L', 'E', 'A', 'F'};
+      leaf.insert(leaf.end(), req.begin() + 14, req.end());
+      uint8_t hash[32];
+      sha256_Raw(leaf.data(), leaf.size(), hash);
+      proof.insert(proof.end(), hash, hash + sizeof(hash));
+      proof.insert(proof.end(), reply.public_key.bytes,
+                   reply.public_key.bytes + reply.public_key.size);
+      proof.insert(proof.end(), reply.signature.bytes,
+                   reply.signature.bytes + reply.signature.size);
+      proof.insert(proof.end(), req.begin() + 14, req.end());
+      proof.insert(proof.end(), {0, 0});
+      sendContactProof(proof);
+      contact_book_begin();
+      ASSERT_STREQ("A", contact_book_label());
+
+      // Decline the ordinary output after any matching label. The proof is
+      // consumed even when that output is refused.
+      TxOutputType out = {};
+      out.has_address = true;
+      ASSERT_LT(strlen(c.address), sizeof(out.address));
+      std::memcpy(out.address, c.address, strlen(c.address) + 1);
+      out.script_type = OutputScriptType_PAYTOADDRESS;
+      out.amount = 100000000;
+      TxOutputBinType compiled = {};
+      const bool named = !strcmp(id, c.host);
+      for (bool label : {named, false}) {
+        kkconfirm_drain();
+        ASSERT_TRUE(kkconfirm_preload(label ? 1 : 0, 1));
+        kkconfirm_capture_start();
+        EXPECT_EQ(-1, compile_output(coin, nullptr, &out, &compiled, true));
+        const auto screens = kkconfirm_capture_finish();
+        ASSERT_EQ(label ? 2u : 1u, screens.size());
+        if (label) EXPECT_EQ("A\n" + network, screens.front());
+        EXPECT_EQ(std::string("Send 1.0 ") + coin->coin_shortcut + " to\n" +
+                      c.address,
+                  screens.back());
+        EXPECT_FALSE(contact_book_covered());
+        contact_book_begin();
+        EXPECT_EQ(nullptr, contact_book_label());
+      }
+    }
+  }
+}
+
 TEST_F(ContactBookSigning, MaximumContactBookReachesEveryReviewOverUsb) {
   // Encode the wire field independently of the generated nanopb struct: the
   // old 1024-byte decoder limit must fail this test before reaching a prompt.
@@ -7520,7 +7607,8 @@ TEST(Fsm, InputQuorumCheckedOnTxAck) {
 }
 // Both input amounts must be authenticated before the output shape is known.
 TEST(Fsm, MultiInputFeeUsesAuthenticatedFundingOutputs) {
-  kk_test_board_init();
+  // Bind the reply socket. The poll hook supplies the confirmations.
+  ASSERT_TRUE(kkconfirm_preload_no_sentinel(0, 0));
   fsm_init();
   HDNode root = {};
   const uint8_t seed[32] = {1};

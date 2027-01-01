@@ -56,13 +56,28 @@ void fsm_msgTonGetAddress(const TonGetAddress* msg) {
     return;
   }
 
-  resp->has_address = true;
-  strlcpy(resp->address, address, sizeof(resp->address));
+  // The friendly form holds the workchain in one signed byte. Beyond that only
+  // the raw form names this account, and its field holds any workchain.
+  resp->has_address = workchain >= INT8_MIN && workchain <= INT8_MAX;
+  if (resp->has_address) {
+    strlcpy(resp->address, address, sizeof(resp->address));
+  }
   resp->has_raw_address = true;
   strlcpy(resp->raw_address, raw_address, sizeof(resp->raw_address));
 
   // Show address on display if requested
   if (msg->has_show_display && msg->show_display) {
+    if (workchain != 0 && workchain != -1 &&
+        !confirm(ButtonRequestType_ButtonRequest_Other, "WARNING",
+                 "Workchain %ld is not a live TON network. Coins sent to this "
+                 "address may be lost.",
+                 (long)workchain)) {
+      memzero(node, sizeof(*node));
+      fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                      _("Show address cancelled"));
+      layoutHome();
+      return;
+    }
     char node_str[NODE_STRING_LENGTH];
     if (!ton_pathLabel(node_str, sizeof(node_str), msg->address_n,
                        msg->address_n_count, testnet, workchain) &&
@@ -71,7 +86,8 @@ void fsm_msgTonGetAddress(const TonGetAddress* msg) {
       memset(node_str, 0, sizeof(node_str));
     }
 
-    if (!confirm_ethereum_address(node_str, resp->address)) {
+    if (!confirm_ethereum_address(node_str,
+                                  resp->has_address ? address : raw_address)) {
       memzero(node, sizeof(*node));
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       _("Show address cancelled"));
