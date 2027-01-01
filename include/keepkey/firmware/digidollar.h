@@ -84,7 +84,9 @@ static inline bool dd_sign_confirm(const char* fee) {
   (void)fee;
   return false;
 }
-static inline uint64_t dd_sign_fee_allowance(void) { return 0; }
+static inline uint64_t dd_sign_maxfee_kb(const CoinInfo* coin) {
+  return coin->network->maxfee_kb;
+}
 #if DEBUG_LINK
 static inline void dd_test_seed_state(void) {}
 static inline bool dd_test_state_is_cleared(void) { return true; }
@@ -134,7 +136,8 @@ int dd_sign_compile(const CoinInfo* coin, const HDNode* root, TxOutputType* out,
 bool dd_sign_review(const CoinInfo* coin, TxOutputBinType* bin);
 /* The last screen, in place of the DigiByte summary. */
 bool dd_sign_confirm(const char* fee);
-uint64_t dd_sign_fee_allowance(void);
+/* The fee rate above which the device warns, in satoshis per kB. */
+uint64_t dd_sign_maxfee_kb(const CoinInfo* coin);
 #if DEBUG_LINK
 void dd_test_seed_state(void);
 bool dd_test_state_is_cleared(void);
