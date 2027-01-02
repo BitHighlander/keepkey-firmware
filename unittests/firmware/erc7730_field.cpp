@@ -58,6 +58,27 @@ TEST(Erc7730Field, AddressIsEip55AndMarksOnlyTheSigner) {
   EXPECT_FALSE(erc7730_format_address(b.data(), true, out, 43));
 }
 
+TEST(Erc7730Field, ZeroAddressIsNeitherWalletNorSafe) {
+  const uint8_t zero[20] = {};
+  const auto near = hex("0000000000000000000000000000000000000001");
+  char out[64];
+  const char* text = "0x0000000000000000000000000000000000000000\nzero address";
+  for (bool recipient : {false, true}) {
+    ASSERT_TRUE(
+        erc7730_format_account(zero, false, recipient, zero, out, sizeof(out)));
+    EXPECT_STREQ(text, out);
+    EXPECT_FALSE(erc7730_format_account(zero, false, recipient, nullptr, out,
+                                        strlen(text)));
+    EXPECT_EQ(out[0], 0);
+  }
+  ASSERT_TRUE(erc7730_format_recipient(zero, false, out, sizeof(out)));
+  EXPECT_STREQ(text, out);
+  ASSERT_TRUE(erc7730_format_recipient(near.data(), false, out, sizeof(out)));
+  EXPECT_STREQ("0x0000000000000000000000000000000000000001\nNOT this wallet",
+               out);
+  EXPECT_FALSE(erc7730_format_recipient(nullptr, false, out, sizeof(out)));
+}
+
 // Ticker and decimals come from the firmware table for the chain; the same
 // address on another chain, the zero address and an unlisted address are
 // unknown tokens, shown as the exact integer and the address.
@@ -202,6 +223,21 @@ std::string date(uint64_t seconds, bool block) {
 
 }  // namespace
 
+TEST(Erc7730Field, ExactAmountAndSuffixMustBothFit) {
+  const auto value = word(1500001);
+  char text[sizeof("1.500001 USDC")] = {};
+  EXPECT_TRUE(
+      erc7730_format_number(value.data(), 6, "USDC", text, sizeof(text)));
+  EXPECT_STREQ(text, "1.500001 USDC");
+  EXPECT_FALSE(
+      erc7730_format_number(value.data(), 6, "USDC", text, sizeof(text) - 1));
+  EXPECT_TRUE(erc7730_format_number(value.data(), 0, nullptr, text, 8));
+  EXPECT_STREQ(text, "1500001");
+  EXPECT_FALSE(erc7730_format_number(value.data(), 0, nullptr, text, 7));
+  const char* eeee = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+  EXPECT_EQ(amount(word(1000000000000000000ull), eeee, false, 1), "1  ETH");
+}
+
 // Calendar vectors: the epoch, 2023-11-14T22:13:20Z, the 2000 leap day and
 // the last second of year 9999. Anything later is shown, never refused.
 TEST(Erc7730Field, DateIsUtcWithTheRawValue) {
@@ -217,6 +253,46 @@ TEST(Erc7730Field, DateIsUtcWithTheRawValue) {
   char out[600];
   ASSERT_TRUE(erc7730_format_date(huge.data(), false, out, sizeof(out)));
   EXPECT_NE(std::string(out).find("(not a date)"), std::string::npos);
+}
+
+TEST(Erc7730Field, DeadlineFitsWithAllSecondsOrShowsTheWholeNumber) {
+  char text[105];
+  uint8_t word[32] = {};
+  word[31] = 59;
+  ASSERT_TRUE(erc7730_format_deadline(word, text, 24));
+  EXPECT_STREQ("1970-01-01 00:00:59 UTC", text);
+  EXPECT_FALSE(erc7730_format_deadline(word, text, 23));
+  memset(word, 0xff, sizeof(word));
+  ASSERT_TRUE(erc7730_format_deadline(word, text, sizeof(text)));
+  EXPECT_STREQ(
+      "115792089237316195423570985008687907853269984665640564039457"
+      "584007913129639935\n(not a date)",
+      text);
+  EXPECT_FALSE(erc7730_format_deadline(word, text, 80));
+}
+
+// An independent count by month covers the complete supported range,
+// including the leap-year exceptions in centuries such as 2100.
+TEST(Erc7730Field, EveryCalendarDay) {
+  constexpr unsigned lengths[] = {31, 28, 31, 30, 31, 30,
+                                  31, 31, 30, 31, 30, 31};
+  uint32_t days = 0;
+  for (unsigned year = 1970; year < 10000; ++year) {
+    const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    for (unsigned month = 1; month <= 12; ++month) {
+      const unsigned last = lengths[month - 1] + (leap && month == 2);
+      for (unsigned day = 1; day <= last; ++day) {
+        unsigned y, m, d;
+        erc7730_civil_from_days(days, &y, &m, &d);
+        if (y != year || m != month || d != day) {
+          FAIL() << days << " expected " << year << "-" << month << "-" << day
+                 << " got " << y << "-" << m << "-" << d;
+        }
+        ++days;
+      }
+    }
+  }
+  EXPECT_EQ(days, 253402300800ULL / 86400);
 }
 
 TEST(Erc7730Field, DurationSplitsDaysHoursMinutesSeconds) {
@@ -279,21 +355,27 @@ TEST(Erc7730Field, EmbeddedCallShowsCalleeSelectorLengthValueAndAuthority) {
   const uint8_t selector[4] = {0xa9, 0x05, 0x9c, 0xbb};
   const auto value = word(1500000000000000000ull);
   ASSERT_TRUE(erc7730_format_embedded(callee.data(), selector, 4, 68,
-                                      value.data(), 1, spender.data(), out,
-                                      sizeof(out)));
+                                      value.data(), 1, spender.data(), false,
+                                      out, sizeof(out)));
   EXPECT_STREQ(out,
                "To 0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed\n"
                "Function 0xa9059cbb\nData 68 bytes\nValue 1.5 ETH\n"
                "As 0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359");
   // Fewer than four bytes hold no selector; none at all is "No data".
   ASSERT_TRUE(erc7730_format_embedded(callee.data(), selector, 3, 3, nullptr, 1,
-                                      nullptr, out, sizeof(out)));
+                                      nullptr, false, out, sizeof(out)));
   EXPECT_STREQ(out,
                "To 0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed\n"
                "Data 3 bytes");
   ASSERT_TRUE(erc7730_format_embedded(callee.data(), nullptr, 0, 0, nullptr, 1,
-                                      nullptr, out, sizeof(out)));
+                                      nullptr, false, out, sizeof(out)));
   EXPECT_STREQ(out, "To 0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed\nNo data");
+  ASSERT_TRUE(erc7730_format_embedded(callee.data(), nullptr, 0, 0, nullptr, 1,
+                                      callee.data(), true, out, sizeof(out)));
+  EXPECT_STREQ(out,
+               "To 0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed\n"
+               "(this Safe)\nNo data\n"
+               "As 0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed");
 }
 
 // ethereumFormatAmount() names " WAN" from a module global that a previous

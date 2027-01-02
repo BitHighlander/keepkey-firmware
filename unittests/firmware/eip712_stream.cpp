@@ -4,6 +4,7 @@ extern "C" {
 #include "keepkey/board/layout.h"
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/eip712_stream.h"  // Public declarations stay guarded.
+#include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/erc7730_format.h"
 #include "messages-ethereum.pb.h"
 #include "trezor/crypto/address.h"
@@ -955,8 +956,9 @@ EthereumTypedDataValueAck valueAck(const Bytes& v, const Eip712Next* next) {
 // many were used; -1 means a screen exceeded its budget and was rejected.
 // For very long documents, `topup` renews the budget at each value answer.
 int walk(const char* primary, const std::map<std::string, Struct>& types,
-         Bytes (*value)(const std::vector<uint32_t>&), int screens,
-         bool certified = false, int topup = 0) {
+         const std::function<Bytes(const std::vector<uint32_t>&)>& value,
+         int screens, bool certified = false, int topup = 0,
+         const MetadataNameRecord* name = nullptr) {
   EthereumSignTypedData begin{};
   strcpy(begin.primary_type, primary);
   g_first_chunks = g_later_chunks = 0;
@@ -986,6 +988,9 @@ int walk(const char* primary, const std::map<std::string, Struct>& types,
     }
   });
   bool alive = eip712_stream_begin(&begin, certified);
+  if (name) eip712_stream_permit_name(name);
+  if (char* signer = eip712_stream_token_signer())
+    strcpy(signer, "0x1111111111111111111111111111111111111111");
   while (alive) {
     const Eip712Next* next = eip712_stream_next();
     if (next->kind == EIP712_REQ_STRUCT) {
@@ -1927,17 +1932,28 @@ std::vector<std::string> screensTitled(const std::vector<std::string>& titles,
 
 TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
   EXPECT_GE(kCorpus.size(), 61u);
-  // Max approvals sign, with the warning on the value's own screen. A
-  // canonical Permit2 states it in its review in words (SRS-7.16 §3.7),
-  // naming the spender and the token.
+  // Max approvals sign with a warning naming the spender and the token.
+  // The unit walk uses 0x1111... as signer, so these permits warn about
+  // another owner. The device suite checks both owner cases.
   const std::map<std::string, std::vector<std::string>> unlimited = {
       {"permit2-PermitSingle-unlimited",
-       {"Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend UNLIMITED "
-        "USDC from this wallet until "
-        "2026-05-10 06:19 UTC",
-        "Spender may take\nUNLIMITED USDC"}},
-      {"eip2612-Permit-unlimited", {"value\nuint256: UNLIMITED"}},
-      {"dai-Permit-allowed", {"allowed\nbool: UNLIMITED (allowed)"}},
+       {squeezed(
+           "Allow Uniswap Router 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af "
+           "to spend UNLIMITED USDC Token "
+           "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 "
+           "Expires 2026-05-10 06:19:06 UTC Nonce 0")}},
+      {"eip2612-Permit-unlimited",
+       {squeezed(
+           "Allow 0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD to spend "
+           "UNLIMITED USDC from 0x9858EfFD232B4033E47d90003D41EC34EcaEda94 "
+           "NOT this wallet Use signature by 2026-04-10 06:49:06 UTC "
+           "Allowance does not expire")}},
+      {"dai-Permit-allowed",
+       {squeezed(
+           "Allow 0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD to spend "
+           "UNLIMITED DAI from 0x9858EfFD232B4033E47d90003D41EC34EcaEda94 "
+           "NOT this wallet Use signature by 2026-04-10 06:49:06 UTC "
+           "Allowance does not expire")}},
       {"safe-SafeTx-approve-unlimited",
        {squeezed("Approve UNLIMITED approval Allow "
                  "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45 to spend ALL the "
@@ -1977,38 +1993,9 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
                           4 * doc.leaves + 8 + (int)(value_bytes / 8));
     const std::vector<std::string> bodies = kkconfirm_capture_finish();
     const std::vector<std::string> titles = kkconfirm_captured_titles();
-    // A warning too long for one screen is paged ("UNLIMITED approval 1/2");
-    // its pages are joined back into one body.
-    std::vector<std::string> warned;
-    for (size_t i = 0; i < titles.size(); i++) {
-      if (titles[i] == "UNLIMITED approval") {
-        warned.push_back(bodies[i]);
-      } else if (titles[i].rfind("UNLIMITED approval 1/", 0) == 0) {
-        warned.push_back(bodies[i]);
-      } else if (titles[i].rfind("UNLIMITED approval ", 0) == 0 &&
-                 !warned.empty()) {
-        warned.back() += bodies[i];
-      }
-    }
-    // A canonical Permit2 PermitSingle has no screen in the walk; the FSM
-    // shows this review, every value in words, before the signing screen.
     const Eip712Next* next = eip712_stream_next();
-    EXPECT_EQ(next->permit2.valid, strcmp(doc.primary, "PermitSingle") == 0);
-    std::vector<std::pair<std::string, std::string>> review;
-    if (next->kind == EIP712_REQ_DONE && next->permit2.valid) {
-      EXPECT_TRUE(eip712_permit2_review(
-          &next->permit2, NULL, NULL, NULL, NULL,
-          [](void* ctx, const char* title, const char* body, const uint8_t*,
-             uint16_t) {
-            static_cast<std::vector<std::pair<std::string, std::string>>*>(ctx)
-                ->emplace_back(title, body);
-            return true;
-          },
-          &review));
-      for (const auto& screen : review)
-        if (screen.second.find("UNLIMITED") != std::string::npos)
-          warned.push_back(screen.second);
-    }
+    const bool single = !strcmp(doc.primary, "PermitSingle");
+    auto warned = screensTitled(titles, bodies, "UNLIMITED approval");
     if (!strcmp(doc.primary, "SafeTx")) {
       const bool batch =
           std::string(doc.id).find("multisend") != std::string::npos;
@@ -2023,6 +2010,39 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
         if (action[0].find("UNLIMITED") != std::string::npos)
           warned.push_back(action[0]);
       }
+    }
+    const std::string primary(doc.primary);
+    const bool permit = primary == "Permit", batch = primary == "PermitBatch";
+    const bool transfer = primary == "PermitTransferFrom" ||
+                          primary == "PermitBatchTransferFrom" ||
+                          primary == "PermitWitnessTransferFrom";
+    if (permit) {
+      for (const auto& screen :
+           screensTitled(titles, bodies, "UNLIMITED allowance"))
+        warned.push_back(screen);
+      EXPECT_EQ(screensTitled(titles, bodies, "Allowance details").size(), 1u);
+      EXPECT_TRUE(screensTitled(titles, bodies, "EIP-712 Message").empty());
+    }
+    if (batch || transfer) {
+      const auto groups = screensTitled(titles, bodies, "Permit2");
+      size_t tokens = 0;
+      for (const CorpusValue& v : doc.values) {
+        // Each token is the first field of the first member's struct(s).
+        if (v.path.size() >= 3 && v.path[0] == 1 && !v.path[1] &&
+            !v.path.back()) {
+          ASSERT_LT(tokens, groups.size());
+          const Bytes token = fromHex(v.hex);
+          ASSERT_EQ(token.size(), 20u);
+          char address[43];
+          ASSERT_TRUE(erc7730_format_address(token.data(), false, address,
+                                             sizeof(address)));
+          EXPECT_NE(groups[tokens].find(address), std::string::npos);
+          ++tokens;
+        }
+      }
+      EXPECT_EQ(groups.size(), tokens);
+      EXPECT_EQ(screensTitled(titles, bodies, "Permit2 details").size(), 1u);
+      EXPECT_TRUE(screensTitled(titles, bodies, "EIP-712 Domain").empty());
     }
     // Real Safe batches (operation 1 to MultiSend, inner calls 0) read clean.
     EXPECT_EQ(std::count(titles.begin(), titles.end(), "Delegatecall"), 0);
@@ -2047,16 +2067,50 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
       eip712_stream_abort();
       continue;
     }
-    if (next->permit2.valid) {
-      // Its eight review screens state all nine leaves.
-      EXPECT_EQ(used, 0);
-      EXPECT_EQ(review.size(), 8u);
+    if (single) {
+      EXPECT_EQ(used, 5);
+      EXPECT_EQ(screensTitled(titles, bodies, "Permit2 details"),
+                std::vector<std::string>{squeezed(
+                    "Use signature by 2026-04-10 06:49:06 UTC "
+                    "Permit2 0x000000000022D473030F116dDEE9F6B43aC78BA3 on "
+                    "Ethereum")});
     } else if (!strcmp(doc.primary, "SafeTx")) {
       const std::map<std::string, int> pages = {
           {"safe-SafeTx", 5},
           {"safe-SafeTx-approve-unlimited", 6},
           {"safe-SafeTx-multisend-4900", 18},  // every one of 22 conditions
-          {"safe-SafeTx-multisend-approve-unlimited", 10}};
+          {"safe-SafeTx-multisend-approve-unlimited", 11}};
+      EXPECT_EQ(used, pages.at(doc.id));
+      if (!strcmp(doc.id, "safe-SafeTx-multisend-approve-unlimited")) {
+        EXPECT_EQ(
+            screensTitled(titles, bodies, "Action 2 of 2"),
+            std::vector<std::string>{squeezed(
+                "Approve a CoW order by its id "
+                "You cannot see the order here. Order ID "
+                "0x0c22c8071c7af43fd1f72d8f076e5ca5ef1bc341cd07607f2eef6a63d594"
+                "0c80"
+                "245cc372c84b3645bf0ffe6538620b04a217988b692df757 "
+                "Owner 0x245cc372C84B3645Bf0Ffe6538620B04a217988B (this Safe) "
+                "Expires 2025-12-01 20:15:19 UTC "
+                "Contract 0x9008D19f58AAbD9eD0D60971565AA8510560ab41")});
+      }
+    } else if (permit) {
+      EXPECT_EQ(used, 6);
+    } else if (batch || transfer) {
+      const std::map<std::string, int> pages = {
+          {"permit2-PermitBatch", 17},
+          {"permit2-PermitBatch-20", 62},
+          {"permit2-PermitBatch-32", 98},
+          {"permit2-PermitTransferFrom", 4},
+          {"permit2-PermitBatchTransferFrom", 17},
+          {"uniswapx-ExclusiveDutchOrder", 39},
+          {"uniswapx-V2DutchOrder", 36},
+          {"uniswapx-PriorityOrder", 39},
+          {"across-GaslessCrossChainOrder", 29},
+          {"uniswapx-V3DutchOrder-arbitrum", 42},
+          {"uniswapx-V3DutchOrder-arbitrum-curve16", 74},
+          {"uniswapx-V3DutchOrder-arbitrum-fee-output", 53},
+          {"uniswapx-V3DutchOrder-arbitrum-negative-curve", 42}};
       EXPECT_EQ(used, pages.at(doc.id));
     } else {
       EXPECT_GE(used, doc.leaves);
@@ -2068,7 +2122,9 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
       widest = std::max(widest, strlen(v.hex) / 2);
     EXPECT_EQ(g_first_chunks > 0, widest > EIP712_MAX_LEAF);
     EXPECT_FALSE(next->message_empty);
-    EXPECT_STREQ(next->primary_type, doc.primary);
+    EXPECT_STREQ(next->primary_type, permit || batch || single ? "allowance"
+                                     : transfer ? "one-time spending"
+                                                : doc.primary);
     EXPECT_EQ(hexOf(next->domain_separator, 32), doc.domain_separator);
     EXPECT_EQ(hexOf(next->message_hash, 32), doc.message_hash);
     eip712_stream_abort();
@@ -3094,8 +3150,8 @@ void expectUnknown(const MsRun& r, const Bytes& data, const char* to,
   EXPECT_EQ(r.first_data, SIZE_MAX);
   EXPECT_EQ(screensTitled(r.titles, r.bodies, "Action 1 of 1"),
             std::vector<std::string>{
-                squeezed("KeepKey cannot read this action. It can take the "
-                         "Safe's funds. Contract " +
+                squeezed("NOT VERIFIED. KeepKey cannot read this action. "
+                         "It can take the Safe's funds. Contract " +
                          addressText(fromHex(to).data()) + selector +
                          std::to_string(data.size()) + " bytes Operation " +
                          std::to_string(op) + " Value 0 Wei")});
@@ -4278,6 +4334,7 @@ TEST(Eip712Stream, NativeSafeTokensAndAuthority) {
            {"095ea7b3", "Approve"},
            {"39509351", "Raise allowance by"},
            {"d73dd623", "Raise allowance by"},
+           {"66188463", "Lower allowance by"},
            {"a457c2d7", "Lower allowance by"}}) {
     auto allowance = abiCall(row.first, {kDai});
     append(&allowance, be32(500000000));
@@ -4356,11 +4413,12 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
   dated[128] = 0x65;  // 0x65000000: 2023
   char date[40];
   eip712_format_utc(0x65000000, date, sizeof(date));
+  Bytes far = permit;
+  std::fill(far.end() - 6, far.end(), 0xff);
   for (bool batched : {false, true}) {
-    for (bool zero : {true, false}) {
+    for (const auto& call : {permit, dated, far}) {
       SCOPED_TRACE(batched);
-      SCOPED_TRACE(zero);
-      const Bytes& call = zero ? permit : dated;
+      SCOPED_TRACE(hexOf(call.data(), call.size()));
       std::vector<std::string> titles, bodies;
       if (batched) {
         const MsRun r = signMultiSend(multiSendCall(packedCall(target, call)));
@@ -4375,9 +4433,13 @@ TEST(Eip712Stream, SafePermit2ZeroExpirationIsExecutionRelative) {
       const std::vector<std::string> said =
           screensTitled(titles, bodies, "Permit2 approval");
       ASSERT_EQ(said.size(), 1u);
-      const std::string until =
-          squeezed(std::string("3 base units until ") +
-                   (zero ? "the end of the block that executes it" : date));
+      const std::string until = squeezed(
+          std::string("3 base units ") +
+          (call == far
+               ? "with no end date"
+               : std::string("until ") +
+                     (call == permit ? "the end of the block that executes it"
+                                     : date)));
       EXPECT_EQ(said[0],
                 "Token0x0000000000000000000000000000000000000001"
                 "Spender0x0000000000000000000000000000000000000002" +
@@ -4788,12 +4850,12 @@ TEST(Eip712Stream, RealSafeTxsMatchOnChainHashesAndExpectedReviews) {
           screensTitled(s.titles, s.bodies, "Delegatecall"),
           std::vector<std::string>{squeezed(delegateText(
               "Action 4 of 5", "fd90fad33ee8b58f32c00aceead1358e4afc23f9"))});
-      EXPECT_EQ(
-          screensTitled(s.titles, s.bodies, "Action 4 of 5"),
-          std::vector<std::string>{squeezed(
-              "KeepKey cannot read this action. It can take the Safe's funds. "
-              "Contract 0xfD90FAd33ee8b58f32c00aceEad1358e4AFC23f9 "
-              "Selector 0x0dd9692f 100 bytes Operation 1 Value 0 Wei")});
+      EXPECT_EQ(screensTitled(s.titles, s.bodies, "Action 4 of 5"),
+                std::vector<std::string>{squeezed(
+                    "NOT VERIFIED. KeepKey cannot read this action. "
+                    "It can take the Safe's funds. "
+                    "Contract 0xfD90FAd33ee8b58f32c00aceEad1358e4AFC23f9 "
+                    "Selector 0x0dd9692f 100 bytes Operation 1 Value 0 Wei")});
       EXPECT_EQ(
           screensTitled(s.titles, s.bodies, "Data hash"),
           std::vector<std::string>{"Keccak2560xe232997dc235429ae7695ee78caa2ae5"
@@ -4881,6 +4943,20 @@ std::vector<std::string> sendScreen(const std::string& amount) {
 }
 
 }  // namespace
+
+TEST(Eip712Stream, SafeTxPayoutNamesOnlyTheActingSafe) {
+  auto doc = safeSendOn(8453, "37");
+  for (auto& v : doc.values) {
+    if (v.path == std::vector<uint32_t>{1, 0})
+      v.hex = "a80fa74ccf66ead317d6c432d1877fa6b3764146";
+  }
+  const auto s = walkDoc(doc);
+  ASSERT_EQ(s.kind, EIP712_REQ_DONE);
+  EXPECT_EQ(screensTitled(s.titles, s.bodies, "Action 1 of 1"),
+            std::vector<std::string>{squeezed(
+                "Send 37 Wei To 0xA80fA74CcF66EaD317d6c432D1877Fa6b3764146 "
+                "(this Safe)")});
+}
 
 TEST(Eip712Stream, SafeTxValueIsShownInTheChainsCoin) {
   // The real one: 0.85 ETH on Base.
@@ -5028,120 +5104,6 @@ TEST(Eip712Stream, Permit2DatesAreUtcFromTheSignedTimestamp) {
   EXPECT_STREQ(out, "Unix time 253402300800");
 }
 
-namespace {
-std::vector<std::pair<std::string, std::string>> g_review;
-bool collect_review(void*, const char* title, const char* body, const uint8_t*,
-                    uint16_t) {
-  g_review.emplace_back(title, body);
-  return true;
-}
-Eip712Permit2 uniswap_usdc(bool unlimited) {
-  Eip712Permit2 p{};
-  p.valid = true;
-  p.chain_id = 1;
-  static const uint8_t usdc[20] = {0xa0, 0xb8, 0x69, 0x91, 0xc6, 0x21, 0x8b,
-                                   0x36, 0xc1, 0xd1, 0x9d, 0x4a, 0x2e, 0x9e,
-                                   0xb0, 0xce, 0x36, 0x06, 0xeb, 0x48};
-  static const uint8_t router[20] = {0x66, 0xa9, 0x89, 0x3c, 0xc0, 0x7d, 0x91,
-                                     0xd9, 0x56, 0x44, 0xae, 0xdd, 0x05, 0xd0,
-                                     0x3f, 0x95, 0xe1, 0xdb, 0xa8, 0xaf};
-  memcpy(p.token, usdc, 20);
-  memcpy(p.spender, router, 20);
-  if (unlimited) {
-    memset(p.amount, 0xff, 20);
-  } else {
-    p.amount[16] = 0x0e;  // 250,000,000 = 0x0ee6b280
-    p.amount[17] = 0xe6;
-    p.amount[18] = 0xb2;
-    p.amount[19] = 0x80;
-  }
-  p.expiration = 1778393946;
-  p.sig_deadline[28] = 0x69;  // 1775803746 = 0x69d89d62
-  p.sig_deadline[29] = 0xd8;
-  p.sig_deadline[30] = 0x9d;
-  p.sig_deadline[31] = 0x62;
-  return p;
-}
-}  // namespace
-
-TEST(Eip712Stream, Permit2ReviewStatesWhoWhatUntilWhen) {
-  Eip712Permit2 p = uniswap_usdc(true);
-  g_review.clear();
-  ASSERT_TRUE(
-      eip712_permit2_review(&p, NULL, NULL, NULL, NULL, collect_review, NULL));
-  const std::vector<std::pair<std::string, std::string>> want = {
-      {"Permit2",
-       "Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend UNLIMITED "
-       "USDC from this wallet until "
-       "2026-05-10 06:19 UTC"},
-      {"Limits", "Spender may take\nUNLIMITED USDC"},
-      {"Limits", "Allowance expires\n2026-05-10 06:19 UTC"},
-      {"Limits", "Signature valid until\n2026-04-10 06:49 UTC"},
-      {"Token", "USDC\n0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"},
-      {"Spender", "Not identified\n0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af"},
-      {"Details", "Nonce 0"},
-      {"Details", "Permit2 contract on chain 1"},
-  };
-  EXPECT_EQ(g_review, want);
-
-  // An exact amount is exact; a vouched spender is named, with its voucher.
-  p = uniswap_usdc(false);
-  g_review.clear();
-  ASSERT_TRUE(eip712_permit2_review(&p, NULL, "Uniswap Universal Router",
-                                    "KeepKey Alpha 716", "A9531B9D",
-                                    collect_review, NULL));
-  ASSERT_EQ(g_review.size(), 9u);
-  EXPECT_EQ(g_review[0].second,
-            "Allow Uniswap Universal Router to spend 250 USDC from this wallet "
-            "until 2026-05-10 06:19 UTC");
-  EXPECT_EQ(g_review[5].second,
-            "Uniswap Universal Router\n"
-            "0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af");
-  EXPECT_EQ(
-      g_review[8].second,
-      "Spender named by KeepKey Alpha 716 A9531B9D\ncertified by KeepKey");
-
-  // A far-future deadline is shown as its full number, never "never": two
-  // distinct signed values must read differently.
-  Eip712Permit2 far = uniswap_usdc(false);
-  memset(far.sig_deadline, 0, 32);
-  far.sig_deadline[0] = 0x01;  // 2^248
-  g_review.clear();
-  ASSERT_TRUE(eip712_permit2_review(&far, NULL, NULL, NULL, NULL,
-                                    collect_review, NULL));
-  EXPECT_EQ(g_review[3].second,
-            "Signature valid until\nUnix time 452312848583266388373324160190"
-            "187140051835877600158453279131187530910662656");
-
-  // A token outside the table is never given a symbol or decimals.
-  p.token[0] ^= 1;
-  g_review.clear();
-  ASSERT_TRUE(
-      eip712_permit2_review(&p, NULL, NULL, NULL, NULL, collect_review, NULL));
-  EXPECT_EQ(g_review[1].second, "Spender may take\n250000000 base units");
-  EXPECT_EQ(g_review[4].first, "Token");
-  EXPECT_EQ(g_review[4].second.rfind("Unknown token\n0x", 0), 0u);
-}
-
-// Permit2 stores expiration 0 as block.timestamp: the allowance is live in
-// the block that uses the permit. It must never read as a 1970 expiry.
-TEST(Eip712Stream, Permit2ReviewZeroExpirationIsLiveNotExpired) {
-  Eip712Permit2 p = uniswap_usdc(true);
-  p.expiration = 0;
-  g_review.clear();
-  ASSERT_TRUE(
-      eip712_permit2_review(&p, NULL, NULL, NULL, NULL, collect_review, NULL));
-  ASSERT_GE(g_review.size(), 3u);
-  EXPECT_EQ(g_review[0].second,
-            "Allow 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af to spend "
-            "UNLIMITED USDC from this wallet "
-            "until the end of the block that uses this permit");
-  EXPECT_EQ(g_review[2].second,
-            "Allowance expires\nthe end of the block that uses this permit");
-  for (const auto& s : g_review)
-    EXPECT_EQ(s.second.find("1970"), std::string::npos) << s.second;
-}
-
 void kkconfirm_capture_start(void);
 std::vector<std::string> kkconfirm_capture_finish(void);
 
@@ -5180,7 +5142,7 @@ TEST(Eip712Stream, NonCanonicalPermit2ShowsQueuedDomainScreensInOrder) {
         8);
     const std::vector<std::string> screens = kkconfirm_capture_finish();
     EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE) << name;
-    EXPECT_FALSE(eip712_stream_next()->permit2.valid) << name;
+    EXPECT_STREQ(eip712_stream_next()->primary_type, "PermitSingle") << name;
     // Each address takes two pages; then the message: spender, sigDeadline.
     ASSERT_EQ(used, canonical_domain ? 6 : 7) << name;
     ASSERT_EQ(screens.size(), (size_t)used) << name;
@@ -5288,171 +5250,229 @@ int warning_pages() {
 }
 }  // namespace
 
-// D-010 for permits: a canonical EIP-2612 permit of 2^255 or more is signed
-// after a warning naming spender, token and deadline, on top of its UNLIMITED
-// value screen; 2^255 - 1 is not unlimited and gets neither.
+// Same UNLIMITED threshold, but show the exact non-max amount as well.
+// The deadline is for the signature, never an expiry on the allowance.
 TEST(Eip712Stream, CanonicalEip2612UnlimitedPermitIsSignedAfterAWarning) {
   Bytes half(32, 0);
   half[0] = 0x80;
   PermitDoc d{false, true, half, deadline_2026()};
   int used = 0;
-  std::string shown = walk_permit(d, 40, &used);
+  auto shown = walk_permit(d, 40, &used);
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE) << shown;
   EXPECT_NE(shown.find("Allow 0x2222222222222222222222222222222222222222 to "
-                       "spend an UNLIMITED amount of USDC. It does not "
-                       "expire."),
+                       "spend UNLIMITED"),
             std::string::npos)
       << shown;
-  EXPECT_NE(shown.find("USDC\n0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48\n"
-                       "Signature valid until\n2026-05-10 06:19 UTC"),
+  EXPECT_NE(shown.find("5789604461865809771178549250434395392663499233282028201"
+                       "9728792003956564.819968 USDC"),
             std::string::npos)
       << shown;
+  EXPECT_NE(shown.find("from this wallet\nUse signature by 2026-05-10 06:19:06 "
+                       "UTC\nAllowance does not expire"),
+            std::string::npos)
+      << shown;
+  EXPECT_NE(shown.find(
+                "Nonce 0\nToken 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48\non "
+                "Ethereum\nApp calls it Tok"),
+            std::string::npos)
+      << shown;
+  EXPECT_EQ(shown.find("uint256:"), std::string::npos);
+  EXPECT_GT(warning_pages(), 0);
   const int with_warning = used;
-  EXPECT_EQ(warning_pages(), 4);  // two warning screens, two pages each
-  // The value's own screen reads UNLIMITED under its warning title, which
-  // fits one row, before the warning.
-  EXPECT_LT(shown.find("value\nuint256: UNLIMITED"), shown.find("Allow 0x22"))
-      << shown;
-  const std::vector<std::string> titles = kkconfirm_captured_titles();
-  EXPECT_EQ(std::count(titles.begin(), titles.end(), "UNLIMITED approval"), 1);
-  EXPECT_EQ(1u,
-            calc_str_line(get_title_font(), "UNLIMITED APPROVAL", TITLE_WIDTH));
-  eip712_stream_abort();
-
-  // 2^255 - 1: the exact number, no warning.
+  for (int page = 0; page < with_warning; ++page) {
+    walk_permit(d, page, &used);
+    EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
+  }
   d.amount.assign(32, 0xff);
   d.amount[0] = 0x7f;
   shown = walk_permit(d, 40, &used);
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
   EXPECT_EQ(shown.find("UNLIMITED"), std::string::npos) << shown;
   EXPECT_EQ(warning_pages(), 0);
-  eip712_stream_abort();
-
-  // Declining the warning cancels; nothing is signed.
-  d.amount = half;
-  walk_permit(d, with_warning - 1, &used);
-  EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
-  eip712_stream_abort();
-
-  // No verifyingContract: no token to name, so no warning; it still signs
-  // behind its UNLIMITED value screen (owner rule 2026-10-07: never refused).
+  EXPECT_NE(shown.find(".819967 USDC"), std::string::npos) << shown;
   d.token_domain = false;
+  d.amount = half;
   shown = walk_permit(d, 40, &used);
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE) << shown;
   EXPECT_NE(shown.find("value\nuint256: UNLIMITED"), std::string::npos)
       << shown;
-  EXPECT_EQ(shown.find("an UNLIMITED amount"), std::string::npos) << shown;
+  EXPECT_EQ(warning_pages(), 0);
   eip712_stream_abort();
 }
 
-// DAI's permit is all-or-nothing (`allowed`); expiry 0 means no deadline.
 TEST(Eip712Stream, CanonicalDaiAllowedPermitIsSignedAfterAWarning) {
   PermitDoc d{true, true, Bytes{1}, word(0)};
   int used = 0;
-  std::string shown = walk_permit(d, 40, &used);
+  auto shown = walk_permit(d, 40, &used);
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE) << shown;
-  EXPECT_NE(shown.find("an UNLIMITED amount of USDC"), std::string::npos)
+  EXPECT_NE(shown.find("to spend UNLIMITED USDC from this wallet\nNo signature "
+                       "deadline\nAllowance does not expire"),
+            std::string::npos)
       << shown;
-  EXPECT_NE(shown.find("Signature valid until\nno deadline"), std::string::npos)
-      << shown;
-  const int with_warning = used;
-  eip712_stream_abort();
-
+  EXPECT_GT(warning_pages(), 0);
+  EXPECT_LE(used, 6);
   d.deadline = deadline_2026();
   shown = walk_permit(d, 40, &used);
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
-  EXPECT_NE(shown.find("Signature valid until\n2026-05-10 06:19 UTC"),
+  EXPECT_NE(shown.find("Use signature by 2026-05-10 06:19:06 UTC"),
             std::string::npos)
       << shown;
-  eip712_stream_abort();
-
-  // allowed=false revokes: no warning.
   d.amount = Bytes{0};
   shown = walk_permit(d, 40, &used);
   ASSERT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+  EXPECT_NE(
+      shown.find(
+          "Stop 0x2222222222222222222222222222222222222222 spending USDC"),
+      std::string::npos);
   EXPECT_EQ(shown.find("UNLIMITED"), std::string::npos);
-  EXPECT_EQ(with_warning - used, 4);  // two warning screens, two pages each
-  eip712_stream_abort();
-
+  EXPECT_EQ(warning_pages(), 0);
   d.amount = Bytes{1};
   d.token_domain = false;
   shown = walk_permit(d, 40, &used);
   EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
-  EXPECT_EQ(shown.find("an UNLIMITED amount"), std::string::npos) << shown;
+  EXPECT_NE(shown.find("allowed\nbool: UNLIMITED (allowed)"),
+            std::string::npos);
+  EXPECT_EQ(warning_pages(), 0);
   eip712_stream_abort();
 }
 
-// PermitSingle on Base: cbBTC is not in the firmware table (D-014), so it is
-// named only by a KeepKey-certified identity sent for this request.
-TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
-  static const uint8_t cbbtc[20] = {0xcb, 0xb7, 0xc0, 0x00, 0x0a, 0xb8, 0x8b,
-                                    0x47, 0x3b, 0x1f, 0x5a, 0xfd, 0x9e, 0xf8,
-                                    0x08, 0x44, 0x0e, 0xed, 0x33, 0xbf};
-  Eip712Permit2 p = uniswap_usdc(false);  // 250,000,000 base units
-  p.chain_id = 8453;
-  memcpy(p.token, cbbtc, 20);
-  MetadataToken id{};
-  memcpy(id.address, cbbtc, 20);
-  id.decimals = 8;
-  strcpy(id.symbol, "cbBTC");
+namespace {
+bool cancel_auth;
+Bytes authorization_value(const std::vector<uint32_t>& path) {
+  if (!path[0]) return permit_value(path);
+  const auto i = path[1];
+  if (i == 0) return Bytes(20, 0x11);
+  if (cancel_auth || i == 5) return Bytes(32, 0xab);
+  if (i == 1) return Bytes(20, 0x22);
+  if (i == 2) return word(5);
+  return i == 3 ? word(0) : deadline_2026();
+}
+}  // namespace
 
-  g_review.clear();
-  ASSERT_TRUE(eip712_permit2_review(&p, &id, NULL, "KeepKey Alpha 716",
-                                    "A9531B9D", collect_review, NULL));
-  ASSERT_EQ(g_review.size(), 9u);
-  EXPECT_EQ(g_review[1].second, "Spender may take\n2.5 cbBTC");
-  EXPECT_EQ(g_review[4].second,
-            "cbBTC\n0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf");
-  EXPECT_EQ(g_review.at(8).first, "KeepKey ClearSign");
-  EXPECT_EQ(g_review[8].second,
-            "Token named by KeepKey Alpha 716 A9531B9D\ncertified by KeepKey");
-
-  g_review.clear();
-  ASSERT_TRUE(eip712_permit2_review(&p, &id, "Uniswap", "KeepKey Alpha 716",
-                                    "A9531B9D", collect_review, NULL));
-  EXPECT_EQ(g_review[0].second,
-            "Allow Uniswap to spend 2.5 cbBTC from this wallet until "
-            "2026-05-10 06:19 UTC");
-  EXPECT_EQ(g_review.at(8).first, "KeepKey ClearSign");
-  EXPECT_EQ(g_review[8].second,
-            "Spender and token named by KeepKey Alpha 716 A9531B9D\n"
-            "certified by KeepKey");
-
-  // Unlimited: max uint160 with the identity's symbol.
-  memset(p.amount, 0xff, 20);
-  g_review.clear();
-  ASSERT_TRUE(
-      eip712_permit2_review(&p, &id, NULL, NULL, NULL, collect_review, NULL));
-  EXPECT_EQ(g_review[1].second, "Spender may take\nUNLIMITED cbBTC");
-
-  // No identity, or one for another token: raw units, full address, nothing
-  // guessed, and no provenance claimed.
-  Eip712Permit2 q = uniswap_usdc(false);
-  q.chain_id = 8453;
-  memcpy(q.token, cbbtc, 20);
-  for (int other = 0; other < 2; other++) {
-    MetadataToken wrong = id;
-    wrong.address[19] ^= 1;
-    g_review.clear();
-    ASSERT_TRUE(eip712_permit2_review(&q, other ? &wrong : NULL, NULL, NULL,
-                                      NULL, collect_review, NULL));
-    ASSERT_EQ(g_review.size(), 8u);
-    EXPECT_EQ(g_review[1].second, "Spender may take\n250000000 base units");
-    EXPECT_EQ(g_review[4].second,
-              "Unknown token\n0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf");
+namespace {
+Bytes user_call;
+Bytes user_value(const std::vector<uint32_t>& path) {
+  if (!path[0]) return permit_value(path);
+  switch (path[1]) {
+    case 0:
+      return Bytes(20, 0x11);
+    case 2:
+    case 7:
+      return {};
+    case 3:
+      return user_call;
+    case 4: {
+      auto gas = word(4);
+      gas[15] = 3;
+      return gas;
+    }
+    case 5:
+      return word(5);
+    default:
+      return word(2);
   }
+}
+}  // namespace
 
-  // The firmware table outranks an identity that disagrees with it.
-  Eip712Permit2 u = uniswap_usdc(false);
-  MetadataToken liar{};
-  memcpy(liar.address, u.token, 20);
-  liar.decimals = 18;
-  strcpy(liar.symbol, "FAKE");
-  g_review.clear();
-  ASSERT_TRUE(
-      eip712_permit2_review(&u, &liar, NULL, NULL, NULL, collect_review, NULL));
-  ASSERT_EQ(g_review.size(), 8u);
-  EXPECT_EQ(g_review[1].second, "Spender may take\n250 USDC");
+TEST(Eip712Stream, UserOperation) {
+  auto types = permit_types({false, true, {}, {}});
+  auto& fields = types["PackedUserOperation"];
+  auto u256 = mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+  auto data = mk(EthereumTypedDataStructAck_EthereumDataType_BYTES);
+  auto b32 = mkSized(EthereumTypedDataStructAck_EthereumDataType_BYTES, 32);
+  addMember(fields, "sender",
+            mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS));
+  addMember(fields, "nonce", u256);
+  addMember(fields, "initCode", data);
+  addMember(fields, "callData", data);
+  addMember(fields, "accountGasLimits", b32);
+  addMember(fields, "preVerificationGas", u256);
+  addMember(fields, "gasFees", b32);
+  addMember(fields, "paymasterAndData", data);
+  user_call = {0xb6, 0x1d, 0x27, 0xf6};
+  for (auto n : {0, 42, 96, 0}) {
+    auto w = word(n);
+    user_call.insert(user_call.end(), w.begin(), w.end());
+  }
+  std::fill(user_call.begin() + 16, user_call.begin() + 36, 0x22);
+  for (bool dirty : {false, true}) {
+    user_call[4] = dirty;
+    kkconfirm_capture_start();
+    walk("PackedUserOperation", types, user_value, 64);
+    const auto text = squeezed(join(kkconfirm_capture_finish()));
+    ASSERT_EQ(EIP712_REQ_DONE, eip712_stream_next()->kind) << text;
+    EXPECT_NE(text.find("Maxfee24Wei"), std::string::npos) << text;
+    EXPECT_NE(text.find("Account0x" + std::string(40, '1')), std::string::npos);
+    EXPECT_EQ(
+        text.find("Send42WeiTo0x" + std::string(40, '2')) == std::string::npos,
+        dirty);
+    EXPECT_EQ(text.find("Keccak256") != std::string::npos, dirty);
+    EXPECT_EQ(text.find(squeezed(
+                  "NOT VERIFIED. KeepKey cannot read this action. "
+                  "It can take the account's funds. 132 bytes Keccak256")) !=
+                  std::string::npos,
+              dirty);
+  }
+}
+
+TEST(Eip712Stream, PaymentAuthorization) {
+  for (const std::string name :
+       {"TransferWithAuthorization", "ReceiveWithAuthorization",
+        "CancelAuthorization"}) {
+    SCOPED_TRACE(name);
+    cancel_auth = name[0] == 'C';
+    auto types = permit_types({false, true, {}, {}});
+    auto& fields = types[name];
+    auto addr = mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS);
+    auto u256 = mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+    addMember(fields, cancel_auth ? "authorizer" : "from", addr);
+    if (!cancel_auth) {
+      addMember(fields, "to", addr);
+      addMember(fields, "value", u256);
+      addMember(fields, "validAfter", u256);
+      addMember(fields, "validBefore", u256);
+    }
+    addMember(fields, "nonce",
+              mkSized(EthereumTypedDataStructAck_EthereumDataType_BYTES, 32));
+    for (bool extra : {false, true}) {
+      if (extra)
+        addMember(
+            fields, "another",
+            mkSized(EthereumTypedDataStructAck_EthereumDataType_BYTES, 32));
+      kkconfirm_capture_start();
+      int used = walk(name.c_str(), types, authorization_value, 32);
+      auto text = join(kkconfirm_capture_finish());
+      ASSERT_EQ(EIP712_REQ_DONE, eip712_stream_next()->kind) << text;
+      EXPECT_EQ(text.find("nonce\nbytes32:") != std::string::npos, extra);
+      if (extra) continue;
+      EXPECT_NE(
+          text.find(cancel_auth ? "Cancel payment authorization"
+                                : "Pay 0.000005 USDC to "
+                                  "0x2222222222222222222222222222222222222222"),
+          std::string::npos)
+          << text;
+      EXPECT_EQ(text.find(name[0] == 'R'
+                              ? "Only the recipient can use this signature"
+                              : "Anyone holding this signature can send it") ==
+                    std::string::npos,
+                cancel_auth)
+          << text;
+      EXPECT_NE(text.find("Nonce "
+                          "0xababababababababababababababababababababababababab"
+                          "ababababababab"),
+                std::string::npos)
+          << text;
+      EXPECT_EQ(text.find("Valid after"), std::string::npos);
+      EXPECT_EQ(text.find("1970"), std::string::npos);
+      EXPECT_EQ(text.find("Valid before 2026-05-10 06:19:06 UTC") ==
+                    std::string::npos,
+                cancel_auth);
+      for (int i = 0; i < used; i++) {
+        walk(name.c_str(), types, authorization_value, i);
+        EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
+      }
+    }
+  }
 }
 
 // ── Certified typed data: each field shown once (7.17) ─────────────────
@@ -5771,6 +5791,177 @@ Bytes permit2DomainValue(uint32_t member) {
   return fromHex("000000000022d473030f116ddee9f6b43ac78ba3");
 }
 
+// Drive the actual stream so the name record, domain, widths, leaf ordering,
+// pagination and cancellation are exercised together.
+namespace {
+struct Single {
+  Bytes chain = word(1);
+  Bytes token = fromHex("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+  Bytes amount = fromHex("000000000000000000000000000000000ee6b280");
+  Bytes expires = fromHex("00006a00235a");
+  Bytes spender = fromHex("66a9893cc07d91d95644aedd05d03f95e1dba8af");
+  Bytes deadline = fromHex(
+      "0000000000000000000000000000000000000000000000000000000069d89d62");
+  std::vector<std::string> bodies, titles;
+
+  int review(const MetadataNameRecord* record = nullptr, int pages = 12) {
+    auto types = permit2Domain();
+    auto& details = types["PermitDetails"];
+    addMember(details, "token", corpusField("address"));
+    addMember(details, "amount", corpusField("uint160"));
+    addMember(details, "expiration", corpusField("uint48"));
+    addMember(details, "nonce", corpusField("uint48"));
+    auto& single = types["PermitSingle"];
+    addMember(single, "details", structField("PermitDetails"));
+    addMember(single, "spender", corpusField("address"));
+    addMember(single, "sigDeadline", corpusField("uint256"));
+    kkconfirm_capture_start();
+    int used = walk(
+        "PermitSingle", types,
+        [&](const std::vector<uint32_t>& path) -> Bytes {
+          if (!path[0])
+            return path[1] == 1 ? chain : permit2DomainValue(path[1]);
+          if (path[1]) return path[1] == 1 ? spender : deadline;
+          if (!path[2]) return token;
+          if (path[2] == 1) return amount;
+          return path[2] == 2 ? expires : Bytes(6, 0);
+        },
+        pages, false, 0, record);
+    bodies = kkconfirm_capture_finish();
+    titles = kkconfirm_captured_titles();
+    if (pages == 12) {
+      EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_DONE);
+      EXPECT_STREQ(eip712_stream_next()->primary_type, "allowance");
+    } else {
+      EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
+    }
+    return used;
+  }
+  void expect(const char* title, const std::string& body) const {
+    EXPECT_EQ(screensTitled(titles, bodies, title),
+              std::vector<std::string>{squeezed(body)})
+        << title;
+  }
+  void provenance(const std::string& who) const {
+    if (who.empty()) {
+      EXPECT_TRUE(screensTitled(titles, bodies, "KeepKey ClearSign").empty());
+    } else {
+      expect(
+          "KeepKey ClearSign",
+          who + " named by KeepKey Alpha 716 A9531B9D\ncertified by KeepKey");
+    }
+  }
+};
+
+MetadataNameRecord nameRecord(const Single& p, uint32_t chain) {
+  MetadataNameRecord r{};
+  r.valid = true;
+  r.chain_id = chain;
+  memcpy(r.address, p.spender.data(), 20);
+  strcpy(r.alias, "KeepKey Alpha 716");
+  strcpy(r.fp8, "A9531B9D");
+  strcpy(r.name, "Uniswap Universal Router");
+  return r;
+}
+
+const std::string kSpender = "0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af";
+const std::string kUsdcShown = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
+const std::string kPermit2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
+const std::string kEnds = "\nExpires 2026-05-10 06:19:06 UTC\nNonce 0";
+}  // namespace
+
+TEST(Eip712Stream, Permit2ReviewStatesWhoWhatUntilWhen) {
+  Single p;
+  auto r = nameRecord(p, 1);
+  const int used = p.review(&r);
+  p.expect("Permit2", "Allow Uniswap Universal Router " + kSpender +
+                          " to spend 250 USDC\nToken " + kUsdcShown + kEnds);
+  p.expect("Permit2 details",
+           "Use signature by 2026-04-10 06:49:06 UTC\nPermit2 " + kPermit2 +
+               "\non Ethereum");
+  p.provenance("Spender");
+  for (int i = 0; i < used; ++i) p.review(&r, i);
+  p.amount.assign(20, 0xff);
+  p.review();
+  p.expect("UNLIMITED approval", "Allow Uniswap Router " + kSpender +
+                                     " to spend UNLIMITED USDC\nToken " +
+                                     kUsdcShown + kEnds);
+  p.provenance("");
+  // A high bit outside the low 64 bits must never show a near date.
+  p.deadline = word(0);
+  p.deadline[0] = 1;
+  p.review();
+  p.expect("Permit2 details",
+           "Signature has no end date\nPermit2 " + kPermit2 + "\non Ethereum");
+}
+
+TEST(Eip712Stream, Permit2ReviewZeroExpirationIsLiveNotExpired) {
+  Single p;
+  p.expires.assign(6, 0);
+  p.amount.assign(20, 0xff);
+  p.review();
+  p.expect("UNLIMITED approval",
+           "Allow Uniswap Router " + kSpender +
+               " to spend UNLIMITED USDC\nToken " + kUsdcShown +
+               "\nUntil the end of the execution block\nNonce 0");
+  for (const auto& b : p.bodies)
+    EXPECT_EQ(b.find("1970"), std::string::npos) << b;
+}
+
+TEST(Eip712Stream, Permit2ReviewNamesTokensFromCertifiedIdentities) {
+  Single p;
+  p.chain[30] = 0x21;
+  p.chain[31] = 0x05;  // Base
+  p.token = fromHex("cbb7c0000ab88b473b1f5afd9ef808440eed33bf");
+  const std::string address = "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf";
+  auto r = nameRecord(p, 8453);
+  r.num_tokens = 1;
+  auto& id = r.tokens[0];
+  memcpy(id.address, p.token.data(), 20);
+  id.decimals = 8;
+  strcpy(id.symbol, "cbBTC");
+  r.address[19] ^= 1;
+  p.review(&r);
+  p.expect("Permit2", "Allow " + kSpender + " to spend 2.5 cbBTC\nToken " +
+                          address + kEnds);
+  p.provenance("Token");
+  r.address[19] ^= 1;
+  p.review(&r);
+  p.expect("Permit2", "Allow Uniswap Universal Router " + kSpender +
+                          " to spend 2.5 cbBTC\nToken " + address + kEnds);
+  p.provenance("Spender and token");
+  p.amount.assign(20, 0xff);
+  p.review(&r);
+  p.expect("UNLIMITED approval", "Allow Uniswap Universal Router " + kSpender +
+                                     " to spend UNLIMITED cbBTC\nToken " +
+                                     address + kEnds);
+  // Absent, a different token and spender, or a different chain.
+  p.amount = Single{}.amount;
+  for (int other = 0; other < 3; ++other) {
+    auto wrong = r;
+    if (other == 1) {
+      wrong.tokens[0].address[19] ^= 1;
+      wrong.address[19] ^= 1;
+    }
+    if (other == 2) wrong.chain_id = 1;
+    p.review(other ? &wrong : nullptr);
+    p.expect("Permit2", "Allow " + kSpender +
+                            " to spend 250000000 base units\nunknown token " +
+                            address + kEnds);
+    p.provenance("");
+  }
+  Single usdc;
+  r.chain_id = 1;
+  r.address[19] ^= 1;
+  memcpy(id.address, usdc.token.data(), 20);
+  id.decimals = 18;
+  strcpy(id.symbol, "FAKE");
+  usdc.review(&r);
+  usdc.expect("Permit2", "Allow Uniswap Router " + kSpender +
+                             " to spend 250 USDC\nToken " + kUsdcShown + kEnds);
+  usdc.provenance("");
+}
+
 // PermitBatch, one PermitDetails with amount 2^160 - 1.
 Bytes permitBatchValue(const std::vector<uint32_t>& path) {
   if (path[0] == 0) return permit2DomainValue(path[1]);
@@ -5808,6 +5999,71 @@ void expectUnlimitedOnceIn(const std::vector<Phase>& phases, const char* body) {
 }
 }  // namespace
 
+namespace {
+bool batch_transfer;
+Bytes transfer_witness_value(const std::vector<uint32_t>& path) {
+  if (!path[0]) return permit2DomainValue(path[1]);
+  if (path[1] == 4) return word(193);
+  if (!path[1] && batch_transfer) {
+    if (path.size() == 2) return Bytes{0, 2};
+    return permitTransferValue({1, 0, path[3]});
+  }
+  return permitTransferValue(path);
+}
+}  // namespace
+
+TEST(Eip712Stream, OneTimeSpendingWithAndWithoutWitness) {
+  for (bool batch : {false, true}) {
+    batch_transfer = batch;
+    for (bool witness : {false, true}) {
+      std::string name = batch ? "PermitBatch" : "Permit";
+      if (witness) name += "Witness";
+      name += "TransferFrom";
+      SCOPED_TRACE(name);
+      auto types = permit2Domain();
+      auto addr = mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS);
+      auto num = mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32);
+      auto& item = types["TokenPermissions"];
+      addMember(item, "token", addr);
+      addMember(item, "amount", num);
+      Field perm = structField("TokenPermissions");
+      perm.array_levels_count = batch;
+      auto& transfer = types[name];
+      addMember(transfer, "permitted", perm);
+      addMember(transfer, "spender", addr);
+      addMember(transfer, "nonce", num);
+      addMember(transfer, "deadline", num);
+      if (witness) {
+        addMember(transfer, "witness", structField("Quote"));
+        addMember(types["Quote"], "id", num);
+      }
+      for (bool bad : {false, true}) {
+        if (bad) strcpy(item.members[1].name, "units");
+        kkconfirm_capture_start();
+        int used = walk(name.c_str(), types, transfer_witness_value, 40);
+        auto text = join(kkconfirm_capture_finish());
+        ASSERT_EQ(EIP712_REQ_DONE, eip712_stream_next()->kind) << text;
+        EXPECT_EQ(text.find("UNLIMITED USDC once") == std::string::npos, bad)
+            << text;
+        EXPECT_EQ(text.find("verifyingContract\naddress:") != std::string::npos,
+                  bad);
+        if (witness)
+          EXPECT_NE(text.find("witness.id\nuint256: 193"), std::string::npos);
+        if (!bad) {
+          EXPECT_NE(
+              text.find("Nonce 7\nUse signature by 1970-01-01 00:00:07 UTC"),
+              std::string::npos);
+          EXPECT_EQ(text.find("2 of 2") != std::string::npos, batch);
+          for (int i = 0; i < used; ++i) {
+            walk(name.c_str(), types, transfer_witness_value, i);
+            EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(Eip712Stream, CertifiedPermitBatchWarnsUnlimitedOnce) {
   std::map<std::string, Struct> types = permit2Domain();
   Struct& details = types["PermitDetails"];
@@ -5828,6 +6084,21 @@ TEST(Eip712Stream, CertifiedPermitBatchWarnsUnlimitedOnce) {
             mk(EthereumTypedDataStructAck_EthereumDataType_ADDRESS));
   addMember(batch, "sigDeadline",
             mkSized(EthereumTypedDataStructAck_EthereumDataType_UINT, 32));
+  kkconfirm_capture_start();
+  int used = walk("PermitBatch", types, permitBatchValue, 20);
+  auto body = join(kkconfirm_capture_finish());
+  ASSERT_EQ(EIP712_REQ_DONE, eip712_stream_next()->kind) << body;
+  EXPECT_NE(body.find("Allow 0x2222222222222222222222222222222222222222 to "
+                      "spend UNLIMITED USDC"),
+            std::string::npos)
+      << body;
+  EXPECT_NE(body.find("Use signature by 1970-01-01 00:00:09 UTC"),
+            std::string::npos);
+  EXPECT_NE(body.find("1 of 1"), std::string::npos);
+  for (int i = 0; i < used; ++i) {
+    walk("PermitBatch", types, permitBatchValue, i);
+    EXPECT_EQ(eip712_stream_next()->kind, EIP712_REQ_CANCELLED);
+  }
   expectUnlimitedOnceIn(
       certifiedWalk("PermitBatch", types, permitBatchValue, 2),
       "details[0].amount\nuint160: UNLIMITED");

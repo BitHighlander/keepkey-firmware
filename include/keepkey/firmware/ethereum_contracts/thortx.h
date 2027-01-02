@@ -71,6 +71,7 @@
 
 typedef struct _EthereumSignTx EthereumSignTx;
 
+const char* thor_router_name(uint32_t chain, const uint8_t address[20]);
 bool thor_has_deposit_selector(const EthereumSignTx* msg);
 bool thor_is_expiry_variant(const EthereumSignTx* msg);
 bool thor_isThorchainTx(const EthereumSignTx* msg);

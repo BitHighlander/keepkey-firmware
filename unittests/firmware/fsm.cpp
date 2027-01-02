@@ -4278,6 +4278,7 @@ TEST(Fsm, TokenCallReviewsHonourADecline) {
       {"\xa2\x2c\xb4\x65", 68, 0, "Revoke approval"},
       {"\x39\x50\x93\x51", 68, 7, "Raise allowance"},
       {"\xa4\x57\xc2\xd7", 68, 7, "Lower allowance"},
+      {"\x66\x18\x84\x63", 68, 7, "Lower allowance"},
       {"\x23\xb8\x72\xdd", 100, 7, "Token transfer"},
       {"\x42\x84\x2e\x0e", 100, 7, "NFT transfer"},
   };
@@ -4462,21 +4463,17 @@ TEST(Fsm, UnlimitedIncreaseAllowanceShowsTheWarningFirst) {
                           "UNLIMITED approval"));
 }
 
-// Control: a finite approve has no warning and reads as before.
+// A finite approval states its limit without an unlimited warning.
 TEST(Fsm, FiniteApprovalHasNoUnlimitedWarning) {
   EthereumSignTx msg = usdcApproval(0x00);
   msg.data_initial_chunk.bytes[67] = 1;
-  Shown shown = signApproval(&msg, 3);
+  Shown shown = signApproval(&msg, 2);
   EXPECT_EQ(0, static_cast<int>(fsm_test_lastFailureCode()))
       << fsm_test_lastFailureMessage();
   EXPECT_TRUE(shown.signature);
-  EXPECT_EQ(
-      (std::vector<std::string>{"Approve 1/2", "Approve 2/2", "Transaction"}),
-      shown.titles);
-  const std::string review = shown.bodies[0] + shown.bodies[1];
-  EXPECT_EQ(0u, review.find("Approve withdrawal of up to 0.000001 USDC by"))
-      << review;
-  EXPECT_NE(std::string::npos, review.find(kSpender)) << review;
+  ASSERT_EQ((std::vector<std::string>{"Approve", "Transaction"}), shown.titles);
+  EXPECT_EQ(std::string("Allow ") + kSpender + " to spend 0.000001 USDC?",
+            shown.bodies.at(0));
 }
 
 // A THORChain deposit of an unlisted token shows the raw amount. The largest
@@ -7217,11 +7214,15 @@ TEST_F(ContactBookSigning, NeverLabelsAnApprovalOrAnUnknownToken) {
   sendContactProof(PROOF3_0);
   auto screens = contactReview(approve, 1);
   ASSERT_EQ(2u, screens.size());
-  EXPECT_EQ(std::string(kAliceChecksum) + "?", screens[1]);
-  EXPECT_EQ(std::string::npos, screens[0].find("Alice")) << screens[0];
-  /* The body pages; the spender's address moves whole to the next one. */
-  EXPECT_NE(std::string::npos, screens[0].find("by")) << screens[0];
-  EXPECT_EQ(std::string::npos, screens[0].find("0xd8dA")) << screens[0];
+  /* The entire spender now fits on the first page. The name in the
+   * contact proof must not be attached to an approval. */
+  EXPECT_EQ(std::string("Allow ") + kAliceChecksum + " to spend 0.000001 USDC?",
+            screens[0]);
+  EXPECT_EQ(
+      "Send the approval change from your wallet, paying up to 1 Wei for gas?",
+      screens[1]);
+  for (const auto& screen : screens)
+    EXPECT_EQ(std::string::npos, screen.find("Alice")) << screen;
 
   const uint8_t unknown_token[20] = {0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,
                                      0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,

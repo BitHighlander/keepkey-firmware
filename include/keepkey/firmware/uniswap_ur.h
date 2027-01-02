@@ -75,6 +75,9 @@ typedef struct {
   UrStep steps[UR_MAX_STEPS];
   bool has_deadline;
   uint64_t deadline;
+  /* Only one leading PERMIT2_PERMIT may participate in a summary. */
+  uint64_t permit_nonce;
+  uint8_t signature_deadline[32];
   /* Every distinct non-zero V4 pool hook in the call, in path order. */
   uint8_t n_hooks;
   uint8_t hooks[UR_MAX_HOOKS][20];
@@ -135,7 +138,7 @@ typedef struct {
     uint8_t take_cur[20];
     bool swap_done;
     bool settle_only; /* SETTLEs alone: no step (uniswap_ur.c) */
-    bool single;      /* SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL */
+    bool single;      /* single pool layout, exact input or output */
   } v4;
 } UrStream;
 
@@ -156,6 +159,9 @@ bool ur_stream_finish(UrStream* s);
 bool ur_decode(const uint8_t* calldata, size_t len, const uint8_t router[20],
                UrPlan* out);
 
+/* Native approval labels are scoped more narrowly than layout recognition. */
+const char* ur_spender_name(uint32_t chain, const uint8_t address[20]);
+
 /* True for the router's MSG_SENDER / ADDRESS_THIS placeholders. */
 bool ur_recipient_is_constant(const uint8_t recipient[20], uint8_t which);
 
@@ -169,12 +175,13 @@ typedef struct {
   bool out_is_eth; /* output unwrapped to ETH */
   uint8_t token_in[20];
   uint8_t token_out[20];
-  /* exact_in: receive at least amount_out. maximum_in allows a partial fill.
-   * !exact_in: spend at most amount_in, amount_out may be a SWEEP minimum. */
+  /* maximum_in only if the wallet pays actual debt or the recipient
+   * gets the unspent balance. minimum_out includes a SWEEP minimum. */
   uint8_t amount_in[32];
   uint8_t amount_out[32];
   bool recipient_is_sender;
   uint8_t recipient[20];
+  bool unreturned; /* a prepaid balance could remain in the router */
   bool has_permit;
   uint8_t permit_token[20];
   uint8_t permit_amount[32];

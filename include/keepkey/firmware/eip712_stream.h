@@ -221,30 +221,6 @@ typedef enum {
   EIP712_REQ_CANCELLED,  /* the user declined a screen */
 } Eip712ReqKind;
 
-/* A canonical Uniswap Permit2 PermitSingle (domain = the Permit2 contract,
- * type hash = the published one), captured from the hashed bytes so the
- * device can describe it in words before signing (SRS-7.16 §3.7). */
-typedef struct {
-  bool valid;
-  uint64_t chain_id;
-  uint8_t token[20];
-  uint8_t amount[20];  /* uint160, big-endian */
-  uint64_t expiration; /* uint48 */
-  uint64_t nonce;      /* uint48 */
-  uint8_t spender[20];
-  uint8_t sig_deadline[32]; /* uint256, big-endian */
-} Eip712Permit2;
-
-/* Summary, limits, details, who. identity is a KeepKey-certified token
- * identity sent for this request on this chain (NULL if none; used only when
- * it names p->token and the firmware table does not); spender_name is a
- * ClearSign-vouched name for the spender (NULL if none); alias/fp name the
- * vouching delegate. */
-bool eip712_permit2_review(const Eip712Permit2* p,
-                           const MetadataToken* identity,
-                           const char* spender_name, const char* alias,
-                           const char* fp, ReviewEmit emit, void* ctx);
-
 /* UNLIMITED: a uint256 at or above 2^255 (ERC-7730's threshold), or exactly
  * the maximum of a narrower width (Permit2's uint160, whose maximum alone is
  * the allowance Permit2 never decrements). value is big-endian, len bytes. */
@@ -271,7 +247,6 @@ typedef struct {
   bool message_empty;
   bool domain_empty; /* no domain member was shown: it has none */
   bool domain_only;  /* primaryType EIP712Domain: sign keccak(0x1901 || ds) */
-  Eip712Permit2 permit2; /* valid: review it in words before signing */
 } Eip712Next;
 
 const Eip712Next* eip712_stream_next(void);
@@ -279,6 +254,12 @@ const Eip712Next* eip712_stream_next(void);
 /* Begin a signing session. Fills in the first request. */
 bool eip712_stream_begin(const EthereumSignTypedData* msg,
                          bool require_definition);
+/* After begin, fill the returned 43-byte slot (if any) with the device's
+ * checksummed signing address for the owner comparison. */
+char* eip712_stream_token_signer(void);
+/* Borrow this request's certified name record until the walk ends. Only
+ * a canonical PermitSingle may use it. */
+void eip712_stream_permit_name(const MetadataNameRecord* record);
 bool eip712_stream_definition_accepted(void);
 /* Resume the first certified field or replay message values for the next.
  * The reviewed domain and signing path remain fixed across these passes.
@@ -309,7 +290,7 @@ Eip712Wait eip712_stream_waiting(void);
 void eip712_stream_abort(void);
 
 /* Share SafeTx's idle reader and display scratch with EthereumSignTx. */
-bool eip712_safe_call_begin(const EthereumSignTx* msg);
+bool eip712_safe_call_begin(const EthereumSignTx* msg, const uint8_t* signer);
 bool eip712_safe_call_feed(const uint8_t* data, size_t size, bool last);
 
 /* Safe{Wallet}'s setup() module call: `to` is Safe's SafeToL2Setup, pinned on

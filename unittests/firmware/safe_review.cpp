@@ -107,16 +107,14 @@ struct Walk {
     auto& list = a->kind == SAFE_CONTAINER    ? w->containers
                  : a->kind == SAFE_SIGNATURES ? w->signatures
                                               : w->actions;
+    const unsigned limit = a->kind == SAFE_COW_ORDER                   ? 164u
+                           : a->kind == SAFE_CONTAINER && a->operation ? 68u
+                                                                       : 132u;
     list.push_back(
         {a->kind, a->index, Bytes(a->to, a->to + 20),
          Bytes(a->actor, a->actor + 20), Bytes(a->value, a->value + 32),
-         a->data
-             ? Bytes(a->data,
-                     a->data + std::min(a->length, a->kind == SAFE_CONTAINER &&
-                                                           a->operation
-                                                       ? 68u
-                                                       : 132u))
-             : Bytes{},
+         a->data ? Bytes(a->data, a->data + std::min(a->length, limit))
+                 : Bytes{},
          Bytes(a->hash, a->hash + 32), a->operation, a->length});
     return !w->cancel;
   }
@@ -127,11 +125,11 @@ struct Walk {
 
   Walk() = default;
 
-  bool onChain(const Bytes& data, size_t chunk) {
+  bool onChain(const Bytes& data, size_t chunk, const Bytes& target = kSafe) {
     SafeReview r{};
     SHA3_CTX whole;
     const SafeReviewCallbacks cb = {emit, known, this};
-    if (!safe_review_call_begin(&r, &cb, 8453, kSafe.data(), kZero.data(),
+    if (!safe_review_call_begin(&r, &cb, 8453, target.data(), kZero.data(),
                                 data.size(), data.data(),
                                 std::min(data.size(), chunk), &whole))
       return false;
@@ -190,6 +188,156 @@ void unknown(const Bytes& bytes, const Bytes& to = kOther, uint8_t op = 0,
   }
 }
 
+Walk account(const Bytes& data, bool decline = false) {
+  SafeReview r{};
+  Walk w;
+  w.cancel = decline;
+  const SafeReviewCallbacks cb = {Walk::emit, Walk::known, &w};
+  w.complete = safe_review_account(&r, &cb, 8453, kSafe.data(), data.data(),
+                                   data.size());
+  w.count = r.plan.count;
+  return w;
+}
+
+TEST(SafeReview, AccountCalls) {
+  const auto tuple = join({address(kToken), kZero, word(96), tail(kTransfer)});
+  const auto single = join({selector("execute(address,uint256,bytes)"), tuple});
+  const auto module =
+      join({selector("executeUserOp(address,uint256,bytes,uint8)"),
+            address(kToken), kZero, word(128), word(0), tail(kTransfer)});
+  for (const auto& call :
+       {single, module,
+        join({selector("executeUserOp(address,uint256,bytes)"), tuple})}) {
+    const auto w = account(call);
+    ASSERT_TRUE(w.complete);
+    ASSERT_EQ(w.actions.size(), 1u);
+    EXPECT_EQ(w.actions[0].kind, SAFE_TRANSFER);
+    EXPECT_EQ(w.actions[0].actor, kSafe);
+    EXPECT_EQ(w.actions[0].to, kToken);
+    EXPECT_EQ(w.actions[0].prefix, kTransfer);
+    EXPECT_FALSE(account(call, true).complete);
+  }
+  const auto calls =
+      batch(join({packed(kToken, kTransfer), packed(kOther, {}, 0, word(15))}));
+  const auto w =
+      account(join({selector("executeUserOp(address,uint256,bytes,uint8)"),
+                    address(kMulti), kZero, word(128), word(1), tail(calls)}));
+  ASSERT_TRUE(w.complete);
+  ASSERT_EQ(w.actions.size(), 2u);
+  EXPECT_EQ(w.actions[0].kind, SAFE_TRANSFER);
+  EXPECT_EQ(w.actions[1].kind, SAFE_SEND);
+  EXPECT_EQ(w.actions[1].value, word(15));
+  EXPECT_EQ(w.actions[1].actor, kSafe);
+  const Bytes unreadable(1103, 0xee);
+  const auto opaque =
+      account(join({selector("execute(address,uint256,bytes)"), address(kOther),
+                    word(7), word(96), tail(unreadable)}));
+  ASSERT_TRUE(opaque.complete);
+  ASSERT_EQ(opaque.actions.size(), 1u);
+  EXPECT_EQ(opaque.actions[0].kind, SAFE_UNKNOWN);
+  EXPECT_EQ(opaque.actions[0].digest, hash(unreadable));
+  EXPECT_EQ(opaque.actions[0].to, kOther);
+  EXPECT_EQ(opaque.actions[0].value, word(7));
+  auto dirty = module;
+  dirty[131] = 2;
+  EXPECT_FALSE(account(dirty).complete);
+  dirty = module;
+  dirty[100] = 1;
+  EXPECT_FALSE(account(dirty).complete);
+}
+
+TEST(SafeReview, AccountBatchesCheckAllOffsetsBeforeAnyAction) {
+  const auto first = join({address(kSafe), word(1), word(96), tail({})});
+  const auto second = join({address(kToken), kZero, word(96), tail(kTransfer)});
+  const auto tuples =
+      join({selector("executeBatch((address,uint256,bytes)[])"), word(32),
+            word(2), word(64), word(64 + first.size()), first, second});
+  const auto arrays = join(
+      {selector("executeBatch(address[],uint256[],bytes[])"), word(96),
+       word(192), word(288), word(2), address(kSafe), address(kToken), word(2),
+       word(1), kZero, word(2), word(64), word(96), tail({}), tail(kTransfer)});
+  for (const auto& call : {tuples, arrays}) {
+    const auto w = account(call);
+    ASSERT_TRUE(w.complete);
+    EXPECT_EQ(w.count, 2u);
+    ASSERT_EQ(w.actions.size(), 2u);
+    EXPECT_EQ(w.actions[0].kind, SAFE_SEND);
+    EXPECT_EQ(w.actions[0].value, word(1));
+    EXPECT_EQ(w.actions[1].kind, SAFE_TRANSFER);
+    EXPECT_EQ(w.actions[1].prefix, kTransfer);
+    EXPECT_FALSE(account(call, true).complete);
+    for (size_t n = 0; n < call.size(); ++n) {
+      const auto short_call = account(Bytes(call.begin(), call.begin() + n));
+      ASSERT_FALSE(short_call.complete) << n;
+      ASSERT_TRUE(short_call.actions.empty()) << n;
+    }
+    auto bad = call;
+    bad.back() = 1;
+    EXPECT_TRUE(account(bad).actions.empty());
+    EXPECT_TRUE(account(join({call, kZero})).actions.empty());
+  }
+}
+
+Bytes collectibles(unsigned n, const Bytes& data) {
+  auto b = join({selector("safeBatchTransferFrom(address,address,uint256[],"
+                          "uint256[],bytes)"),
+                 address(kSafe), address(kOther), word(160), word(192 + 32 * n),
+                 word(224 + 64 * n), word(n)});
+  for (unsigned i = 0; i < n; ++i) b = join({b, word(i + 100)});
+  b = join({b, word(n)});
+  for (unsigned i = 0; i < n; ++i) b = join({b, word(i + 7)});
+  return join({b, tail(data)});
+}
+
+TEST(SafeReview, Collectibles) {
+  const auto single =
+      join({selector("safeTransferFrom(address,address,uint256,uint256,bytes)"),
+            address(kSafe), address(kOther), Bytes(32, 0xff), word(3),
+            word(160), tail(Bytes(2049, 0x81))});
+  const auto many = collectibles(33, {0x42});
+  for (const auto& data : {single, collectibles(0, {}), collectibles(1, {}),
+                           collectibles(11, Bytes(32, 2)), many}) {
+    for (size_t n : {0, 1, 2, 3})
+      EXPECT_FALSE(safe_wallet_call(data.data(), data.size(), n));
+    ASSERT_TRUE(safe_wallet_call(data.data(), data.size(), 4));
+    for (auto chunk : kChunks) {
+      Walk w;
+      ASSERT_TRUE(w.onChain(data, chunk));
+      ASSERT_EQ(w.actions.size(), 1u);
+      EXPECT_EQ(w.actions[0].kind, SAFE_ERC1155);
+      const auto packed_pair =
+          batch(join({packed(kToken, data), packed(kOther, single)}));
+      Walk wrapped(packed_pair, chunk, kOnly, 1);
+      ASSERT_TRUE(wrapped.complete);
+      ASSERT_EQ(wrapped.actions.size(), 2u);
+      for (const auto& a : wrapped.actions) EXPECT_EQ(a.kind, SAFE_ERC1155);
+      Walk cancelled;
+      cancelled.cancel = true;
+      EXPECT_FALSE(cancelled.onChain(data, chunk));
+    }
+    unknown(data, kToken, 1);
+  }
+  for (const auto& data : {single, many}) {
+    for (size_t at : {4u, 36u, 132u, 163u, 164u, 195u,
+                      static_cast<unsigned>(data.size() - 1)}) {
+      auto dirty = data;
+      dirty[at] ^= 1;
+      unknown(dirty);
+    }
+    unknown(join({data, word(0)}));
+    unknown(Bytes(data.begin(), data.end() - 1));
+  }
+  for (size_t at : {68u, 99u, 100u, 131u, 196u + 33 * 32, 227u + 33 * 32,
+                    228u + 66 * 32, 259u + 66 * 32}) {
+    auto dirty = many;
+    dirty[at] ^= 1;
+    unknown(dirty);
+  }
+  auto short_call = collectibles(3, {2, 1, 4});
+  for (size_t i = 0; i < short_call.size(); ++i)
+    if (i) unknown(Bytes(short_call.begin(), short_call.begin() + i));
+}
+
 TEST(SafeReview, ExactLeavesOnly) {
   const Bytes a = address(kOther), b = address(kInner), c = address(kToken);
   const Bytes max(32, 0xff);
@@ -210,6 +358,7 @@ TEST(SafeReview, ExactLeavesOnly) {
        join({a, max}),
        SAFE_INCREASE,
        {0}},
+      {"decreaseApproval(address,uint256)", join({a, max}), SAFE_DECREASE, {0}},
       {"decreaseAllowance(address,uint256)",
        join({a, max}),
        SAFE_DECREASE,
@@ -250,6 +399,24 @@ TEST(SafeReview, ExactLeavesOnly) {
       {"setGuard(address)", a, SAFE_GUARD, {0}},
       {"setModuleGuard(address)", a, SAFE_MODULE_GUARD, {0}},
       {"setFallbackHandler(address)", a, SAFE_FALLBACK, {0}},
+      {"setDomainVerifier(bytes32,address)",
+       join({max, b}),
+       SAFE_DOMAIN_VERIFIER,
+       {1}},
+      {"setDomainVerifier(bytes32,address)",
+       join({kZero, kZero}),
+       SAFE_DOMAIN_VERIFIER,
+       {1}},
+      {"deposit(uint256,address)", join({max, a}), SAFE_VAULT_DEPOSIT, {1}},
+      {"mint(uint256,address)", join({max, a}), SAFE_VAULT_MINT, {1}},
+      {"withdraw(uint256,address,address)",
+       join({max, a, b}),
+       SAFE_VAULT_WITHDRAW,
+       {1, 2}},
+      {"redeem(uint256,address,address)",
+       join({max, a, b}),
+       SAFE_VAULT_REDEEM,
+       {1, 2}},
       {"approveHash(bytes32)", max, SAFE_APPROVE_HASH, {}}};
   for (const auto& row : rows) {
     SCOPED_TRACE(row.signature);
@@ -329,7 +496,7 @@ TEST(SafeReview, EveryExecHeadAndItsConstraints) {
         ASSERT_EQ(w.containers.size(), 1u);
         EXPECT_EQ(w.containers[0].to, kInner);
         Walk wallet;
-        ASSERT_TRUE(safe_wallet_call(data.data(), data.size()));
+        ASSERT_TRUE(safe_wallet_call(data.data(), data.size(), 4));
         ASSERT_TRUE(wallet.onChain(data, size));
         ASSERT_EQ(wallet.actions.size(), 1u);
         EXPECT_EQ(wallet.actions[0].actor, kSafe);
@@ -373,11 +540,62 @@ TEST(SafeReview, EveryExecHeadAndItsConstraints) {
   }
 }
 
+TEST(SafeReview, CowOrderIdAndCanonicalBoolean) {
+  const Bytes settlement = {0x90, 0x08, 0xd1, 0x9f, 0x58, 0xaa, 0xbd,
+                            0x9e, 0xd0, 0xd6, 0x09, 0x71, 0x56, 0x5a,
+                            0xa8, 0x51, 0x05, 0x60, 0xab, 0x41};
+  auto uid = join({Bytes(32, 0x91), kOther, {0x81, 0x23, 0x45, 0x67}});
+  for (unsigned sign : {0, 1}) {
+    auto data = join({selector("setPreSignature(bytes,bool)"), word(64),
+                      word(sign), tail(uid)});
+    for (size_t n : {0, 1, 2, 3})
+      EXPECT_FALSE(safe_wallet_call(data.data(), data.size(), n));
+    for (size_t length : {4, 68, 163, 165, 196, 2048})
+      EXPECT_FALSE(safe_wallet_call(data.data(), length, 4));
+    EXPECT_TRUE(safe_wallet_call(data.data(), data.size(), 4));
+    for (size_t n : kChunks) {
+      Walk w;
+      ASSERT_TRUE(w.onChain(data, n, settlement));
+      ASSERT_EQ(w.actions.size(), 1u);
+      EXPECT_EQ(w.actions[0].kind, SAFE_COW_ORDER);
+      EXPECT_EQ(w.actions[0].prefix, data);
+      Walk wrapped(batch(packed(settlement, data)), n, kMulti, 1);
+      ASSERT_TRUE(wrapped.complete);
+      ASSERT_EQ(wrapped.actions.size(), 1u);
+      EXPECT_EQ(wrapped.actions[0].kind, SAFE_COW_ORDER);
+      EXPECT_EQ(wrapped.actions[0].prefix, data);
+      for (size_t byte = 0; byte < settlement.size(); ++byte) {
+        auto other = settlement;
+        other[byte] ^= 1;
+        Walk raw;
+        ASSERT_TRUE(raw.onChain(data, n, other));
+        Walk nested(batch(packed(other, data)), n, kMulti, 1);
+        ASSERT_TRUE(nested.complete);
+        for (const auto* walk : {&raw, &nested}) {
+          ASSERT_EQ(walk->actions.size(), 1u);
+          EXPECT_EQ(walk->actions[0].kind, SAFE_UNKNOWN);
+          EXPECT_EQ(walk->actions[0].to, other);
+          EXPECT_EQ(walk->actions[0].digest, hash(data));
+        }
+      }
+    }
+    for (auto pos : {0, 4, 35, 36, 67, 68, 99, 156, 163}) {
+      auto bad = data;
+      bad[pos] ^= 2;
+      unknown(bad, settlement);
+    }
+    unknown(data, settlement, 1);
+    unknown(join({data, word(0)}), settlement);
+    data.pop_back();
+    unknown(data, settlement);
+  }
+}
+
 TEST(SafeReview, WalletConsumesOnceAndWithdrawsAMalformedPreview) {
   auto approve = join({selector("approveHash(bytes32)"), word(37)});
   auto calls = batch(join({packed(kOther, {}), packed(kToken, kTransfer)}));
-  EXPECT_FALSE(safe_wallet_call(calls.data(), calls.size()));
-  EXPECT_TRUE(safe_wallet_call(approve.data(), approve.size()));
+  EXPECT_FALSE(safe_wallet_call(calls.data(), calls.size(), 4));
+  EXPECT_TRUE(safe_wallet_call(approve.data(), approve.size(), 4));
   auto good = exec(kMulti, calls, 1, Bytes(1300, 0x42));
   for (size_t chunk : kChunks) {
     Walk w, auth, declined;
@@ -428,7 +646,7 @@ TEST(SafeReview, FactoryRequiresCanonicalSetup) {
   for (auto name :
        {"createProxyWithNonce", "createChainSpecificProxyWithNonce"}) {
     auto data = creation(name, Bytes(4097, 0x75));
-    ASSERT_TRUE(safe_wallet_call(data.data(), data.size()));
+    ASSERT_TRUE(safe_wallet_call(data.data(), data.size(), 4));
     for (size_t chunk : kChunks) {
       Walk w(data, chunk, kInner);
       ASSERT_TRUE(w.complete);

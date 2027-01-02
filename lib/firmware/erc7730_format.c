@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "trezor/crypto/address.h"
+#include "keepkey/firmware/erc7730_field.h"
 #include "trezor/crypto/memzero.h"
 
 static char hex_digit(uint8_t value) {
@@ -171,11 +171,9 @@ bool erc7730_format_raw(const Erc7730AbiProgram* program,
         output, output_size);
   }
   if (node->kind == ERC7730_ABI_ADDRESS) {
-    if (capture->length != 32 || output_size < 43u) return false;
-    output[0] = '0';
-    output[1] = 'x';
-    ethereum_address_checksum(capture->data + 12, output + 2, false, 0);
-    return true;
+    return capture->length == 32 &&
+           erc7730_format_account(capture->data + 12, false, false, NULL,
+                                  output, output_size);
   }
   if (node->kind == ERC7730_ABI_BOOL) {
     if (capture->length != 32 || capture->data[31] > 1) return false;

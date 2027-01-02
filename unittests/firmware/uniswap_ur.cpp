@@ -1871,6 +1871,99 @@ const char kBaseZoraSell[] =
     "000000000000000000000000000000e8d4a51000";
 }  // namespace
 
+// On exact input a fee comes out of the credit before the user takes it.
+// Compute floor(amount * bips / 10000) without overflowing the reference.
+TEST(UniswapUrV4, FeeRoundingAtEveryRate) {
+  UrPlan p = {};
+  p.n = 2;
+  UrStep& swap = p.steps[0];
+  UrStep& fee = p.steps[1];
+  swap.kind = UR_V4_SWAP_EXACT_IN;
+  swap.payer_is_user = true;
+  swap.token_in[19] = 5;
+  swap.token_out[19] = 6;
+  swap.recipient[19] = UR_RECIPIENT_MSG_SENDER;
+  swap.amount[31] = 100;
+  fee.kind = UR_V4_TAKE_PORTION;
+  fee.token_in[19] = 6;
+  fee.recipient[19] = 7;
+  const uint8_t value[32] = {};
+  const __uint128_t floors[] = {1,     9999,       10000,
+                                10001, UINT64_MAX, ~(__uint128_t)0};
+  for (auto amount : floors) {
+    for (int i = 0; i < 16; ++i)
+      swap.limit[31 - i] = (uint8_t)(amount >> (8 * i));
+    for (unsigned bips = 1; bips <= 10000; ++bips) {
+      fee.amount[30] = bips >> 8;
+      fee.amount[31] = (uint8_t)bips;
+      UrSummary s;
+      ASSERT_TRUE(ur_summarize(&p, base_router().data(), value, &s));
+      const auto net =
+          amount - amount / 10000 * bips - amount % 10000 * bips / 10000;
+      uint8_t want[32] = {};
+      for (int i = 0; i < 16; ++i) want[31 - i] = (uint8_t)(net >> (8 * i));
+      ASSERT_EQ(0, memcmp(s.amount_out, want, 32)) << bips;
+    }
+  }
+}
+
+// A single swap on a 2.1.2 router has a price word before the hook-data
+// offset. Build both directions from the public 2.0 fixture below.
+TEST(UniswapUrV4, SingleWithPriceAndAllLimits) {
+  auto cd = unhex(kBaseZoraSell);
+  auto put = [&](size_t off, size_t value) {
+    for (unsigned i = 0; i < 32; ++i) {
+      cd[4 + off + 31 - i] = value & 255;
+      value >>= 8;
+    }
+  };
+  cd.insert(cd.begin() + 4 + 768, 32, 0);
+  put(192, 832);
+  put(416, 480);
+  put(448, 576);
+  put(480, 352);
+  put(704, 33);
+  put(736, 20);
+  put(768, 1);
+  put(800, 320);
+  put(928, 31);
+  put(1024, 22);
+  const uint8_t value[32] = {0};
+  const uint8_t* router = base_router().data();
+  for (auto action : {6, 8}) {
+    cd[4 + 320] = action;
+    if (action == 8) {
+      put(704, 22);
+      put(736, 33);
+    }
+    for (size_t chunk : {1, 7, 1024}) {
+      UrPlan plan;
+      UrStream stream;
+      UrSummary sum;
+      ur_stream_begin(&stream, &plan, cd.size(), router);
+      for (size_t i = 0; i < cd.size(); i += chunk) {
+        ASSERT_TRUE(ur_stream_feed(&stream, cd.data() + i,
+                                   std::min(chunk, cd.size() - i)))
+            << i;
+      }
+      ASSERT_TRUE(ur_stream_finish(&stream));
+      ASSERT_TRUE(ur_summarize(&plan, router, value, &sum));
+      EXPECT_TRUE(sum.maximum_in);
+      EXPECT_EQ(sum.exact_in, action == 6);
+      EXPECT_EQ(sum.amount_in[31], 31);
+      EXPECT_EQ(sum.amount_out[31], 22);
+      EXPECT_TRUE(sum.recipient_is_sender);
+    }
+  }
+  UrPlan plan;
+  cd[4 + 640 + 31] = 0x42;
+  ASSERT_TRUE(ur_decode(cd.data(), cd.size(), router, &plan));
+  ASSERT_EQ(plan.n_hooks, 1);
+  EXPECT_EQ(plan.hooks[0][19], 0x42);
+  cd[4 + 832 + 31] = 1;
+  EXPECT_FALSE(ur_decode(cd.data(), cd.size(), router, &plan));
+}
+
 TEST(UniswapUrV4, SingleHopExactInputReviews) {
   const std::vector<uint8_t> r20 =
       unhex("6ff5693b99212da76ad316178a184ab56d299b43");

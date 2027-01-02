@@ -125,6 +125,86 @@ TEST(Ethereum, SapAmountCallsitesFailClosedAtDisplayBoundary) {
   EXPECT_STREQ("1 Token Units", rendered);
 }
 
+TEST(Ethereum, OnlyDeployedSpendersAreNamedAndTheAddressStaysWhole) {
+  const struct {
+    const char* name;
+    const char* address;
+    std::vector<uint32_t> chains;
+  } pins[] = {
+      {"0x Exchange Proxy",
+       "def1c0ded9bec7f1a1670819833240f027b25eff",
+       {1, 56, 137, 8453, 42161, 43114}},
+      {"Aerodrome Router", "caf22ce31298cf2bf1d152862f80216478ad7c67", {8453}},
+      {"Maya Router", "700e97ef07219440487840dc472e7120a7ff11f4", {42161}},
+      {"Maya Router", "e3985e6b61b814f7cdb188766562ba71b446b46d", {1}},
+      {"OasisDEX", "39755357759ce0d7f32dc8dc45414cca409ae24e", {1}},
+      {"Permit2", "0000000000225e31d15943971f47ad3022f714fa", {324}},
+      {"Permit2",
+       "000000000022d473030f116ddee9f6b43ac78ba3",
+       {1, 10, 56, 100, 130, 137, 1868, 8453, 42161, 43114}},
+      {"THORChain Router",
+       "00dc6100103bc402d490aee3f9a5560cbd91f1d4",
+       {8453, 43114}},
+      {"THORChain Router", "b30ec53f98ff5947ede720d32ac2da7e52a5f56b", {56}},
+      {"THORChain Router", "d37bbe5744d730a1d98d8dc97c42f0ca46ad7146", {1}},
+      {"Uniswap Router", "1095692a6237d83c6a72f3f5efedb9a670c49223", {137}},
+      {"Uniswap Router", "1906c1d672b88cd1b9ac7593301ca990f94eae07", {56}},
+      {"Uniswap Router", "23617e59a5925b2a4bf75d73ff6711cd0b29de85", {1}},
+      {"Uniswap Router", "2d01411773c8c24805306e89a41f7855c3c4fe65", {42161}},
+      {"Uniswap Router", "4c82d1fbfe28c977cbb58d8c7ff8fcf9f70a2cca", {1}},
+      {"Uniswap Router",
+       "661e93cca42afacb172121ef892830ca3b70f08d",
+       {1868, 43114}},
+      {"Uniswap Router", "66a9893cc07d91d95644aedd05d03f95e1dba8af", {1}},
+      {"Uniswap Router", "6ff5693b99212da76ad316178a184ab56d299b43", {8453}},
+      {"Uniswap Router",
+       "8b844f885672f333bc0042cb669255f93a4c1e6b",
+       {10, 56, 137, 1868, 42161, 43114}},
+      {"Uniswap Router", "a51afafe0263b40edaef0df8781ea9aa03e381a3", {42161}},
+      {"Uniswap Router", "d6145b2d3f379919e8cdeda7b97e37c4b2ca9c40", {8453}},
+      {"Uniswap Router", "dc264714f68d84cf29bc605589405e78bdbe7c9f", {56, 137}},
+      {"Uniswap V2 Router", "7a250d5630b4cf539739df2c5dacb4c659f2488d", {1}},
+  };
+  EthereumSignTx msg{};
+  msg.has_chain_id = msg.has_to = msg.has_data_initial_chunk = true;
+  msg.to.size = 20;
+  memset(msg.to.bytes, 0x42, 20);
+  msg.data_initial_chunk.size = 68;
+  uint8_t* data = msg.data_initial_chunk.bytes;
+  memcpy(data, "\x39\x50\x93\x51", 4);
+  data[67] = 1;
+  char body[ETHEREUM_CONFIRM_BODY_SIZE];
+  const char* title;
+  for (const auto& pin : pins) {
+    ASSERT_EQ(40u, strlen(pin.address));
+    for (unsigned i = 0; i < 20; i++) {
+      data[16 + i] = (bin_from_ascii(pin.address[2 * i]) << 4) |
+                     bin_from_ascii(pin.address[2 * i + 1]);
+    }
+    for (uint32_t chain : {0u, 1u, 10u, 56u, 100u, 130u, 137u, 324u, 1868u,
+                           8453u, 42161u, 43114u, 999999u, 65537u}) {
+      const bool known = std::find(pin.chains.begin(), pin.chains.end(),
+                                   chain) != pin.chains.end();
+      msg.chain_id = chain;
+      for (int dirty = 0; dirty < 2; ++dirty) {
+        if (dirty) data[35] ^= 1;
+        char address[43] = "0x";
+        ethereum_address_checksum(data + 16, address + 2, false, chain);
+        ASSERT_TRUE(
+            ethereumFormatTokenCallReview(&msg, body, sizeof(body), &title));
+        EXPECT_STREQ(title, "Raise allowance");
+        EXPECT_EQ(
+            std::string("Raise by 1 base units\nSpender ") +
+                (known && !dirty ? std::string(pin.name) + " " : "") + address +
+                "\nunknown token 0x4242424242424242424242424242424242424242",
+            body)
+            << chain;
+        if (dirty) data[35] ^= 1;
+      }
+    }
+  }
+}
+
 TEST(Ethereum, UnknownErc20CannotBePresentedAsAReviewedTransfer) {
   char rendered[32] = {};
   EthereumSignTx msg = EthereumSignTx{};
@@ -311,9 +391,13 @@ TEST(Ethereum, TokenCallsStateEveryArgument) {
        "Contract " + c + "\nAllow " + a +
            " to move ALL your NFTs and tokens in it?"},
       {"\x39\x50\x93\x51", 2, "Raise allowance",
-       "Contract " + c + "\nSpender " + a + "\nRaise by base units: 1"},
+       "Raise by 1 base units\nSpender " + a + "\nunknown token " + c},
+      {"\xd7\x3d\xd6\x23", 2, "Raise allowance",
+       "Raise by 1 base units\nSpender " + a + "\nunknown token " + c},
+      {"\x66\x18\x84\x63", 2, "Lower allowance",
+       "Lower by 1 base units\nSpender " + a + "\nunknown token " + c},
       {"\xa4\x57\xc2\xd7", 2, "Lower allowance",
-       "Contract " + c + "\nSpender " + a + "\nLower by base units: 1"},
+       "Lower by 1 base units\nSpender " + a + "\nunknown token " + c},
       {"\x23\xb8\x72\xdd", 3, "Token transfer",
        "Contract " + c + "\nFrom " + a + "\nTo " + b +
            "\nBase units or token ID: 1"},
@@ -381,7 +465,13 @@ TEST(Ethereum, TokenCallRevokeBoolAndUnlimitedIncrease) {
   msg = tokenCall("\x39\x50\x93\x51", 2);
   memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
   ASSERT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
-  EXPECT_NE(std::string::npos, std::string(out).find("units: UNLIMITED"));
+  EXPECT_EQ(
+      std::string("Raise by UNLIMITED\n"
+                  "115792089237316195423570985008687907853269984665640564"
+                  "039457584007913129639935 base units\n"
+                  "Spender 0x2424242424242424242424242424242424242424\n"
+                  "unknown token 0x4242424242424242424242424242424242424242"),
+      out);
 
   /* The largest transfer, 78 digits and three addresses, still fits. */
   msg = tokenCall("\x23\xb8\x72\xdd", 3);
@@ -512,6 +602,31 @@ TEST(Ethereum, NativeAmountsUseTheSigningChainsTicker) {
   bn_read_uint64(1500000000000000000ULL, &amount);
   char rendered[32];
 
+  for (auto row :
+       std::vector<std::pair<uint32_t, const char*>>{{1, "ETH"},
+                                                     {2, "EXP"},
+                                                     {8, "UBQ"},
+                                                     {10, "ETH"},
+                                                     {20, "EOSC"},
+                                                     {28, "ETSC"},
+                                                     {30, "RBTC"},
+                                                     {40, "TLOS"},
+                                                     {56, "BNB"},
+                                                     {61, "ETC"},
+                                                     {64, "ELLA"},
+                                                     {100, "xDAI"},
+                                                     {130, "ETH"},
+                                                     {137, "POL"},
+                                                     {8453, "ETH"},
+                                                     {42161, "ETH"},
+                                                     {43114, "AVAX"}}) {
+    ASSERT_TRUE(ethereumFormatAmount(&amount, nullptr, row.first, rendered,
+                                     sizeof(rendered)));
+    EXPECT_EQ(std::string("1.5 ") + row.second, rendered);
+    ASSERT_TRUE(ethereumFormatAmount(&amount, nullptr, row.first + 65536,
+                                     rendered, sizeof(rendered)));
+    EXPECT_STREQ("1500000000000000000 Wei", rendered);
+  }
   ASSERT_TRUE(ethereumFormatAmount(&amount, nullptr, 43114, rendered,
                                    sizeof(rendered)));
   EXPECT_STREQ("1.5 AVAX", rendered);
@@ -605,6 +720,29 @@ static const char kTUSD[] =
 static const char kUSDC[] =
     "\xa0\xb8\x69\x91\xc6\x21\x8b\x36\xc1\xd1\x9d\x4a\x2e\x9e\xb0\xce\x36\x06"
     "\xeb\x48";
+
+TEST(Ethereum, TokenCallAllowancesUseTheNetworkAndAllDigits) {
+  for (const char* selector : {"\x39\x50\x93\x51", "\xd7\x3d\xd6\x23",
+                               "\xa4\x57\xc2\xd7", "\x66\x18\x84\x63"}) {
+    auto msg = tokenCall(selector, 2);
+    memcpy(msg.to.bytes, kUSDC, 20);
+    const char* title;
+    char out[ETHEREUM_CONFIRM_BODY_SIZE];
+    ASSERT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+    const bool lower =
+        uint8_t(selector[0]) == 0xa4 || uint8_t(selector[0]) == 0x66;
+    EXPECT_STREQ(lower ? "Lower allowance" : "Raise allowance", title);
+    EXPECT_EQ(std::string(lower ? "Lower" : "Raise") +
+                  " by 0.000001 USDC\n"
+                  "Spender 0x2424242424242424242424242424242424242424\n"
+                  "Token 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+              out);
+    msg.chain_id = 8453;
+    ASSERT_TRUE(ethereumFormatTokenCallReview(&msg, out, sizeof(out), &title));
+    EXPECT_NE(std::string::npos, std::string(out).find("1 base units"));
+    EXPECT_EQ(std::string::npos, std::string(out).find("USDC"));
+  }
+}
 
 // A deposit-shaped call is only THORChain's if it goes to THORChain's router
 // ON THIS CHAIN. Without the pin, any contract carrying the selector inherited
@@ -2156,22 +2294,32 @@ TEST(Ethereum, UnlimitedLpApprovalIsReviewedAsUnlimited) {
   const auto screens = kkconfirm_capture_finish();
   EXPECT_EQ(0, kkconfirm_drain());
   ASSERT_EQ(2u, screens.size());
-  EXPECT_EQ("UNLIMITED LP", screens[0]);
+  EXPECT_EQ(
+      "Allow Uniswap V2 Router 0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D to "
+      "spend UNLIMITED LP?",
+      screens[0]);
 }
 
 TEST(Ethereum, LongFiniteLpApprovalShowsAmountAndPool) {
   EthereumSignTx msg = approve_liquidity_tx();
   memset(msg.data_initial_chunk.bytes + 36, 0xff, 32);
   msg.data_initial_chunk.bytes[67] = 0xfe;
-  ASSERT_TRUE(kkconfirm_preload(2, 0));
+  ASSERT_TRUE(kkconfirm_preload(3, 0));
   kkconfirm_capture_start();
   EXPECT_TRUE(zx_confirmApproveLiquidity(68, &msg));
   const auto screens = kkconfirm_capture_finish();
   EXPECT_EQ(0, kkconfirm_drain());
-  ASSERT_EQ(2u, screens.size());
-  EXPECT_EQ("115792089237316195423570985008687907853269984665640564039457"
-            ".584007913129639934 LP", screens[0]);
-  EXPECT_EQ(" DAI\n0xa478c2975ab1ea89e8196811f51a7b7ade33eb11", screens[1]);
+  ASSERT_EQ(3u, screens.size());
+  EXPECT_EQ(
+      (std::vector<std::string>{"Uniswap LP Approval 1/2",
+                                "Uniswap LP Approval 2/2", "Uniswap LP Pool"}),
+      kkconfirm_captured_titles());
+  EXPECT_EQ(
+      "Allow Uniswap V2 Router 0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D "
+      "to spend 115792089237316195423570985008687907853269984665640564039457"
+      ".584007913129639934 LP?",
+      screens[0] + screens[1]);
+  EXPECT_EQ(" DAI\n0xa478c2975ab1ea89e8196811f51a7b7ade33eb11", screens[2]);
 }
 
 // ---- THORChain deposit(address,address,uint256,string) fixtures ----------
