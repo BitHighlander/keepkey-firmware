@@ -34,9 +34,11 @@
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/safe_review.h"
 #include "keepkey/firmware/ethereum_contracts.h"
+#include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/erc7730_workflow.h"
 #include "keepkey/firmware/ethereum_contracts/makerdao.h"
 #include "keepkey/firmware/ethereum_contracts/thortx.h"
+#include "keepkey/firmware/ethereum_contracts/zxappliquid.h"
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/contact_book.h"
 #include "keepkey/firmware/ethereum_tokens.h"
@@ -147,16 +149,47 @@ bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg) {
   return false;
 }
 
-const char* ethereum_network_name(uint64_t chain) {
-  static const struct {
-    uint32_t chain_id;
-    const char* name;
-  } chains[] = {{1, "Ethereum"}, {10, "Optimism"},    {56, "BNB Chain"},
-                {100, "Gnosis"}, {130, "Unichain"},   {137, "Polygon"},
-                {8453, "Base"},  {42161, "Arbitrum"}, {43114, "Avalanche"}};
-  for (size_t i = 0; i < sizeof(chains) / sizeof(chains[0]); i++)
-    if (chains[i].chain_id == chain) return chains[i].name;
+/* Keep the full chain id for comparison even though the entries are small.
+ * The leading space in a ticker is part of bn_format's suffix. */
+typedef struct {
+  uint16_t id;
+  char ticker[6];
+  const char* name;
+} EthereumNetwork;
+
+static const EthereumNetwork* network_on(uint64_t chain) {
+  static const EthereumNetwork networks[] = {
+      {1, " ETH", "Ethereum"},
+      {2, " EXP", NULL},
+      {8, " UBQ", NULL},
+      {10, " ETH", "Optimism"},
+      {20, " EOSC", NULL},
+      {28, " ETSC", NULL},
+      {30, " RBTC", NULL},
+      {40, " TLOS", NULL},
+      {56, " BNB", "BNB Chain"},
+      {61, " ETC", NULL},
+      {64, " ELLA", NULL},
+      {100, " xDAI", "Gnosis"},
+      {130, " ETH", "Unichain"},
+      {137, " POL", "Polygon"},
+      {8453, " ETH", "Base"},
+      {42161, " ETH", "Arbitrum"},
+      {43114, " AVAX", "Avalanche"},
+  };
+  for (size_t i = 0; i < sizeof(networks) / sizeof(networks[0]); i++)
+    if (networks[i].id == chain) return &networks[i];
   return NULL;
+}
+
+const char* ethereum_network_name(uint64_t chain) {
+  const EthereumNetwork* net = network_on(chain);
+  return net ? net->name : NULL;
+}
+
+const char* ethereum_native_symbol(uint32_t chain) {
+  const EthereumNetwork* net = network_on(chain);
+  return net ? net->ticker + 1 : NULL;
 }
 
 /* The chain id is signed, and the amount screens cannot tell chains apart:
@@ -223,18 +256,15 @@ bool ethereum_confirmUnlimitedApproval(uint32_t cid,
                                        const uint8_t* spender_address,
                                        const uint8_t* token_address,
                                        bool safe) {
-  char spender[43] = "0x";
-  ethereum_address_checksum(spender_address, spender + 2, false, cid);
+  char spender[64];
+  ethereum_format_spender(cid, spender_address, spender);
   char asset[43] = "0x";
-  const TokenType* token = tokenByChainAddress(cid, token_address);
-  if (token != UnknownToken) {
-    strlcpy(asset, token->ticker + 1, sizeof(asset));
-  } else {
-    ethereum_address_checksum(token_address, asset + 2, false, cid);
-  }
+  uint8_t decimals;
+  const char* symbol = ethereum_token_symbol(cid, token_address, &decimals);
+  if (!symbol) ethereum_address_checksum(token_address, asset + 2, false, cid);
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "UNLIMITED approval", "Allow %s to spend ALL %s %s", spender,
-                 safe ? "the Safe's" : "your", asset);
+                 safe ? "the Safe's" : "your", symbol ? symbol : asset);
 }
 
 bool ethereum_isStandardERC20Approve(const EthereumSignTx* msg) {
@@ -310,6 +340,12 @@ bool ethereumFormatTransferAmount(const EthereumSignTx* msg, char* buf,
   return ethereumFormatAmount(&value, token, msg->chain_id, buf, buflen);
 }
 
+static uint32_t approval_chain(const EthereumSignTx* msg) {
+  return msg->has_chain_id && !(msg->has_tx_type && msg->tx_type)
+             ? msg->chain_id
+             : 0;
+}
+
 bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
                                       size_t buflen) {
   if (msg == NULL || buf == NULL || buflen == 0 || !msg->has_to ||
@@ -320,17 +356,15 @@ bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
   }
 
   char contract[43] = "0x";
-  char counterparty[43] = "0x";
+  char counterparty[64];
   ethereum_address_checksum(msg->to.bytes, contract + 2, false, msg->chain_id);
-  ethereum_address_checksum(msg->data_initial_chunk.bytes + 16,
-                            counterparty + 2, false, msg->chain_id);
-
   const bool approve = ethereum_isStandardERC20Approve(msg);
-  bignum256 raw_value;
-  bn_from_bytes(msg->data_initial_chunk.bytes + 36, 32, &raw_value);
+  ethereum_format_spender(approve ? approval_chain(msg) : 0,
+                          msg->data_initial_chunk.bytes + 16, counterparty);
   char amount[96];
-  if (bn_format(&raw_value, NULL, approve ? NULL : " base units", 0, 0, false,
-                amount, sizeof(amount)) == 0) {
+  if (!erc7730_format_number(msg->data_initial_chunk.bytes + 36, 0,
+                             approve ? NULL : "base units", amount,
+                             sizeof(amount))) {
     return false;
   }
 
@@ -362,19 +396,21 @@ bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
       (len != 68 && len != 100) || memcmp(data + 4, zero, 12) != 0)
     return false;
 
-  const bool operator_call = memcmp(data, "\xa2\x2c\xb4\x65", 4) == 0;
-  const bool increase = memcmp(data, "\x39\x50\x93\x51", 4) == 0;
-  const bool decrease = memcmp(data, "\xa4\x57\xc2\xd7", 4) == 0;
-  const bool from_to = memcmp(data, "\x23\xb8\x72\xdd", 4) == 0;
-  const bool safe_nft = memcmp(data, "\x42\x84\x2e\x0e", 4) == 0;
+  const SafeActionKind kind = safe_fixed_selector(data);
+  const bool operator_call = kind == SAFE_OPERATOR;
+  const bool increase = kind == SAFE_INCREASE || kind == SAFE_INCREASE_APPROVAL;
+  const bool decrease = kind == SAFE_DECREASE;
+  const bool from_to = kind == SAFE_TRANSFER_FROM;
+  const bool safe_nft = kind == SAFE_NFT;
   if (len == 68 ? !(operator_call || increase || decrease)
                 : (!(from_to || safe_nft) || memcmp(data + 36, zero, 12) != 0))
     return false;
 
   char contract[43] = "0x";
-  char first[43] = "0x";
+  char first[64];
   ethereum_address_checksum(msg->to.bytes, contract + 2, false, msg->chain_id);
-  ethereum_address_checksum(data + 16, first + 2, false, msg->chain_id);
+  ethereum_format_spender(len == 68 ? approval_chain(msg) : 0, data + 16,
+                          first);
 
   int written;
   if (operator_call) {
@@ -387,20 +423,24 @@ bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
                                   "approval for %s?",
                        contract, first);
   } else {
-    bignum256 number;
-    bn_read_be(data + len - 32, &number);
     char amount[80];
-    if (increase && ethereum_allowanceAmountIsUnlimited(data + 36)) {
-      strlcpy(amount, "UNLIMITED", sizeof(amount));
-    } else if (bn_format(&number, NULL, NULL, 0, 0, false, amount,
-                         sizeof(amount)) == 0) {
+    uint8_t decimals = 0;
+    const char* symbol =
+        len == 68
+            ? ethereum_token_symbol(msg->chain_id, msg->to.bytes, &decimals)
+            : NULL;
+    if (!erc7730_format_number(data + len - 32, decimals, NULL, amount,
+                               sizeof(amount)))
       return false;
-    }
     if (len == 68) {
       *title = increase ? "Raise allowance" : "Lower allowance";
+      const bool unlimited =
+          increase && ethereum_allowanceAmountIsUnlimited(data + 36);
       written =
-          snprintf(buf, buflen, "Contract %s\nSpender %s\n%s by base units: %s",
-                   contract, first, increase ? "Raise" : "Lower", amount);
+          snprintf(buf, buflen, "%s by %s%s %s\nSpender %s\n%s %s",
+                   increase ? "Raise" : "Lower", unlimited ? "UNLIMITED\n" : "",
+                   amount, symbol ? symbol : "base units", first,
+                   symbol ? "Token" : "unknown token", contract);
     } else {
       char second[43] = "0x";
       ethereum_address_checksum(data + 48, second + 2, false, msg->chain_id);
@@ -699,83 +739,10 @@ bool ethereumFormatAmount(const bignum256* amnt, const TokenType* token,
     if (wanchain_tx_type == 1 || wanchain_tx_type == 6) {
       suffix = " WAN";
     } else {
-      // constants from trezor-common/defs/ethereum/networks.json
-      switch (cid) {
-        case 1:
-          suffix = " ETH";
-          break;  // Ethereum
-        case 2:
-          suffix = " EXP";
-          break;  // Expanse
-        case 8:
-          suffix = " UBQ";
-          break;  // UBIQ
-        case 10:
-          suffix = " ETH";
-          break;  // Optimism
-        case 20:
-          suffix = " EOSC";
-          break;  // EOS Classic
-        case 28:
-          suffix = " ETSC";
-          break;  // Ethereum Social
-        case 30:
-          suffix = " RBTC";
-          break;  // Rootstock
-        case 40:
-          suffix = " TLOS";
-          break;  // Telos
-        case 56:
-          suffix = " BNB";
-          break;  // BNB Chain
-        case 61:
-          suffix = " ETC";
-          break;  // Ethereum Classic
-        case 64:
-          suffix = " ELLA";
-          break;  // Ellaism
-        case 100:
-          suffix = " xDAI";
-          break;  //  Gnosis Chain
-        case 130:
-          suffix = " ETH";
-          break;  // Unichain
-        case 137:
-          suffix = " POL";
-          break;  //  Polygon Mainnet
-        case 8453:
-          suffix = " ETH";
-          break;  // Base
-        case 42161:
-          suffix = " ETH";
-          break;  // Arbitrum One
-        case 43114:
-          suffix = " AVAX";
-          break;  //  Avalanche C-Chain
-      }
-
-      /* No case matched: this chain's native asset has no name here.
-       *
-       * Falling through with suffix == NULL made bn_format() render a bare
-       * 18-decimal number -- "Send 0.05 to 0xABC" -- which names no asset and
-       * no network, on a screen that is the whole basis for the signature.
-       * Both the value and the gas fee go through this function with
-       * token == NULL, so an unmapped chain got two unlabelled numbers.
-       *
-       * Adding more cases does not fix this; the fallback has to stop being
-       * silent. Refusing is not right either: every caller treats false as a
-       * hard refusal, so a chain merely missing from this list -- a new L2,
-       * say -- would become unsignable, including its gas.
-       *
-       * So state exactly what is known. Wei is the base unit of every EVM
-       * chain regardless of what its native asset is called, so the amount
-       * stays exact and carries a correct unit; what is dropped is the claim
-       * to know the asset's name. This is the same rendering sub-gwei amounts
-       * already get a few lines above. */
-      if (!suffix) {
-        suffix = " Wei";
-        decimals = 0;
-      }
+      const EthereumNetwork* net = network_on(cid);
+      /* Without a known chain, state the exact amount in base units. */
+      suffix = net ? net->ticker : " Wei";
+      if (!net) decimals = 0;
     }
   }
   /* bn_format() BLANKS the buffer and returns 0 when the value does not fit:
@@ -813,10 +780,7 @@ static bool layoutEthereumConfirmTx(const uint8_t* to, uint32_t to_len,
                                     size_t out_str_len, bool approve,
                                     bool* contact) {
   bignum256 val;
-  uint8_t pad_val[32];
-  memset(pad_val, 0, sizeof(pad_val));
-  memcpy(pad_val + (32 - value_len), value, value_len);
-  bn_read_be(pad_val, &val);
+  bn_from_bytes(value, value_len, &val);
 
   /* 256-bit at 18 decimals is 60 integer digits + '.' + 18 fractional + a
    * suffix, so 32 bytes silently blanked the amount for ordinary large
@@ -835,17 +799,13 @@ static bool layoutEthereumConfirmTx(const uint8_t* to, uint32_t to_len,
       return false;
   }
 
-  char addr[43] = "0x";
-  if (to_len) {
-    ethereum_address_checksum(to, addr + 2, false, chain_id);
-  }
+  char addr[64];
+  if (to_len)
+    ethereum_format_spender(approve && !wanchain_tx_type ? chain_id : 0, to,
+                            addr);
 
-  bool approve_all =
-      approve && value_len == 32 &&
-      memcmp(value, "\xff\xff\xff\xff\xff\xff\xff\xff", 8) == 0 &&
-      memcmp(value + 8, "\xff\xff\xff\xff\xff\xff\xff\xff", 8) == 0 &&
-      memcmp(value + 16, "\xff\xff\xff\xff\xff\xff\xff\xff", 8) == 0 &&
-      memcmp(value + 24, "\xff\xff\xff\xff\xff\xff\xff\xff", 8) == 0;
+  const bool approve_all =
+      approve && value_len == 32 && !memcmp(value, MAX_ALLOWANCE, 32);
 
   const char* address = addr;
   if (contact && *contact) {
@@ -857,7 +817,7 @@ static bool layoutEthereumConfirmTx(const uint8_t* to, uint32_t to_len,
   }
   if (contact && *contact) {
     address = contact_book_label();
-  } else if (to_len && makerdao_isOasisDEXAddress(to, chain_id)) {
+  } else if (!approve && to_len && makerdao_isOasisDEXAddress(to, chain_id)) {
     address = "OasisDEX";
   }
 
@@ -870,8 +830,8 @@ static bool layoutEthereumConfirmTx(const uint8_t* to, uint32_t to_len,
                   "Unlock full %s balance for withdrawal by %s?",
                   token->ticker + 1, address);
   } else if (approve) {
-    cx = snprintf(out_str, out_str_len, "Approve withdrawal of up to %s by %s?",
-                  amount, address);
+    cx = snprintf(out_str, out_str_len, "Allow %s to spend %s?", address,
+                  amount);
   } else {
     cx = snprintf(out_str, out_str_len, "Send %s to %s", amount,
                   to_len ? address : "new contract?");
@@ -904,32 +864,6 @@ static bool confirm_ethereum_data_hash(void) {
   return approved;
 }
 
-static void formatEthereumFee(bignum256* fee, const uint8_t* gas_price,
-                              const uint8_t gas_price_len) {
-  uint8_t pad_val[32];
-
-  bn_zero(fee);
-  memset(pad_val, 0, sizeof(pad_val));
-  memcpy(pad_val + (32 - gas_price_len), gas_price, gas_price_len);
-  bn_read_be(pad_val, fee);
-}
-
-static void formatEthereumFeeEIP1559(bignum256* fee,
-                                     const uint8_t* max_fee_per_gas,
-                                     const uint8_t max_fee_per_gas_len) {
-  bignum256 max_fee;
-  uint8_t pad_val[32];
-
-  bn_zero(fee);
-
-  memset(pad_val, 0, sizeof(pad_val));
-  memcpy(pad_val + (32 - max_fee_per_gas_len), max_fee_per_gas,
-         max_fee_per_gas_len);
-  bn_read_be(pad_val, &max_fee);
-
-  bn_add(fee, &max_fee);
-}
-
 static bool layoutEthereumFee(const EthereumSignTx* msg, const char* what,
                               bool name_to, char* out_str, size_t out_str_len) {
   bignum256 val, gas;
@@ -937,30 +871,16 @@ static bool layoutEthereumFee(const EthereumSignTx* msg, const char* what,
    * user approved must not be refused here for being long. */
   char gas_value[96];
   char tx_value[96];
-  uint8_t pad_val[32];
-
-  memzero(gas_value, sizeof(gas_value));
-  memzero(tx_value, sizeof(tx_value));
-
-  if (ethereum_tx_type == ETHEREUM_TX_TYPE_EIP_1559) {
-    formatEthereumFeeEIP1559(&val, msg->max_fee_per_gas.bytes,
-                             msg->max_fee_per_gas.size);
-  } else {
-    formatEthereumFee(&val, msg->gas_price.bytes, msg->gas_price.size);
-  }
-
-  memset(pad_val, 0, sizeof(pad_val));
-  memcpy(pad_val + (32 - msg->gas_limit.size), msg->gas_limit.bytes,
-         msg->gas_limit.size);
-  bn_read_be(pad_val, &gas);
+  if (ethereum_tx_type == ETHEREUM_TX_TYPE_EIP_1559)
+    bn_from_bytes(msg->max_fee_per_gas.bytes, msg->max_fee_per_gas.size, &val);
+  else
+    bn_from_bytes(msg->gas_price.bytes, msg->gas_price.size, &val);
+  bn_from_bytes(msg->gas_limit.bytes, msg->gas_limit.size, &gas);
   bn_multiply(&val, &gas, &secp256k1.prime);
   if (!ethereumFormatAmount(&gas, NULL, chain_id, gas_value, sizeof(gas_value)))
     return false;
 
-  memset(pad_val, 0, sizeof(pad_val));
-  memcpy(pad_val + (32 - msg->value.size), msg->value.bytes, msg->value.size);
-  bn_read_be(pad_val, &val);
-
+  bn_from_bytes(msg->value.bytes, msg->value.size, &val);
   if (bn_is_zero(&val)) {
     strcpy(tx_value, what);
   } else {
@@ -1029,7 +949,7 @@ static bool ethereum_signing_check(const EthereumSignTx* msg) {
 }
 
 static bool ethereum_warnUnlimitedOrAbort(const EthereumSignTx* msg) {
-  if (ethereum_confirmUnlimitedApproval(msg->has_chain_id ? msg->chain_id : 0,
+  if (ethereum_confirmUnlimitedApproval(approval_chain(msg),
                                         msg->data_initial_chunk.bytes + 16,
                                         msg->to.bytes, false)) {
     return true;
@@ -1439,7 +1359,11 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   const Erc7730Workflow* certified = erc7730_workflow_state();
   if (data_needs_confirm && certified->signing_pass && !certified->typed_data &&
       certified->phase == ERC7730_WORKFLOW_CALLDATA &&
-      erc7730_workflow_certified(certified)) {
+      (erc7730_workflow_certified(certified) ||
+       /* A root-signed description of an unlisted vault already
+        * warned once. Require the exact standard size and retain the
+        * recipient, value, gas and digest checks. */
+       (certified->root_signed && erc7730_workflow_vault(certified)))) {
     data_needs_confirm = false;
     /* 7.17 (D-020, value == arg): the review showed the native value as a
      * field it matched against this transaction's value, so the amount
@@ -1536,13 +1460,17 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   if (order) contact = false;
   const uint8_t* recipient = NULL;
   const char* call_title = NULL;
-  native_safe_call =
-      needs_confirm && data_needs_confirm && !order && !wanchain_tx_type &&
-      msg->to.size == 20 && certified->phase == ERC7730_WORKFLOW_IDLE &&
-      msg->data_initial_chunk.size >= 4 &&
-      safe_wallet_call(msg->data_initial_chunk.bytes, data_total);
+  native_safe_call = needs_confirm && data_needs_confirm && !order &&
+                     !wanchain_tx_type && msg->to.size == 20 &&
+                     certified->phase == ERC7730_WORKFLOW_IDLE &&
+                     safe_wallet_call(msg->data_initial_chunk.bytes, data_total,
+                                      msg->data_initial_chunk.size);
   if (native_safe_call) {
-    if (!eip712_safe_call_begin(msg)) {
+    uint8_t signer[20];
+    const bool has_signer =
+        safe_fixed_selector(msg->data_initial_chunk.bytes) == SAFE_COW_ORDER &&
+        hdnode_get_ethereum_pubkeyhash(node, signer);
+    if (!eip712_safe_call_begin(msg, has_signer ? signer : NULL)) {
       fsm_sendFailure(FailureType_Failure_SyntaxError, _("Invalid Safe call"));
       ethereum_signing_abort();
       return;
@@ -1826,7 +1754,7 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   signing_chunk(msg->data_initial_chunk.bytes, msg->data_initial_chunk.size);
 }
 
-void ethereum_signing_txack(EthereumTxAck* tx) {
+void ethereum_signing_txack(const EthereumTxAck* tx) {
   if (!ethereum_signing) {
     fsm_sendFailure(FailureType_Failure_UnexpectedMessage,
                     _("Not in Ethereum signing mode"));

@@ -14,9 +14,15 @@
 bool erc7730_format_address(const uint8_t address[20], bool this_wallet,
                             char* output, size_t output_size);
 
+/* A receiver in a Safe execution may be the Safe itself. The caller
+ * supplies its device-bound address, never a definition's spender path. */
+bool erc7730_format_account(const uint8_t address[20], bool this_wallet,
+                            bool recipient, const uint8_t* safe, char* output,
+                            size_t output_size);
+
 /* An address the call pays out to (ERC7730_FORMATTER_FLAG_RECIPIENT): as
  * erc7730_format_address(), and when it is not the signing account a line
- * "NOT this wallet". */
+ * "NOT this wallet". A null destination always says "zero address". */
 bool erc7730_format_recipient(const uint8_t address[20], bool this_wallet,
                               char* output, size_t output_size);
 
@@ -46,7 +52,25 @@ bool erc7730_format_nft(const uint8_t token_id[32],
                         const uint8_t collection[20], char* output,
                         size_t output_size);
 
-/* Proleptic Gregorian date of a day count since 1970-01-01. */
+/* Unsigned decimal of a big-endian word, with an optional unit suffix. */
+bool erc7730_format_number(const uint8_t amount[32], uint8_t decimals,
+                           const char* unit, char* output, size_t output_size);
+
+/* Last second of year 9999. Check the entire signed word before narrowing. */
+#define ERC7730_LAST_UTC_SECOND UINT64_C(253402300799)
+bool erc7730_beyond_calendar(const uint8_t value[32]);
+
+/* NULL for compact UTC to the minute, "" to the second, or a raw
+ * timestamp to include after the full date. */
+int erc7730_format_utc(uint64_t seconds, const char* raw, char* output,
+                       size_t output_size);
+
+/* Exact deadline in UTC to the second. Preserve the entire value if
+ * outside the calendar. */
+bool erc7730_format_deadline(const uint8_t value[32], char* output,
+                             size_t output_size);
+
+/* Proleptic Gregorian calendar, days since 1970-01-01 through 9999-12-31. */
 void erc7730_civil_from_days(uint64_t days, unsigned* year, unsigned* month,
                              unsigned* day);
 
@@ -76,7 +100,7 @@ bool erc7730_format_enum(const char* value, const char* label, char* output,
 bool erc7730_format_embedded(const uint8_t callee[20], const uint8_t* selector,
                              size_t selector_length, uint32_t data_length,
                              const uint8_t* amount, uint64_t chain_id,
-                             const uint8_t* spender, char* output,
-                             size_t output_size);
+                             const uint8_t* spender, bool from_safe,
+                             char* output, size_t output_size);
 
 #endif

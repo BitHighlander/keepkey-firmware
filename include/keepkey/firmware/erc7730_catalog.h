@@ -115,8 +115,10 @@ typedef struct {
   uint8_t tier; /* METADATA_TIER_RUNTIME or METADATA_TIER_KEEPKEY */
   /* Signed under KeepKey's root, so usable without AdvancedMode. An any-address
    * definition is, yet stays METADATA_TIER_RUNTIME: its words are KeepKey's,
-   * the contract is unknown. Only `tier` may say verified or drop raw data. */
+   * the contract is unknown. Only `tier` may say verified. A canonical
+   * ERC-4626 call can keep its single unverified review without raw data. */
   bool root_signed;
+  uint8_t vault_words; /* standard argument count for an unlisted vault */
 } Erc7730CatalogIdentity;
 
 /* Incremental verifier. Its size is bounded independently of descriptor size;

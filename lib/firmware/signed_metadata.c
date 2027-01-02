@@ -7,10 +7,10 @@
 #include "keepkey/board/layout.h"   // RUNTIME_ICON + layout_set_runtime_icon
 #include "keepkey/board/variant.h"  // Image / AnimationFrame
 #include "keepkey/board/util.h"
+#include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_catalog.h"
 #include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/ethereum.h"
-#include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/storage.h"
 #include "trezor/crypto/address.h"
 #include "trezor/crypto/bignum.h"
@@ -647,17 +647,6 @@ static bool decode_portals_native_order(SignedMetadata* md,
   return true;
 }
 
-static void bn_from_metadata_bytes(const uint8_t* value, size_t value_len,
-                                   bignum256* out) {
-  uint8_t padded[32] = {0};
-  if (value_len > sizeof(padded)) {
-    value_len = sizeof(padded);
-  }
-  memcpy(padded + (sizeof(padded) - value_len), value, value_len);
-  bn_read_be(padded, out);
-  memzero(padded, sizeof(padded));
-}
-
 bool signed_metadata_available(void) { return metadata_available; }
 
 bool signed_metadata_schema_decoded(void) { return metadata_schema_decoded; }
@@ -1096,14 +1085,6 @@ const char* signed_metadata_delegate_alias(void) {
   return (metadata_tier == METADATA_TIER_KEEPKEY) ? delegate_alias : "";
 }
 
-static const MetadataToken* metadata_token(const SignedMetadata* md,
-                                           const uint8_t address[20]) {
-  for (uint8_t i = 0; i < md->num_tokens; i++) {
-    if (memcmp(md->tokens[i].address, address, 20) == 0) return &md->tokens[i];
-  }
-  return NULL;
-}
-
 /* msg->value into md->tx_value, big-endian. */
 static bool store_tx_value(SignedMetadata* md, const EthereumSignTx* msg) {
   memset(md->tx_value, 0, sizeof(md->tx_value));
@@ -1123,16 +1104,14 @@ static bool decoder_matches(SignedMetadata* md) {
   if (ur_stream_finish(&ur_stream) &&
       md->decoder == METADATA_DECODER_UNISWAP_UR &&
       ur_summarize(plan, md->contract_address, md->tx_value, &md->ur)) {
-    /* A token the entry does not certify is read from the device's own token
-     * table, or shown by its full address in raw units (ur_token_info), so
-     * one entry covers every pair the router can swap. */
     ok = true;
   }
-  /* Retain only the fee action needed to distinguish the two bases. */
+  /* Keep the two deadlines, permit nonce and fee basis for the review. */
   UrKind basis = UR_PAY_PORTION;
   for (size_t i = 0; ok && i < plan->n; i++)
     if (plan->steps[i].kind == UR_V4_TAKE_PORTION) basis = UR_V4_TAKE_PORTION;
-  memzero(plan, sizeof(*plan));
+  memzero(plan->steps, sizeof(plan->steps));
+  plan->n = 0;
   if (ok && md->ur.fee_bips) plan->steps[plan->n++].kind = basis;
   memzero(&ur_stream, sizeof(ur_stream));
   if (!ok) memset(&md->ur, 0, sizeof(md->ur));
@@ -1266,7 +1245,8 @@ static bool metadata_arg_text(const MetadataArg* arg, uint32_t chain_id,
         return true;
       }
       bignum256 amount;
-      bn_from_metadata_bytes(arg->value, arg->value_len, &amount);
+      if (arg->value_len > 32) return false;
+      bn_from_bytes(arg->value, arg->value_len, &amount);
       return bn_format(&amount, NULL, " wei", 0, 0, false, out, len) != 0;
     }
     case ARG_FORMAT_STRING: {
@@ -1292,7 +1272,8 @@ static bool metadata_arg_text(const MetadataArg* arg, uint32_t chain_id,
         return true;
       }
       bignum256 amount;
-      bn_from_metadata_bytes(amt, amt_len, &amount);
+      if (amt_len > 32) return false;
+      bn_from_bytes(amt, amt_len, &amount);
       return bn_format(&amount, NULL, suffix, decimals, 0, false, out, len) !=
              0;
     }
@@ -1562,56 +1543,16 @@ bool signed_metadata_build_intent_review(const SignedMetadata* md,
   return intent_emit_provenance(emit, ctx, alias, fp);
 }
 
-/* How the review names a token: the entry's symbol, else the device's token
- * table, else a certified token identity, else none (raw units and the full
- * address are shown). */
-static bool ur_token_info(const SignedMetadata* md, const uint8_t address[20],
-                          uint8_t* decimals, const char** symbol) {
-  const MetadataToken* t = metadata_token(md, address);
-  if (t) {
-    *decimals = t->decimals;
-    *symbol = t->symbol;
-    return true;
-  }
-  const TokenType* b = tokenByChainAddress(md->chain_id, address);
-  if (b && b != UnknownToken) {
-    *decimals = b->decimals;
-    *symbol = b->ticker;
-    while (**symbol == ' ') (*symbol)++;
-    return true;
-  }
-  return signed_metadata_token_identity(md->chain_id, address, decimals,
-                                        symbol);
-}
-
-/* Only a maximum Permit2 allowance reads as UNLIMITED. A token
- * with no identity reads as raw units of an unverified token; its address is
- * its own screen (ur_emit_unverified). */
+/* The router has explicit ETH deployments beyond the regular network
+ * table. Keep the old set of labels, including the unknown-chain fallback. */
 static const char* ur_native_symbol(uint32_t chain_id) {
-  switch (chain_id) {
-    case 56:
-      return "BNB";
-    case 137:
-      return "POL";
-    case 43114:
-      return "AVAX";
-    case 1:
-    case 10:
-    case 130:
-    case 324:
-    case 480:
-    case 1868:
-    case 8453:
-    case 42161:
-    case 57073:
-    case 59144:
-    case 81457:
-    case 534352:
-    case 7777777:
-      return "ETH";
-    default:
-      return "native coin"; /* never claim ETH on a chain not known to be */
-  }
+  static const uint32_t eth[] = {324,   480,   1868,   57073,
+                                 59144, 81457, 534352, 7777777};
+  for (size_t i = 0; i < sizeof(eth) / sizeof(eth[0]); i++)
+    if (chain_id == eth[i]) return "ETH";
+  if (chain_id != 100 && ethereum_network_name(chain_id))
+    return ethereum_native_symbol(chain_id);
+  return "native coin";
 }
 
 /* Token identities (METADATA_KEYID_TOKEN_IDENTITY). */
@@ -1631,15 +1572,9 @@ void signed_metadata_tokens_clear(void) {
 /* The chain's own coin as this review or the ordinary one names it. */
 static bool names_native_coin(uint32_t chain_id, const char* symbol) {
   if (strcasecmp(symbol, "Wei") == 0) return true;
-  char text[40];
-  bignum256 one_gwei;
-  bn_read_uint32(1000000000u, &one_gwei);
-  const char* own =
-      ethereumFormatNativeAmount(&one_gwei, chain_id, text, sizeof(text))
-          ? strchr(text, ' ')
-          : NULL;
-  return strcasecmp(symbol, ur_native_symbol(chain_id)) == 0 ||
-         (own && strcasecmp(symbol, own + 1) == 0);
+  const char* own = ethereum_native_symbol(chain_id);
+  return (own && strcasecmp(symbol, own) == 0) ||
+         strcasecmp(symbol, ur_native_symbol(chain_id)) == 0;
 }
 
 static MetadataClassification token_identity_store(uint32_t chain_id,
@@ -1710,115 +1645,84 @@ bool signed_metadata_token_identity(uint64_t chain_id,
   return false;
 }
 
-static bool ur_amount_text(const SignedMetadata* md, bool eth,
-                           const uint8_t address[20], const uint8_t amount[32],
-                           size_t width_bytes, char* out, size_t len) {
-  uint8_t decimals = 18;
-  const char* symbol = ur_native_symbol(md->chain_id);
-  if (!eth && !ur_token_info(md, address, &decimals, &symbol)) {
-    decimals = 0;
-    symbol = "units of unverified token";
-  }
-  char suffix[40];
-  snprintf(suffix, sizeof(suffix), " %s", symbol);
-  bool is_max = width_bytes == 20; /* Permit2 allowance only */
-  for (size_t i = 32 - width_bytes; i < 32 && is_max; i++) {
-    if (amount[i] != 0xFF) is_max = false;
-  }
-  if (is_max) {
-    snprintf(out, len, "UNLIMITED%s", suffix);
-    return true;
-  }
-  bignum256 bn;
-  bn_from_metadata_bytes(amount, 32, &bn);
-  return bn_format(&bn, NULL, suffix, decimals, 0, false, out, len) != 0;
-}
-
-/* Civil date (UTC) from a Unix time, for the Permit2 expiration. */
-static void ur_date_text(uint64_t t, char* out, size_t len) {
-  int64_t z = (int64_t)(t / 86400) + 719468;
-  int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-  uint64_t doe = (uint64_t)(z - era * 146097);
-  uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-  int64_t y = (int64_t)yoe + era * 400;
-  uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  uint64_t mp = (5 * doy + 2) / 153;
-  unsigned d = (unsigned)(doy - (153 * mp + 2) / 5 + 1);
-  unsigned m = (unsigned)(mp < 10 ? mp + 3 : mp - 9);
-  if (m <= 2) y++;
-  snprintf(out, len, "%04d-%02u-%02u UTC", (int)y, m, d);
-}
-
 bool signed_metadata_build_ur_review(const SignedMetadata* md,
                                      const char* alias, const char* fp,
                                      ReviewEmit emit, void* ctx) {
   if (!md || !emit || md->version != METADATA_VERSION_DECODER) return false;
   const UrSummary* u = &md->ur;
-  /* 78 digits, " units of unverified token" and the terminator. */
-  char in[105], out[105], body[BODY_CHAR_MAX];
-  if (!ur_amount_text(md, u->in_is_eth, u->token_in, u->amount_in, 32, in,
-                      sizeof(in)) ||
-      !ur_amount_text(md, u->out_is_eth, u->token_out, u->amount_out, 32, out,
-                      sizeof(out))) {
-    return false;
-  }
-  /* Who, what, limit: one sentence; the full recipient is never hidden. */
-  if (u->exact_in && !u->maximum_in) {
-    snprintf(body, sizeof(body), "Swap %s for at least %s", in, out);
-  } else {
-    snprintf(body, sizeof(body), "Swap at most %s for %s%s", in,
-             u->minimum_out ? "at least " : "", out);
-  }
-  if (!emit(ctx, md->title, body, NULL, 0)) return false;
-  snprintf(body, sizeof(body), "%s\n%s",
-           u->exact_in && !u->maximum_in ? "You spend" : "You spend at most",
-           in);
-  if (!emit(ctx, "Limits", body, NULL, 0)) return false;
-  const bool other =
-      !u->recipient_is_sender && memcmp(u->recipient, account, 20);
-  snprintf(body, sizeof(body), "%s%s\n%s", other ? "Output" : "You receive",
-           u->exact_in || u->minimum_out ? " at least" : "", out);
-  if (!emit(ctx, "Limits", body, NULL, 0)) return false;
-  /* Tokens the device cannot name: the whole address, never shortened. */
-  {
-    uint8_t dec;
-    const char* sym;
-    const uint8_t* const toks[3] = {u->in_is_eth ? NULL : u->token_in,
-                                    u->out_is_eth ? NULL : u->token_out,
-                                    u->has_permit ? u->permit_token : NULL};
-    const char* const what[3] = {"Token you spend",
-                                 other ? "Output token" : "Token you receive",
-                                 "Token allowed"};
-    for (int i = 0; i < 3; i++) {
-      if (!toks[i] || ur_token_info(md, toks[i], &dec, &sym)) continue;
-      char tok[43] = "0x";
-      ethereum_address_checksum(toks[i], tok + 2, false, md->chain_id);
-      snprintf(body, sizeof(body), "Not identified by KeepKey\n%s", tok);
-      if (!emit(ctx, what[i], body, NULL, 0)) return false;
+  const UrPlan* plan = &md->ur_plan;
+  const uint8_t* tokens[] = {u->in_is_eth ? NULL : u->token_in,
+                             u->out_is_eth ? NULL : u->token_out};
+  uint8_t decimals[2] = {18, 18};
+  const char* unit[2];
+  /* 78 digits, a decimal point, a space, up to 10 letters and a NUL. */
+  char amounts[2][105], body[BODY_CHAR_MAX], who[64] = "this wallet";
+  for (unsigned i = 0; i < 2; i++) {
+    unit[i] = tokens[i]
+                  ? ethereum_token_symbol(md->chain_id, tokens[i], &decimals[i])
+                  : ur_native_symbol(md->chain_id);
+    if (!unit[i]) {
+      decimals[i] = 0;
+      unit[i] = "base units";
+    } else {
+      tokens[i] = NULL;
     }
-  }
-  if (!u->recipient_is_sender) {
-    /* Marked as an ERC-7730 recipient is: the signing account or not. */
-    char who[64];
-    if (!account_known ||
-        !erc7730_format_recipient(u->recipient,
-                                  memcmp(u->recipient, account, 20) == 0, who,
-                                  sizeof(who))) {
+    if (!erc7730_format_number(i ? u->amount_out : u->amount_in, decimals[i],
+                               unit[i], amounts[i], sizeof(amounts[i])))
       return false;
-    }
-    snprintf(body, sizeof(body), "Output goes to\n%s", who);
-    if (!emit(ctx, "Recipient", body, NULL, 0)) return false;
+  }
+  /* One confirmation covers the amounts, both limits and the destination. */
+  if (!u->recipient_is_sender &&
+      (!account_known ||
+       !erc7730_format_recipient(
+           u->recipient, !memcmp(u->recipient, account, 20), who, sizeof(who))))
+    return false;
+  if ((size_t)snprintf(body, sizeof(body), "Swap %s%s for %s%s\nTo %s%s%s%s",
+                       u->maximum_in ? "at most " : "", amounts[0],
+                       u->exact_in || u->minimum_out ? "at least " : "",
+                       amounts[1], who, u->unreturned ? "\nUnused " : "",
+                       u->unreturned ? (tokens[0] ? "input" : unit[0]) : "",
+                       u->unreturned ? " is not returned" : "") >=
+          sizeof(body) ||
+      !emit(ctx, md->title, body, NULL, 0))
+    return false;
+  for (unsigned i = 0; i < 2; i++) {
+    if (!tokens[i]) continue;
+    char tok[43] = "0x";
+    ethereum_address_checksum(tokens[i], tok + 2, false, md->chain_id);
+    snprintf(body, sizeof(body), "unknown token\n%s", tok);
+    if (!emit(ctx, i ? "Output token" : "Token you spend", body, NULL, 0))
+      return false;
   }
   if (u->has_permit) {
-    char amt[100], date[24];
-    if (!ur_amount_text(md, false, u->permit_token, u->permit_amount, 20, amt,
-                        sizeof(amt))) {
+    /* ur_summarize binds the permit to the router and the user's input. */
+    if (eip712_amount_unlimited(u->permit_amount + 12, 20)) {
+      snprintf(amounts[0], sizeof(amounts[0]), "UNLIMITED %s", unit[0]);
+    } else if (!erc7730_format_number(u->permit_amount, decimals[0], unit[0],
+                                      amounts[0], sizeof(amounts[0]))) {
       return false;
     }
-    ur_date_text(u->permit_expiration, date, sizeof(date));
-    snprintf(body, sizeof(body), "This router may spend up to %s until %s", amt,
-             u->permit_expiration ? date : "the execution block ends");
-    if (!emit(ctx, "Allowance", body, NULL, 0)) return false;
+    const bool open = u->permit_expiration > ERC7730_LAST_UTC_SECOND;
+    const bool late = erc7730_beyond_calendar(plan->signature_deadline);
+    if (!open && u->permit_expiration &&
+        (size_t)erc7730_format_utc(u->permit_expiration, "", who,
+                                   sizeof(who)) >= sizeof(who))
+      return false;
+    if (!late && !erc7730_format_deadline(plan->signature_deadline, amounts[1],
+                                          sizeof(amounts[1])))
+      return false;
+    if ((size_t)snprintf(
+            body, sizeof(body),
+            "Allow this router to spend %s %s%s\nNonce %llu\n%s%s", amounts[0],
+            open ? "with no end date" : "until ",
+            open                   ? ""
+            : u->permit_expiration ? who
+                                   : "the execution block ends",
+            (unsigned long long)plan->permit_nonce,
+            late ? "Signature has no end date" : "Use signature by ",
+            late ? "" : amounts[1]) >= sizeof(body) ||
+        !emit(ctx, "Allowance", body, NULL, 0))
+      return false;
   }
   if (u->has_fee) {
     char fee_to[43] = "0x";
@@ -1826,12 +1730,11 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
                               md->chain_id);
     if (u->fee_bips == 0) {
       /* TRANSFER: a fixed amount of the output token. */
-      char amt[105];
-      if (!ur_amount_text(md, false, u->token_out, u->fee_amount, 32, amt,
-                          sizeof(amt))) {
+      if (!erc7730_format_number(u->fee_amount, decimals[1], unit[1],
+                                 amounts[1], sizeof(amounts[1]))) {
         return false;
       }
-      snprintf(body, sizeof(body), "%s to\n%s", amt, fee_to);
+      snprintf(body, sizeof(body), "%s to\n%s", amounts[1], fee_to);
     } else {
       snprintf(body, sizeof(body), "%u.%02u%% of %s to\n%s",
                (unsigned)(u->fee_bips / 100), (unsigned)(u->fee_bips % 100),
@@ -1860,8 +1763,12 @@ bool signed_metadata_build_ur_review(const SignedMetadata* md,
   char router[43] = "0x";
   ethereum_address_checksum(md->contract_address, router + 2, false,
                             md->chain_id);
-  snprintf(body, sizeof(body), "%s\n%s", md->method_name, router);
-  if (!emit(ctx, "Contract", body, NULL, 0)) return false;
+  if (plan->has_deadline)
+    erc7730_format_utc(plan->deadline, "", who, sizeof(who));
+  snprintf(body, sizeof(body), "%s\n%s%s", router,
+           plan->has_deadline ? "Swap by " : "No deadline",
+           plan->has_deadline ? who : "");
+  if (!emit(ctx, "Router", body, NULL, 0)) return false;
   return intent_emit_provenance(emit, ctx, alias, fp);
 }
 

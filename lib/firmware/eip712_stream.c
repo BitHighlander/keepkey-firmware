@@ -42,24 +42,70 @@
 #include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/erc7730_format.h"
+#include "keepkey/firmware/erc7730_workflow.h"
 #include "keepkey/firmware/ethereum.h"
+#include "keepkey/firmware/ethereum_contracts.h"
+#include "keepkey/firmware/ethereum_contracts/makerdao.h"
+#include "keepkey/firmware/ethereum_contracts/thortx.h"
+#include "keepkey/firmware/ethereum_contracts/zxliquidtx.h"
+#include "keepkey/firmware/ethereum_contracts/zxswap.h"
 #include "keepkey/firmware/ethereum_tokens.h"
 #include "keepkey/firmware/safe_review.h"
 #include "trezor/crypto/address.h"
 #include "trezor/crypto/bignum.h"
 #include "trezor/crypto/memzero.h"
+#include "trezor/crypto/secp256k1.h"
 #include "trezor/crypto/sha3.h"
 
 #define EIP712_QUEUE_BODY 96
-/* Permit2's domain has exactly three members (name, chainId,
- * verifyingContract); a fourth proves it is not Permit2 and flushes. */
-#define EIP712_QUEUE_SLOTS 3
+/* Token domains can also have a version. Any extra fields are shown raw. */
+#define EIP712_QUEUE_SLOTS 4
 
-/* Uniswap Permit2: one immutable deployment, the same address on every EVM
- * chain that uses the canonical CREATE2 factory. */
+/* The canonical CREATE2 deployment. zkSync Era uses a different address. */
 static const uint8_t EIP712_PERMIT2_ADDRESS[20] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x22, 0xd4, 0x73, 0x03, 0x0f,
     0x11, 0x6d, 0xde, 0xe9, 0xf6, 0xb4, 0x3a, 0xc7, 0x8b, 0xa3};
+
+static bool is_permit2(uint64_t chain, const uint8_t address[20]) {
+  static const uint8_t zk[20] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x22, 0x5e,
+                                 0x31, 0xd1, 0x59, 0x43, 0x97, 0x1f, 0x47,
+                                 0xad, 0x30, 0x22, 0xf7, 0x14, 0xfa};
+  return !memcmp(address, chain == 324 ? zk : EIP712_PERMIT2_ADDRESS, 20);
+}
+
+/* Only name a spender on a chain whose deployment we checked. The
+ * approval UI never substitutes this label for the address. */
+static const char* spender_name_on(uint64_t chain, const uint8_t to[20]) {
+  if (!chain || chain > UINT32_MAX) return NULL;
+  const uint32_t id = (uint32_t)chain;
+  const bool proxy_chain = zx_isExchangeProxyChain(id);
+  if ((proxy_chain || id == 10 || id == 100 || id == 130 || id == 324 ||
+       id == 1868) &&
+      is_permit2(chain, to))
+    return "Permit2";
+  if (proxy_chain && !memcmp(to, ZXSWAP_ADDRESS, 20))
+    return "0x Exchange Proxy";
+  if (id == 1) {
+    if (!memcmp(to, UNISWAP_ROUTER_ADDRESS, 20)) return "Uniswap V2 Router";
+    if (makerdao_isOasisDEXAddress(to, id)) return "OasisDEX";
+  }
+  const char* name = ur_spender_name(id, to);
+  return name ? name : thor_router_name(id, to);
+}
+
+void ethereum_format_spender(uint64_t chain, const uint8_t address[20],
+                             char out[64]) {
+  const char* name = spender_name_on(chain, address);
+  if (name) {
+    size_t n = strlen(name);
+    if (n <= 20) {
+      memcpy(out, name, n);
+      out[n] = ' ';
+      out += n + 1;
+    }
+  }
+  erc7730_format_address(address, false, out, 43);
+}
 
 typedef EthereumTypedDataStructAck_EthereumFieldType Eip712FieldType;
 typedef EthereumTypedDataStructAck_EthereumDataType Eip712DataType;
@@ -409,13 +455,14 @@ static bool closure_collect(const char* name, Eip712StructLookup lookup,
 /* Stream "Name(type1 name1,type2 name2,...)" into the hash. */
 static bool hash_segment_from_ack(const char* name,
                                   const EthereumTypedDataStructAck* def,
-                                  SHA3_CTX* hash) {
-  if (!def || !eip712_type_identifier_ok(name)) return false;
+                                  size_t members, SHA3_CTX* hash) {
+  if (!def || members > def->members_count || !eip712_type_identifier_ok(name))
+    return false;
 
   keccak_Update(hash, (const uint8_t*)name, strlen(name));
   keccak_Update(hash, (const uint8_t*)"(", 1);
 
-  for (size_t m = 0; m < def->members_count; m++) {
+  for (size_t m = 0; m < members; m++) {
     char type_name[EIP712_MAX_TYPE_NAME];
     if (!eip712_type_name(&def->members[m].type, type_name, sizeof(type_name)))
       return false;
@@ -438,7 +485,7 @@ static bool hash_segment_from_ack(const char* name,
 static bool hash_type_segment(const char* name, Eip712StructLookup lookup,
                               void* ctx, SHA3_CTX* hash) {
   const EthereumTypedDataStructAck* def = lookup(name, ctx);
-  return hash_segment_from_ack(name, def, hash);
+  return def && hash_segment_from_ack(name, def, def->members_count, hash);
 }
 
 bool eip712_type_hash(const char* name, Eip712StructLookup lookup, void* ctx,
@@ -508,7 +555,15 @@ typedef struct {
   uint8_t to[20];
 } Eip712MultiSend;
 
-enum { DOMAIN_RAW, DOMAIN_QUEUED, DOMAIN_PERMIT2 };
+enum {
+  DOMAIN_RAW,
+  DOMAIN_QUEUED,
+  DOMAIN_TOKEN,
+  DOMAIN_ACCOUNT,
+  DOMAIN_PERMIT2,
+  DOMAIN_BATCH,
+  DOMAIN_TRANSFER
+};
 
 static struct {
   bool active;
@@ -539,17 +594,15 @@ static struct {
   uint8_t pool[EIP712_MAX_SLOTS][32];
   uint8_t slots_used;
 
-  /* The outermost open array absorbs each element as it completes, so its
-   * length costs no pool slots. A bare Keccak state: the bytes waiting for a
-   * permutation are XORed in place, so no 136-byte block buffer is kept. */
-  union {
-    uint64_t array_sponge[25];
-    /* SafeTx has ten atomic fields and no arrays. */
-    struct {
-      char body[1280], field[108], title[24];
-      bool cancelled, invalid;
-    } screen;
-  };
+  /* Permit2 can show a token while its enclosing array is still hashing. */
+  struct {
+    union {
+      char body[1280];
+      SHA3_CTX schema; /* Struct requests never span a confirmation. */
+    };
+    char field[108], title[24];
+    bool cancelled, invalid;
+  } screen;
   uint8_t array_sponge_bytes; /* absorbed since the last permutation */
   uint8_t array_owner;        /* 1 + stack index of that array, 0 = none */
   /* 1 + stack index of an array of fixed-size leaves nested inside it, whose
@@ -594,8 +647,9 @@ static struct {
   uint8_t schema_digest[EIP712_MAX_STRUCTS + 1][32];
   uint8_t schema_known; /* bit i: schema_digest[i] is set */
 
-  /* Queue only a potential PermitSingle or an exact Safe domain. A
-   * different primary type flushes every queued value before the message. */
+  /* Speculative domain pages. Flush in original order on a mismatch. */
+  const MetadataNameRecord* permit_name;
+  bool token_candidate, permit2_candidate, witness;
   uint8_t domain_mode;
   uint8_t queued;
   union {
@@ -605,19 +659,22 @@ static struct {
         uint8_t approval_prefix[132];
       };
       Eip712MultiSend multisend;
-      Eip712Permit2 p2;
+      /* Bare state of the outer array, absorbed one word at a time.
+       * Only the Safe reader (no arrays) can alias it. */
+      uint64_t array_sponge[25];
+      char signer[43];     /* public address only, derived by the FSM */
+      const char* host[2]; /* escaped domain name and version in queue */
     };
     /* Only live after the domain and primary type have both matched. */
     SafeReview safe;
   };
 
-  /* EIP-2612 / DAI Permit with the canonical type hash (ERC20_PERMIT_*). An
-   * unlimited one on a domain naming its token is signed after a warning
-   * naming spender, token and deadline, on top of its UNLIMITED leaf. Its
-   * spender and deadline are kept in p2.spender / p2.sig_deadline: a request
-   * is a Permit or a PermitSingle, never both. */
-  uint8_t erc20_permit;
+  /* The exact primary type fixes the meaning of every pool slot. */
+  uint8_t token_action;
   bool erc20_unlimited;
+  uint32_t init_length, pm_length;
+  uint8_t factory[20], paymaster[52];
+  bool read_call;
   uint8_t requested; /* types index of the outstanding StructRequest */
   Eip712Closure closure;
   uint8_t closure_index;
@@ -692,8 +749,15 @@ static bool warning_shown(void) {
          e712.show_once == SHOW_SAFE;
 }
 
-#define ERC20_PERMIT_EIP2612 1
-#define ERC20_PERMIT_DAI 2
+enum {
+  TOKEN_NONE,
+  ERC20_PERMIT_EIP2612,
+  ERC20_PERMIT_DAI,
+  TOKEN_TRANSFER,
+  TOKEN_RECEIVE,
+  TOKEN_CANCEL,
+  TOKEN_ACCOUNT
+};
 
 _Static_assert(EIP712_MAX_STRUCTS + 1 <= 8, "schema_known is one byte");
 _Static_assert(EIP712_MAX_STRUCTS + 1 < EIP712_NO_TYPE, "type index range");
@@ -747,7 +811,11 @@ Eip712Wait eip712_stream_waiting(void) {
   return e712.active ? e712.waiting : EIP712_IDLE;
 }
 
-void eip712_stream_abort(void) { memzero(&e712, sizeof(e712)); }
+void eip712_stream_abort(void) {
+  if (e712.domain_mode == DOMAIN_ACCOUNT)
+    erc7730_workflow_abort(erc7730_workflow_state());
+  memzero(&e712, sizeof(e712));
+}
 
 /* Display: one review per leaf, from the SAME bytes about to be absorbed. The
  * body opens with the member's full path (the hashed names), so distinct
@@ -935,13 +1003,22 @@ static bool leaf_text(const Eip712FieldType* field, const uint8_t* value,
   }
 }
 
-/* ERC-7730's threshold: a uint256 of 2^255 or more is UNLIMITED; a narrower
- * amount (Permit2's uint160) only at its maximum. */
-bool eip712_amount_unlimited(const uint8_t* value, uint16_t len) {
-  if (len == 32) return (value[0] & 0x80) != 0;
+static bool all_zero(const uint8_t* p, size_t len) {
+  while (len--)
+    if (*p++) return false;
+  return true;
+}
+
+static bool all_ones(const uint8_t* value, uint16_t len) {
   for (uint16_t i = 0; i < len; i++)
     if (value[i] != 0xff) return false;
   return len > 0;
+}
+
+/* ERC-7730's threshold: a uint256 of 2^255 or more is UNLIMITED; a narrower
+ * amount (Permit2's uint160) only at its maximum. */
+bool eip712_amount_unlimited(const uint8_t* value, uint16_t len) {
+  return len == 32 ? (value[0] & 0x80) != 0 : all_ones(value, len);
 }
 
 /* An unlimited permit (EIP-2612 or DAI on the domain's verifyingContract,
@@ -968,22 +1045,11 @@ static const char* unlimited_permit_text(const Eip712FieldType* field,
   return eip712_amount_unlimited(value, len) ? "UNLIMITED" : NULL;
 }
 
-/* Only a canonical EIP-2612 or DAI Permit on a domain naming its token
- * (verifyingContract) and chain can say whose allowance it is; any other
- * unlimited permit gets only its UNLIMITED leaf screen. */
-static bool erc20_permit_reviewable(void) {
-  return e712.erc20_permit != 0 && e712.depth == 1 &&
+/* A canonical message on a domain naming both its token and its chain. */
+static bool token_reviewable(void) {
+  return e712.token_action != 0 && e712.depth == 1 &&
          e712.domain_facts.has_verifying_contract &&
          e712.domain_facts.has_chain_id;
-}
-
-/* The canonical type hash fixes every member and width. */
-static void erc20_permit_capture(const uint8_t* v, uint16_t len) {
-  const char* m = e712.pending_name;
-  if (e712.depth != 1) return;
-  if (strcmp(m, "spender") == 0 && len == 20) memcpy(e712.p2.spender, v, 20);
-  if ((strcmp(m, "deadline") == 0 || strcmp(m, "expiry") == 0) && len == 32)
-    memcpy(e712.p2.sig_deadline, v, 32);
 }
 
 /* Fixed and short: a wrapped title draws over the body, and a primary type
@@ -1083,22 +1149,24 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
     char expires[40];
     const char* until = "the end of the block that executes it";
     uint64_t timestamp = be_u64(value + 126, 6);
-    if (!to || memcmp(to, EIP712_PERMIT2_ADDRESS, 20))
+    if (!to || !is_permit2(cid, to))
       return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                      unlimited ? "UNLIMITED approve" : "approve",
                      "%s\n%s\n%s, %llu", token, spender, amount,
                      (unsigned long long)timestamp)
                  ? EIP712_LEAF_OK
                  : EIP712_LEAF_CANCELLED;
-    if (timestamp) {
+    const bool open = timestamp > ERC7730_LAST_UTC_SECOND;
+    if (timestamp && !open) {
       eip712_format_utc(timestamp, expires, sizeof(expires));
       until = expires;
     }
     return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                    unlimited ? "UNLIMITED approval" : "Permit2 approval",
-                   "Token %s\nSpender %s\n%s%s until %s", token, spender,
+                   "Token %s\nSpender %s\n%s%s %s%s", token, spender,
                    unlimited ? "UNLIMITED" : amount,
-                   unlimited ? "" : " base units", until)
+                   unlimited ? "" : " base units",
+                   open ? "with no end date" : "until ", open ? "" : until)
                ? EIP712_LEAF_OK
                : EIP712_LEAF_CANCELLED;
   }
@@ -1145,7 +1213,7 @@ static Eip712LeafResult review_embedded_approval(const uint8_t* value,
              : EIP712_LEAF_CANCELLED;
 }
 
-/* A delegatecall runs `target`'s code as the Safe: say so, naming it. */
+/* A delegatecall runs `target`'s code as the caller: say so, naming it. */
 static bool confirm_delegatecall(const char* title, const char* who,
                                  const uint8_t* target) {
   if (!warning_shown()) return true;
@@ -1155,9 +1223,10 @@ static bool confirm_delegatecall(const char* title, const char* who,
     code[1] = 'x';
     ethereum_address_checksum(target, code + 2, false, domain_chain_id());
   }
-  return confirm(ButtonRequestType_ButtonRequest_Other, title,
-                 "%s gives %s your Safe's full authority. Not checked.", who,
-                 code);
+  return confirm(
+      ButtonRequestType_ButtonRequest_Other, title,
+      "%s gives %s %s full authority. Not checked.", who, code,
+      e712.domain_mode == DOMAIN_ACCOUNT ? "the account's" : "your Safe's");
 }
 
 /* ... on the domain's chain. */
@@ -1627,7 +1696,8 @@ static bool domain_queue_leaf(const Eip712FieldType* field,
   char type_name[EIP712_MAX_TYPE_NAME];
   char path[EIP712_MAX_PATH];
   char text[EIP712_QUEUE_BODY];
-  if (e712.queued >= EIP712_QUEUE_SLOTS ||
+  const int index = domain_member_index(e712.pending_name);
+  if (index == 5 || index == 2 || e712.queued >= EIP712_QUEUE_SLOTS ||
       !eip712_type_name(field, type_name, sizeof(type_name)) ||
       !leaf_path(path, sizeof(path)))
     return false;
@@ -1638,191 +1708,66 @@ static bool domain_queue_leaf(const Eip712FieldType* field,
   const int n = snprintf(e712.queue[e712.queued], EIP712_QUEUE_BODY,
                          "%s\n%s: %s", path, type_name, text);
   if (n < 0 || n >= EIP712_QUEUE_BODY) return false;
+  if (index < 2) e712.host[index] = e712.queue[e712.queued] + n - strlen(text);
   e712.queued++;
   return true;
 }
 
 /* The domain Permit2 itself verifies against: name "Permit2", the chain, the
  * Permit2 contract, and nothing else. */
-static bool permit2_domain_ok(const uint8_t domain_type_hash[32]) {
+/* Called only after matching k712_permit2_domain. */
+static bool permit2_domain_ok(void) {
   const Eip712DomainFacts* f = &e712.domain_facts;
   return f->has_chain_id && f->has_verifying_contract &&
-         memcmp(f->verifying_contract, EIP712_PERMIT2_ADDRESS, 20) == 0 &&
+         is_permit2(f->chain_id, f->verifying_contract) &&
          f->domain_present == (0x01 | 0x08 | 0x10) &&
-         memcmp(f->domain_hashes[0], k712_permit2_name, 32) == 0 &&
-         memcmp(domain_type_hash, k712_permit2_domain, 32) == 0;
+         memcmp(f->domain_hashes[0], k712_permit2_name, 32) == 0;
 }
 
-static bool permit2_type_ok(void) {
-  return e712.domain_facts.has_primary_type_hash &&
-         memcmp(e712.domain_facts.primary_type_hash, k712_permit2_single, 32) ==
-             0;
+/* A queued Permit2 document has already matched the exact domain. */
+static uint8_t permit2_mode(const uint8_t* type) {
+  if (!memcmp(type, k712_permit2_single, 32)) return DOMAIN_PERMIT2;
+  if (!memcmp(type, k712_permit2_batch, 32)) return DOMAIN_BATCH;
+  if (e712.witness || !memcmp(type, k712_permit2_transfer, 32) ||
+      !memcmp(type, k712_permit2_batch_transfer, 32))
+    return DOMAIN_TRANSFER;
+  return DOMAIN_RAW;
 }
 
-/* The canonical type hash fixes every member and width, so each leaf lands
- * in exactly one field. */
-static void permit2_capture(const uint8_t* v, uint16_t len) {
-  const char* s = e712.types.names[e712.stack[e712.depth - 1].u.s.type];
-  const char* m = e712.pending_name;
-  Eip712Permit2* p = &e712.p2;
-  if (strcmp(s, "PermitDetails") == 0) {
-    if (strcmp(m, "token") == 0) memcpy(p->token, v, 20);
-    if (strcmp(m, "amount") == 0) memcpy(p->amount + 20 - len, v, len);
-    if (strcmp(m, "expiration") == 0) p->expiration = be_u64(v, len);
-    if (strcmp(m, "nonce") == 0) p->nonce = be_u64(v, len);
-  } else {
-    if (strcmp(m, "spender") == 0) memcpy(p->spender, v, 20);
-    if (strcmp(m, "sigDeadline") == 0)
-      memcpy(p->sig_deadline + 32 - len, v, len);
-  }
+/* The optional fifth member and everything below it use ordinary review. */
+static bool permit2_fields(void) {
+  return e712.domain_mode >= DOMAIN_PERMIT2 && e712.stack[0].member_index < 4;
 }
 
 void eip712_format_utc(uint64_t t, char* out, size_t len) {
-  if (t > 253402300799ULL) { /* past 9999-12-31 */
-    snprintf(out, len, "Unix time %llu", (unsigned long long)t);
-    return;
-  }
-  unsigned y, m, d;
-  erc7730_civil_from_days(t / 86400, &y, &m, &d);
-  const uint32_t rem = (uint32_t)(t % 86400);
-  snprintf(out, len, "%04u-%02u-%02u %02u:%02u UTC", y, m, d,
-           (unsigned)(rem / 3600), (unsigned)(rem % 3600 / 60));
+  erc7730_format_utc(t, NULL, out, len);
 }
 
 typedef struct {
   const char* symbol;
   uint8_t decimals;
-  bool certified; /* from the host's KeepKey-certified token identity */
 } PermitToken;
 
-/* The firmware table first, else the KeepKey-certified identity sent for
- * this request (the caller bound it to this chain), only if it names this
- * very token. Neither: no symbol and no decimals are ever guessed. */
-static bool permit_token(uint64_t chain_id, const uint8_t token[20],
-                         const MetadataToken* identity, PermitToken* out) {
-  if (chain_id <= UINT32_MAX) {
-    const TokenType* t = tokenByChainAddress((uint32_t)chain_id, token);
-    if (t != UnknownToken) {
-      out->symbol = t->ticker + 1;
-      out->decimals = t->decimals;
-      out->certified = false;
-      return true;
-    }
-  }
-  if (identity && memcmp(identity->address, token, 20) == 0) {
-    out->symbol = identity->symbol;
-    out->decimals = identity->decimals;
-    out->certified = true;
-    return true;
-  }
-  return false;
+static const TokenType* table_token(uint64_t chain, const uint8_t token[20]) {
+  return chain <= UINT32_MAX ? tokenByChainAddress((uint32_t)chain, token)
+                             : UnknownToken;
 }
 
-/* Exact, never rounded. A max uint160 is the unlimited allowance. */
-static bool permit2_amount(const Eip712Permit2* p, const PermitToken* t,
-                           char* out, size_t len) {
-  if (eip712_amount_unlimited(p->amount, 20)) {
-    snprintf(out, len, "UNLIMITED %s", t ? t->symbol : "of this token");
-    return true;
-  }
-  uint8_t word[32] = {0};
-  memcpy(word + 12, p->amount, 20);
-  bignum256 amount;
-  bn_read_be(word, &amount);
-  char suffix[16] = "";
-  if (t) snprintf(suffix, sizeof(suffix), " %s", t->symbol);
-  const size_t n = bn_format(&amount, NULL, t ? suffix : " base units",
-                             t ? t->decimals : 0, 0, false, out, len);
-  memzero(&amount, sizeof(amount));
-  return n > 0;
-}
-
-static void address_text(const uint8_t a[20], char* out, size_t len) {
-  char full[43] = "0x";
-  ethereum_address_checksum(a, full + 2, false, 0);
-  strlcpy(out, full, len);
+static bool address_text(const uint8_t a[20], char out[43]) {
+  return erc7730_format_address(a, false, out, 43);
 }
 
 /* A signed uint256 deadline as a UTC date to the minute (seconds are not
  * shown), or its full number when it is past what a date can show, so a
  * huge value never reads as a near date. */
 static bool deadline_text(const uint8_t v[32], char* out, size_t len) {
-  bool huge = false;
-  for (int i = 0; i < 24; i++)
-    if (v[i]) huge = true;
-  if (!huge) {
+  if (all_zero(v, 24)) {
     eip712_format_utc(be_u64(v + 24, 8), out, len);
     return true;
   }
-  bignum256 b;
-  bn_read_be(v, &b);
   char n[80];
-  const size_t ok = bn_format(&b, NULL, NULL, 0, 0, false, n, sizeof(n));
-  memzero(&b, sizeof(b));
-  if (!ok) return false;
+  if (!erc7730_format_number(v, 0, NULL, n, sizeof(n))) return false;
   snprintf(out, len, "Unix time %s", n);
-  return true;
-}
-
-bool eip712_permit2_review(const Eip712Permit2* p,
-                           const MetadataToken* identity,
-                           const char* spender_name, const char* alias,
-                           const char* fp, ReviewEmit emit, void* ctx) {
-  if (!p || !p->valid || !emit) return false;
-  char amount[100], expires[32], deadline[96], spender[44], body[BODY_CHAR_MAX];
-  PermitToken tok;
-  const PermitToken* t =
-      permit_token(p->chain_id, p->token, identity, &tok) ? &tok : NULL;
-  if (!permit2_amount(p, t, amount, sizeof(amount))) return false;
-  /* Permit2 stores expiration 0 as block.timestamp: the allowance is live,
-   * but only in the block that uses this permit. Never a 1970 date. */
-  const char* until = expires;
-  if (p->expiration) {
-    eip712_format_utc(p->expiration, expires, sizeof(expires));
-  } else {
-    until = "the end of the block that uses this permit";
-  }
-  if (!deadline_text(p->sig_deadline, deadline, sizeof(deadline))) return false;
-  if (spender_name) {
-    strlcpy(spender, spender_name, sizeof(spender));
-  } else {
-    address_text(p->spender, spender, sizeof(spender));
-  }
-  /* Summary: who may take what, until when. */
-  snprintf(body, sizeof(body), "Allow %s to spend %s from this wallet until %s",
-           spender, amount, until);
-  if (!emit(ctx, "Permit2", body, NULL, 0)) return false;
-  /* Limits: firmware wording, exact values. */
-  snprintf(body, sizeof(body), "Spender may take\n%s", amount);
-  if (!emit(ctx, "Limits", body, NULL, 0)) return false;
-  snprintf(body, sizeof(body), "Allowance expires\n%s", until);
-  if (!emit(ctx, "Limits", body, NULL, 0)) return false;
-  snprintf(body, sizeof(body), "Signature valid until\n%s", deadline);
-  if (!emit(ctx, "Limits", body, NULL, 0)) return false;
-  /* Details: every value, every address in full. */
-  char full[44];
-  address_text(p->token, full, sizeof(full));
-  snprintf(body, sizeof(body), "%s%s%s", t ? t->symbol : "Unknown token", "\n",
-           full);
-  if (!emit(ctx, "Token", body, NULL, 0)) return false;
-  address_text(p->spender, full, sizeof(full));
-  snprintf(body, sizeof(body), "%s\n%s",
-           spender_name ? spender_name : "Not identified", full);
-  if (!emit(ctx, "Spender", body, NULL, 0)) return false;
-  snprintf(body, sizeof(body), "Nonce %llu", (unsigned long long)p->nonce);
-  if (!emit(ctx, "Details", body, NULL, 0)) return false;
-  snprintf(body, sizeof(body), "Permit2 contract on chain %llu",
-           (unsigned long long)p->chain_id);
-  if (!emit(ctx, "Details", body, NULL, 0)) return false;
-  const bool token_vouched = t && t->certified;
-  if (spender_name || token_vouched) {
-    snprintf(body, sizeof(body), "%s named by %s %s\ncertified by KeepKey",
-             !token_vouched ? "Spender"
-             : spender_name ? "Spender and token"
-                            : "Token",
-             alias ? alias : "", fp ? fp : "");
-    if (!emit(ctx, "KeepKey ClearSign", body, NULL, 0)) return false;
-  }
   return true;
 }
 
@@ -1831,30 +1776,25 @@ bool eip712_permit2_review(const Eip712Permit2* p,
  * only bounds when the signature can be used (DAI: expiry 0 = never). */
 static bool erc20_permit_warning(void) {
   char spender[44], token[44], deadline[96], body[BODY_CHAR_MAX];
-  PermitToken tok;
-  const PermitToken* t =
-      permit_token(e712.domain_facts.chain_id,
-                   e712.domain_facts.verifying_contract, NULL, &tok)
-          ? &tok
-          : NULL;
-  address_text(e712.p2.spender, spender, sizeof(spender));
-  address_text(e712.domain_facts.verifying_contract, token, sizeof(token));
-  bool zero = true;
-  for (int i = 0; i < 32; i++)
-    if (e712.p2.sig_deadline[i]) zero = false;
-  if (e712.erc20_permit == ERC20_PERMIT_DAI && zero) {
+  const TokenType* t = table_token(e712.domain_facts.chain_id,
+                                   e712.domain_facts.verifying_contract);
+  const uint8_t* end = e712.pool[e712.token_action == ERC20_PERMIT_DAI ? 3 : 4];
+  address_text(e712.pool[1] + 12, spender);
+  address_text(e712.domain_facts.verifying_contract, token);
+  if (e712.token_action == ERC20_PERMIT_DAI && all_zero(end, 32)) {
     strlcpy(deadline, "no deadline", sizeof(deadline));
-  } else if (!deadline_text(e712.p2.sig_deadline, deadline, sizeof(deadline))) {
+  } else if (!deadline_text(end, deadline, sizeof(deadline))) {
     return false;
   }
   if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                "UNLIMITED allowance",
                "Allow %s to spend an UNLIMITED amount of %s. It does not "
                "expire.",
-               spender, t ? t->symbol : "this token"))
+               spender, t != UnknownToken ? t->ticker + 1 : "this token"))
     return false;
   snprintf(body, sizeof(body), "%s\n%s\nSignature valid until\n%s",
-           t ? t->symbol : "Unknown token", token, deadline);
+           t != UnknownToken ? t->ticker + 1 : "Unknown token", token,
+           deadline);
   return confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                  "UNLIMITED allowance", "%s", body);
 }
@@ -1883,14 +1823,8 @@ static bool multisend_reviewed(const uint8_t* bytes, size_t len, bool last) {
 }
 
 /* Native Safe review. */
-static bool all_zero(const uint8_t* p, size_t len) {
-  while (len--)
-    if (*p++) return false;
-  return true;
-}
-
-/* The screen scratch aliases the idle array sponge. A failed conversion
- * invalidates the entire confirmation, even if later fields fit. */
+/* A failed conversion invalidates the confirmation, even if later fields fit.
+ */
 static void safe_add(const char* fmt, ...)
     __attribute__((format(printf, 1, 2)));
 static void safe_add(const char* fmt, ...) {
@@ -1905,9 +1839,13 @@ static void safe_add(const char* fmt, ...) {
 }
 
 static void safe_address(const char* label, const uint8_t* address) {
-  if (!erc7730_format_address(address, false, e712.screen.field,
-                              sizeof(e712.screen.field)))
-    e712.screen.invalid = true;
+  if (!address_text(address, e712.screen.field)) e712.screen.invalid = true;
+  safe_add("%s%s", label, e712.screen.field);
+}
+
+static void safe_spender(const char* label, const uint8_t* address) {
+  ethereum_format_spender(e712.domain_facts.chain_id, address,
+                          e712.screen.field);
   safe_add("%s%s", label, e712.screen.field);
 }
 
@@ -1921,13 +1859,10 @@ static void safe_hex(const char* label, const uint8_t* bytes, size_t n) {
 
 static void safe_number(const char* label, const uint8_t* word,
                         uint8_t decimals, const char* suffix) {
-  bignum256 amount;
-  bn_read_be(word, &amount);
-  if (!bn_format(&amount, NULL, NULL, decimals, 0, false, e712.screen.field,
-                 sizeof(e712.screen.field)))
+  if (!erc7730_format_number(word, decimals, suffix, e712.screen.field,
+                             sizeof(e712.screen.field)))
     e712.screen.invalid = true;
-  safe_add("%s%s%s%s", label, e712.screen.field, suffix ? " " : "",
-           suffix ? suffix : "");
+  safe_add("%s%s", label, e712.screen.field);
 }
 
 static void safe_native(const char* label, const uint8_t* value) {
@@ -1987,18 +1922,217 @@ static bool safe_intro(void) {
 
 /* A name record can describe a Permit2 approval, never a Safe token.
  * Prefer the device table, then a certified 0x81 identity for this pair. */
+const char* ethereum_token_symbol(uint64_t chain, const uint8_t to[20],
+                                  uint8_t* decimals) {
+  if (!chain || !memcmp(to, EthTestToken->address, 20) || all_zero(to, 20))
+    return NULL;
+  const TokenType* t = table_token(chain, to);
+  if (t != UnknownToken) {
+    *decimals = t->decimals;
+    return t->ticker + 1;
+  }
+  const char* symbol;
+  return signed_metadata_token_identity(chain, to, decimals, &symbol) ? symbol
+                                                                      : NULL;
+}
+
 static bool safe_token(const uint8_t* to, PermitToken* token) {
+  token->symbol =
+      ethereum_token_symbol(e712.domain_facts.chain_id, to, &token->decimals);
+  return token->symbol != NULL;
+}
+
+static void safe_date(const char* label, const uint8_t* word) {
+  if (!erc7730_format_deadline(word, e712.screen.field,
+                               sizeof(e712.screen.field)))
+    e712.screen.invalid = true;
+  safe_add("%s%s", label, e712.screen.field);
+}
+
+/* Only an exact maximum (or
+ * DAI allowed=true, represented here by NULL) can omit the numeric limit. */
+static bool permit_limit(const PermitToken* token, const uint8_t* amount,
+                         bool narrow) {
+  if (!amount || all_ones(amount + (narrow ? 12 : 0), narrow ? 20 : 32)) {
+    safe_add(" to spend UNLIMITED %s", token ? token->symbol : "tokens");
+    return true;
+  }
+  const bool unlimited = !narrow && eip712_amount_unlimited(amount, 32);
+  safe_number(unlimited ? " to spend UNLIMITED\n" : " to spend ", amount,
+              token ? token->decimals : 0,
+              token ? token->symbol : "base units");
+  return unlimited;
+}
+
+static void host_domain(const char* ticker) {
+  safe_network();
+  if (e712.queued) {
+    if (e712.host[0] && (!ticker || strcmp(e712.host[0], ticker)))
+      safe_add("\nApp calls it %s", e712.host[0]);
+    if (e712.host[1]) safe_add("\nVersion %s", e712.host[1]);
+  }
+}
+
+/* A typed approval never uses a domain string as an asset identity. */
+static bool token_review(void) {
+  const uint8_t* contract = e712.domain_facts.verifying_contract;
+  PermitToken token;
+  const bool known = safe_token(contract, &token);
+  const char* unit = known ? token.symbol : "base units";
+  const bool payment = e712.token_action >= TOKEN_TRANSFER;
+  const bool cancel = e712.token_action == TOKEN_CANCEL;
+  const bool dai = e712.token_action == ERC20_PERMIT_DAI;
+  const uint8_t* amount = e712.pool[2];
+  const uint8_t* deadline = e712.pool[dai ? 3 : 4];
+  const bool remove = dai && !e712.pool[4][31];
+  bool unlimited = false;
+  if (cancel) {
+    safe_add("Cancel payment authorization");
+  } else if (payment) {
+    safe_number("Pay ", amount, known ? token.decimals : 0, unit);
+    safe_address(" to ", e712.pool[1] + 12);
+  } else if (remove) {
+    safe_spender("Stop ", e712.pool[1] + 12);
+    safe_add(" spending %s", known ? token.symbol : "tokens");
+  } else {
+    safe_spender("Allow ", e712.pool[1] + 12);
+    unlimited = permit_limit(known ? &token : NULL, dai ? NULL : amount, false);
+  }
+  address_text(e712.pool[0] + 12, e712.screen.field);
+  if (strcmp(e712.screen.field, e712.signer))
+    safe_add(" from %s\nNOT this wallet", e712.screen.field);
+  else
+    safe_add(" from this wallet");
+  if (payment) {
+    if (!cancel)
+      safe_add(e712.token_action == TOKEN_RECEIVE
+                   ? "\nOnly the recipient can use this signature"
+                   : "\nAnyone holding this signature can send it");
+    if (!safe_confirm(cancel ? "Cancel payment" : "Payment")) return false;
+    if (!cancel) {
+      if (!all_zero(e712.pool[3], 32)) {
+        safe_date("Valid after ", e712.pool[3]);
+        safe_add("\n");
+      }
+      if (erc7730_beyond_calendar(e712.pool[4]))
+        safe_add("Payment has no end date");
+      else
+        safe_date("Valid before ", e712.pool[4]);
+      safe_add("\n");
+    }
+    safe_hex("Nonce ", e712.pool[cancel ? 1 : 5], 32);
+  } else {
+    if (dai && all_zero(deadline, 32))
+      safe_add("\nNo signature deadline");
+    else
+      safe_date("\nUse signature by ", deadline);
+    if (unlimited) safe_add("\nAllowance does not expire");
+    if (!safe_confirm(unlimited ? "UNLIMITED allowance"
+                      : remove  ? "Remove allowance"
+                                : "Allow spending"))
+      return false;
+    safe_number("Nonce ", e712.pool[dai ? 2 : 3], 0, NULL);
+  }
+  safe_address(known ? "\nToken " : "\nunknown token ", contract);
+  host_domain(known ? token.symbol : NULL);
+  return safe_confirm(payment ? "Payment details" : "Allowance details");
+}
+
+/* The spender, nonce and deadline are already in their signed slots.
+ * Consume each token before the next array element reuses its slots. */
+static bool permit2_group(void) {
+  const Eip712Frame* list = &e712.stack[1];
+  const Eip712Frame* f = &e712.stack[e712.depth - 1];
+  const bool once = e712.domain_mode == DOMAIN_TRANSFER;
+  const uint8_t* spender = e712.pool[1] + 12;
+  const MetadataNameRecord* record =
+      e712.domain_mode == DOMAIN_PERMIT2 ? e712.permit_name : NULL;
   const uint64_t chain = e712.domain_facts.chain_id;
-  return chain && memcmp(to, EthTestToken->address, 20) && !all_zero(to, 20) &&
-         (permit_token(chain, to, NULL, token) ||
-          signed_metadata_token_identity(chain, to, &token->decimals,
-                                         &token->symbol));
+  const bool named = record && record->chain_id == chain &&
+                     !memcmp(record->address, spender, 20);
+  const MetadataToken* identity = NULL;
+  if (!f->is_array) {
+    const uint8_t (*v)[32] = e712.pool + f->slot_base;
+    PermitToken token;
+    /* Only a single allowance may consult a Desktop name record, after
+     * both the firmware table and the 0x81 identity for this exact pair. */
+    bool known = safe_token(v[0] + 12, &token);
+    if (!known && record) {
+      identity = signed_metadata_record_token(record, chain, v[0] + 12);
+      if (identity) {
+        token.symbol = identity->symbol;
+        token.decimals = identity->decimals;
+        known = true;
+      }
+    }
+    if (named) {
+      safe_add("Allow %s ", record->name);
+      safe_address("", spender);
+    } else
+      safe_spender("Allow ", spender);
+    const bool unlimited = permit_limit(known ? &token : NULL, v[1], !once);
+    if (once) safe_add(" once");
+    safe_address(known ? "\nToken " : "\nunknown token ", v[0] + 12);
+    if (!once) {
+      if (all_zero(v[2], 32))
+        safe_add("\nUntil the end of the execution block");
+      else if (erc7730_beyond_calendar(v[2]))
+        safe_add("\nAllowance has no end date");
+      else
+        safe_date("\nExpires ", v[2]);
+      safe_number("\nNonce ", v[3], 0, NULL);
+    }
+    if (list->is_array)
+      safe_add("\n%u of %u", (unsigned)list->member_index + 1,
+               (unsigned)list->u.a.array_len);
+    if (!safe_confirm(unlimited ? "UNLIMITED approval" : "Permit2"))
+      return false;
+  }
+  if (e712.depth != 2) return true;
+  if (list->is_array && !list->u.a.array_len) {
+    safe_spender("No tokens\nSpender ", spender);
+    safe_add("\n");
+  }
+  if (once) {
+    safe_number("Nonce ", e712.pool[2], 0, NULL);
+    safe_add("\n");
+  }
+  const uint8_t* deadline = e712.pool[once ? 3 : 2];
+  if (erc7730_beyond_calendar(deadline))
+    safe_add("Signature has no end date");
+  else
+    safe_date("Use signature by ", deadline);
+  safe_address("\nPermit2 ", e712.domain_facts.verifying_contract);
+  safe_network();
+  if (!safe_confirm("Permit2 details")) return false;
+  if (!named && !identity) return true;
+  safe_add("%s named by %s %s\ncertified by KeepKey",
+           !identity ? "Spender"
+           : named   ? "Spender and token"
+                     : "Token",
+           record->alias, record->fp8);
+  return safe_confirm("KeepKey ClearSign");
 }
 
 static bool safe_known(void* ctx, const uint8_t* to) {
   (void)ctx;
   PermitToken token;
   return safe_token(to, &token);
+}
+
+static void safe_party(const SafeAction* a, const char* label,
+                       const uint8_t* to) {
+  safe_address(label, to);
+  if (all_zero(to, 20)) return;
+  if (!e712.active && !a->depth) {
+    if (a->kind == SAFE_COW_ORDER && !memcmp(e712.pool[1] + 12, to, 20))
+      safe_add("\n(this wallet)");
+  } else if (e712.domain_mode == DOMAIN_ACCOUNT &&
+             !memcmp(e712.pool[0] + 12, to, 20)) {
+    safe_add("\n(this account)");
+  } else if (a->from_safe && !memcmp(a->actor, to, 20)) {
+    safe_add("\n(this Safe)");
+  }
 }
 
 static void safe_token_call(const SafeAction* a) {
@@ -2021,13 +2155,13 @@ static void safe_token_call(const SafeAction* a) {
   safe_add("%s", kind == SAFE_OPERATOR && p[63] ? "Allow operator for ALL NFTs"
                                                 : names[kind - SAFE_TRANSFER]);
   if (kind == SAFE_OPERATOR) {
-    safe_address("\n", p + 12);
+    safe_spender("\n", p + 12);
     safe_address("\nCollection ", contract);
     return;
   }
   if (kind == SAFE_TRANSFER_FROM || kind == SAFE_NFT) {
     safe_address(kind == SAFE_NFT ? "\nFrom " : " ", p + 12);
-    safe_address("\nTo ", p + 44);
+    safe_party(a, "\nTo ", p + 44);
     if (kind == SAFE_NFT) {
       safe_number("\nToken ID ", p + 64, 0, NULL);
       safe_address("\nCollection ", contract);
@@ -2045,25 +2179,28 @@ static void safe_token_call(const SafeAction* a) {
   PermitToken token;
   const bool known = safe_token(contract, &token);
   if (unlimited) {
-    safe_address("\nUNLIMITED approval\nAllow ", spender);
+    safe_spender("\nUNLIMITED approval\nAllow ", spender);
     safe_add(" to spend ALL the Safe's %s", known ? token.symbol : "tokens");
   } else if (allowance) {
-    safe_address("\nSpender ", spender);
+    safe_spender("\nSpender ", spender);
   }
   const char* label = !known && kind == SAFE_APPROVE ? "\namount or NFT ID "
                       : kind == SAFE_TRANSFER || kind >= SAFE_DEPOSIT ? " "
                                                                       : "\n";
   safe_number(label, amount, known ? token.decimals : 0,
               known ? token.symbol : "base units");
-  if (kind == SAFE_TRANSFER) safe_address("\nTo ", p + 12);
+  if (kind == SAFE_TRANSFER) safe_party(a, "\nTo ", p + 12);
   safe_address(known ? "\nToken " : "\nunknown token ", contract);
   if (permit) {
     safe_address("\nContract ", a->to);
     const uint64_t expires = be_u64(p + 122, 6);
-    if (expires) {
+    if (expires > ERC7730_LAST_UTC_SECOND &&
+        is_permit2(e712.domain_facts.chain_id, a->to))
+      safe_add("\nAllowance has no end date");
+    else if (expires) {
       eip712_format_utc(expires, e712.screen.field, sizeof(e712.screen.field));
       safe_add("\nExpires %s", e712.screen.field);
-    } else if (!memcmp(a->to, EIP712_PERMIT2_ADDRESS, 20))
+    } else if (is_permit2(e712.domain_facts.chain_id, a->to))
       safe_add("\nUntil the end of the execution block");
     else
       safe_add("\nExpiration 0");
@@ -2072,8 +2209,10 @@ static void safe_token_call(const SafeAction* a) {
 
 /* Who acts, unless it is the account the first screen named. */
 static void safe_through(const SafeAction* a) {
-  if (memcmp(a->actor, e712.domain_facts.verifying_contract, 20))
-    safe_address("\nThrough ", a->actor);
+  const uint8_t* sender = e712.domain_mode == DOMAIN_ACCOUNT
+                              ? e712.pool[0] + 12
+                              : e712.domain_facts.verifying_contract;
+  if (memcmp(a->actor, sender, 20)) safe_address("\nThrough ", a->actor);
 }
 
 static void role_key(const char* label, const uint8_t* key) {
@@ -2118,6 +2257,16 @@ static void safe_admin(const SafeAction* a) {
       "fallback handler", "Approve hash"};
   const SafeActionKind k = a->kind;
   const uint8_t* p = a->data + 4;
+  if (k == SAFE_DOMAIN_VERIFIER) {
+    safe_add("%s", all_zero(p + 32, 32)
+                       ? "Remove the verifier\nSignatures may stop working."
+                       : "Let another contract sign for this Safe\n"
+                         "It could spend Safe funds.");
+    safe_hex("\nDomain ", p, 32);
+    safe_address("\nVerifier ", p + 44);
+    safe_address("\nSafe ", a->to);
+    return;
+  }
   if (k >= SAFE_GUARD && k <= SAFE_FALLBACK)
     safe_add("%s ", all_zero(p, 32) ? "Remove" : "Set");
   safe_add("%s", names[k - SAFE_ADD_OWNER]);
@@ -2322,6 +2471,15 @@ static void safe_roles(const SafeAction* a) {
   if (k >= SAFE_SCOPE_FUNCTION) safe_conditions(a);
 }
 
+static void safe_unknown_warning(bool wallet) {
+  const char* whose = e712.domain_mode == DOMAIN_ACCOUNT ? "the account's"
+                      : wallet                           ? "your"
+                                                         : "the Safe's";
+  safe_add(
+      "NOT VERIFIED. KeepKey cannot read this action. It can take %s funds.",
+      whose);
+}
+
 static bool safe_emit(void* ctx, const SafeAction* a) {
   (void)ctx;
   if (a->kind == SAFE_CONTAINER) return safe_wrapper(a);
@@ -2345,6 +2503,32 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
                          e712.safe.plan.count ? "Action %u of %u" : "Action %u",
                          (unsigned)a->index, (unsigned)e712.safe.plan.count);
   if (n < 0 || (size_t)n >= sizeof(e712.screen.title)) return false;
+  if (a->kind == SAFE_ERC1155) {
+    const SafeItems* t = a->items;
+    const char* title = wallet ? "Send tokens" : e712.screen.title;
+    safe_address("Send tokens\nFrom ", a->data + 16);
+    safe_party(a, "\nTo ", a->data + 48);
+    safe_address("\nCollection ", a->to);
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+    safe_through(a);
+    if (t->size) safe_add("\nExtra data %lu bytes", (unsigned long)t->size);
+    if (!t->count) safe_add("\nNo tokens");
+    if (t->count > SAFE_MAX_ITEMS)
+      safe_add("\nWarning: only first %u of %lu shown", SAFE_MAX_ITEMS,
+               (unsigned long)t->count);
+    for (unsigned i = 0; i < t->count && i < SAFE_MAX_ITEMS; ++i) {
+      /* Both quantities may have all 78 digits. */
+      if (sizeof(e712.screen.body) - strlen(e712.screen.body) < 170 &&
+          !safe_confirm(title))
+        return false;
+      safe_number("\nID ", t->pair[i][0], 0, NULL);
+      safe_number(" amount ", t->pair[i][1], 0, NULL);
+    }
+    if (!safe_confirm(title)) return false;
+    if (t->count <= SAFE_MAX_ITEMS) return true;
+    safe_hex("Keccak256\n", a->hash, 32);
+    return safe_confirm("Data hash");
+  }
   if (a->kind >= SAFE_ASSIGN_ROLES && a->kind <= SAFE_LIMITS_HIDDEN) {
     safe_roles(a);
     return safe_confirm(e712.screen.title);
@@ -2361,7 +2545,8 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
       if (!safe_confirm("Malformed request")) return false;
     }
     /* Even a dirty exec head can run as a delegatecall. */
-    const bool unsafe_exec = a->length >= 132 && safe_exec_words(a->data) &&
+    const bool exec = a->length >= 4 && safe_exec_words(a->data);
+    const bool unsafe_exec = exec && a->length >= 132 &&
                              !all_zero(a->data + 100, 32) &&
                              (a->index || !e712.safe.actions);
     if ((a->operation == 1 || unsafe_exec) &&
@@ -2373,10 +2558,9 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
       e712.screen.cancelled = true;
       return false;
     }
-    safe_address(
-        "KeepKey cannot read this action. It can take the Safe's funds."
-        "\nContract ",
-        a->to);
+    /* A wallet submitting a malformed exec still risks the Safe's funds. */
+    safe_unknown_warning(wallet && !exec);
+    safe_address("\nContract ", a->to);
     if (a->length)
       safe_hex(a->length < 4 ? "\nData " : "\nSelector ", a->data,
                a->length < 4 ? a->length : 4);
@@ -2393,7 +2577,7 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
   }
   if (a->kind == SAFE_SEND) {
     safe_native("Send ", a->value);
-    safe_address("\nTo ", a->to);
+    safe_party(a, "\nTo ", a->to);
   } else if (a->kind == SAFE_NEW_MODULE) {
     safe_address("Create a module (not enabled yet)\nTemplate ", a->data + 16);
     safe_address("\nOwner ", a->data + 212);
@@ -2413,6 +2597,28 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
       safe_hex("\nSelector ", a->data, 4);
       if (a->length >= 36) safe_address("\nSingleton ", a->data + 16);
       if (a->length == 68) safe_address("\nHandler ", a->data + 48);
+    } else if (a->kind >= SAFE_VAULT_DEPOSIT && a->kind <= SAFE_VAULT_REDEEM) {
+      static const char* const names[] = {"Deposit", "Mint", "Withdraw",
+                                          "Redeem"};
+      const unsigned op = a->kind - SAFE_VAULT_DEPOSIT;
+      safe_add("%s ", names[op]);
+      safe_number("", a->data + 4, 0,
+                  op & 1 ? "base units of shares" : "base units of assets");
+      safe_party(a, "\nTo ", a->data + 48);
+      if (op >= 2) safe_address("\nOwner ", a->data + 80);
+      safe_address("\nVault ", a->to);
+      safe_add("\nUnknown vault, asset not identified.");
+    } else if (a->kind == SAFE_COW_ORDER) {
+      /* GPv2 order UID = digest, owner and big-endian validTo. */
+      const uint8_t* uid = a->data + 100;
+      safe_add("%s a CoW order by its id\nYou cannot see the order here.",
+               a->data[67] ? "Approve" : "Cancel");
+      safe_hex("\nOrder ID ", uid, 56);
+      safe_party(a, "\nOwner ", uid + 32);
+      erc7730_format_utc(be_u64(uid + 52, 4), "", e712.screen.field,
+                         sizeof(e712.screen.field));
+      safe_add("\nExpires %s", e712.screen.field);
+      safe_address("\nContract ", a->to);
     } else if (a->kind >= SAFE_TRANSFER && a->kind <= SAFE_WITHDRAW) {
       safe_token_call(a);
     } else {
@@ -2421,7 +2627,9 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
     if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
   }
   safe_through(a);
-  return safe_confirm(e712.screen.title);
+  return safe_confirm(!wallet                     ? e712.screen.title
+                      : a->kind == SAFE_COW_ORDER ? "CoW order"
+                                                  : "Vault");
 }
 
 /* Walk one classifies the WHOLE message, even if only the last chunk
@@ -2463,8 +2671,108 @@ static bool message_bytes(const uint8_t* bytes, uint16_t len) {
 
 static const SafeReviewCallbacks safe_callbacks = {safe_emit, safe_known, NULL};
 
-bool eip712_safe_call_begin(const EthereumSignTx* msg) {
+/* The exact PackedUserOperation type fixes the slots. The entry point is
+ * part of a host-supplied domain, not the account executing the calls. */
+static bool account_bytes(const uint8_t* bytes, uint16_t len) {
+  const unsigned i = e712.stack[0].member_index;
+  const uint32_t n = e712.chunk.total ? e712.chunk.total : len;
+  if (i != 3) {
+    if (!e712.chunk.offset) {
+      if (i == 2) {
+        e712.init_length = n;
+        if (n >= 20) memcpy(e712.factory, bytes, 20);
+      } else if (i == 7) {
+        e712.pm_length = n;
+        memcpy(e712.paymaster, bytes, n < 52 ? n : 52);
+      }
+    }
+    return true;
+  }
+  const uint8_t* sender = e712.pool[0] + 12;
+  if (!e712.chunk.offset) {
+    safe_address("Account ", sender);
+    safe_number("\nNonce ", e712.pool[1], 0, NULL);
+    safe_address("\nEntry point ", e712.domain_facts.verifying_contract);
+    host_domain(NULL);
+    if (!safe_confirm("Smart account")) return false;
+    /* The domain queue is now idle. Keep the signed length even when
+     * this call is too large to enter safe_review_account(). */
+    e712.safe.plan.length = n;
+  }
+  if (e712.chunk.total) {
+    Erc7730Workflow* idle = erc7730_workflow_state();
+    if (n > sizeof(idle->account_call) || idle->phase != ERC7730_WORKFLOW_IDLE)
+      return true;
+    uint8_t* buf = idle->account_call;
+    memcpy(buf + e712.chunk.offset, bytes, len);
+    if (e712.chunk.offset + len < n) return true;
+    bytes = buf;
+  }
+  e712.read_call =
+      safe_review_account(&e712.safe, &safe_callbacks,
+                          e712.domain_facts.chain_id, sender, bytes, n);
+  return !e712.screen.invalid && !e712.screen.cancelled;
+}
+
+/* Split the two packed gas words and the paymaster's two limits. All
+ * valid EntryPoint gas values fit uint120. Never reduce an oversized fee
+ * modulo the arithmetic library's field. */
+static bool account_fee(void) {
+  if (!e712.read_call) {
+    safe_unknown_warning(false);
+    safe_add("\n%lu bytes", (unsigned long)e712.safe.plan.length);
+    safe_hex("\nKeccak256\n", e712.pool[3], 32);
+    if (!safe_confirm("Unknown action")) return false;
+  }
+  bignum256 gas, value;
+  uint8_t (*v)[32] = e712.pool;
+  /* Five 128-bit gas limits times a 120-bit price fit in 251 bits. */
+  bool fits = all_zero(v[5], 16) && !v[6][16] &&
+              (!e712.pm_length || e712.pm_length >= 52);
+  bn_read_be(v[5], &gas);
+  const uint8_t* pairs[] = {v[4], e712.paymaster + 20, v[6]};
+  for (unsigned i = 0; i < 6; ++i) {
+    bn_from_bytes(pairs[i / 2] + (i % 2) * 16, 16, &value);
+    bn_write_be(&value, v[8 + i]);
+    if (fits && i < 4) bn_add(&gas, &value);
+  }
+  if (fits) {
+    bn_multiply(&value, &gas, &secp256k1.prime);
+    bn_write_be(&gas, v[14]);
+    safe_native("Max fee ", v[14]);
+  } else
+    safe_add("Max fee unknown");
+  safe_number("\nVerification gas ", v[8], 0, NULL);
+  safe_number("\nCall gas ", v[9], 0, NULL);
+  safe_number("\nPre-verification gas ", v[5], 0, NULL);
+  safe_number("\nPriority fee per gas ", v[12], 0, "Wei");
+  safe_number("\nMax per gas ", v[13], 0, "Wei");
+  if (!e712.pm_length)
+    safe_add("\nNo paymaster");
+  else {
+    if (e712.pm_length >= 20) safe_address("\nPaymaster ", e712.paymaster);
+    if (e712.pm_length >= 52) {
+      safe_number("\nPaymaster verification gas ", v[10], 0, NULL);
+      safe_number("\nPost-call gas ", v[11], 0, NULL);
+    }
+    safe_hex("\nHash of all paymaster data ", v[7], 32);
+  }
+  if (!e712.init_length)
+    safe_add("\nNo account creation");
+  else {
+    /* A factory, or for EIP-7702 the delegate: EntryPoint hashes that
+     * address here (Eip7702Support), so the bytes do not tell them apart. */
+    if (e712.init_length >= 20) safe_address("\nAccount setup ", e712.factory);
+    safe_hex("\nSetup hash ", v[2], 32);
+  }
+  return safe_confirm("Network fee");
+}
+
+bool eip712_safe_call_begin(const EthereumSignTx* msg, const uint8_t* signer) {
   eip712_stream_abort();
+  /* Direct calls keep value in word 0. Word 1 is free for the CoW owner
+   * comparison, including when the UID arrives in a later chunk. */
+  if (signer) memcpy(e712.pool[1] + 12, signer, 20);
   e712.domain_facts.chain_id = msg->chain_id;
   e712.domain_facts.has_chain_id = true;
   uint8_t* to = e712.domain_facts.verifying_contract;
@@ -2484,6 +2792,8 @@ bool eip712_safe_call_feed(const uint8_t* data, size_t size, bool last) {
 }
 
 static bool safe_bytes(const uint8_t* bytes, uint16_t len) {
+  if (e712.domain_mode == DOMAIN_ACCOUNT)
+    return account_bytes(bytes, len) || review_approved(EIP712_LEAF_CANCELLED);
   if (e712.safe_message)
     return message_bytes(bytes, len) || review_approved(EIP712_LEAF_CANCELLED);
   if ((!e712.chunk.offset &&
@@ -2686,6 +2996,11 @@ static void complete_frame(void) {
     review_approved(EIP712_LEAF_CANCELLED);
     return;
   }
+  if (e712.domain_mode >= DOMAIN_PERMIT2 && e712.depth > 1 &&
+      e712.stack[0].member_index == 0 &&
+      !review_approved(permit2_group() ? EIP712_LEAF_OK
+                                       : EIP712_LEAF_CANCELLED))
+    return;
   if (!fold_frame(digest)) {
     fail("EIP-712 internal hash state lost");
     return;
@@ -2712,9 +3027,9 @@ static void complete_frame(void) {
   }
   if (!e712.root && e712.domain_mode == DOMAIN_QUEUED) {
     const bool valid =
-        strcmp(e712.primary_type, "PermitSingle")
+        !e712.permit2_candidate
             ? !unbindable() && e712.domain_facts.has_verifying_contract
-            : permit2_domain_ok(e712.stack[0].u.s.type_hash);
+            : permit2_domain_ok();
     if (!valid && !domain_flush()) return;
   }
   if (e712.root == 0 && !domain_only) {
@@ -2750,7 +3065,9 @@ static void complete_frame(void) {
     return;
   }
 
-  if (e712.erc20_unlimited && warning_shown() && !erc20_permit_warning()) {
+  if ((e712.domain_mode == DOMAIN_TOKEN && !token_review()) ||
+      (e712.domain_mode == DOMAIN_ACCOUNT && !account_fee()) ||
+      (e712.erc20_unlimited && warning_shown() && !erc20_permit_warning())) {
     review_approved(EIP712_LEAF_CANCELLED);
     return;
   }
@@ -2764,13 +3081,15 @@ static void complete_frame(void) {
   next_step.domain_only = domain_only;
   next_step.message_empty = domain_only || !e712.message_value_confirmed;
   next_step.domain_empty = !e712.domain_value_confirmed;
-  if (e712.domain_mode == DOMAIN_PERMIT2) {
-    next_step.permit2 = e712.p2;
-    next_step.permit2.valid = true;
-    next_step.permit2.chain_id = e712.domain_facts.chain_id;
-  }
   if (!domain_only) memcpy(next_step.message_hash, digest, 32);
-  strlcpy(next_step.primary_type, e712.primary_type,
+  strlcpy(next_step.primary_type,
+          e712.domain_mode == DOMAIN_TRANSFER   ? "one-time spending"
+          : e712.domain_mode >= DOMAIN_PERMIT2  ? "allowance"
+          : e712.domain_mode == DOMAIN_ACCOUNT  ? "account action"
+          : e712.domain_mode != DOMAIN_TOKEN    ? e712.primary_type
+          : e712.token_action == TOKEN_CANCEL   ? "cancellation"
+          : e712.token_action >= TOKEN_TRANSFER ? "payment"
+                                                : "allowance",
           sizeof(next_step.primary_type));
   memcpy(next_step.address_n, e712.address_n,
          e712.address_n_count * sizeof(uint32_t));
@@ -2847,7 +3166,16 @@ static void drive_array_element(void) {
 /* A slot was just filled. Either the frame is done, or fetch the next member.
  */
 static void advance_after_slot(void) {
-  const Eip712Frame* f = &e712.stack[e712.depth - 1];
+  Eip712Frame* f = &e712.stack[e712.depth - 1];
+  /* For the two fixed Permit2 prefixes, visit slots 1..deadline, 0, then
+   * the witness (if present). fold_frame still hashes in declaration order. */
+  if (e712.depth == 1 && e712.domain_mode >= DOMAIN_PERMIT2) {
+    const unsigned end = e712.domain_mode == DOMAIN_TRANSFER ? 4 : 3;
+    if (f->member_index == end)
+      f->member_index = 0;
+    else if (f->member_index == 1)
+      f->member_index = end;
+  }
   if (f->is_array) {
     if (f->member_index >= f->u.a.array_len) {
       complete_frame();
@@ -2891,8 +3219,16 @@ bool eip712_stream_begin(const EthereumSignTypedData* msg,
   e712.active = true;
   e712.metamask_v4_compat = true;
   e712.require_definition = require_definition;
-  if (!require_definition && !strcmp(msg->primary_type, "PermitSingle"))
-    e712.domain_mode = DOMAIN_QUEUED;
+  const char* name = msg->primary_type;
+  e712.token_candidate =
+      !require_definition &&
+      (!strcmp(name, "Permit") || !strcmp(name, "TransferWithAuthorization") ||
+       !strcmp(name, "ReceiveWithAuthorization") ||
+       !strcmp(name, "CancelAuthorization") ||
+       !strcmp(name, "PackedUserOperation"));
+  e712.permit2_candidate = !require_definition && !e712.token_candidate &&
+                           !strncmp(name, "Permit", 6);
+  if (e712.token_candidate) e712.domain_mode = DOMAIN_QUEUED;
   e712.address_n_count = (uint8_t)msg->address_n_count;
   memcpy(e712.address_n, msg->address_n,
          msg->address_n_count * sizeof(uint32_t));
@@ -2902,6 +3238,15 @@ bool eip712_stream_begin(const EthereumSignTypedData* msg,
    * never be signed against a domain the user did not see. */
   e712.root = 0;
   return begin_root("EIP712Domain");
+}
+
+void eip712_stream_permit_name(const MetadataNameRecord* record) {
+  if (e712.permit2_candidate && record && record->valid)
+    e712.permit_name = record;
+}
+
+char* eip712_stream_token_signer(void) {
+  return e712.token_candidate ? e712.signer : NULL;
 }
 
 bool eip712_stream_resume_for_field(void) {
@@ -2970,6 +3315,24 @@ static bool is_bulk_order_tree(const EthereumTypedDataStructAck* ack) {
   return false;
 }
 
+/* Matching the wire kinds too prevents a struct called "address" or
+ * "uint256" from substituting for an atomic member of a witness prefix. */
+static bool schema_digest(const EthereumTypedDataStructAck* ack, size_t members,
+                          uint8_t digest[32]) {
+  SHA3_CTX* hash = &e712.screen.schema;
+  keccak_256_Init(hash);
+  if (!hash_segment_from_ack(e712.types.names[e712.requested], ack, members,
+                             hash))
+    return false;
+  for (size_t i = 0; i < members; i++) {
+    const uint8_t kind = (uint8_t)ack->members[i].type.data_type;
+    keccak_Update(hash, &kind, 1);
+  }
+  keccak_Final(hash, digest);
+  e712.screen.body[0] = 0;
+  return true;
+}
+
 bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
   if (!e712.active || e712.waiting != EIP712_WANT_STRUCT) {
     fail("Unexpected EIP-712 struct");
@@ -3003,32 +3366,39 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
 
   /* A repeated schema supplies display names and value types as well as
    * encodeType bytes. Bind all three uses to the first canonical segment. */
-  SHA3_CTX schema_hash;
-  uint8_t schema_digest[32];
-  keccak_256_Init(&schema_hash);
+  uint8_t schema[32];
   const uint8_t requested = e712.requested;
-  if (!hash_segment_from_ack(e712.types.names[requested], ack, &schema_hash)) {
+  if (!schema_digest(ack, ack->members_count, schema)) {
     fail("Invalid EIP-712 schema");
     return false;
   }
-  /* The spelling alone does not fix a member's kind: a struct may be named
-   * "uint256". Bind each data_type too; encodeType bytes are unchanged. */
-  for (size_t i = 0; i < ack->members_count; i++) {
-    const uint8_t kind = (uint8_t)ack->members[i].type.data_type;
-    keccak_Update(&schema_hash, &kind, 1);
-  }
-  keccak_Final(&schema_hash, schema_digest);
   const uint8_t known = (uint8_t)(1u << requested);
   if (!(e712.schema_known & known)) {
-    memcpy(e712.schema_digest[requested], schema_digest, 32);
+    memcpy(e712.schema_digest[requested], schema, 32);
     e712.schema_known |= known;
-  } else if (memcmp(e712.schema_digest[requested], schema_digest, 32) != 0) {
+  } else if (memcmp(e712.schema_digest[requested], schema, 32) != 0) {
     fail("EIP-712 schema changed during signing");
     return false;
   }
 
   switch (e712.phase) {
     case PH_DISCOVER: {
+      /* The witness is application-specific. Bind the complete fixed prefix
+       * and TokenPermissions (necessarily its first dependency). The normal
+       * schema and type hashes still include the entire witness graph. */
+      if (e712.root && e712.depth == 1 && e712.permit2_candidate &&
+          e712.domain_mode == DOMAIN_QUEUED) {
+        if (!e712.closure_index) {
+          e712.witness = ack->members_count == 5 &&
+                         !strcmp(ack->members[4].name, "witness") &&
+                         schema_digest(ack, 4, schema) &&
+                         (!memcmp(schema, k712_witness_head, 32) ||
+                          !memcmp(schema, k712_batch_witness_head, 32));
+        } else if (e712.closure_index == 1 &&
+                   memcmp(schema, k712_permissions_schema, 32)) {
+          e712.witness = false;
+        }
+      }
       if (e712.root == 1 && e712.depth == 1 && e712.closure_index == 0 &&
           is_bulk_order_tree(ack)) {
         fail("Bulk order: sign listings individually");
@@ -3061,7 +3431,7 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
 
     case PH_STREAM: {
       if (!hash_segment_from_ack(e712.types.names[requested], ack,
-                                 &e712.hash)) {
+                                 ack->members_count, &e712.hash)) {
         fail("EIP-712 type could not be spelled");
         return false;
       }
@@ -3073,6 +3443,9 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
       Eip712Frame* tf = &e712.stack[e712.depth - 1];
       keccak_Final(&e712.hash, tf->u.s.type_hash);
       tf->u.s.have_type_hash = true;
+      if (!e712.root && e712.depth == 1 && e712.permit2_candidate &&
+          !memcmp(tf->u.s.type_hash, k712_permit2_domain, 32))
+        e712.domain_mode = DOMAIN_QUEUED;
       if (!e712.root && e712.depth == 1 && !e712.require_definition &&
           (!strcmp(e712.primary_type, "SafeTx") ||
            !strcmp(e712.primary_type, "SafeMessage")) &&
@@ -3084,12 +3457,26 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
             e712.safe_schema && eip712_stream_safe_tx_type(tf->u.s.type_hash);
         memcpy(e712.domain_facts.primary_type_hash, tf->u.s.type_hash, 32);
         e712.domain_facts.has_primary_type_hash = true;
-        if (memcmp(tf->u.s.type_hash, k712_permit_eip2612, 32) == 0) {
-          e712.erc20_permit = ERC20_PERMIT_EIP2612;
-        } else if (memcmp(tf->u.s.type_hash, k712_permit_dai, 32) == 0) {
-          e712.erc20_permit = ERC20_PERMIT_DAI;
+        static const uint8_t* const token_types[] = {
+            NULL,
+            k712_permit_eip2612,
+            k712_permit_dai,
+            k712_transfer_authorization,
+            k712_receive_authorization,
+            k712_cancel_authorization,
+            k712_packed_op};
+        for (uint8_t i = 1; i <= TOKEN_ACCOUNT; ++i)
+          if (!memcmp(tf->u.s.type_hash, token_types[i], 32))
+            e712.token_action = i;
+        if (e712.token_candidate && token_reviewable() && !unbindable()) {
+          e712.domain_mode = e712.token_action == TOKEN_ACCOUNT ? DOMAIN_ACCOUNT
+                                                                : DOMAIN_TOKEN;
+          e712.domain_value_confirmed = true;
         }
         if (e712.domain_mode == DOMAIN_QUEUED) {
+          const uint8_t p2 = e712.permit2_candidate
+                                 ? permit2_mode(tf->u.s.type_hash)
+                                 : DOMAIN_RAW;
           /* Both type hashes include the exact primary name. */
           e712.safe_message =
               !memcmp(tf->u.s.type_hash, k712_safe_message_type, 32);
@@ -3098,13 +3485,11 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
             e712.domain_mode = DOMAIN_RAW;
             e712.queued = 0;
             e712.show_once = COUNT_SAFE;
-          } else if (permit2_type_ok()) {
-            /* The review replaces the queued screens; it names the Permit2
-             * contract and chain, which is the whole proven domain. */
-            e712.domain_mode = DOMAIN_PERMIT2;
+          } else if (p2) {
+            e712.domain_mode = p2;
+            tf->member_index = 1;
             e712.domain_value_confirmed = true;
             e712.queued = 0;
-            memzero(e712.queue, sizeof(e712.queue));
           } else if (!domain_flush()) {
             return false;
           }
@@ -3160,6 +3545,8 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
           (m->type.array_levels_count > 0 ||
            m->type.data_type ==
                EthereumTypedDataStructAck_EthereumDataType_STRUCT)) {
+        /* A nested name or version is not the domain's own. */
+        if (e712.domain_mode == DOMAIN_QUEUED && !domain_flush()) return false;
         const int index = domain_member_index(m->name);
         if (index < 5)
           e712.domain_facts.domain_present |=
@@ -3230,7 +3617,7 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
         }
         /* Canonical Permit2 is described in words (SRS-7.16 §3.7); its type
          * hash fixes this member's struct type, so it has no screen here. */
-        if (e712.domain_mode != DOMAIN_PERMIT2 &&
+        if (!permit2_fields() &&
             !review_approved(eip712_confirm_struct(&m->type)))
           return false;
         child->slot_base = f->slot_base + f->member_count;
@@ -3344,7 +3731,7 @@ static bool chunk_absorb(const Eip712FieldType* field, const uint8_t* bytes,
                          uint16_t len) {
   const bool text =
       field->data_type == EthereumTypedDataStructAck_EthereumDataType_STRING;
-  if (native_safe()) {
+  if (e712.domain_mode == DOMAIN_ACCOUNT || native_safe()) {
     if (!safe_bytes(bytes, len)) return false;
   } else {
     char type_name[EIP712_MAX_TYPE_NAME];
@@ -3463,7 +3850,7 @@ static bool chunk_begin(const Eip712FieldType* field,
   memzero(&e712.chunk, sizeof(e712.chunk));
   e712.chunk.total = ack->value_total_length;
   e712.chunk.showing = !text;
-  if (!text && !native_safe()) {
+  if (!text && !native_safe() && e712.domain_mode != DOMAIN_ACCOUNT) {
     char type_name[EIP712_MAX_TYPE_NAME];
     char path[EIP712_MAX_PATH];
     size_t budget;
@@ -3483,7 +3870,7 @@ static bool chunk_begin(const Eip712FieldType* field,
     if (!review_leaf_approval(field, ack->value.bytes, ack->value.size))
       return false;
   }
-  if (!native_safe() &&
+  if (!native_safe() && e712.domain_mode != DOMAIN_ACCOUNT &&
       !multisend_begin(field, ack->value.bytes, ack->value.size))
     return false;
   keccak_256_Init(&e712.hash);
@@ -3553,7 +3940,7 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
      * arrays still need their own screen because they have no leaf values.
      * Any other inner count has no screen, so no walk has it left to show. */
     if (e712.domain_mode == DOMAIN_QUEUED && !domain_flush()) return false;
-    if (len == 0 || arr->u.a.level_index == 0) {
+    if (!permit2_fields() && (len == 0 || arr->u.a.level_index == 0)) {
       if (!review_approved(eip712_confirm_array(arr, len))) return false;
     } else {
       eip712_stream_leaf_covered();
@@ -3592,6 +3979,12 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
     if ((e712.safe_message || e712.stack[0].member_index == 2) &&
         !safe_bytes(bytes, len))
       return false;
+  } else if (e712.domain_mode == DOMAIN_ACCOUNT ||
+             e712.domain_mode == DOMAIN_TOKEN || permit2_fields()) {
+    if (e712.domain_mode == DOMAIN_ACCOUNT && !safe_bytes(bytes, len))
+      return false;
+    /* The remaining values are reviewed from their signed encodings. */
+    e712.message_value_confirmed = true;
   } else {
     if (!review_leaf_approval(field, bytes, len)) return false;
     if (e712.root == 0 && e712.depth == 1 &&
@@ -3608,24 +4001,17 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
                              : EIP712_LEAF_CANCELLED))
       return false;
 
-    if (e712.domain_mode == DOMAIN_PERMIT2 && e712.root == 1) {
-      /* Canonical Permit2: captured from these bytes and described in words,
-       * every value, before signing; an unlimited allowance is stated there. */
-      permit2_capture(bytes, len);
-      e712.message_value_confirmed = true;
-    } else if (e712.domain_mode == DOMAIN_QUEUED && e712.root == 0 &&
-               domain_queue_leaf(field, bytes, len)) {
+    if (e712.domain_mode == DOMAIN_QUEUED && e712.root == 0 &&
+        domain_queue_leaf(field, bytes, len)) {
       /* Queued; shown in order if this does not prove to be Permit2. */
     } else {
       if (e712.domain_mode == DOMAIN_QUEUED && !domain_flush()) return false;
       /* Display and absorb from the SAME buffer: no second read can differ. */
       if (!review_approved(eip712_confirm_leaf(field, bytes, len)))
         return false;
-      if (e712.root == 1 && erc20_permit_reviewable()) {
-        erc20_permit_capture(bytes, len);
-        if (unlimited_permit_text(field, bytes, len))
-          e712.erc20_unlimited = true;
-      }
+      if (e712.root == 1 && token_reviewable() &&
+          unlimited_permit_text(field, bytes, len))
+        e712.erc20_unlimited = true;
     }
   }
   const Eip712Frame* f = &e712.stack[e712.depth - 1];

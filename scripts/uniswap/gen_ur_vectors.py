@@ -255,7 +255,7 @@ def v4_steps(inp, hooks, min_hop):
     params = [b.bytes_at(po + 32, 32 * k) for k in range(n)]
     acts = list(actions)
     SW_IN, SW_OUT, SETTLE, TAKE, TAKE_PORTION = 0x07, 0x09, 0x0b, 0x0e, 0x10
-    SW_IN_SINGLE, SETTLE_ALL, TAKE_ALL = 0x06, 0x0c, 0x0f
+    SW_IN_SINGLE, SW_OUT_SINGLE, SETTLE_ALL, TAKE_ALL = 0x06, 0x08, 0x0c, 0x0f
     if acts in ([SETTLE], [SETTLE, SETTLE]):
         # The router's whole balance, by the router: a non-zero one leaves a
         # credit nothing takes (the unlock reverts), a zero one pays nothing.
@@ -264,38 +264,36 @@ def v4_steps(inp, hooks, min_hop):
             q.addr(0)
             need(q.word(32) == CONTRACT_BALANCE and not q.boolean(64))
         return []
-    if acts == [SW_IN_SINGLE, SETTLE_ALL, TAKE_ALL] and not min_hop:
-        # ExactInputSingleParams(PoolKey(currency0, currency1, uint24 fee,
-        # int24 tickSpacing, hooks), bool zeroForOne, uint128 amountIn,
-        # uint128 amountOutMinimum, bytes hookData) at params + its first word.
-        q = Body(params[0])
-        sb = q.ofs(0)
-        c0, c1 = q.addr(sb), q.addr(sb + 32)
-        q.uint(sb + 64, 24)
-        q.int24(sb + 96)
-        h = q.addr(sb + 128)
-        zf = q.boolean(sb + 160)
-        amount = q.uint(sb + 192, 128)
-        limit = q.uint(sb + 224, 128)
-        need(len(q.bytes_at(sb, 256)) == 0)
-        need(amount != 0)
-        if h and h not in hooks:
-            need(len(hooks) < MAX_HOOKS)
-            hooks.append(h)
-        tin, tout = (c0, c1) if zf else (c1, c0)
-        settle, take = Body(params[1]), Body(params[2])
-        need(settle.addr(0) == tin and take.addr(0) == tout and tin != tout)
-        settle.word(32)
-        limit = max(limit, take.word(32))
-        return [step(V4_IN, tin, tout, MSG_SENDER, amount, limit, payer=tin != 0)]
-    shapes = [[SW_IN, SETTLE, TAKE], [SW_OUT, SETTLE, TAKE], [SETTLE, SW_IN, TAKE],
-              [SW_IN, SETTLE, TAKE_PORTION, TAKE], [SETTLE, SW_IN, TAKE_PORTION, TAKE]]
-    need(acts in shapes)
+    inputs = (SW_IN_SINGLE, SW_IN)
+    swaps = inputs + (SW_OUT_SINGLE, SW_OUT)
+    need(n in (3, 4))
+    prepaid = acts[0] == SETTLE
+    op = acts[1] if prepaid else acts[0]
+    need(op in inputs if prepaid else op in swaps and acts[1] in (SETTLE, SETTLE_ALL))
+    need(acts[-1] in (TAKE, TAKE_ALL))
+    if n == 4:
+        need(op in inputs and acts[-2:] == [TAKE_PORTION, TAKE])
     swap = fee = None
     settle = take = None
     for a, p in zip(acts, params):
         q = Body(p)
-        if a in (SW_IN, SW_OUT):
+        if a in (SW_IN_SINGLE, SW_OUT_SINGLE):
+            sb = q.ofs(0)
+            c0, c1 = q.addr(sb), q.addr(sb + 32)
+            q.uint(sb + 64, 24)
+            q.int24(sb + 96)
+            h = q.addr(sb + 128)
+            zf = q.boolean(sb + 160)
+            amount, limit = q.uint(sb + 192, 128), q.uint(sb + 224, 128)
+            hd = 288 if min_hop else 256
+            need(q.ofs(sb + hd) >= hd + 32 and not q.bytes_at(sb, hd))
+            if h and h not in hooks:
+                need(len(hooks) < MAX_HOOKS)
+                hooks.append(h)
+            tin, tout = (c0, c1) if zf else (c1, c0)
+            swap = step(V4_IN if a == SW_IN_SINGLE else V4_OUT, tin, tout,
+                        amount=amount, limit=limit)
+        elif a in (SW_IN, SW_OUT):
             # Exact{In,Out}putParams(currency, PathKey[] path, uint256[] minHopPriceX36,
             # uint128 amount, uint128 limit), abi-encoded as one dynamic struct;
             # UR 2.0 has no minHopPriceX36.
@@ -325,12 +323,23 @@ def v4_steps(inp, hooks, min_hop):
                     hooks.append(h)
             if a == SW_IN:
                 swap = step(V4_IN, cur, path[-1], amount=amount, limit=limit)
-                need(amount != 0 if acts[0] != SETTLE else amount == 0)
             else:
                 swap = step(V4_OUT, path[0], cur, amount=amount, limit=limit)
                 need(amount != 0)
         elif a == SETTLE:
             settle = (q.addr(0), q.word(32), q.boolean(64))
+        elif a == SETTLE_ALL:
+            need(len(p) == 64 and swap["amount"] > 0)
+            bound = 'amount' if op in inputs else 'limit'
+            swap[bound] = min(swap[bound], q.word(32))
+            settle = (q.addr(0), 0, True)
+        elif a == TAKE_ALL:
+            need(len(p) == 64)
+            if op in inputs:
+                swap['limit'] = max(swap['limit'], q.word(32))
+            else:
+                need(q.word(32) <= swap['amount'])
+            take = (q.addr(0), MSG_SENDER, 0)
         elif a == TAKE:
             take = (q.addr(0), q.addr(32), q.word(64))
         else:
@@ -338,9 +347,11 @@ def v4_steps(inp, hooks, min_hop):
     cur, amt, payer = settle
     if acts[0] == SETTLE:
         need(amt != 0 and not (payer and amt == CONTRACT_BALANCE))
+        need(swap['amount'] in (0, amt))
         swap['amount'] = amt
+        swap['prepaid'] = True
     else:
-        need(amt == 0)
+        need(amt == 0 and amount > 0)
     need(cur == swap['token_in'] and take[0] == swap['token_out'] and swap['token_in'] != swap['token_out'])
     need(take[2] == 0 or (swap['kind'] == V4_OUT and take[2] == swap['amount']))
     swap['recipient'] = take[1]
@@ -471,7 +482,12 @@ def summarize(steps, hooks, router, value):
             need(s['token_in'] != 0 and s['token_out'] != 0)
     for s in steps:
         if s['kind'] == WRAP:
-            need(is_router(s['recipient'], router) and (s['amount'] == CONTRACT_BALANCE or (eth and s['amount'] == value)))
+            need(is_router(s['recipient'], router))
+            if s['amount'] != CONTRACT_BALANCE and not (eth and s['amount'] == value):
+                need(s is steps[0] and eth and s['amount'] > 0)
+                direct_eth = [leg for leg in swaps if leg['token_in'] == 0]
+                need(all(leg.get('prepaid') for leg in direct_eth))
+                need(s['amount'] + sum(leg['amount'] for leg in direct_eth) == value)
     user = [s for s in swaps if s['payer']]
     need(len(xfers) <= 1)
     xfer = steps[xfers[0]] if xfers else None

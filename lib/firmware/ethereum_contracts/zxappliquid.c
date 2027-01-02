@@ -141,8 +141,12 @@ bool zx_confirmApproveLiquidity(uint32_t data_total,
     return false;
   }
 
+  char spender[64];
+  ethereum_format_spender(msg->chain_id, msg->data_initial_chunk.bytes + 16,
+                          spender);
   if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
-               "Uniswap LP Approval", "%s", amount_text))
+               "Uniswap LP Approval", "Allow %s to spend %s?", spender,
+               amount_text))
     return false;
 
   char pair_text[43] = {'0', 'x', '\0'};

@@ -3304,6 +3304,7 @@ class CertifiedMetadataTest : public SignedMetadataTest {
     clearsign_root_set_test_root(root_pub);
   }
   void TearDown() override {
+    signed_metadata_tokens_clear();
     clearsign_root_set_test_root(NULL);
     SignedMetadataTest::TearDown();
   }
@@ -3987,6 +3988,9 @@ std::vector<uint8_t> build_decoder_body(const std::vector<uint8_t>& router,
   return b;
 }
 
+// These are separate, signed 0x81 identities, independent of the router.
+void swap_identities(uint32_t chain, const std::vector<UrToken>& tokens);
+
 const std::vector<UrToken> kSwapTokens = {
     {"41b481c3d2e3960f8f312212adfeecf6ce7c35ef", "TOKA", 18},
     {"833589fcd6edb6e08f4c7c32d4f71b54bda02913", "USDC", 6},
@@ -4001,7 +4005,33 @@ void make_ur_msg(EthereumSignTx* msg, const std::vector<uint8_t>& router,
 
 }  // namespace
 
+TEST_F(CertifiedMetadataTest, SwapDoesNotUseDecoderAsTokenIdentity) {
+  const urv::Vec& v = base_permit_swap();
+  const auto router = ur_unhex(v.router);
+  signed_metadata_tokens_clear();
+  ASSERT_EQ(
+      METADATA_VERIFIED,
+      Process(envelope(
+          mint_cert(8453, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW, EXPECTED_SLOT3_PUB),
+          sign_body(build_decoder_body(router, 8453, kSwapTokens)))));
+  EthereumSignTx msg;
+  make_ur_msg(&msg, router, ur_unhex(v.calldata));
+  ASSERT_TRUE(signed_metadata_matches_tx(&msg));
+  std::vector<Shown> got;
+  ASSERT_TRUE(signed_metadata_build_ur_review(
+      signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
+  ASSERT_FALSE(got.empty());
+  EXPECT_EQ(got[0].body,
+            "Swap 366279323182464682886 base units for at least "
+            "17411440 base units\nTo this wallet");
+  EXPECT_EQ(got.at(1).body,
+            "unknown token\n0x41b481c3D2e3960F8f312212AdfeeCF6Ce7C35EF");
+  EXPECT_EQ(got.at(2).body,
+            "unknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
+}
+
 TEST_F(CertifiedMetadataTest, UniswapSwapReviewsWhoWhatLimitsFromCalldata) {
+  swap_identities(8453, kSwapTokens);
   const urv::Vec& v = base_permit_swap();
   ASSERT_FALSE(v.calldata.empty());
   std::vector<uint8_t> router = ur_unhex(v.router);
@@ -4024,12 +4054,13 @@ TEST_F(CertifiedMetadataTest, UniswapSwapReviewsWhoWhatLimitsFromCalldata) {
   ethereum_address_checksum(router.data(), r + 2, false, 8453);
   std::vector<std::pair<std::string, std::string>> want = {
       {"Uniswap",
-       "Swap 366.279323182464682886 TOKA for at least 17.41144 USDC"},
-      {"Limits", "You spend\n366.279323182464682886 TOKA"},
-      {"Limits", "You receive at least\n17.41144 USDC"},
+       "Swap 366.279323182464682886 TOKA for at least 17.41144 USDC\n"
+       "To this wallet"},
       {"Allowance",
-       "This router may spend up to UNLIMITED TOKA until 2026-11-02 UTC"},
-      {"Contract", std::string("execute\n") + r},
+       "Allow this router to spend UNLIMITED TOKA until 2026-11-02 22:37:12 "
+       "UTC\n"
+       "Nonce 81\nUse signature by 2026-10-03 22:39:12 UTC"},
+      {"Router", std::string(r) + "\nSwap by 2026-10-03 22:39:12 UTC"},
       {"KeepKey ClearSign",
        "Described by Test Delegate A9531B9D\ncertified by KeepKey"},
   };
@@ -4056,6 +4087,7 @@ TEST_F(CertifiedMetadataTest, UniswapSwapReviewsWhoWhatLimitsFromCalldata) {
  * its whole address on its own screen. Nothing is invented. */
 TEST_F(CertifiedMetadataTest,
        UniswapSwapWithATokenTheEntryDoesNotNameIsShownByAddress) {
+  swap_identities(8453, {kSwapTokens[1]});
   const urv::Vec& v = base_permit_swap();
   std::vector<uint8_t> router = ur_unhex(v.router);
   std::vector<uint8_t> data = ur_unhex(v.calldata);
@@ -4070,25 +4102,19 @@ TEST_F(CertifiedMetadataTest,
   std::vector<Shown> got;
   ASSERT_TRUE(signed_metadata_build_ur_review(
       signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
-  // USDC is named by the entry; the other token is not, and is not in the
-  // device's table on Base.
-  ASSERT_GE(got.size(), 6u);
+  // Only the output token has a separate signed identity.
+  ASSERT_EQ(got.size(), 5u);
   EXPECT_EQ(got[0].body,
-            "Swap 366279323182464682886 units of unverified token for at "
-            "least 17.41144 USDC");
+            "Swap 366279323182464682886 base units for at least "
+            "17.41144 USDC\nTo this wallet");
+  EXPECT_EQ(got[1].title, "Token you spend");
   EXPECT_EQ(got[1].body,
-            "You spend\n366279323182464682886 units of "
-            "unverified token");
-  EXPECT_EQ(got[4].title, "Token allowed");
-  EXPECT_EQ(got[4].body, got[3].body);
-  EXPECT_EQ(got[5].title, "Allowance");
-  EXPECT_EQ(got[5].body,
-            "This router may spend up to UNLIMITED units of "
-            "unverified token until 2026-11-02 UTC");
-  EXPECT_EQ(got[3].title, "Token you spend");
-  EXPECT_EQ(
-      got[3].body,
-      "Not identified by KeepKey\n0x41b481c3D2e3960F8f312212AdfeeCF6Ce7C35EF");
+            "unknown token\n0x41b481c3D2e3960F8f312212AdfeeCF6Ce7C35EF");
+  EXPECT_EQ(got[2].title, "Allowance");
+  EXPECT_EQ(got[2].body,
+            "Allow this router to spend UNLIMITED base units until "
+            "2026-11-02 22:37:12 UTC\nNonce 81\n"
+            "Use signature by 2026-10-03 22:39:12 UTC");
 }
 
 /* An entry naming no token at all: both tokens are shown by address with raw
@@ -4109,14 +4135,13 @@ TEST_F(CertifiedMetadataTest,
   std::vector<Shown> got;
   ASSERT_TRUE(signed_metadata_build_ur_review(
       signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
-  ASSERT_GE(got.size(), 6u);
+  ASSERT_EQ(got.size(), 6u);
   EXPECT_EQ(got[0].body,
-            "Swap 366279323182464682886 units of unverified token for at "
-            "least 17411440 units of unverified token");
-  EXPECT_EQ(got[4].title, "Token you receive");
-  EXPECT_EQ(
-      got[4].body,
-      "Not identified by KeepKey\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
+            "Swap 366279323182464682886 base units for at "
+            "least 17411440 base units\nTo this wallet");
+  EXPECT_EQ(got[2].title, "Output token");
+  EXPECT_EQ(got[2].body,
+            "unknown token\n0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
 }
 
 /* The widest amount there is, 78 digits, with the longest unit text. */
@@ -4142,8 +4167,8 @@ TEST_F(CertifiedMetadataTest, UniswapSwapShowsAMaximumWidthUnnamedAmount) {
       signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
   EXPECT_EQ(got[0].body,
             "Swap 115792089237316195423570985008687907853269984665640564039457"
-            "584007913129639935 units of unverified token for at least "
-            "17411440 units of unverified token");
+            "584007913129639935 base units for at least "
+            "17411440 base units\nTo this wallet");
 }
 
 /* Ahead of a typed-data request (a Permit2 PermitSingle), a certified 0x07
@@ -4349,6 +4374,7 @@ TEST_F(CertifiedMetadataTest, UniswapCallPastTheOldBufferIsReviewed) {
   if (!want.in_is_eth) tokens.push_back({hex_of(want.token_in, 20), "TOKA", 6});
   if (!want.out_is_eth)
     tokens.push_back({hex_of(want.token_out, 20), "TOKB", 18});
+  swap_identities(8453, tokens);
   auto e = envelope(
       mint_cert(8453, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW, EXPECTED_SLOT3_PUB),
       sign_body(build_decoder_body(router, 8453, tokens)));
@@ -4378,7 +4404,7 @@ TEST_F(CertifiedMetadataTest, UniswapCallPastTheOldBufferIsReviewed) {
                                               collect_shown, &got));
   ASSERT_FALSE(got.empty());
   EXPECT_EQ(got[0].title, "Uniswap");
-  EXPECT_EQ(0u, got.at(5).body.find("1.60% of one leg's output to\n"));
+  EXPECT_EQ(0u, got.at(2).body.find("1.60% of one leg's output to\n"));
 }
 
 /* D-019/D-021: real UR 2.1.2 V4 swaps on Base, a plain one and one through a
@@ -4409,6 +4435,7 @@ void review_v4_call(bool hooked, std::vector<Shown>* got) {
   if (!want.in_is_eth) tokens.push_back({hex_of(want.token_in, 20), "TOKA", 6});
   if (!want.out_is_eth)
     tokens.push_back({hex_of(want.token_out, 20), "TOKB", 18});
+  swap_identities(8453, tokens);
   auto e = envelope(
       mint_cert(8453, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW, EXPECTED_SLOT3_PUB),
       sign_body(build_decoder_body(router, 8453, tokens)));
@@ -4474,80 +4501,76 @@ TEST_F(CertifiedMetadataTest,
        UniswapV4OnEveryListedRouterIsReviewedOnItsChain) {
   /* Every screen of the first such call per router, title and full body.
    * TOKA / TOKB are the test's identities (6 and 18 decimals), not the
-   * tokens' own. */
+   * tokens' own. The device table takes precedence for Ethereum USDT. */
   const std::map<std::string, std::vector<std::pair<std::string, std::string>>>
       screens = {
           {"23617e59a5925b2a4bf75d73ff6711cd0b29de85",  // Ethereum UR 2.1.2
            {{"Uniswap",
-             "Swap 0.001 ETH for at least 2579.065420826155348709 TOKB"},
-            {"Limits", "You spend\n0.001 ETH"},
-            {"Limits", "Output at least\n2579.065420826155348709 TOKB"},
-            {"Recipient",
-             "Output goes to\n0x5f46E5fF883eA67ea5Cc92E77ED32a90dae27170\n"
+             "Swap 0.001 ETH for at least 2579.065420826155348709 TOKB\n"
+             "To 0x5f46E5fF883eA67ea5Cc92E77ED32a90dae27170\n"
              "NOT this wallet"},
-            {"Contract", "execute\n0x23617e59A5925b2A4Bf75d73ff6711cD0b29De85"},
+            {"Router",
+             "0x23617e59A5925b2A4Bf75d73ff6711cD0b29De85\n"
+             "Swap by 2026-10-17 20:11:13 UTC"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
           {"4c82d1fbfe28c977cbb58d8c7ff8fcf9f70a2cca",  // Ethereum UR 2.1.1
            {{"Uniswap",
              "Swap 0.151916760629316603 ETH for at least "
-             "0.000000000305960247 TOKB"},
-            {"Limits", "You spend\n0.151916760629316603 ETH"},
-            {"Limits", "Output at least\n0.000000000305960247 TOKB"},
-            {"Recipient",
-             "Output goes to\n0x909Ef6B32DfDc12CA86aA710b54c991af3C5F82E\n"
+             "305.960247 USDT\n"
+             "To 0x909Ef6B32DfDc12CA86aA710b54c991af3C5F82E\n"
              "NOT this wallet"},
-            {"Contract", "execute\n0x4C82D1fBFe28C977cBB58D8C7FF8FCF9F70a2cCA"},
+            {"Router",
+             "0x4C82D1fBFe28C977cBB58D8C7FF8FCF9F70a2cCA\n"
+             "Swap by 2026-05-29 19:17:23 UTC"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
           {"66a9893cc07d91d95644aedd05d03f95e1dba8af",  // Ethereum UR 2.0
-           {{"Uniswap", "Swap 1.3 ETH for at least 0.000000003293705049 TOKB"},
-            {"Limits", "You spend\n1.3 ETH"},
-            {"Limits", "Output at least\n0.000000003293705049 TOKB"},
-            {"Recipient",
-             "Output goes to\n0x141D9959cAe3853b035000490C03991eB70Fc4aC\n"
+           {{"Uniswap",
+             "Swap 1.3 ETH for at least 3293.705049 USDT\n"
+             "To 0x141D9959cAe3853b035000490C03991eB70Fc4aC\n"
              "NOT this wallet"},
             {"Fee",
              "0.25% of router balance to\n"
              "0x000000fee13a103A10D593b9AE06b3e05F2E7E1c"},
-            {"Contract", "execute\n0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af"},
+            {"Router",
+             "0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af\n"
+             "Swap by 2025-05-30 17:14:27 UTC"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
           {"6ff5693b99212da76ad316178a184ab56d299b43",  // Base UR 2.0
            {{"Uniswap",
              "Swap at most 10000000000 TOKA for at least "
-             "0.000000000008292364 TOKB"},
-            {"Limits", "You spend at most\n10000000000 TOKA"},
-            {"Limits", "Output at least\n0.000000000008292364 TOKB"},
-            {"Recipient",
-             "Output goes to\n0x141D9959cAe3853b035000490C03991eB70Fc4aC\n"
+             "0.000000000008292364 TOKB\n"
+             "To 0x141D9959cAe3853b035000490C03991eB70Fc4aC\n"
              "NOT this wallet"},
             {"Allowance",
-             "This router may spend up to UNLIMITED TOKA until "
-             "2026-05-02 UTC"},
-            {"Contract", "execute\n0x6fF5693b99212Da76ad316178A184AB56D299b43"},
+             "Allow this router to spend UNLIMITED TOKA until "
+             "2026-05-02 18:20:16 UTC\nNonce 1\nUse signature by 2026-04-02 "
+             "18:50:16 UTC"},
+            {"Router",
+             "0x6fF5693b99212Da76ad316178A184AB56D299b43\n"
+             "Swap by 2026-04-02 18:50:28 UTC"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
           {"2d01411773c8c24805306e89a41f7855c3c4fe65",  // Arbitrum UR 2.1.2
            {{"Uniswap",
-             "Swap 0.00102 ETH for at least 0.000000000002399249 TOKB"},
-            {"Limits", "You spend\n0.00102 ETH"},
-            {"Limits", "Output at least\n0.000000000002399249 TOKB"},
-            {"Recipient",
-             "Output goes to\n0x3Df0742385a6F0688fB6B12a7C25dC7A9E6aAEbe\n"
+             "Swap 0.00102 ETH for at least 0.000000000002399249 TOKB\n"
+             "To 0x3Df0742385a6F0688fB6B12a7C25dC7A9E6aAEbe\n"
              "NOT this wallet"},
-            {"Contract", "execute\n0x2d01411773c8C24805306E89A41F7855C3c4Fe65"},
+            {"Router",
+             "0x2d01411773c8C24805306E89A41F7855C3c4Fe65\n"
+             "Swap by 2026-10-17 19:37:17 UTC"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
           {"a51afafe0263b40edaef0df8781ea9aa03e381a3",  // Arbitrum UR 2.0
            {{"Uniswap",
-             "Swap 19.3023 TOKA for at least 2.691975216520974078 TOKB"},
-            {"Limits", "You spend\n19.3023 TOKA"},
-            {"Limits", "Output at least\n2.691975216520974078 TOKB"},
-            {"Recipient",
-             "Output goes to\n0x041e9e88288C0C62B8549C50A759a74a1a65b6b7\n"
+             "Swap 19.3023 TOKA for at least 2.691975216520974078 TOKB\n"
+             "To 0x041e9e88288C0C62B8549C50A759a74a1a65b6b7\n"
              "NOT this wallet"},
-            {"Contract", "execute\n0xA51afAFe0263b40EdaEf0Df8781eA9aa03E381a3"},
+            {"Router",
+             "0xA51afAFe0263b40EdaEf0Df8781eA9aa03E381a3\n"
+             "Swap by 2026-10-17 18:44:47 UTC"},
             {"KeepKey ClearSign",
              "Described by Test Delegate A9531B9D\ncertified by KeepKey"}}},
       };
@@ -4576,6 +4599,7 @@ TEST_F(CertifiedMetadataTest,
     for (int other = 0; other < 2; other++) {
       // other: an entry certified for chain 10, sent with this tx's chain.
       const uint32_t chain = other ? 10 : x.chain;
+      swap_identities(chain, tokens);
       auto e = envelope(mint_cert(chain, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW,
                                   EXPECTED_SLOT3_PUB),
                         sign_body(build_decoder_body(router, chain, tokens)));
@@ -4626,9 +4650,18 @@ TEST_F(CertifiedMetadataTest,
         got.clear();
         ASSERT_TRUE(signed_metadata_build_ur_review(
             &zero, "Test Delegate", "A9531B9D", collect_shown, &got));
-        EXPECT_EQ(got.at(4).body,
-                  "This router may spend up to UNLIMITED TOKA "
-                  "until the execution block ends");
+        EXPECT_EQ(got.at(1).body,
+                  "Allow this router to spend UNLIMITED TOKA "
+                  "until the execution block ends\nNonce 1\n"
+                  "Use signature by 2026-04-02 18:50:16 UTC");
+        zero.ur.permit_expiration = (UINT64_C(1) << 48) - 1;
+        memset(zero.ur_plan.signature_deadline, 0xff, 32);
+        got.clear();
+        ASSERT_TRUE(signed_metadata_build_ur_review(
+            &zero, "Test Delegate", "A9531B9D", collect_shown, &got));
+        EXPECT_EQ(got.at(1).body,
+                  "Allow this router to spend UNLIMITED TOKA "
+                  "with no end date\nNonce 1\nSignature has no end date");
       }
     }
     done.insert(x.router);
@@ -4665,7 +4698,7 @@ TEST_F(CertifiedMetadataTest,
                                          collect_shown, &got))
       return false;
     for (const auto& s : got)
-      if (s.title == "Recipient") *body = s.body;
+      if (s.title == "Uniswap") *body = s.body;
     return true;
   };
   std::string body;
@@ -4673,10 +4706,14 @@ TEST_F(CertifiedMetadataTest,
   EXPECT_FALSE(recipient_screen(&body)) << "no signing account: refused";
   signed_metadata_set_account(RECIPIENT);
   ASSERT_TRUE(recipient_screen(&body));
-  EXPECT_EQ(body, std::string("Output goes to\n") + who + "\n(this wallet)");
+  EXPECT_EQ(body, std::string("Swap 0.000000000000000001 ETH for at least "
+                              "0.000000000000000001 ETH\nTo ") +
+                      who + "\n(this wallet)");
   signed_metadata_set_account(CONTRACT_A);
   ASSERT_TRUE(recipient_screen(&body));
-  EXPECT_EQ(body, std::string("Output goes to\n") + who + "\nNOT this wallet");
+  EXPECT_EQ(body, std::string("Swap 0.000000000000000001 ETH for at least "
+                              "0.000000000000000001 ETH\nTo ") +
+                      who + "\nNOT this wallet");
   signed_metadata_clear();
   EXPECT_FALSE(recipient_screen(&body)) << "cleared with the metadata";
 }
@@ -4712,6 +4749,13 @@ MetadataClassification add_identity(const std::vector<uint8_t>& e) {
   return signed_metadata_add_token_identity(e.data(), e.size());
 }
 
+void swap_identities(uint32_t chain, const std::vector<UrToken>& tokens) {
+  signed_metadata_tokens_clear();
+  for (const auto& t : tokens)
+    ASSERT_EQ(METADATA_VERIFIED, add_identity(identity_entry(
+                                     chain, t.address, t.decimals, t.symbol)));
+}
+
 std::string token_amount(uint64_t value, const std::string& token,
                          uint64_t chain, bool native = false) {
   uint8_t amount[32] = {0};
@@ -4743,6 +4787,123 @@ class TokenIdentityTest : public CertifiedMetadataTest {
   }
 };
 }  // namespace
+
+// The maximum that a swap can consume and the amount a wallet loses are
+// different when the input was sent up front. Test the first screen itself.
+namespace {
+enum class Funding { Wrap, Native, Pull };
+
+void refundScreens(Funding way, bool exact_in) {
+  const bool native = way == Funding::Native, pull = way == Funding::Pull;
+  const std::string unit = pull ? "USDC" : "ETH";
+  const auto input =
+      ur_unhex(pull ? kBaseUsdc : "4200000000000000000000000000000000000006");
+  const auto output = ur_unhex("1234567890123456789012345678901234567890");
+  swap_identities(
+      8453, {{kBaseUsdc, "USDC", 6}, {hex_of(output.data(), 20), "TOK", 0}});
+  static SignedMetadata md;
+  memset(&md, 0, sizeof(md));
+  md.version = METADATA_VERSION_DECODER;
+  md.chain_id = 8453;
+  memcpy(md.contract_address,
+         ur_unhex("d6145b2d3f379919e8cdeda7b97e37c4b2ca9c40").data(), 20);
+  strcpy(md.title, "Uniswap");
+  auto& plan = md.ur_plan;
+  UrStep pay{}, swap{}, refund{};
+  pay.kind = pull ? UR_PERMIT2_TRANSFER_FROM : UR_WRAP_ETH;
+  pay.recipient[19] = UR_RECIPIENT_ADDRESS_THIS;
+  if (pull) memcpy(pay.token_in, input.data(), 20);
+  swap.kind = native ? (exact_in ? UR_V4_SWAP_EXACT_IN : UR_V4_SWAP_EXACT_OUT)
+                     : (exact_in ? UR_V3_SWAP_EXACT_IN : UR_V3_SWAP_EXACT_OUT);
+  if (!native) memcpy(swap.token_in, input.data(), 20);
+  memcpy(swap.token_out, output.data(), 20);
+  swap.recipient[19] = UR_RECIPIENT_MSG_SENDER;
+  const uint64_t one = pull ? 1000000 : UINT64_C(1000000000000000000);
+  for (int i = 0; i < 8; i++) {
+    pay.amount[31 - i] = (2 * one) >> (8 * i);
+    (exact_in ? swap.amount : swap.limit)[31 - i] = one >> (8 * i);
+  }
+  (exact_in ? swap.limit : swap.amount)[31] = 25;
+  if (!pull) memcpy(md.tx_value, pay.amount, 32);
+  refund.kind = way == Funding::Wrap ? UR_UNWRAP_WETH : UR_SWEEP;
+  refund.recipient[19] = UR_RECIPIENT_MSG_SENDER;
+  if (pull) memcpy(refund.token_in, input.data(), 20);
+  auto review = [&](bool maximum, bool unused, unsigned tokens = 25) {
+    ASSERT_TRUE(ur_summarize(&plan, md.contract_address, md.tx_value, &md.ur));
+    EXPECT_EQ(md.ur.maximum_in, maximum);
+    EXPECT_EQ(md.ur.unreturned, unused);
+    std::vector<Shown> got;
+    ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test", "12345678",
+                                                collect_shown, &got));
+    const std::string amount =
+        (maximum ? "at most " : "") + std::string("2 ") + unit;
+    EXPECT_EQ(got.at(0).body,
+              "Swap " + amount + " for " + (exact_in ? "at least " : "") +
+                  std::to_string(tokens) + " TOK\nTo this wallet" +
+                  (unused ? "\nUnused " + unit + " is not returned" : ""));
+  };
+  if (!native) plan.steps[plan.n++] = pay;
+  const unsigned at = plan.n;
+  plan.steps[plan.n++] = swap;
+  review(false, true);
+  plan.steps[plan.n++] = refund;
+  review(true, false);
+
+  plan.steps[at + 1].recipient[0] ^= 1;
+  EXPECT_FALSE(ur_summarize(&plan, md.contract_address, md.tx_value, &md.ur));
+  // A different balance returned to the same recipient cannot refund this
+  // input.
+  plan.steps[at + 1] = refund;
+  plan.steps[at + 1].kind = native || pull ? UR_UNWRAP_WETH : UR_SWEEP;
+  review(false, true);
+  plan.steps[at] = refund;
+  plan.steps[at + 1] = swap;
+  review(false, true);
+
+  if (pull) {
+    // When the swap pulls its own debt the user need not prepay the cap.
+    plan.n = 1;
+    plan.steps[0] = swap;
+    plan.steps[0].payer_is_user = true;
+    memcpy(plan.steps[0].limit, pay.amount, 32);
+    review(true, false);
+  } else if (exact_in) {
+    plan.n = at + 1;
+    plan.steps[at] = swap;
+    memcpy(plan.steps[at].amount, pay.amount, 32);
+    review(false, false);
+    memset(plan.steps[at].amount, 0, 32);
+    plan.steps[at].amount[0] = 0x80;
+    review(false, false);
+
+    // Two halves spend the full value. With the second leg smaller, a
+    // return before that leg is too early to cover the remainder.
+    plan.steps[at] = swap;
+    plan.steps[plan.n++] = swap;
+    review(false, false, 50);
+    plan.steps[at + 1].amount[24]--;
+    review(false, true, 50);
+    plan.steps[plan.n++] = refund;
+    review(true, false, 50);
+    std::swap(plan.steps[at + 1], plan.steps[at + 2]);
+    review(false, true, 50);
+  }
+}
+}  // namespace
+
+TEST_F(TokenIdentityTest, ReturnOfPrepaidExactOutput) {
+  for (auto way : {Funding::Wrap, Funding::Native, Funding::Pull}) {
+    SCOPED_TRACE(static_cast<int>(way));
+    refundScreens(way, false);
+  }
+}
+
+TEST_F(TokenIdentityTest, ReturnOfUnusedNativeExactInput) {
+  for (auto way : {Funding::Wrap, Funding::Native}) {
+    SCOPED_TRACE(static_cast<int>(way));
+    refundScreens(way, true);
+  }
+}
 
 TEST_F(TokenIdentityTest, InvalidSigningStartConsumesIdentities) {
   kk_test_board_init();
@@ -4983,29 +5144,35 @@ TEST_F(TokenIdentityTest, TokenIdentityNamesPathAndUniswapTokens) {
   std::vector<Shown> got;
   ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
                                               collect_shown, &got));
-  ASSERT_GE(got.size(), 3u);
-  EXPECT_EQ(got[2].body, "You receive at least\n1.5 USDC");
-  for (const auto& s : got) EXPECT_NE(s.title, "Token you receive");
+  ASSERT_EQ(got.size(), 3u);
+  EXPECT_EQ(
+      got[0].body,
+      "Swap 0.000000000000000001 ETH for at least 1.5 USDC\nTo this wallet");
+  for (const auto& s : got) EXPECT_NE(s.title, "Output token");
   md.ur.maximum_in = md.ur.minimum_out = true;
   got.clear();
   ASSERT_TRUE(
       signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
-  EXPECT_EQ(got.at(1).body, "You spend at most\n0.000000000000000001 ETH");
-  md.ur.maximum_in = md.ur.minimum_out = false;
-  md.ur.exact_in = false;
+  EXPECT_EQ(got.at(0).body,
+            "Swap at most 0.000000000000000001 ETH for at least 1.5 USDC\nTo "
+            "this wallet");
+  md.ur.minimum_out = false;
+  md.ur.exact_in = false;  // direct payment, so maximum_in stays true
   got.clear();
   ASSERT_TRUE(
       signed_metadata_build_ur_review(&md, "", "", collect_shown, &got));
-  EXPECT_EQ(got.at(0).body,
-            "Swap at most 0.000000000000000001 ETH for 1.5 USDC");
-  EXPECT_EQ(got.at(2).body, "You receive\n1.5 USDC");
+  EXPECT_EQ(
+      got.at(0).body,
+      "Swap at most 0.000000000000000001 ETH for 1.5 USDC\nTo this wallet");
   md.ur.minimum_out = true;
   md.chain_id = 10;
   got.clear();
   ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
                                               collect_shown, &got));
-  EXPECT_EQ(got[2].body,
-            "You receive at least\n1500000 units of unverified token");
+  EXPECT_EQ(got[0].body,
+            "Swap at most 0.000000000000000001 ETH for at least 1500000 base "
+            "units\nTo this wallet");
+  EXPECT_EQ(got[1].body, std::string("unknown token\n0x") + checksummed);
 }
 
 /* A real exact-output swap on Ethereum UR 1.2 (0x0b11139a...: 0.59 ETH for
@@ -5045,11 +5212,12 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
       signed_metadata_get(), "Test Delegate", "A9531B9D", collect_shown, &got));
   const std::vector<std::pair<std::string, std::string>> want = {
       {"Uniswap",
-       "Swap at most 0.591976099483018075 ETH for at least 1500 USDT"},
-      {"Limits", "You spend at most\n0.591976099483018075 ETH"},
-      {"Limits", "You receive at least\n1500 USDT"},
+       "Swap at most 0.591976099483018075 ETH for at least 1500 USDT\nTo this "
+       "wallet"},
       {"Fee", "3.75 USDT to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c"},
-      {"Contract", "execute\n0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD"},
+      {"Router",
+       "0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD\nSwap by 2024-08-08 "
+       "22:03:59 UTC"},
       {"KeepKey ClearSign",
        "Described by Test Delegate A9531B9D\ncertified by KeepKey"},
   };
@@ -5063,7 +5231,7 @@ TEST_F(CertifiedMetadataTest, UniswapTransferFeeIsShownAsAnAmount) {
   got.clear();
   ASSERT_TRUE(signed_metadata_build_ur_review(&md, "Test Delegate", "A9531B9D",
                                               collect_shown, &got));
-  EXPECT_EQ(got.at(3).body,
+  EXPECT_EQ(got.at(1).body,
             "115792089237316195423570985008687907853269984665640564"
             "039457584007913129.639935 USDT "
             "to\n0x000000fee13a103A10D593b9AE06b3e05F2E7E1c");
@@ -5293,8 +5461,7 @@ TEST(ApproveNameReply, ADerOnlyReplyIsASignature) {
   EXPECT_TRUE(replyHasSignature(r));
 }
 
-/* The name gets a screen of its own right after the approve screen, which
- * stays exactly the 7.16 one: the full spender address on one page. */
+/* The certified name follows the approval with the full address. */
 TEST_F(ApproveNameTest, VerifiedNameForTheSpenderIsShownAfterIt) {
   const EthereumSignTx msg = usdcTx(kCowApprove);
   const auto record = Record(1, kCowRelayer, "CoW Protocol");
@@ -5311,8 +5478,7 @@ TEST_F(ApproveNameTest, VerifiedNameForTheSpenderIsShownAfterIt) {
   EXPECT_EQ(plain.bodies, named.bodies);
   ASSERT_GT(at, 0u);
   EXPECT_EQ("Approve", named.titles[at - 1]);
-  EXPECT_EQ(std::string("Approve withdrawal of up to 25000 USDC by ") +
-                kCowRelayerText + "?",
+  EXPECT_EQ(std::string("Allow ") + kCowRelayerText + " to spend 25000 USDC?",
             named.bodies[at - 1]);
   ASSERT_FALSE(plain.signature.empty());
   EXPECT_EQ(plain.signature, named.signature);
@@ -5513,8 +5679,8 @@ TEST_F(ApproveNameTest, ProductionNameRecordsNameOnlyTheirSpenderOnTheirChain) {
   ASSERT_GT(at, 0u);
   EXPECT_EQ("Approve", named.titles[at - 1]);
   EXPECT_EQ(
-      "Approve withdrawal of up to 25000 USDC by "
-      "0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af?",
+      "Allow Uniswap Router 0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af "
+      "to spend 25000 USDC?",
       named.bodies[at - 1]);
   ASSERT_FALSE(named.signature.empty());
   EXPECT_EQ(plain.signature, named.signature);
@@ -5614,6 +5780,7 @@ ChunkedRun signU04(int yes) {
   set_advanced_mode_for_test(false);
   const std::vector<uint8_t> data = ur_unhex(kU04Calldata);
   EXPECT_EQ(1380u, data.size());
+  swap_identities(1, {{kLink, "LINK", 18}});
   auto e = envelope(
       mint_cert(1, CLEARSIGN_USAGE_MAY_SUPPRESS_RAW, EXPECTED_SLOT3_PUB),
       sign_body(
@@ -5650,7 +5817,7 @@ ChunkedRun signU04(int yes) {
   }
   const auto bodies = kkconfirm_capture_finish();
   run.titles = kkconfirm_captured_titles();
-  EXPECT_EQ(7u, bodies.size());
+  EXPECT_EQ(6u, bodies.size()) << ::testing::PrintToString(run.titles);
   if (!bodies.empty())
     EXPECT_NE(std::string::npos,
               bodies.back().find("paying up to 0.00343336920912 ETH for gas?"));
@@ -5824,15 +5991,19 @@ TEST_F(CertifiedPortalsTest, InvalidOrderCannotFallBackToRawSigning) {
 }
 
 TEST_F(CertifiedMetadataTest, UniswapPastTheFirstChunkIsReviewedBeforeTheFee) {
-  ChunkedRun run = signU04(7);
+  ChunkedRun run = signU04(6);
   ASSERT_EQ(0, run.code) << run.message;
   EXPECT_EQ(356u, run.asked);
   EXPECT_TRUE(run.before_tail.empty())
       << "shown before the whole call was in: "
       << ::testing::PrintToString(run.before_tail);
-  ASSERT_EQ(7u, run.titles.size()) << ::testing::PrintToString(run.titles);
+  ASSERT_EQ(6u, run.titles.size()) << ::testing::PrintToString(run.titles);
+  EXPECT_EQ(
+      (std::vector<std::string>{"Uniswap", "Allowance 1/2", "Allowance 2/2",
+                                "Router", "KeepKey ClearSign", "Transaction"}),
+      run.titles);
   EXPECT_EQ("Uniswap", run.titles.front());
-  EXPECT_EQ("KeepKey ClearSign", run.titles[5]);
+  EXPECT_EQ("KeepKey ClearSign", run.titles[4]);
   EXPECT_EQ("Transaction", run.titles.back());
   EXPECT_EQ(1, std::count(run.titles.begin(), run.titles.end(), "Transaction"));
   EXPECT_TRUE(run.signed_);
@@ -5840,9 +6011,9 @@ TEST_F(CertifiedMetadataTest, UniswapPastTheFirstChunkIsReviewedBeforeTheFee) {
 
 TEST_F(CertifiedMetadataTest,
        UniswapPastTheFirstChunkDeclinedAtTheFeeIsNotSigned) {
-  ChunkedRun run = signU04(6);  // the swap approved, the fee screen declined
+  ChunkedRun run = signU04(5);  // the swap approved, the fee screen declined
   EXPECT_EQ(FailureType_Failure_ActionCancelled, run.code) << run.message;
-  ASSERT_EQ(7u, run.titles.size()) << ::testing::PrintToString(run.titles);
+  ASSERT_EQ(6u, run.titles.size()) << ::testing::PrintToString(run.titles);
   EXPECT_EQ("Transaction", run.titles.back());
   EXPECT_FALSE(run.signed_);
 }

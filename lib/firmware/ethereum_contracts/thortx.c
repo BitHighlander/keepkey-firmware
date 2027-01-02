@@ -56,9 +56,9 @@ static bool thor_formatUnknownAssetAmount(const uint8_t word[32], char* out,
 }
 
 /* Format msg->to as lowercase hex string (40 chars + NUL) */
-static void thor_format_to_addr(const EthereumSignTx* msg, char out[41]) {
+static void thor_format_to_addr(const uint8_t address[20], char out[41]) {
   for (uint32_t i = 0; i < 20; i++) {
-    snprintf(&out[i * 2], 3, "%02x", msg->to.bytes[i]);
+    snprintf(&out[i * 2], 3, "%02x", address[i]);
   }
   out[40] = '\0';
 }
@@ -70,73 +70,60 @@ static void thor_format_to_addr(const EthereumSignTx* msg, char out[41]) {
  *     reverts; a native deposit forwards msg.value and ignores the amount.
  *   V6 (THORChain_RouterV6 on Avalanche and Base): expiration 0 means no
  *     expiry; a native deposit requires msg.value == amount or reverts. */
-typedef enum { THOR_KIND_CLASSIC, THOR_KIND_V6 } ThorRouterKind;
+typedef enum {
+  THOR_UNKNOWN,
+  THOR_KIND_CLASSIC,
+  THOR_KIND_V6,
+  MAYA_CLASSIC
+} ThorRouterKind;
 
-/* Routers pinned by (chain_id, address). Each address is an identity on ONE
- * chain; the same address elsewhere may hold unrelated attacker code, so a
- * host-selected chain_id cannot borrow the trusted router UX, and no chain_id
- * means no router: a pin is never inherited from a default. */
-typedef struct {
-  uint32_t chain_id;
-  const char* address;
-  ThorRouterKind kind;
-} ThorRouterPin;
-
-static const ThorRouterPin thor_router_pins[] = {
-    {1, THOR_ROUTER, THOR_KIND_CLASSIC},      /* Ethereum */
-    {43114, THOR_ROUTER_AVAX, THOR_KIND_V6},  /* Avalanche C-Chain */
-    {56, THOR_ROUTER_BSC, THOR_KIND_CLASSIC}, /* BNB Smart Chain */
-    {8453, THOR_ROUTER_BASE, THOR_KIND_V6},   /* Base */
-};
-
-static const ThorRouterPin maya_router_pins[] = {
-    {1, MAYA_ROUTER, THOR_KIND_CLASSIC},         /* Ethereum */
-    {42161, MAYA_ROUTER_ARB, THOR_KIND_CLASSIC}, /* Arbitrum One */
-};
-
-static const ThorRouterPin* thor_find_pin(const ThorRouterPin* pins, size_t n,
-                                          const EthereumSignTx* msg) {
-  if (!msg->has_to || msg->to.size != 20 || !msg->has_chain_id) return NULL;
-  char toStr[41];
-  thor_format_to_addr(msg, toStr);
-  for (size_t i = 0; i < n; i++) {
-    if (pins[i].chain_id == msg->chain_id &&
-        strncmp(toStr, pins[i].address, 40) == 0) {
-      return &pins[i];
-    }
-  }
-  return NULL;
+/* The same per-chain pins identify approval spenders and deposit targets. */
+static ThorRouterKind thor_find_pin(uint32_t chain, const uint8_t address[20]) {
+  static const struct {
+    uint16_t chain;
+    uint8_t kind;
+    const char* address;
+  } pins[] = {
+      {1, THOR_KIND_CLASSIC, THOR_ROUTER},
+      {43114, THOR_KIND_V6, THOR_ROUTER_AVAX},
+      {56, THOR_KIND_CLASSIC, THOR_ROUTER_BSC},
+      {8453, THOR_KIND_V6, THOR_ROUTER_BASE},
+      {1, MAYA_CLASSIC, MAYA_ROUTER},
+      {42161, MAYA_CLASSIC, MAYA_ROUTER_ARB},
+  };
+  char hex[41];
+  thor_format_to_addr(address, hex);
+  for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++)
+    if (chain == pins[i].chain && !memcmp(hex, pins[i].address, 40))
+      return pins[i].kind;
+  return THOR_UNKNOWN;
 }
 
-static const ThorRouterPin* thor_thor_pin(const EthereumSignTx* msg) {
-  return thor_find_pin(thor_router_pins,
-                       sizeof(thor_router_pins) / sizeof(thor_router_pins[0]),
-                       msg);
+const char* thor_router_name(uint32_t chain, const uint8_t address[20]) {
+  ThorRouterKind kind = thor_find_pin(chain, address);
+  if (!kind) return NULL;
+  return kind == MAYA_CLASSIC ? "Maya Router" : "THORChain Router";
 }
 
-static const ThorRouterPin* thor_maya_pin(const EthereumSignTx* msg) {
-  return thor_find_pin(maya_router_pins,
-                       sizeof(maya_router_pins) / sizeof(maya_router_pins[0]),
-                       msg);
+static ThorRouterKind thor_pin(const EthereumSignTx* msg) {
+  if (!msg->has_to || msg->to.size != 20 || !msg->has_chain_id)
+    return THOR_UNKNOWN;
+  return thor_find_pin(msg->chain_id, msg->to.bytes);
 }
 
 bool thor_isMayachainTx(const EthereumSignTx* msg) {
-  return thor_has_deposit_selector(msg) && thor_maya_pin(msg) != NULL;
+  return thor_has_deposit_selector(msg) && thor_pin(msg) == MAYA_CLASSIC;
 }
 
 bool thor_isThorchainTx(const EthereumSignTx* msg) {
-  /* Pin to the THORChain router FOR THIS CHAIN. Without the pin, ANY contract
-   * carrying the deposit selector would get the THORChain clear-sign UX and
-   * bypass the AdvancedMode blind-sign gate, letting an attacker contract
-   * drain funds while the device shows a benign deposit. Without the chain
-   * scope, only mainnet deposits ever match (the AVAX->ETH blind-sign bug). */
-  return thor_has_deposit_selector(msg) && thor_thor_pin(msg) != NULL;
+  if (!thor_has_deposit_selector(msg)) return false;
+  ThorRouterKind pin = thor_pin(msg);
+  return pin == THOR_KIND_CLASSIC || pin == THOR_KIND_V6;
 }
 
 const char* thor_depositRefusal(const EthereumSignTx* msg) {
   if (!thor_has_deposit_selector(msg)) return NULL;
-  const ThorRouterPin* pin = thor_thor_pin(msg);
-  if (!pin) pin = thor_maya_pin(msg);
+  ThorRouterKind pin = thor_pin(msg);
   if (!pin) return NULL;
   const uint8_t* d = msg->data_initial_chunk.bytes;
   const size_t size = msg->data_initial_chunk.size;
@@ -151,7 +138,7 @@ const char* thor_depositRefusal(const EthereumSignTx* msg) {
     }
   }
 
-  if (pin->kind == THOR_KIND_V6) {
+  if (pin == THOR_KIND_V6) {
     /* RouterV6 _executeTransfer(): require(msg.value == amount) for the native
      * asset. Every real host sends amount == value; anything else, including
      * amount 0, can only revert. Token deposits are unaffected. */
@@ -187,7 +174,8 @@ static bool thor_confirm_deposit_tx(uint32_t data_total,
   /* ethereum.c refuses these with their reason before dispatching here; this
    * keeps the decoder from narrating a deposit its router can only revert. */
   if (thor_depositRefusal(msg)) return false;
-  const bool is_maya = !thor_thor_pin(msg) && thor_maya_pin(msg) != NULL;
+  const ThorRouterKind pin = thor_pin(msg);
+  const bool is_maya = pin == MAYA_CLASSIC;
 
   /* Minimum calldata to read the fixed head through the memo_length word:
    * selector(4) + vault(32) + asset(32) + amount(32) + memo_offset(32) +
@@ -377,12 +365,10 @@ static bool thor_confirm_deposit_tx(uint32_t data_total,
   }
 
   // Start confirmations
-  thor_format_to_addr(msg, confStr);
-  if (thor_thor_pin(msg)) {
-    conf = "Thorchain router";
-  } else if (thor_maya_pin(msg)) {
-    conf = router_label;
+  if (pin) {
+    conf = is_maya ? router_label : "Thorchain router";
   } else {
+    thor_format_to_addr(msg->to.bytes, confStr);
     conf = confStr;
   }
   if (!confirm(ButtonRequestType_ButtonRequest_ConfirmOutput, protocol_label,

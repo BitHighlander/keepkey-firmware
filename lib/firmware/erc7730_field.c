@@ -12,9 +12,8 @@
 #include "trezor/crypto/bignum.h"
 #include "trezor/crypto/memzero.h"
 
-bool erc7730_format_address(const uint8_t address[20], bool this_wallet,
-                            char* output, size_t output_size) {
-  const char* suffix = this_wallet ? "\n(this wallet)" : "";
+static bool format_address(const uint8_t address[20], const char* suffix,
+                           char* output, size_t output_size) {
   if (!address || !output || output_size < 43u + strlen(suffix)) {
     if (output && output_size) output[0] = '\0';
     return false;
@@ -26,29 +25,48 @@ bool erc7730_format_address(const uint8_t address[20], bool this_wallet,
   return true;
 }
 
-bool erc7730_format_recipient(const uint8_t address[20], bool this_wallet,
-                              char* output, size_t output_size) {
-  if (this_wallet)
-    return erc7730_format_address(address, true, output, output_size);
-  static const char other[] = "\nNOT this wallet";
-  if (!erc7730_format_address(address, false, output, output_size) ||
-      output_size < 42u + sizeof(other)) {
-    if (output && output_size) output[0] = '\0';
-    return false;
-  }
-  memcpy(output + 42, other, sizeof(other));
-  return true;
+bool erc7730_format_address(const uint8_t address[20], bool this_wallet,
+                            char* output, size_t output_size) {
+  return format_address(address, this_wallet ? "\n(this wallet)" : "", output,
+                        output_size);
 }
 
-/* The exact unsigned decimal of a 256-bit big-endian value. */
-static bool format_integer(const uint8_t amount[32], char* output,
-                           size_t output_size) {
+bool erc7730_format_account(const uint8_t address[20], bool this_wallet,
+                            bool recipient, const uint8_t* safe, char* output,
+                            size_t output_size) {
+  static const uint8_t zero[20] = {0};
+  const char* suffix = address && !memcmp(address, zero, 20) ? "\nzero address"
+                       : safe && address && !memcmp(address, safe, 20)
+                           ? "\n(this Safe)"
+                       : this_wallet ? "\n(this wallet)"
+                       : recipient   ? "\nNOT this wallet"
+                                     : "";
+  return format_address(address, suffix, output, output_size);
+}
+
+bool erc7730_format_recipient(const uint8_t address[20], bool this_wallet,
+                              char* output, size_t output_size) {
+  return erc7730_format_account(address, this_wallet, true, NULL, output,
+                                output_size);
+}
+
+/* Unsigned decimal and optional unit, with no rounding. */
+bool erc7730_format_number(const uint8_t amount[32], uint8_t decimals,
+                           const char* unit, char* output, size_t output_size) {
   bignum256 value;
   bn_read_be(amount, &value);
-  const size_t written =
-      bn_format(&value, NULL, NULL, 0, 0, false, output, output_size);
+  size_t n =
+      bn_format(&value, NULL, NULL, decimals, 0, false, output, output_size);
   memzero(&value, sizeof(value));
-  return written != 0;
+  if (!n) return false;
+  if (!unit) return true;
+  return (size_t)snprintf(output + n, output_size - n, " %s", unit) <
+         output_size - n;
+}
+
+static bool format_integer(const uint8_t amount[32], char* output,
+                           size_t output_size) {
+  return erc7730_format_number(amount, 0, NULL, output, output_size);
 }
 
 static bool is_native_placeholder(const uint8_t token[20]) {
@@ -65,50 +83,25 @@ bool erc7730_format_token_amount(const uint8_t amount[32],
                                  char* output, size_t output_size) {
   if (!amount || !token || !output || output_size == 0) return false;
   output[0] = '\0';
-  static const uint8_t zero[20] = {0};
-  const TokenType* known = NULL;
-  if (chain_id <= UINT32_MAX && memcmp(token, zero, 20) != 0) {
-    known = tokenByChainAddress((uint32_t)chain_id, token);
-    if (known == UnknownToken) known = NULL;
+  uint8_t decimals = 0;
+  const char* symbol = ethereum_token_symbol(chain_id, token, &decimals);
+  /* Keep the existing mainnet sentinel rendering for definitions only. */
+  if (chain_id == EthTestToken->chain_id &&
+      !memcmp(token, EthTestToken->address, 20)) {
+    symbol = EthTestToken->ticker + 1;
+    decimals = EthTestToken->decimals;
   }
-  /* Only where the table has no entry: a KeepKey-certified identity for this
-   * contract on this chain (signed_metadata_add_token_identity). */
-  uint8_t id_decimals = 0;
-  const char* id_symbol = NULL;
-  if (!known)
-    signed_metadata_token_identity(chain_id, token, &id_decimals, &id_symbol);
-  /* A signer's native-currency alias never overrides the firmware's token
-   * table or a certified identity: a named token keeps its own ticker and
-   * decimals. */
-  if (known || id_symbol) native = false;
-
-  char value[160]; /* 78 digits + "\nunknown token\n0x" + 40 */
-  bool ok = false;
-  if (id_symbol) {
-    /* As a certified plain transfer reads: "1.5 USDC". */
-    char suffix[METADATA_MAX_TOKEN_SYMBOL_LEN + 2];
-    snprintf(suffix, sizeof(suffix), " %s", id_symbol);
-    bignum256 amnt;
-    bn_read_be(amount, &amnt);
-    ok = bn_format(&amnt, NULL, suffix, id_decimals, 0, false, value,
-                   sizeof(value)) != 0;
-    memzero(&amnt, sizeof(amnt));
-  }
-  if (!ok && (native || known)) {
-    bignum256 amnt;
-    bn_read_be(amount, &amnt);
-    /* The ordinary Ethereum review's own rendering: exact, with the ticker
-     * from the token table or the chain's native symbol. */
-    ok = chain_id <= UINT32_MAX &&
-         (native ? ethereumFormatNativeAmount(&amnt, (uint32_t)chain_id, value,
-                                              sizeof(value))
-                 : ethereumFormatAmount(&amnt, known, (uint32_t)chain_id, value,
-                                        sizeof(value)));
-    memzero(&amnt, sizeof(amnt));
+  /* An alias cannot override a trusted token on the signed chain. */
+  char value[160];
+  bool ok;
+  if (symbol) {
+    ok = erc7730_format_number(amount, decimals, symbol, value, sizeof(value));
+  } else if (native) {
+    ok = erc7730_format_native_amount(amount, chain_id, value, sizeof(value));
     /* 0x00..00 and 0xEeee..EEeE are no token's contract: they are the usual
      * stand-ins for the chain's own coin, so aliased they read "10 ETH". Any
      * other aliased address keeps the signer's mapping visible. */
-    if (ok && native && !is_native_placeholder(token)) {
+    if (ok && !is_native_placeholder(token)) {
       char checksummed[41], disclosed[160];
       ethereum_address_checksum(token, checksummed, false, 0);
       const int length =
@@ -118,7 +111,7 @@ bool erc7730_format_token_amount(const uint8_t amount[32],
       if (ok) memcpy(value, disclosed, (size_t)length + 1u);
       memzero(disclosed, sizeof(disclosed));
     }
-  } else if (!ok) {
+  } else {
     char digits[80], checksummed[41];
     ethereum_address_checksum(token, checksummed, false, 0);
     ok = format_integer(amount, digits, sizeof(digits)) &&
@@ -178,18 +171,56 @@ static bool word_u64(const uint8_t value[32], uint64_t* out) {
   return true;
 }
 
+bool erc7730_beyond_calendar(const uint8_t value[32]) {
+  uint64_t seconds;
+  return !word_u64(value, &seconds) || seconds > ERC7730_LAST_UTC_SECOND;
+}
+
 /* Hinnant civil_from_days, exact through 9999-12-31. */
 void erc7730_civil_from_days(uint64_t days, unsigned* year, unsigned* month,
                              unsigned* day) {
-  const uint64_t z = days + 719468u, era = z / 146097u;
-  const uint64_t doe = z - era * 146097u;
-  const uint64_t yoe =
+  /* The supported calendar ends at day 2,932,896. The shifted day
+   * and every intermediate of this conversion fit in 32 bits. */
+  const uint32_t z = (uint32_t)days + 719468u, era = z / 146097u;
+  const uint32_t doe = z - era * 146097u;
+  const uint32_t yoe =
       (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
-  const uint64_t doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
-  const uint64_t mp = (5u * doy + 2u) / 153u;
+  const uint32_t doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+  const uint32_t mp = (5u * doy + 2u) / 153u;
   *day = (unsigned)(doy - (153u * mp + 2u) / 5u + 1u);
   *month = (unsigned)(mp < 10u ? mp + 3u : mp - 9u);
   *year = (unsigned)(yoe + era * 400u + (*month <= 2u ? 1u : 0u));
+}
+
+/* Keep minutes for legacy compact displays. Other callers need every
+ * second and optionally the raw decimal value. */
+int erc7730_format_utc(uint64_t seconds, const char* raw, char* output,
+                       size_t output_size) {
+  if (seconds > ERC7730_LAST_UTC_SECOND) {
+    if (raw && *raw)
+      return snprintf(output, output_size, "%s\n(not a date)", raw);
+    return snprintf(output, output_size, "Unix time %llu",
+                    (unsigned long long)seconds);
+  }
+  const uint32_t rest = (uint32_t)(seconds % 86400u);
+  unsigned year, month, day;
+  erc7730_civil_from_days(seconds / 86400u, &year, &month, &day);
+  return snprintf(output, output_size,
+                  !raw   ? "%04u-%02u-%02u %02u:%02u UTC"
+                  : *raw ? "%04u-%02u-%02u %02u:%02u:%02u UTC\n(%s)"
+                         : "%04u-%02u-%02u %02u:%02u:%02u UTC",
+                  year, month, day, (unsigned)(rest / 3600u),
+                  (unsigned)(rest / 60u % 60u), (unsigned)(rest % 60u), raw);
+}
+
+bool erc7730_format_deadline(const uint8_t value[32], char* output,
+                             size_t output_size) {
+  uint64_t seconds;
+  if (!value || !output || !output_size) return false;
+  if (!word_u64(value, &seconds) || seconds > ERC7730_LAST_UTC_SECOND)
+    return erc7730_format_date(value, false, output, output_size);
+  return (size_t)erc7730_format_utc(seconds, "", output, output_size) <
+         output_size;
 }
 
 bool erc7730_format_date(const uint8_t value[32], bool block_height,
@@ -199,20 +230,12 @@ bool erc7730_format_date(const uint8_t value[32], bool block_height,
       !format_integer(value, raw, sizeof(raw)))
     return false;
   int length;
-  uint64_t seconds;
-  /* 253402300799 is 9999-12-31 23:59:59 UTC. */
   if (block_height) {
     length = snprintf(output, output_size, "Block %s", raw);
-  } else if (!word_u64(value, &seconds) || seconds > UINT64_C(253402300799)) {
-    length = snprintf(output, output_size, "%s\n(not a date)", raw);
   } else {
-    const uint64_t rest = seconds % 86400u;
-    unsigned year, month, day;
-    erc7730_civil_from_days(seconds / 86400u, &year, &month, &day);
-    length =
-        snprintf(output, output_size, "%04u-%02u-%02u %02u:%02u:%02u UTC\n(%s)",
-                 year, month, day, (unsigned)(rest / 3600u),
-                 (unsigned)(rest / 60u % 60u), (unsigned)(rest % 60u), raw);
+    uint64_t seconds;
+    if (!word_u64(value, &seconds)) seconds = UINT64_MAX;
+    length = erc7730_format_utc(seconds, raw, output, output_size);
   }
   memzero(raw, sizeof(raw));
   if (length < 0 || (size_t)length >= output_size) {
@@ -306,14 +329,16 @@ bool erc7730_format_enum(const char* value, const char* label, char* output,
 bool erc7730_format_embedded(const uint8_t callee[20], const uint8_t* selector,
                              size_t selector_length, uint32_t data_length,
                              const uint8_t* amount, uint64_t chain_id,
-                             const uint8_t* spender, char* output,
-                             size_t output_size) {
+                             const uint8_t* spender, bool from_safe,
+                             char* output, size_t output_size) {
   if (!callee || !output || output_size == 0 ||
       (selector_length && !selector) || selector_length > 4)
     return false;
   output[0] = '\0';
-  char to[43], function[24] = "", value[128] = "", as[64] = "";
-  bool ok = erc7730_format_address(callee, false, to, sizeof(to));
+  char to[64], function[24] = "", value[128] = "", as[64] = "";
+  bool ok = erc7730_format_account(callee, false, false,
+                                   !data_length && from_safe ? spender : NULL,
+                                   to, sizeof(to));
   if (ok && selector_length == 4)
     ok = (size_t)snprintf(function, sizeof(function),
                           "\nFunction 0x%02x%02x%02x%02x", selector[0],

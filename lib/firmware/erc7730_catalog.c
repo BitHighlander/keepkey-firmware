@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "keepkey/firmware/clearsign_root.h"
+#include "keepkey/firmware/safe_review.h"
 #include "keepkey/firmware/erc7730_capabilities.h"
 #include "trezor/crypto/memzero.h"
 
@@ -812,28 +813,16 @@ static bool v3_path_flags_ok(uint8_t definition_kind, uint8_t flags) {
          definition_kind == ERC7730_DEFINITION_CALLDATA;
 }
 
-static bool vault_selector(const uint8_t selector[4]) {
-  /* ERC-4626 deposit, mint, withdraw, redeem */
-  static const uint8_t selectors[][4] = {{0x6e, 0x55, 0x3f, 0x65},
-                                         {0x94, 0xbf, 0x80, 0x4d},
-                                         {0xb4, 0x60, 0xaf, 0x94},
-                                         {0xba, 0x08, 0x76, 0x52}};
-  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
-    if (memcmp(selector, selectors[i], 4) == 0) return true;
-  return false;
-}
-
 /* A zero-address calldata definition applies to contracts its signer never
  * saw, so it may not name a token or scale an amount: no token amount, NFT
  * name, unit or ticker. A vault's amounts are not native currency either. */
 static bool any_address_formatter_ok(const Erc7730CatalogVerifier* v,
                                      uint8_t kind) {
-  static const uint8_t zero_address[20] = {0};
   if (v->header[7] != ERC7730_DEFINITION_CALLDATA ||
-      memcmp(v->header + 18, zero_address, 20) != 0)
+      !all_zero(v->header + 18, 20))
     return true;
   return kind != 3 && kind != 4 && kind != 7 && kind != 11 &&
-         (kind != 2 || !vault_selector(v->header + 38));
+         (kind != 2 || !safe_vault_words(v->header + 38));
 }
 
 static bool consume_formatter_byte(Erc7730CatalogVerifier* v, uint8_t byte) {
@@ -1431,12 +1420,14 @@ static Erc7730CatalogResult finish(Erc7730CatalogVerifier* v,
   identity->kind = v->header[7];
   identity->chain_id = read_be64(v->header + 10);
   memcpy(identity->contract_address, v->header + 18, 20);
-  // A selector authenticates no deployment. An any-address decoder may
-  // annotate raw review only, including when fetched for an inner call.
-  static const uint8_t zero[20] = {0};
+  // A selector authenticates no deployment. Keep any-address reviews
+  // unverified, including when fetched for an inner call.
+  identity->vault_words = 0;
   if (identity->kind == ERC7730_DEFINITION_CALLDATA &&
-      !memcmp(identity->contract_address, zero, sizeof(zero)))
+      all_zero(identity->contract_address, 20)) {
     identity->tier = METADATA_TIER_RUNTIME;
+    identity->vault_words = safe_vault_words(v->header + 38);
+  }
   memcpy(identity->selector_or_type_hash, v->header + 38, 32);
   identity->provider_id = read_be32(v->header + 166);
   identity->issuance_epoch = read_be32(v->header + 170);
@@ -1772,26 +1763,21 @@ Erc7730CatalogResult erc7730_catalog_preloaded_replay_feed(
  * handler's setDomainVerifier among them) and the ERC-4626 four; the device
  * cannot check what the contract is. */
 static bool any_address_selector(const uint8_t selector[4]) {
-  static const uint8_t selectors[][4] = {
-      {0x6a, 0x76, 0x12, 0x02}, {0x0d, 0x58, 0x2f, 0x13},
-      {0xf8, 0xdc, 0x5d, 0xd9}, {0xe3, 0x18, 0xb5, 0x2b},
-      {0x69, 0x4e, 0x80, 0xc3}, {0x61, 0x0b, 0x59, 0x25},
-      {0xe0, 0x09, 0xcf, 0xde}, {0xe1, 0x9a, 0x9d, 0xd9},
-      {0xf0, 0x8a, 0x03, 0x23}, {0x33, 0x65, 0x58, 0x2c}};
-  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
-    if (memcmp(selector, selectors[i], 4) == 0) return true;
-  return vault_selector(selector);
+  const SafeActionKind k = safe_fixed_selector(selector);
+  return !memcmp(selector, "\x6a\x76\x12\x02", 4) ||
+         (k >= SAFE_ADD_OWNER && k <= SAFE_GUARD) || k == SAFE_FALLBACK ||
+         k == SAFE_DOMAIN_VERIFIER ||
+         (k >= SAFE_VAULT_DEPOSIT && k <= SAFE_VAULT_REDEEM);
 }
 
 bool erc7730_catalog_matches_calldata(const Erc7730CatalogIdentity* identity,
                                       uint64_t chain_id,
                                       const uint8_t contract_address[20],
                                       const uint8_t selector[4]) {
-  static const uint8_t zero_address[20] = {0};
   if (!identity || !contract_address || !selector ||
       identity->kind != ERC7730_DEFINITION_CALLDATA ||
       identity->chain_id != chain_id ||
-      (memcmp(identity->contract_address, zero_address, 20) == 0
+      (all_zero(identity->contract_address, 20)
            ? !any_address_selector(selector)
            : memcmp(identity->contract_address, contract_address, 20) != 0) ||
       memcmp(identity->selector_or_type_hash, selector, 4) != 0) {
@@ -1801,9 +1787,7 @@ bool erc7730_catalog_matches_calldata(const Erc7730CatalogIdentity* identity,
   /* Calldata selectors occupy exactly four bytes in the canonical header.
    * Recheck the zero tail here so a future parser relaxation cannot make two
    * distinct lookup keys compare as the same selector. */
-  static const uint8_t zero_tail[28] = {0};
-  return memcmp(identity->selector_or_type_hash + 4, zero_tail,
-                sizeof(zero_tail)) == 0;
+  return all_zero(identity->selector_or_type_hash + 4, 28);
 }
 
 bool erc7730_catalog_matches_eip712(const Erc7730CatalogIdentity* identity,
@@ -1825,9 +1809,7 @@ bool erc7730_catalog_matches_eip712(const Erc7730CatalogIdentity* identity,
    * (erc7730_program_loader_require_deployment). A nonzero header contract
    * must equal it here as well. */
   if (!has_verifying_contract || !verifying_contract) return false;
-  static const uint8_t zero_address[20] = {0};
-  return memcmp(identity->contract_address, zero_address,
-                sizeof(zero_address)) == 0 ||
+  return all_zero(identity->contract_address, 20) ||
          memcmp(identity->contract_address, verifying_contract, 20) == 0;
 }
 

@@ -1546,11 +1546,11 @@ TEST(Erc7730Catalog, AnyAddressCoversSafeSettingsAndNothingElse) {
   identity.chain_id = 1;
   uint8_t safe[20];
   memset(safe, 0x5a, sizeof(safe));
-  const uint8_t covered[][4] = {{0x6a, 0x76, 0x12, 0x02},
-                                {0x0d, 0x58, 0x2f, 0x13},
-                                {0xf0, 0x8a, 0x03, 0x23},
-                                {0x33, 0x65, 0x58, 0x2c},
-                                {0x6e, 0x55, 0x3f, 0x65}};
+  const uint8_t covered[][4] = {
+      {0x6a, 0x76, 0x12, 0x02}, {0x0d, 0x58, 0x2f, 0x13},
+      {0xf0, 0x8a, 0x03, 0x23}, {0x33, 0x65, 0x58, 0x2c},
+      {0x6e, 0x55, 0x3f, 0x65}, {0x94, 0xbf, 0x80, 0x4d},
+      {0xb4, 0x60, 0xaf, 0x94}, {0xba, 0x08, 0x76, 0x52}};
   for (const auto& selector : covered) {
     memcpy(identity.selector_or_type_hash, selector, 4);
     EXPECT_TRUE(erc7730_catalog_matches_calldata(&identity, 1, safe, selector));
@@ -1560,10 +1560,11 @@ TEST(Erc7730Catalog, AnyAddressCoversSafeSettingsAndNothingElse) {
   /* Never any-address: transfer(address,uint256), which names its contract,
    * and selectors outside the list, among them near misses (0x3365582d is
    * one bit from setDomainVerifier, 0x95ea7b30 approve shifted a nibble). */
-  const uint8_t refused[][4] = {{0xa9, 0x05, 0x9c, 0xbb},
-                                {0x0d, 0x0d, 0x98, 0x00},
-                                {0x33, 0x65, 0x58, 0x2d},
-                                {0x95, 0xea, 0x7b, 0x30}};
+  const uint8_t refused[][4] = {
+      {0xa9, 0x05, 0x9c, 0xbb}, {0x6e, 0x55, 0x3f, 0x64},
+      {0xec, 0x6c, 0xb1, 0x3f}, {0xe0, 0x68, 0xdf, 0x37},
+      {0x0d, 0x0d, 0x98, 0x00}, {0x33, 0x65, 0x58, 0x2d},
+      {0x95, 0xea, 0x7b, 0x30}};
   for (const auto& selector : refused) {
     memcpy(identity.selector_or_type_hash, selector, 4);
     EXPECT_FALSE(
@@ -3358,7 +3359,8 @@ TEST(Erc7730Certified, AnyAddressNeedsNoAdvancedModeAndKeepsTheRawReview) {
   ScopedWallet wallet;
   auto program = minimalProgram();
   program[18] = 0;
-  memcpy(program.data() + 38, "\x6e\x55\x3f\x65", 4);  // ERC-4626 deposit
+  // A deposit selector with only one word is not an ERC-4626 deposit.
+  memcpy(program.data() + 38, "\x6e\x55\x3f\x65", 4);
   auto e = certifiedEnvelope(
       fixture, program, rootCert(fixture.root_key, fixture.delegate.pubkey));
   for (bool advanced : {false, true}) {
@@ -4022,10 +4024,12 @@ TEST_F(EmbeddedTest, SafeCreationShowsItsOwnersAndThreshold) {
       "Fallback handler:\n0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"));
   EXPECT_TRUE(hasScreen(
       run, "Inner field",
-      "Payment receiver:\n0x0000000000000000000000000000000000000000"));
-  EXPECT_TRUE(hasScreen(
-      run, "Inner field",
-      "Module:\nTo 0x0000000000000000000000000000000000000000\nNo data"));
+      "Payment receiver:\n0x0000000000000000000000000000000000000000\nzero "
+      "address"));
+  EXPECT_TRUE(
+      hasScreen(run, "Inner field",
+                "Module:\nTo 0x0000000000000000000000000000000000000000\nzero "
+                "address\nNo data"));
   EXPECT_EQ(run.depths, std::vector<uint32_t>{1});
 
   // A module call to a contract, with no data, is not "nothing": setup()

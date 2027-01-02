@@ -110,7 +110,8 @@ typedef struct {
   bool token_words;
   bool has_inner;
   bool has_spender;
-  uint8_t flags; /* the formatter's ERC7730_FORMATTER_FLAG_* */
+  bool from_safe; /* Device bound this sender to a Safe execution. */
+  uint8_t flags;  /* the formatter's ERC7730_FORMATTER_FLAG_* */
   uint8_t list_count;
   uint8_t list_next;
   uint8_t value_class;
@@ -150,6 +151,7 @@ typedef struct {
   bool intent_confirmed;
   bool safe_delegatecall;
   bool safe_reviewed;
+  bool from_safe;
 } Erc7730EmbedFrame;
 
 /* ... and a level below the transaction, its window into the outer
@@ -165,26 +167,33 @@ typedef struct {
 /* The workflow owns every pointer-bearing interpreter object. No pointer into
  * a protobuf transport buffer survives a handler return. */
 typedef struct {
-  Erc7730CatalogIdentity identity;
-  Erc7730TxContinuation continuation;
-  SafeBatch safe_batch; /* the MultiSend being reviewed, call by call */
-  Erc7730ProgramLoader loader;
   union {
-    Erc7730ProgramDisplay display;
-    Erc7730ProgramString string;
-    Erc7730ProgramFormatter formatter;
-    Erc7730ProgramPath path;
-    Erc7730ProgramLiteral literal;
-  } selection;
-  /* Display materialization precedes calldata streaming, so the two pieces of
-   * state never coexist. Overlay the two-byte formatter cursor with the much
-   * larger stream state instead of spending permanent SRAM on both. */
-  union {
-    Erc7730AbiStream calldata;
-    uint16_t current_formatter;
+    /* Only for native PackedUserOperation with no definition. The phase
+     * stays idle, and the stream clears this memory on every exit. */
+    uint8_t account_call[3072];
+    struct {
+      Erc7730CatalogIdentity identity;
+      Erc7730TxContinuation continuation;
+      SafeBatch safe_batch; /* the MultiSend being reviewed, call by call */
+      Erc7730ProgramLoader loader;
+      union {
+        Erc7730ProgramDisplay display;
+        Erc7730ProgramString string;
+        Erc7730ProgramFormatter formatter;
+        Erc7730ProgramPath path;
+        Erc7730ProgramLiteral literal;
+      } selection;
+      /* Display materialization precedes calldata streaming, so the two pieces
+       * of state never coexist. Overlay the two-byte formatter cursor with the
+       * much larger stream state instead of spending permanent SRAM on both. */
+      union {
+        Erc7730AbiStream calldata;
+        uint16_t current_formatter;
+      };
+      char intent[ERC7730_PROGRAM_MAX_STRING_LENGTH + 1u];
+      char label[ERC7730_PROGRAM_MAX_STRING_LENGTH + 1u];
+    };
   };
-  char intent[ERC7730_PROGRAM_MAX_STRING_LENGTH + 1u];
-  char label[ERC7730_PROGRAM_MAX_STRING_LENGTH + 1u];
   uint16_t display_index;
   uint8_t domain_field;
   uint8_t phase;
@@ -385,6 +394,8 @@ uint8_t erc7730_workflow_tier(const Erc7730Workflow* workflow);
  * tell an ERC-721 contract from an ERC-20 one, so only a KeepKey-certified
  * definition may make that claim; a runtime one is annotation only. */
 bool erc7730_workflow_token_id_exempt(const Erc7730Workflow* workflow);
+/* Only the four exact standard lengths. A selector alone is insufficient. */
+bool erc7730_workflow_vault(const Erc7730Workflow* workflow);
 /* Every definition this review loaded is KeepKey-certified (D-007). */
 bool erc7730_workflow_certified(const Erc7730Workflow* workflow);
 bool erc7730_workflow_preserve_selected_string(Erc7730Workflow* workflow,

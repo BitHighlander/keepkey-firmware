@@ -393,7 +393,10 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
                         workflow->identity.delegate_fingerprint) ||
                !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                         "Unverified data", "%s",
-                        any ? "Unknown contract. Its behavior is NOT verified."
+                        erc7730_workflow_vault(workflow)
+                            ? "Unknown vault, asset not identified."
+                        : any
+                            ? "Unknown contract. Its behavior is NOT verified."
                             : "NOT verified by KeepKey")) {
       return ERC7730_UI_CANCELLED;
     }
@@ -435,6 +438,15 @@ static bool confirm_erc7730_field(const char* title, const char* label,
 
 static void start_erc7730_calldata(Erc7730Workflow* workflow,
                                    const Erc7730Path* path);
+static bool format_erc7730_call(const Erc7730Workflow* workflow, char* out) {
+  const Erc7730Field* f = &workflow->field;
+  return erc7730_format_embedded(
+      f->address, f->inner_selector, f->inner_selector_length, f->inner_length,
+      f->has_value ? f->value : NULL, workflow->identity.chain_id,
+      f->has_spender ? f->spender : NULL, f->from_safe, out,
+      ERC7730_FORMATTED_VALUE_MAX + 1u);
+}
+
 static void resolve_erc7730_argument(Erc7730Workflow* workflow);
 static void show_erc7730_token_call(Erc7730Workflow* workflow);
 
@@ -585,7 +597,7 @@ static bool confirm_erc7730_settle(Erc7730Workflow* workflow, bool trusted) {
 
 /* A raw or addressName value that is an address. */
 static void show_erc7730_address(Erc7730Workflow* workflow,
-                                 const uint8_t address[20]) {
+                                 const uint8_t address[20], bool captured) {
   bool this_wallet = false;
   if (workflow->field.kind == 10) {
     uint8_t signer[20];
@@ -607,11 +619,24 @@ static void show_erc7730_address(Erc7730Workflow* workflow,
       (workflow->field.flags & ERC7730_FORMATTER_FLAG_SETTLE_TO))
     erc7730_settle_to(&workflow->settle, this_wallet);
   char formatted[64];
-  if (!((workflow->field.flags & ERC7730_FORMATTER_FLAG_RECIPIENT)
-            ? erc7730_format_recipient(address, this_wallet, formatted,
-                                       sizeof(formatted))
-            : erc7730_format_address(address, this_wallet, formatted,
-                                     sizeof(formatted)))) {
+  const bool recipient =
+      workflow->field.flags & ERC7730_FORMATTER_FLAG_RECIPIENT;
+  /* A router may itself embed a payout. Walk back to the nearest execution,
+   * stopping even at a module whose actual Safe is not known. A container
+   * such as @.from does not by itself describe a payout. */
+  const uint8_t* safe = NULL;
+  if (recipient || captured) {
+    for (unsigned d = workflow->depth; d; --d) {
+      const Erc7730EmbedFrame* parent = &workflow->frames[d - 1];
+      if (!parent->safe_reviewed) continue;
+      if (parent->from_safe)
+        safe = d == workflow->depth ? workflow->inner_from
+                                    : workflow->contexts[d - 1].from;
+      break;
+    }
+  }
+  if (!erc7730_format_account(address, this_wallet, recipient, safe, formatted,
+                              sizeof(formatted))) {
     fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                        _("Unable to format ERC-7730 field"));
     return;
@@ -825,7 +850,7 @@ static void deliver_erc7730_capture(Erc7730Workflow* workflow) {
       fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                          _("Unable to format ERC-7730 field"));
     } else {
-      show_erc7730_address(workflow, capture.data + 12);
+      show_erc7730_address(workflow, capture.data + 12, true);
     }
   } else if (workflow->field.kind == 15) {
     /* A bytes32 that is a Solana account, shown as its full base58 text. */
@@ -1017,11 +1042,7 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
      * context is all of it. */
     if (erc7730_workflow_inner_empty_call(workflow)) {
       char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
-      if (!erc7730_format_embedded(field->address, NULL, 0, 0,
-                                   field->has_value ? field->value : NULL,
-                                   workflow->identity.chain_id,
-                                   field->has_spender ? field->spender : NULL,
-                                   formatted, sizeof(formatted))) {
+      if (!format_erc7730_call(workflow, formatted)) {
         fail_erc7730_field(workflow, FailureType_Failure_SyntaxError,
                            _("Invalid ERC-7730 embedded call"));
       } else {
@@ -1071,7 +1092,7 @@ static void resolve_erc7730_argument(Erc7730Workflow* workflow) {
 static void show_erc7730_single(Erc7730Workflow* workflow, uint8_t cls,
                                 const uint8_t* value, size_t length) {
   if (cls == ERC7730_CLASS_ADDRESS && length == 20) {
-    show_erc7730_address(workflow, value);
+    show_erc7730_address(workflow, value, false);
     return;
   }
   if (workflow->field.kind != 1 ||
@@ -1327,15 +1348,13 @@ static void show_erc7730_token_call(Erc7730Workflow* workflow) {
   const uint64_t chain = workflow->identity.chain_id;
   char title[TITLE_CHAR_MAX];
   char formatted[ERC7730_FORMATTED_VALUE_MAX + 1u];
-  char to[43];
+  char to[64];
   erc7730_field_title(workflow, title, sizeof(title));
   const bool approve = f->inner_selector[0] == 0x09;
-  bool ok =
-      erc7730_format_embedded(f->address, f->inner_selector, 4, f->inner_length,
-                              f->has_value ? f->value : NULL, chain,
-                              f->has_spender ? f->spender : NULL, formatted,
-                              sizeof(formatted)) &&
-      erc7730_format_address(f->approve_spender, false, to, sizeof(to));
+  bool ok = format_erc7730_call(workflow, formatted) &&
+            erc7730_format_account(f->approve_spender, false, false,
+                                   !approve && f->from_safe ? f->spender : NULL,
+                                   to, sizeof(to));
   bool confirmed =
       ok && confirm_erc7730_field(title, workflow->label, formatted);
   if (confirmed && approve) {
@@ -1812,17 +1831,11 @@ void fsm_msgEthereumClearSignDefinitionChunk(
       erc7730_field_title(workflow, title, sizeof(title));
       const Erc7730Field* field = &workflow->field;
       Erc7730CatalogIdentity inner;
-      const bool shown =
-          erc7730_catalog_preloaded(&inner) &&
-          erc7730_catalog_matches_calldata(&inner, workflow->identity.chain_id,
-                                           field->address,
-                                           field->inner_selector) &&
-          erc7730_format_embedded(field->address, field->inner_selector, 4,
-                                  field->inner_length,
-                                  field->has_value ? field->value : NULL,
-                                  workflow->identity.chain_id,
-                                  field->has_spender ? field->spender : NULL,
-                                  formatted, sizeof(formatted));
+      const bool shown = erc7730_catalog_preloaded(&inner) &&
+                         erc7730_catalog_matches_calldata(
+                             &inner, workflow->identity.chain_id,
+                             field->address, field->inner_selector) &&
+                         format_erc7730_call(workflow, formatted);
       const bool nft =
           shown && inner.second_word_token_id &&
           inner.tier == METADATA_TIER_KEEPKEY &&
@@ -2851,27 +2864,6 @@ static void eip712_emit_request(void) {
       /* The walk has finished; keep only its result. */
       const Eip712Next done = *next;
       eip712_stream_abort();
-      /* Permit2 in words: who may take what, until when (SRS-7.16 §3.7).
-       * A certified name record for this spender on this chain names it. */
-      if (done.permit2.valid) {
-        const bool named =
-            typed_data_name.valid &&
-            typed_data_name.chain_id == done.permit2.chain_id &&
-            memcmp(typed_data_name.address, done.permit2.spender, 20) == 0;
-        const bool ok = eip712_permit2_review(
-            &done.permit2,
-            signed_metadata_record_token(
-                &typed_data_name, done.permit2.chain_id, done.permit2.token),
-            named ? typed_data_name.name : NULL, typed_data_name.alias,
-            typed_data_name.fp8, signed_metadata_review_emit, NULL);
-        memzero(&typed_data_name, sizeof(typed_data_name));
-        if (!ok) {
-          fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                          _("Signing cancelled by user"));
-          layoutHome();
-          return;
-        }
-      }
       /* sign(keccak(0x19 || 0x01 || domainSeparator || hashStruct(message))),
        * or keccak(0x19 || 0x01 || domainSeparator) for a domain-only type. */
       uint8_t preimage[66];
@@ -2963,15 +2955,19 @@ static void eip712_emit_request(void) {
   }
 }
 
-static void clear_idle_typed_tokens(void) {
+static void clear_idle_typed_metadata(void) {
   if (eip712_stream_waiting() == EIP712_IDLE &&
-      !erc7730_workflow_active(erc7730_workflow_state()))
+      !erc7730_workflow_active(erc7730_workflow_state())) {
+    /* PermitSingle borrows the name only during the walk. Release it with
+     * the token identities on completion, cancellation or failure. */
+    memzero(&typed_data_name, sizeof(typed_data_name));
     signed_metadata_tokens_clear();
+  }
 }
 
 static void eip712_pump(void) {
   eip712_emit_request();
-  clear_idle_typed_tokens();
+  clear_idle_typed_metadata();
 }
 
 static void start_typed_data(const EthereumSignTypedData* msg) {
@@ -3004,12 +3000,18 @@ static void start_typed_data(const EthereumSignTypedData* msg) {
   }
   memzero(&definition, sizeof(definition));
   eip712_stream_begin(msg, certified);
+  eip712_stream_permit_name(&typed_data_name);
+  char* owner = eip712_stream_token_signer();
+  if (owner && !ethereum_signer(msg->address_n, msg->address_n_count, owner)) {
+    eip712_stream_abort();
+    return;
+  }
   eip712_emit_request();
 }
 
 void fsm_msgEthereumSignTypedData(const EthereumSignTypedData* msg) {
   start_typed_data(msg);
-  clear_idle_typed_tokens();
+  clear_idle_typed_metadata();
 }
 
 void fsm_msgEthereumTypedDataStructAck(const EthereumTypedDataStructAck* msg) {

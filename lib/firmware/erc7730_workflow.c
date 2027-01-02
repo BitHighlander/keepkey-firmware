@@ -1145,6 +1145,12 @@ bool erc7730_workflow_token_id_exempt(const Erc7730Workflow* workflow) {
          erc7730_workflow_tier(workflow) == METADATA_TIER_KEEPKEY;
 }
 
+bool erc7730_workflow_vault(const Erc7730Workflow* workflow) {
+  const uint8_t words = workflow->identity.vault_words;
+  return words && (workflow->depth ? workflow->inner_length - 4
+                                   : workflow->outer_total) == 32u * words;
+}
+
 bool erc7730_workflow_certified(const Erc7730Workflow* workflow) {
   return workflow && workflow->review_tier == METADATA_TIER_KEEPKEY &&
          (erc7730_workflow_active(workflow) ||
@@ -1338,6 +1344,7 @@ bool erc7730_workflow_safe_exec_field(Erc7730Workflow* workflow) {
   }
   if (!exec) return true;
   if (!bound) return false;
+  f->from_safe = workflow->typed_data || safe_exec_actor(id);
   memcpy(f->value, workflow->safe_module_call, 32);
   f->has_value = true;
   memcpy(f->spender, level_contract(workflow), 20);
@@ -1431,6 +1438,7 @@ bool erc7730_workflow_begin_fetch(Erc7730Workflow* workflow, uint8_t depth) {
     frame->intent_confirmed = workflow->intent_confirmed;
     frame->safe_delegatecall = workflow->safe_delegatecall;
     frame->safe_reviewed = workflow->safe_reviewed;
+    frame->from_safe = workflow->field.from_safe;
     frame->tier = erc7730_workflow_tier(workflow);
   } else if (workflow->depth == 0 || depth + 1u != workflow->depth) {
     return false;

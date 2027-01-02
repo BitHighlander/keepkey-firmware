@@ -26,7 +26,10 @@ uint8_t safe_contract_on(const uint8_t* address, uint64_t chain);
 uint8_t safe_library_call(uint64_t chain, const uint8_t* data, size_t len);
 bool safe_migration_call(const uint8_t* data, size_t len);
 uint8_t safe_exec_words(const uint8_t selector[4]);
-bool safe_wallet_call(const uint8_t selector[4], uint32_t length);
+/* True only for Safe execs, excluding calls through Roles and Delay. */
+bool safe_exec_actor(const uint8_t selector[4]);
+bool safe_wallet_call(const uint8_t* selector, uint32_t length,
+                      size_t available);
 
 /* Including the leaf. The plan records one bit per depth per first action.
  * A larger batch is reviewed as one opaque call, never as a prefix. */
@@ -60,6 +63,12 @@ typedef enum {
   SAFE_MODULE_GUARD,
   SAFE_FALLBACK,
   SAFE_APPROVE_HASH,
+  SAFE_DOMAIN_VERIFIER,
+  SAFE_COW_ORDER,
+  SAFE_VAULT_DEPOSIT,
+  SAFE_VAULT_MINT,
+  SAFE_VAULT_WITHDRAW,
+  SAFE_VAULT_REDEEM,
   SAFE_ASSIGN_ROLES,
   SAFE_SCOPE_TARGET,
   SAFE_ALLOW_TARGET,
@@ -80,7 +89,12 @@ typedef enum {
   SAFE_CONTAINER,  /* canonical wrapper head, before its children */
   SAFE_SIGNATURES, /* length only, after the exec's children */
   SAFE_NEW_MODULE, /* Zodiac factory, with owner, avatar and target */
+  SAFE_ERC1155,
 } SafeActionKind;
+
+/* Classification only. Display still requires a complete canonical call. */
+SafeActionKind safe_fixed_selector(const uint8_t selector[4]);
+uint8_t safe_vault_words(const uint8_t selector[4]);
 
 /* A condition array arrives in breadth-first order. Keep only the fields
  * needed for review, never the array or any of its ABI padding. */
@@ -101,6 +115,14 @@ typedef struct {
   uint8_t count, index, part;
 } SafeRules;
 
+/* The arrays are separate on the wire. Keep complete pairs in the same
+ * storage used for role conditions. Validate every word beyond the limit. */
+#define SAFE_MAX_ITEMS 11u
+typedef struct {
+  uint32_t count, size;
+  uint8_t pair[SAFE_MAX_ITEMS][2][32];
+} SafeItems;
+
 /* Valid only within emit(). data includes the selector: the entire fixed
  * call, the head through the dynamic length for a container, or at least
  * min(length,4) bytes for an unknown. hash covers all length bytes of an
@@ -109,7 +131,10 @@ typedef struct {
 typedef struct {
   SafeActionKind kind;
   const uint8_t *actor, *to, *value, *data;
-  const SafeRules* rules; /* assignRoles or a fully checked scopeFunction */
+  union {
+    const SafeRules* rules; /* assignRoles or a fully checked scopeFunction */
+    const SafeItems* items;
+  };
   uint8_t hash[32];
   uint32_t length;
   /* Creation: after the head, the current owner word or up to 36 bytes of
@@ -119,6 +144,7 @@ typedef struct {
   uint8_t index; /* 1-based, containers don't consume an action */
   uint8_t depth;
   uint8_t words; /* validated head size for SAFE_CONTAINER */
+  bool from_safe;
   bool too_deep; /* a wrapper at the last available frame */
 } SafeAction;
 
@@ -133,6 +159,7 @@ typedef struct {
   uint8_t to[20], value[32];
   uint32_t start, end, content_end;
   uint8_t operation, words, first;
+  bool from_safe;
 } SafeReviewFrame;
 
 typedef struct {
@@ -153,7 +180,10 @@ typedef struct {
   bool too_deep;
   SafeReviewFrame frames[SAFE_REVIEW_DEPTH];
   uint8_t head[SAFE_CREATION_HEAD + 36];
-  SafeRules rules;
+  union {
+    SafeRules rules;
+    SafeItems items;
+  };
   SafeActionKind kind;
   SHA3_CTX hash;
   SHA3_CTX* whole; /* on-chain stream only, independent of leaf hashes */
@@ -164,12 +194,12 @@ typedef struct {
  * Second: supply callbacks and recheck operation, length and action count.
  * The caller also checks the full signed message hash before signing.
  * safe and callbacks must remain live through finish. */
-bool safe_review_begin(SafeReview* review, const SafeReviewCallbacks* callbacks,
+bool safe_review_begin(SafeReview* r, const SafeReviewCallbacks* cb,
                        uint64_t chain, const uint8_t safe[20],
                        const uint8_t to[20], const uint8_t value[32],
                        uint32_t length);
-bool safe_review_feed(SafeReview* review, const uint8_t* bytes, size_t length);
-bool safe_review_finish(SafeReview* review, uint8_t operation);
+bool safe_review_feed(SafeReview* r, const uint8_t* bytes, size_t length);
+bool safe_review_finish(SafeReview* r, uint8_t operation);
 
 /* On-chain CALL. Count locally if the whole call is already in memory.
  * Otherwise consume once, hashing even a malformed suffix. As with begin,
@@ -179,5 +209,10 @@ bool safe_review_call_begin(SafeReview* r, const SafeReviewCallbacks* cb,
                             const uint8_t value[32], uint32_t length,
                             const uint8_t* initial, size_t size,
                             SHA3_CTX* whole);
+
+/* Validate the outer execute or executeBatch and replay its actions. */
+bool safe_review_account(SafeReview* r, const SafeReviewCallbacks* cb,
+                         uint64_t chain, const uint8_t sender[20],
+                         const uint8_t* data, uint32_t len);
 
 #endif

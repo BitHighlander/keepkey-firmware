@@ -63,6 +63,10 @@ TEST(Erc7730Format, FormatsAddressBoolAndBytesCanonically) {
   EXPECT_FALSE(format(ERC7730_ABI_ADDRESS, 0, value, sizeof(value), exact,
                       sizeof(exact) - 1));
   memset(value, 0, sizeof(value));
+  ASSERT_TRUE(format(ERC7730_ABI_ADDRESS, 0, value, sizeof(value), output,
+                     sizeof(output)));
+  EXPECT_STREQ(output,
+               "0x0000000000000000000000000000000000000000\nzero address");
   value[31] = 1;
   ASSERT_TRUE(format(ERC7730_ABI_BOOL, 0, value, sizeof(value), output,
                      sizeof(output)));

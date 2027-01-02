@@ -43,7 +43,7 @@ void ethereum_signing_abort(void);
 /* Title of the last signing screen: names the chain unless it is mainnet. */
 void ethereum_transactionTitle(const EthereumSignTx* msg, char* title,
                                size_t title_len);
-void ethereum_signing_txack(EthereumTxAck* tx);
+void ethereum_signing_txack(const EthereumTxAck* tx);
 void format_ethereum_address(const uint8_t* to, char* destination_str,
                              uint32_t destination_str_len);
 bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg);
@@ -69,7 +69,16 @@ bool ethereum_getStandardERC20Recipient(const EthereumSignTx* msg,
 bool ethereumFormatUnknownTokenReview(const EthereumSignTx* msg, char* buf,
                                       size_t buflen);
 
-/// Review of setApprovalForAll, increase/decreaseAllowance, transferFrom or
+/* Whole address, prefixed by a pinned spender name only on its own
+ * network. Pass chain 0 for a recipient that is not a spender. */
+void ethereum_format_spender(uint64_t chain, const uint8_t address[20],
+                             char out[64]);
+
+/* Only the device table or a KeepKey-certified token identity for this pair. */
+const char* ethereum_token_symbol(uint64_t chain, const uint8_t to[20],
+                                  uint8_t* decimals);
+
+/// Review of setApprovalForAll, allowance changes, transferFrom or
 /// the three-argument safeTransferFrom. False: not one of them, or malformed.
 bool ethereumFormatTokenCallReview(const EthereumSignTx* msg, char* buf,
                                    size_t buflen, const char** title);
@@ -96,6 +105,9 @@ bool ethereumFormatAmount(const bignum256* amnt, const TokenType* token,
 
 /* NULL for a network this firmware has no name for. */
 const char* ethereum_network_name(uint64_t chain);
+
+/* Native ticker without a space, NULL when unknown. */
+const char* ethereum_native_symbol(uint32_t chain);
 
 /* The chain's native asset, independent of any Wanchain transaction type. */
 bool ethereumFormatNativeAmount(const bignum256* amnt, uint32_t cid, char* buf,
