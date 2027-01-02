@@ -204,6 +204,37 @@ TEST(Erc7730Format, LabelKeepsSingleSpacesOnly) {
   EXPECT_STREQ(small, "");
 }
 
+// A string with a screen of its own reads like text. Next to a word that could
+// fill a row the space stays visible; edge and doubled spaces do everywhere.
+TEST(Erc7730Format, StringKeepsSpacesThatCannotHide) {
+  char out[160];
+  const auto shows = [&](const std::string& in, const std::string& want) {
+    EXPECT_TRUE(erc7730_format_string(
+        reinterpret_cast<const uint8_t*>(in.data()), in.size(), out,
+        sizeof(out)));
+    EXPECT_EQ(want, out);
+    // Exactly large enough, and one byte short.
+    EXPECT_TRUE(erc7730_format_string(
+        reinterpret_cast<const uint8_t*>(in.data()), in.size(), out,
+        want.size() + 1));
+    EXPECT_FALSE(erc7730_format_string(
+        reinterpret_cast<const uint8_t*>(in.data()), in.size(), out,
+        want.size()));
+    EXPECT_STREQ("", out);
+  };
+  const std::string address = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+  shows("", "");
+  shows("USD Coin", "USD Coin");
+  shows("example.com wants you to sign in", "example.com wants you to sign in");
+  shows("pay to " + address + " now", "pay to\\x20 " + address + "\\x20 now");
+  shows(" a  b ", "\\x20a\\x20\\x20b\\x20");
+  shows("a\\ b\n c", "a\\\\ b\\x0a c");
+  shows(std::string(12, 'a') + " " + std::string(12, 'b'),
+        std::string(12, 'a') + " " + std::string(12, 'b'));
+  shows(std::string(13, 'a') + " " + std::string(12, 'b'),
+        std::string(13, 'a') + "\\x20 " + std::string(12, 'b'));
+}
+
 // The same bytes as a signed value still escape every space: an interpolated
 // intent shows its text parts as labels and its value parts as values.
 TEST(Erc7730Format, IntentTextPartsKeepSpacesButValuePartsDoNot) {

@@ -692,8 +692,153 @@ bool confirm_is_text(const uint8_t* data, size_t size) {
          !st.control;
 }
 
+/* Reads one character of a text. Returns its length, or 0 when it is not text:
+ * invalid UTF-8, or a control character other than tab, CR and LF. */
+static size_t text_char(const uint8_t* data, size_t size, uint32_t* out) {
+  ConfirmUtf8 st = {0};
+  for (size_t i = 0; i < size; i++) {
+    if (!confirm_utf8_feed(&st, data + i, 1) || st.control) return 0;
+    if (st.need) continue;
+    *out = i ? st.cp : data[0];
+    return i + 1;
+  }
+  return 0;
+}
+
+/* How the next character of a text is drawn. Returns its length, 0 when it is
+ * not text. ASCII is drawn as itself, and what this font lacks is named, as
+ * \u{1F389}. A backslash is doubled, so no message can fake such a name, nor
+ * the single one that ends a page inside a word. */
+static size_t text_token(const uint8_t* data, size_t size, char token[13]) {
+  static const struct {
+    uint16_t cp;
+    char drawn[4];
+  } others[] = {
+      {'\\', "\\\\"},
+      {'~', {TILDE}}, /* the glyph at 0x7E is the device's check mark */
+      {'\t', " "},
+      {'\r', " "},
+      {0xa0, " "}, /* the two spaces that do not break a line */
+      {0x202f, " "},
+      {0x2018, "'"},
+      {0x2019, "'"},
+      {0x2022, "*"},
+      {0x2026, "..."},
+      /* Never the straight quote or the hyphen: drawn as those, they would add
+       * a field to a JSON text, or name a host, that is not in the message. */
+      {0x201c, "''"},
+      {0x201d, "''"},
+      {0x2013, "--"},
+      {0x2014, "--"},
+  };
+  uint32_t cp;
+  const size_t n = text_char(data, size, &cp);
+  if (!n) return 0;
+  if (cp > 0x7e) {
+    snprintf(token, 13, "\\u{%X}", (unsigned)cp);
+  } else {
+    token[0] = (char)cp;
+    token[1] = '\0';
+  }
+  for (size_t k = 0; k < sizeof(others) / sizeof(*others); k++) {
+    if (others[k].cp == cp) strlcpy(token, others[k].drawn, 13);
+  }
+  return n;
+}
+
+size_t confirm_text_format_page(const uint8_t* data, size_t size, char* out,
+                                size_t out_len) {
+  /* White space only separates: a word, a line or a paragraph. Its amount is
+   * not shown, so it can neither push text out of sight nor fill a page. */
+  enum { NONE, WORD, LINE, PARAGRAPH } gap = NONE, cut = NONE;
+  size_t used = 0, i = 0;            /* drawn so far, read so far */
+  size_t cut_used = 0, cut_read = 0; /* the best place to end this page */
+
+  if ((!data && size != 0) || !out || out_len < 16) return 0;
+  out[0] = '\0';
+  for (;;) {
+    char token[13];
+    size_t n = 0;
+    if (i < size) {
+      n = text_token(data + i, size - i, token);
+      if (!n) return 0;
+      if (token[0] == '\n') {
+        gap = gap < LINE ? LINE : PARAGRAPH;
+      } else if (token[0] == ' ') {
+        if (!gap) gap = WORD;
+      }
+      if (token[0] == '\n' || token[0] == ' ') {
+        i += n;
+        continue;
+      }
+    }
+
+    bool full = false;
+    if (gap || !n) { /* a word ended, or the text did */
+      full = cut && !confirm_body_fits(out, BODY_WIDTH);
+      if (!full && !n) return size;
+      if (!full && used) {
+        /* Not between a label and its value while there is another place. */
+        if (gap > cut || (gap == cut && out[used - 1] != ':')) {
+          cut = gap;
+          cut_used = used;
+          cut_read = i;
+        }
+        out[used++] = gap == WORD ? ' ' : '\n';
+        if (gap == PARAGRAPH) out[used++] = '\n';
+        out[used] = '\0';
+      }
+      gap = NONE;
+    }
+
+    /* Room for this, for a gap after it and for the terminator. */
+    const size_t len = full ? 0 : strlen(token);
+    if (used + len + 3 > out_len) full = true;
+    if (!full) memcpy(out + used, token, len + 1);
+    if (!cut) {
+      /* A word that is too long for a page is the only one to be split. The
+       * page then ends with a single backslash. calc_str_line() is the faster
+       * measure, and exact while there is no white space. */
+      if (!full) memcpy(out + used + len, "\\", 2);
+      if (full || calc_str_line(get_body_font(), out, BODY_WIDTH) > BODY_ROWS ||
+          (cut_used && !confirm_body_fits(out, BODY_WIDTH))) {
+        if (i == cut_read) break; /* not one character of it fits here */
+        memcpy(out + used, "\\", 2);
+        return i;
+      }
+      out[used + len] = '\0';
+    }
+    if (!full) {
+      used += len;
+      i += n;
+      continue;
+    }
+
+    /* This page is full. What follows the cut goes on the next one, unless it
+     * is too long for a page as well: then it starts here. */
+    if (cut == PARAGRAPH || confirm_body_fits(out + cut_used + 1, BODY_WIDTH))
+      break;
+    i = cut_read;
+    used = cut_used + 1;
+    cut = NONE;
+  }
+  out[cut_used] = '\0';
+  return cut_read;
+}
+
+typedef enum { VIEW_ESCAPED, VIEW_HEX, VIEW_TEXT } View;
+
+static size_t view_page(View view, const uint8_t* data, size_t size, bool first,
+                        char* out, size_t out_len) {
+  return view == VIEW_TEXT
+             ? confirm_text_format_page(data, size, out, out_len)
+             : format_page(data, size, view == VIEW_HEX,
+                           view == VIEW_HEX && first ? "0x" : "", out, out_len);
+}
+
 static bool confirm_pages(ButtonRequestType button_request, const char* title,
-                          const uint8_t* data, size_t size, bool hex) {
+                          const uint8_t* data, size_t size, View view,
+                          bool approves) {
   if (!title || (!data && size != 0)) return false;
   /* Holds a space, which no byte is drawn as (confirm_byte_token), so no
    * value can draw the screen that means "no value". */
@@ -706,19 +851,24 @@ static bool confirm_pages(ButtonRequestType button_request, const char* title,
   size_t pages = 0;
   size_t offset = 0;
   while (offset < size) {
-    const size_t take = format_page(data + offset, size - offset, hex,
-                                    hex && offset == 0 ? "0x" : "", page_body,
-                                    sizeof(page_body));
+    const size_t take = view_page(view, data + offset, size - offset,
+                                  offset == 0, page_body, sizeof(page_body));
     if (take == 0) goto cleanup;
     offset += take;
     pages++;
+    /* Spell out a text that is nothing but white space, or so many empty lines
+     * that one between them is easy to miss: 1,024 bytes never need more than
+     * 41 pages spelled out. */
+    if (view == VIEW_TEXT && (!page_body[0] || pages > 41)) {
+      view = VIEW_ESCAPED;
+      offset = pages = 0;
+    }
   }
 
   offset = 0;
   for (size_t page = 0; page < pages; page++) {
-    const size_t take = format_page(data + offset, size - offset, hex,
-                                    hex && offset == 0 ? "0x" : "", page_body,
-                                    sizeof(page_body));
+    const size_t take = view_page(view, data + offset, size - offset,
+                                  offset == 0, page_body, sizeof(page_body));
     if (take == 0) goto cleanup;
 
     int title_len;
@@ -730,16 +880,18 @@ static bool confirm_pages(ButtonRequestType button_request, const char* title,
     }
     if (title_len < 0 || (size_t)title_len >= sizeof(page_title)) goto cleanup;
 
-    const bool last = (page + 1 == pages);
-    if (last) {
+    if (approves && page + 1 == pages) {
       /* Only the final page approves the signature, so it keeps the full hold.
        */
       if (!confirm(button_request, page_title, "%s", page_body)) goto cleanup;
     } else {
       /* Reading an intermediate page advances on a short click. Cancel and
        * Initialize still return false from the underlying confirmation screen.
-       */
-      if (!review_immediate(button_request, page_title, "%s", page_body))
+       * A page of fewer rows would move the title, so it is filled up. */
+      const uint32_t rows =
+          calc_str_line(get_body_font(), page_body, BODY_WIDTH);
+      if (!review_immediate(button_request, page_title, "%s%s", page_body,
+                            rows < BODY_ROWS ? &"\n\n"[rows - 1] : ""))
         goto cleanup;
     }
     offset += take;
@@ -755,12 +907,13 @@ cleanup:
 
 bool confirm_bytes(ButtonRequestType button_request, const char* title,
                    const uint8_t* data, size_t size) {
-  return confirm_pages(button_request, title, data, size, false);
+  return confirm_pages(button_request, title, data, size, VIEW_ESCAPED, true);
 }
 
-bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
-                       const uint8_t* data, size_t size) {
-  return confirm_pages(button_request, title, data, size, true);
+bool review_message(ButtonRequestType button_request, const char* title,
+                    const uint8_t* data, size_t size, bool text) {
+  return confirm_pages(button_request, title, data, size,
+                       text ? VIEW_TEXT : VIEW_HEX, false);
 }
 
 bool confirm_omni(ButtonRequestType button_request, const char* title,

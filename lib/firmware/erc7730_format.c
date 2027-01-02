@@ -119,6 +119,40 @@ bool erc7730_format_label(const uint8_t* bytes, size_t length, char* output,
   return format_escaped(bytes, length, true, output, output_size);
 }
 
+/* Characters a word takes once drawn, from `i` in direction `step`. */
+static size_t drawn_word(const uint8_t* bytes, size_t length, size_t i,
+                         size_t step) {
+  size_t n = 0;
+  for (; i < length && bytes[i] != ' ' && n <= 24; i += step)
+    n += bytes[i] == '\\' ? 2 : bytes[i] < 0x20 || bytes[i] >= 0x7f ? 4 : 1;
+  return n;
+}
+
+bool erc7730_format_string(const uint8_t* bytes, size_t length, char* output,
+                           size_t output_size) {
+  if (!output || output_size == 0) return false;
+  size_t from = 0, used = 0;
+  for (size_t i = 1; i + 1 < length; i++) {
+    if (bytes[i] != ' ' || bytes[i - 1] == ' ' || bytes[i + 1] == ' ') continue;
+    const bool plain = drawn_word(bytes, length, i - 1, (size_t)-1) +
+                           drawn_word(bytes, length, i + 1, 1) <=
+                       24;
+    if (!erc7730_format_text(bytes + from, i - from + !plain, output + used,
+                             output_size - used))
+      goto too_long;
+    used += strlen(output + used);
+    if (output_size - used < 2) goto too_long;
+    output[used++] = ' ';
+    from = i + 1;
+  }
+  if (erc7730_format_text(bytes + from, length - from, output + used,
+                          output_size - used))
+    return true;
+too_long:
+  output[0] = '\0';
+  return false;
+}
+
 bool erc7730_format_raw(const Erc7730AbiProgram* program,
                         const Erc7730AbiCapture* capture, char* output,
                         size_t output_size) {

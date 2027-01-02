@@ -33,6 +33,13 @@ bool erc7730_format_text(const uint8_t* bytes, size_t length, char* output,
 bool erc7730_format_label(const uint8_t* bytes, size_t length, char* output,
                           size_t output_size);
 
+/* Render a signed string that has a screen of its own, readably: one space
+ * between two words is a space. Where the words beside it are so long that a
+ * row could also end inside a word, the space stays \x20 (with a place to end
+ * the row after it), so two strings never draw the same screen. */
+bool erc7730_format_string(const uint8_t* bytes, size_t length, char* output,
+                           size_t output_size);
+
 /* "0x" and the bytes in lowercase hex. */
 bool erc7730_format_hex(const uint8_t* data, size_t length, char* output,
                         size_t output_size);
