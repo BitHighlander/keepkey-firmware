@@ -668,6 +668,66 @@ static void finalize_eip1559_and_send_signature(void) {
   send_signature();
 }
 
+const char* ethereum_native_suffix(uint32_t cid) {
+  const char* suffix = NULL;
+  // constants from trezor-common/defs/ethereum/networks.json
+  switch (cid) {
+    case 1:
+      suffix = " ETH";
+      break;  // Ethereum
+    case 2:
+      suffix = " EXP";
+      break;  // Expanse
+    case 8:
+      suffix = " UBQ";
+      break;  // UBIQ
+    case 10:
+      suffix = " ETH";
+      break;  // Optimism
+    case 20:
+      suffix = " EOSC";
+      break;  // EOS Classic
+    case 28:
+      suffix = " ETSC";
+      break;  // Ethereum Social
+    case 30:
+      suffix = " RBTC";
+      break;  // Rootstock
+    case 40:
+      suffix = " TLOS";
+      break;  // Telos
+    case 56:
+      suffix = " BNB";
+      break;  // BNB Chain
+    case 61:
+      suffix = " ETC";
+      break;  // Ethereum Classic
+    case 64:
+      suffix = " ELLA";
+      break;  // Ellaism
+    case 100:
+      suffix = " xDAI";
+      break;  //  Gnosis Chain
+    case 130:
+      suffix = " ETH";
+      break;  // Unichain
+    case 137:
+      suffix = " POL";
+      break;  //  Polygon Mainnet
+    case 8453:
+      suffix = " ETH";
+      break;  // Base
+    case 42161:
+      suffix = " ETH";
+      break;  // Arbitrum One
+    case 43114:
+      suffix = " AVAX";
+      break;  //  Avalanche C-Chain
+  }
+
+  return suffix;
+}
+
 /* Format a 256 bit number (amount in wei) into a human readable format
  * using standard ethereum units.
  * The buffer must be at least 28 bytes so the overflow sentinel always fits.
@@ -691,60 +751,7 @@ bool ethereumFormatAmount(const bignum256* amnt, const TokenType* token,
     if (wanchain_tx_type == 1 || wanchain_tx_type == 6) {
       suffix = " WAN";
     } else {
-      // constants from trezor-common/defs/ethereum/networks.json
-      switch (cid) {
-        case 1:
-          suffix = " ETH";
-          break;  // Ethereum
-        case 2:
-          suffix = " EXP";
-          break;  // Expanse
-        case 8:
-          suffix = " UBQ";
-          break;  // UBIQ
-        case 10:
-          suffix = " ETH";
-          break;  // Optimism
-        case 20:
-          suffix = " EOSC";
-          break;  // EOS Classic
-        case 28:
-          suffix = " ETSC";
-          break;  // Ethereum Social
-        case 30:
-          suffix = " RBTC";
-          break;  // Rootstock
-        case 40:
-          suffix = " TLOS";
-          break;  // Telos
-        case 56:
-          suffix = " BNB";
-          break;  // BNB Chain
-        case 61:
-          suffix = " ETC";
-          break;  // Ethereum Classic
-        case 64:
-          suffix = " ELLA";
-          break;  // Ellaism
-        case 100:
-          suffix = " xDAI";
-          break;  //  Gnosis Chain
-        case 130:
-          suffix = " ETH";
-          break;  // Unichain
-        case 137:
-          suffix = " POL";
-          break;  //  Polygon Mainnet
-        case 8453:
-          suffix = " ETH";
-          break;  // Base
-        case 42161:
-          suffix = " ETH";
-          break;  // Arbitrum One
-        case 43114:
-          suffix = " AVAX";
-          break;  //  Avalanche C-Chain
-      }
+      suffix = ethereum_native_suffix(cid);
 
       /* No case matched: this chain's native asset has no name here.
        *

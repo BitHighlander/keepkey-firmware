@@ -2972,7 +2972,8 @@ static void start_typed_data(const EthereumSignTypedData* msg) {
     return;
   }
   memzero(&definition, sizeof(definition));
-  eip712_stream_begin(msg, certified);
+  if (eip712_stream_begin(msg, certified) && !certified)
+    eip712_stream_set_tokens(&typed_data_name);
   eip712_emit_request();
 }
 

@@ -116,6 +116,8 @@
     "call_leaving_handler": {"targets": ["leave_home"]},
     "fsm_msgEthereumSignMessage": {"_why": "the text or hex message screen, picked by (text ? confirm_bytes : confirm_bytes_hex)(...); some builds keep it as one call through a register",
                                    "targets": ["confirm_bytes", "confirm_bytes_hex"]},
+    "safe_review_emit": {"_why": "SafeReviewCallbacks.emit in safe_bytes", "targets": ["safe_emit"]},
+    "safe_review_feed": {"_why": "SafeReviewCallbacks.known_token in the inlined fixed-call decoder", "targets": ["safe_known"]},
     "intent_walk": {"_why": "Solana and signed-metadata intent visitors",
                     "targets": ["intent_mark", "intent_width", "intent_fill_visit", "intent_fill"]},
     "intent_emit_*": {"targets": ["solana_review_emit", "signed_metadata_review_emit"]},

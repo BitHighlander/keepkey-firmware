@@ -94,6 +94,9 @@ bool ethereumFormatAmount(const bignum256* amnt, const TokenType* token,
                           uint32_t cid, char* buf, int buflen)
     __attribute__((warn_unused_result));
 
+/* Native ticker with leading space, NULL if the network is unknown. */
+const char* ethereum_native_suffix(uint32_t cid);
+
 /* The chain's native asset, independent of any Wanchain transaction type. */
 bool ethereumFormatNativeAmount(const bignum256* amnt, uint32_t cid, char* buf,
                                 int buflen) __attribute__((warn_unused_result));
