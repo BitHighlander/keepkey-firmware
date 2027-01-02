@@ -87,10 +87,25 @@ size_t confirm_bytes_format_page(const uint8_t* data, size_t size, char* out,
 bool confirm_bytes(ButtonRequestType button_request, const char* title,
                    const uint8_t* data, size_t size);
 
-/** As confirm_bytes(), but every byte is two lowercase hex digits and the
- *  first page starts with "0x", the way wallets print a hash. */
-bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
-                       const uint8_t* data, size_t size);
+/**
+ * Render the next page of a text message the way a person reads it: spaces and
+ * line breaks as such, and a page ends with a paragraph, a line or a word.
+ * `data` must satisfy confirm_is_text().
+ *
+ * Every character that is not white space is on some page, in order. How much
+ * white space separates them is not shown.
+ *
+ * \returns the number of input bytes represented in out, or zero on error.
+ */
+size_t confirm_text_format_page(const uint8_t* data, size_t size, char* out,
+                                size_t out_len);
+
+/** Read a message before a confirm() that asks to sign it: every page is a
+ * short press and approves nothing. `text` is what confirm_is_text() says of
+ * it: a text is drawn by confirm_text_format_page(). Anything else is two
+ * lowercase hex digits a byte after one "0x", the way wallets print a hash. */
+bool review_message(ButtonRequestType button_request, const char* title,
+                    const uint8_t* data, size_t size, bool text);
 
 /* Streaming UTF-8 validation. Strings may contain controls. A message
  * shown as text must also have no C0/C1 controls except tab, CR and LF. */

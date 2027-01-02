@@ -114,8 +114,6 @@
     "buttonisr_usr": {"targets": ["handle_screen_press", "handle_screen_release", "dice_on_press", "dice_on_release"]},
     "confirm_screen": {"_why": "the layout_notification_func handed to confirm()", "targets": ["layout_*notification*"]},
     "call_leaving_handler": {"targets": ["leave_home"]},
-    "fsm_msgEthereumSignMessage": {"_why": "the text or hex message screen, picked by (text ? confirm_bytes : confirm_bytes_hex)(...); some builds keep it as one call through a register",
-                                   "targets": ["confirm_bytes", "confirm_bytes_hex"]},
     "safe_review_emit": {"_why": "SafeReviewCallbacks.emit in safe_bytes", "targets": ["safe_emit"]},
     "safe_review_feed": {"_why": "SafeReviewCallbacks.known_token in the inlined fixed-call decoder", "targets": ["safe_known"]},
     "intent_walk": {"_why": "Solana and signed-metadata intent visitors",
@@ -134,9 +132,9 @@
   },
 
   "byte_tables": {
-    "_why": "Plain data the scan must skip. Four bytes of an AES table, or a font glyph's data pointer and width read at an odd offset, can spell a function address",
+    "_why": "Plain data the scan must skip. Four bytes of an AES table or of a RIPEMD-160 shift table, or a font glyph's data pointer and width read at an odd offset, can spell a function address",
     "sizes": {"sbox": 512, "t_shiftRows": 16, "t_shiftRows_D": 16},
-    "data_objects": ["*_font_0x*"],
+    "data_objects": ["*_font_0x*", "kShift[LR]", "kWord[LR]"],
     "_aligned_why": "TokenType has two aligned string pointers, uint32_t chain_id and uint8_t decimals with padding. An unaligned window across the two pointers can look like a Thumb callback. The AES lookup tables hold uint32_t values, whose unaligned bytes can too. Keep scanning every aligned word.",
     "aligned_arrays": {"tokens": 16, "t_fn": 4, "t_fl": 4, "t_in": 4, "t_il": 4, "t_im": 4}
   },

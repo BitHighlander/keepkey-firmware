@@ -752,7 +752,7 @@ void eip712_stream_abort(void) { memzero(&e712, sizeof(e712)); }
 /* Display: one review per leaf, from the SAME bytes about to be absorbed. The
  * body opens with the member's full path (the hashed names), so distinct
  * leaves never draw the same screen. Strings go through
- * erc7730_format_text(). An over-long value is shown in numbered parts, each
+ * erc7730_format_string(). An over-long value is shown in numbered parts, each
  * a required confirmation; confirm() never truncates. */
 #define EIP712_BODY_MAX (BODY_CHAR_MAX - 1)
 
@@ -765,7 +765,7 @@ typedef enum {
 typedef enum {
   EIP712_RENDER_TEXT,    /* already-rendered ASCII, split by character */
   EIP712_RENDER_HEX,     /* raw bytes as 0x hex */
-  EIP712_RENDER_ESCAPED, /* raw string bytes through erc7730_format_text() */
+  EIP712_RENDER_ESCAPED, /* raw string bytes through erc7730_format_string() */
 } Eip712Render;
 
 /* Render as much of value[offset..len) as fits `budget` characters. `first`:
@@ -809,13 +809,13 @@ static bool render_part(Eip712Render how, const uint8_t* value, size_t len,
   size_t lo = 1, hi = left < budget ? left : budget;
   while (lo < hi) {
     const size_t mid = lo + (hi - lo + 1) / 2;
-    if (erc7730_format_text(value + offset, mid, out, budget + 1)) {
+    if (erc7730_format_string(value + offset, mid, out, budget + 1)) {
       lo = mid;
     } else {
       hi = mid - 1;
     }
   }
-  if (!erc7730_format_text(value + offset, lo, out, budget + 1)) return false;
+  if (!erc7730_format_string(value + offset, lo, out, budget + 1)) return false;
   *consumed = lo;
   return true;
 }
@@ -1632,7 +1632,7 @@ static bool domain_queue_leaf(const Eip712FieldType* field,
       !leaf_path(path, sizeof(path)))
     return false;
   if (field->data_type == EthereumTypedDataStructAck_EthereumDataType_STRING
-          ? !erc7730_format_text(value, len, text, sizeof(text))
+          ? !erc7730_format_string(value, len, text, sizeof(text))
           : !leaf_text(field, value, len, text, sizeof(text)))
     return false;
   const int n = snprintf(e712.queue[e712.queued], EIP712_QUEUE_BODY,
@@ -2449,8 +2449,8 @@ static bool message_bytes(const uint8_t* bytes, uint16_t len) {
   }
   while (len) {
     size_t n = len;
-    while (!erc7730_format_label(bytes, n, e712.screen.body,
-                                 sizeof(e712.screen.body))) {
+    while (!erc7730_format_string(bytes, n, e712.screen.body,
+                                  sizeof(e712.screen.body))) {
       n /= 2;
       if (!n) return false;
     }

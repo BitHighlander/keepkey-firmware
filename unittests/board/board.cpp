@@ -232,6 +232,30 @@ TEST_F(BodyFits, ConfirmationRequiresAnUninterruptedPressAndRelease) {
   }
 }
 
+// The tick means approved. A page that is only read may hold words a website
+// chose, so pressing the button there must not put a tick beside them.
+TEST_F(BodyFits, OnlyAnApprovedPageGetsTheTick) {
+  const auto canvas = [] {
+    const Canvas* c = layout_get_canvas();
+    return std::vector<uint8_t>(c->buffer, c->buffer + c->width * c->height);
+  };
+  const auto drawn = [&canvas](NotificationType type) {
+    layout_standard_notification("Confirm", "Test", type);
+    return canvas();
+  };
+  const auto tick = drawn(NOTIFICATION_CONFIRMED);
+  const auto none = drawn(NOTIFICATION_INFO);
+  ASSERT_NE(tick, none);
+  for (const bool immediate : {true, false}) {
+    StateInfo state = {};
+    state.immediate = immediate;
+    for (auto& line : state.lines) line = {"Confirm", "Test"};
+    state.active_layout = LAYOUT_CONFIRMED;
+    confirm_test_layout(&state, LAYOUT_CONFIRM_ANIMATION);
+    EXPECT_EQ(immediate ? none : tick, canvas());
+  }
+}
+
 TEST_F(BodyFits, EmulatorPollAdvancesHostWaitProgress) {
   layoutProgressTrickle("Zcash proof", 100, 300);
   progress_refreshes = 0;

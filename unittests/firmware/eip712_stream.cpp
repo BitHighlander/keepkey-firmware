@@ -2184,6 +2184,27 @@ TEST(Eip712Stream, StringsDifferingByOneSpaceNeverShareAScreen) {
   }
 }
 
+// Every place a space can go, over words of every length: a string with the
+// space and the same string without it never draw the same screen.
+TEST(Eip712Stream, ReadableSpacesStillTellStringsApart) {
+  EXPECT_TRUE(noteScreens("Sign in to example.com") !=
+              noteScreens("Sign in toexample.com"));
+  for (size_t before = 1; before <= 80; before += before < 30 ? 1 : 7) {
+    for (size_t after : {1, 12, 23, 24, 25, 28, 40}) {
+      for (const char* glyph : {"%", "X"}) {
+        for (const char* lead : {"", "a ", "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX "}) {
+          std::string left = lead, right;
+          for (size_t i = 0; i < before; i++) left += glyph;
+          for (size_t i = 0; i < after; i++) right += glyph;
+          ASSERT_TRUE(noteScreens(left + " " + right) !=
+                      noteScreens(left + right))
+              << left << "|" << right;
+        }
+      }
+    }
+  }
+}
+
 // A control byte draws as an escape, and a backslash is escaped too, so the
 // newline and the four literal characters "\x0a" never share a screen.
 TEST(Eip712Stream, StringControlBytesAreShownEscaped) {
