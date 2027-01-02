@@ -4350,7 +4350,10 @@ TEST(Eip712Stream, NativeSafeTokensAndAuthority) {
            {"f08a0323", "Remove fallback handler"}}) {
     Bytes remove = fromHex(row.first);
     remove.resize(36);
-    EXPECT_EQ(review(remove, kDai, 1).find(squeezed(row.second)), 0u);
+    /* The Safe this request is for. */
+    EXPECT_EQ(review(remove, "0101010101010101010101010101010101010101", 1)
+                  .find(squeezed(row.second)),
+              0u);
   }
   for (int active : {0, 1}) {
     auto op = abiCall("a22cb465", {kDai});

@@ -246,8 +246,7 @@ uint8_t safe_exec_words(const uint8_t selector[4]) {
 }
 
 bool safe_exec_actor(const uint8_t selector[4]) {
-  const uint8_t words = safe_exec_words(selector);
-  return words == 10 || (words == 4 && be32(selector) != 0xee072baf);
+  return safe_exec_words(selector) == 10;
 }
 
 static bool factory(const uint8_t* selector) {
@@ -400,6 +399,14 @@ static SafeActionKind fixed_call(SafeReview* r, const SafeReviewFrame* f,
   if (new_module(f, data, len)) return SAFE_NEW_MODULE;
   const SafeActionKind kind = safe_fixed_selector(data);
   if (kind == SAFE_UNKNOWN) return kind;
+  /* A Safe takes these from itself only, so to any other address they are an
+   * unknown call. Zodiac modules also have enableModule, disableModule and
+   * setGuard. Which Safe a module acts for is not known here. */
+  if (f->from_safe && memcmp(f->to, f->actor, 20) &&
+      ((kind >= SAFE_ADD_OWNER && kind <= SAFE_THRESHOLD) ||
+       kind == SAFE_MODULE_GUARD || kind == SAFE_FALLBACK ||
+       kind == SAFE_DOMAIN_VERIFIER))
+    return SAFE_UNKNOWN;
   const unsigned i = kind - SAFE_TRANSFER;
   if (kind == SAFE_ASSIGN_ROLES) {
     if (len < 164) return SAFE_UNKNOWN;
@@ -1028,6 +1035,7 @@ static bool account_calls(SafeReview* r, const uint8_t* sender,
     r->depth = 1;
     r->frames[0].content_end = r->pos + size;
     start_call(r, sender, target + 12, value, op, size);
+    r->frames[1].from_safe = true; /* the account itself acts */
     if (!safe_review_feed(r, cursor, size) || r->plan.too_many) return false;
     cursor += (size + 31u) & ~31u;
   }

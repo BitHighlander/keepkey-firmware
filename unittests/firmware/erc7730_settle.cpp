@@ -212,7 +212,7 @@ TEST(Erc7730Settle, OnlyUnknownTokensOrNftsForWhatIsGivenWarns) {
                 .pay(1, kWorthless, "1000000000000000000000", true)
                 .review(1, ERC7730_SETTLE_UNVALUED),
             screen({kUnknown}, kSellerNft,
-                   "1000000000000000000000\nunknown token\n"
+                   "1000000000000000000000 base units\nunknown token\n"
                    "0x1111111111111111111111111111111111111111"));
   // The device has no NFT prices: an NFT for an NFT warns.
   EXPECT_EQ(
@@ -227,7 +227,7 @@ TEST(Erc7730Settle, OnlyUnknownTokensOrNftsForWhatIsGivenWarns) {
                 .pay(1, kWorthless, "5", true)
                 .review(1, ERC7730_SETTLE_GIVEN_UNREAD),
             screen({kUnread}, kNotListed,
-                   "5\nunknown token\n"
+                   "5 base units\nunknown token\n"
                    "0x1111111111111111111111111111111111111111"));
 }
 
@@ -345,17 +345,17 @@ TEST(Erc7730Settle, NftsAndTotalsAreListed) {
             screen({kUnread}, kNotListed,
                    std::string("1 NFT by criteria\n") + kNftAddress));
   // More distinct items than the device lists: summed up, never valued.
-  EXPECT_EQ(
-      Order()
-          .give()
-          .pay(1, kWorthless, "1", true)
-          .pay(2, kNft, "1", "1", true, "1")
-          .pay(0, kZero, "1000000000000000000", true)
-          .review(1, ERC7730_SETTLE_UNVALUED),
-      screen({kUnknown}, kSellerNft,
-             "1\nunknown token\n0x1111111111111111111111111111111111111111"
-             "\nNFT ID 1\n" +
-                 std::string(kNftAddress) + "\n+ items not listed here"));
+  EXPECT_EQ(Order()
+                .give()
+                .pay(1, kWorthless, "1", true)
+                .pay(2, kNft, "1", "1", true, "1")
+                .pay(0, kZero, "1000000000000000000", true)
+                .review(1, ERC7730_SETTLE_UNVALUED),
+            screen({kUnknown}, kSellerNft,
+                   "1 base units\nunknown token\n"
+                   "0x1111111111111111111111111111111111111111"
+                   "\nNFT ID 1\n" +
+                       std::string(kNftAddress) + "\n+ items not listed here"));
   // A total that overflows is not listed.
   EXPECT_NE(Order()
                 .give()
@@ -411,7 +411,7 @@ TEST(Erc7730Settle, TokensUnknownOnTheChainAreNotValued) {
                 .pay(1, kPolygonWeth, "36500000000000", false)
                 .review(137, ERC7730_SETTLE_UNVALUED),
             screen({kUnknown}, kSellerNft,
-                   "3613500000000000\nunknown token\n"
+                   "3613500000000000 base units\nunknown token\n"
                    "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619"));
   // Mainnet WETH's address on another chain is not WETH.
   Order(8453)
@@ -588,7 +588,8 @@ const char* kLargeId =
     "An NFT ID is 2^64 or more: if its contract is a token, Seaport moves "
     "that many units of it.";
 const std::string kBaycGiven =
-    "1234\nunknown token\n0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D";
+    "1234 base units\nunknown token\n"
+    "0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D";
 
 }  // namespace
 
@@ -616,8 +617,9 @@ TEST(Erc7730Settle, GivingAnUnknownErc20Warns) {
                 .pay(0, kZero, "1000000000000000", true)
                 .review(1, ERC7730_SETTLE_COIN_AS_NFT),
             screen({kCoinWeth, kGivesUnknown},
-                   "NFT ID 5\n0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2\n7\n"
-                   "unknown token\n0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D",
+                   "NFT ID 5\n0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2\n"
+                   "7 base units\nunknown token\n"
+                   "0xBC4CA0EdA7647A8aB7C2061c2E118A18a936f13D",
                    "0.001 ETH"));
   {
     // Mainnet WETH is not in the table on Base: the same order warns there.
