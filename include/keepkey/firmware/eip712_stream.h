@@ -308,6 +308,10 @@ Eip712Wait eip712_stream_waiting(void);
  */
 void eip712_stream_abort(void);
 
+/* Share SafeTx's idle reader and display scratch with EthereumSignTx. */
+bool eip712_safe_call_begin(const EthereumSignTx* msg);
+bool eip712_safe_call_feed(const uint8_t* data, size_t size, bool last);
+
 /* Safe{Wallet}'s setup() module call: `to` is Safe's SafeToL2Setup, pinned on
  * `chain_id`, and `call` (36 bytes) is setupToL2(Safe's SafeL2, pinned there).
  * It runs as the new Safe and only sets that SafeL2 as its code, off chain 1.

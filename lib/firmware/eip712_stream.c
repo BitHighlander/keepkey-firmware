@@ -32,16 +32,19 @@
 
 #include "keepkey/firmware/eip712_stream.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "keepkey/board/confirm_sm.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/util.h"
+#include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/erc7730_format.h"
 #include "keepkey/firmware/ethereum.h"
 #include "keepkey/firmware/ethereum_tokens.h"
+#include "keepkey/firmware/safe_review.h"
 #include "trezor/crypto/address.h"
 #include "trezor/crypto/bignum.h"
 #include "trezor/crypto/memzero.h"
@@ -221,51 +224,13 @@ bool eip712_encode_leaf(const Eip712FieldType* field, const uint8_t* value,
 }
 
 /* Leaf validation: runs before display AND encoding. Control bytes such as
- * a newline in a Snapshot vote's reason are valid: the review escapes every
- * byte outside 0x21-0x7e as \xNN and a backslash as \\, so no two strings
- * draw the same screen. Incremental, so a string sent in chunks is checked
- * by the same rules across chunk boundaries. */
-typedef struct {
-  uint32_t cp;   /* the code point decoded so far */
-  uint8_t need;  /* continuation bytes still owed */
-  uint8_t extra; /* continuation bytes of the sequence being decoded */
-} Eip712Utf8;
-
-static bool utf8_feed(Eip712Utf8* st, const uint8_t* s, size_t len) {
-  static const uint32_t min_cp[4] = {0, 0x80, 0x800, 0x10000};
-  for (size_t i = 0; i < len; i++) {
-    const uint8_t c = s[i];
-    if (st->need == 0) {
-      if (c < 0x80) continue;
-      if ((c & 0xE0) == 0xC0) {
-        st->extra = 1;
-        st->cp = c & 0x1F;
-      } else if ((c & 0xF0) == 0xE0) {
-        st->extra = 2;
-        st->cp = c & 0x0F;
-      } else if ((c & 0xF8) == 0xF0) {
-        st->extra = 3;
-        st->cp = c & 0x07;
-      } else {
-        return false;
-      }
-      st->need = st->extra;
-      continue;
-    }
-    if ((c & 0xC0) != 0x80) return false;
-    st->cp = (st->cp << 6) | (c & 0x3F);
-    if (--st->need) continue;
-    /* Overlongs and surrogates also break injectivity. */
-    if (st->cp < min_cp[st->extra] || st->cp > 0x10FFFF ||
-        (st->cp >= 0xD800 && st->cp <= 0xDFFF))
-      return false;
-  }
-  return true;
-}
-
+ * a newline in a Snapshot vote's reason are valid: the review shows a single
+ * space between words as a space and every other byte outside 0x21-0x7e as
+ * \xNN, and a backslash as \\. Incremental, so a string sent in chunks is
+ * checked by the same rules across chunk boundaries. */
 static bool is_valid_utf8(const uint8_t* s, uint16_t len) {
-  Eip712Utf8 st = {0};
-  return utf8_feed(&st, s, len) && st.need == 0;
+  ConfirmUtf8 st = {0};
+  return confirm_utf8_feed(&st, s, len) && st.need == 0;
 }
 
 bool eip712_validate_leaf(const Eip712FieldType* field, const uint8_t* value,
@@ -543,6 +508,8 @@ typedef struct {
   uint8_t to[20];
 } Eip712MultiSend;
 
+enum { DOMAIN_RAW, DOMAIN_QUEUED, DOMAIN_PERMIT2 };
+
 static struct {
   bool active;
   Eip712Wait waiting;
@@ -559,6 +526,7 @@ static struct {
   uint8_t root;
   uint8_t domain_separator[32];
   bool have_domain_separator;
+  bool safe_message, binary;
   bool safe_schema; /* exact Safe domain and, once read, primary type */
   bool domain_value_confirmed;
   bool message_value_confirmed;
@@ -574,7 +542,14 @@ static struct {
   /* The outermost open array absorbs each element as it completes, so its
    * length costs no pool slots. A bare Keccak state: the bytes waiting for a
    * permutation are XORed in place, so no 136-byte block buffer is kept. */
-  uint64_t array_sponge[25];
+  union {
+    uint64_t array_sponge[25];
+    /* SafeTx has ten atomic fields and no arrays. */
+    struct {
+      char body[1280], field[108], title[24];
+      bool cancelled, invalid;
+    } screen;
+  };
   uint8_t array_sponge_bytes; /* absorbed since the last permutation */
   uint8_t array_owner;        /* 1 + stack index of that array, 0 = none */
   /* 1 + stack index of an array of fixed-size leaves nested inside it, whose
@@ -585,8 +560,6 @@ static struct {
    * approve() in SafeTx.data calls. Every pop clears it, so it never
    * outlives the frame that read it. */
   uint8_t safe_to_slot;
-
-  Eip712MultiSend multisend;
 
   SHA3_CTX hash;
 
@@ -610,7 +583,7 @@ static struct {
     uint32_t parts;  /* screens of the whole value */
     uint32_t shown;  /* screens shown so far */
     bool showing;    /* false during a string's counting pass */
-    Eip712Utf8 utf8;
+    ConfirmUtf8 utf8;
     uint8_t counted[32]; /* the counting pass's keccak */
   } chunk;
 
@@ -621,19 +594,22 @@ static struct {
   uint8_t schema_digest[EIP712_MAX_STRUCTS + 1][32];
   uint8_t schema_known; /* bit i: schema_digest[i] is set */
 
-  /* Permit2: 0 off, 1 PermitSingle whose domain screens are queued until the
-   * domain and type hash prove it canonical, 2 recognised (values captured,
-   * reviewed in words at the end). Queued screens are shown, in order, the
-   * moment that proof fails, so nothing is ever hidden. */
-  uint8_t permit2;
+  /* Queue only a potential PermitSingle or an exact Safe domain. A
+   * different primary type flushes every queued value before the message. */
+  uint8_t domain_mode;
   uint8_t queued;
   union {
-    char queue[EIP712_QUEUE_SLOTS][EIP712_QUEUE_BODY];
-    /* A canonical Permit2 domain and message have no dynamic bytes. Before
-     * a MultiSend uses this buffer, show any speculative domain screens. */
-    uint8_t approval_prefix[132];
+    struct {
+      union {
+        char queue[EIP712_QUEUE_SLOTS][EIP712_QUEUE_BODY];
+        uint8_t approval_prefix[132];
+      };
+      Eip712MultiSend multisend;
+      Eip712Permit2 p2;
+    };
+    /* Only live after the domain and primary type have both matched. */
+    SafeReview safe;
   };
-  Eip712Permit2 p2;
 
   /* EIP-2612 / DAI Permit with the canonical type hash (ERC20_PERMIT_*). An
    * unlimited one on a domain naming its token is signed after a warning
@@ -673,6 +649,11 @@ static struct {
 #define SHOW_REST 3  /* the last walk: the values no field showed */
 #define SHOW_RAW 4   /* every value, after an inner call lowered the tier */
 
+#define COUNT_SAFE 5 /* hash, validate containers and count leaves */
+#define SHOW_SAFE 6  /* display and hash the same values again */
+
+static bool native_safe(void) { return e712.show_once >= COUNT_SAFE; }
+
 static bool leaf_bit(uint16_t i) {
   return e712.leaf_shown[i / 8] & (1u << (i % 8));
 }
@@ -707,7 +688,8 @@ static bool value_shown(size_t len) {
 }
 
 static bool warning_shown(void) {
-  return e712.show_once == SHOW_ALL || e712.show_once == SHOW_FIRST;
+  return e712.show_once == SHOW_ALL || e712.show_once == SHOW_FIRST ||
+         e712.show_once == SHOW_SAFE;
 }
 
 #define ERC20_PERMIT_EIP2612 1
@@ -1178,185 +1160,6 @@ static bool confirm_delegatecall(const char* title, const char* who,
                  code);
 }
 
-/* ── Safe's own libraries ─────────────────────────────────────────────
- * The contracts Safe{Wallet} delegatecalls, at their deployed addresses on
- * each chain. A delegatecall to any other address keeps the full-authority
- * warning. */
-enum {
-  SAFE_LIB_NONE,
-  SAFE_LIB_MULTISEND, /* MultiSend and MultiSendCallOnly */
-  SAFE_LIB_MIGRATION,
-  SAFE_LIB_TO_L2_SETUP,
-  SAFE_LIB_TO_L2_MIGRATION,
-  SAFE_ARG_L2_SINGLETON, /* never a delegatecall target: arguments only */
-  SAFE_ARG_HANDLER,
-};
-
-/* The chains a deployment is bound to, one bit each, in this order. */
-static const uint32_t safe_chains[] = {1,   10,   56,   100,   137,  143,
-                                       324, 4663, 8453, 42161, 43114};
-#define SAFE_INFO(kind, chains) (uint16_t)((kind) << 12 | (chains))
-
-/* Every address variant of each release, from safe-global/safe-deployments
- * 685f22be940739259cfc4148db3df7048f39a4e8, src/assets/v1.x.x/<name>.json,
- * each bound to the chains above whose networkAddresses list that variant.
- * MultiSend from 1.1.1 on (1.0.0 takes ABI words). Elsewhere, or for any
- * other address, a delegatecall keeps the full-authority warning. */
-static const uint8_t safe_contracts[][20] = {
-    /* 1.1.1 MultiSend canonical */
-    {0x8d, 0x29, 0xbe, 0x29, 0x92, 0x3b, 0x68, 0xab, 0xfd, 0xd2,
-     0x1e, 0x54, 0x1b, 0x93, 0x74, 0x73, 0x7b, 0x49, 0xcd, 0xad},
-    /* 1.3.0 MultiSend canonical */
-    {0xa2, 0x38, 0xcb, 0xeb, 0x14, 0x2c, 0x10, 0xef, 0x7a, 0xd8,
-     0x44, 0x2c, 0x6d, 0x1f, 0x9e, 0x89, 0xe0, 0x7e, 0x77, 0x61},
-    /* 1.3.0 MultiSend eip155 */
-    {0x99, 0x87, 0x39, 0xbf, 0xda, 0xad, 0xde, 0x7c, 0x93, 0x3b,
-     0x94, 0x2a, 0x68, 0x05, 0x39, 0x33, 0x09, 0x8f, 0x9e, 0xda},
-    /* 1.3.0 MultiSend zksync */
-    {0x0d, 0xfc, 0xcc, 0xb9, 0x52, 0x25, 0xff, 0xb0, 0x3c, 0x6f,
-     0xbb, 0x25, 0x59, 0xb5, 0x30, 0xc2, 0xb7, 0xc8, 0xa9, 0x12},
-    /* 1.3.0 MultiSendCallOnly canonical */
-    {0x40, 0xa2, 0xac, 0xcb, 0xd9, 0x2b, 0xca, 0x93, 0x8b, 0x02,
-     0x01, 0x0e, 0x17, 0xa5, 0xb8, 0x92, 0x9b, 0x49, 0x13, 0x0d},
-    /* 1.3.0 MultiSendCallOnly eip155 */
-    {0xa1, 0xda, 0xbe, 0xf3, 0x3b, 0x3b, 0x82, 0xc7, 0x81, 0x4b,
-     0x6d, 0x82, 0xa7, 0x9e, 0x50, 0xf4, 0xac, 0x44, 0x10, 0x2b},
-    /* 1.3.0 MultiSendCallOnly zksync */
-    {0xf2, 0x20, 0xd3, 0xb4, 0xdf, 0xb2, 0x3c, 0x4a, 0xde, 0x8c,
-     0x88, 0xe5, 0x26, 0xc1, 0x35, 0x3a, 0xba, 0xcb, 0xc3, 0x8f},
-    /* 1.4.1 MultiSend canonical */
-    {0x38, 0x86, 0x9b, 0xf6, 0x6a, 0x61, 0xcf, 0x6b, 0xdb, 0x99,
-     0x6a, 0x6a, 0xe4, 0x0d, 0x58, 0x53, 0xfd, 0x43, 0xb5, 0x26},
-    /* 1.4.1 MultiSend zksync */
-    {0x30, 0x9d, 0x0b, 0x19, 0x0f, 0xec, 0xca, 0x8e, 0x1d, 0x5d,
-     0x83, 0x09, 0xa1, 0x6f, 0x7e, 0x3c, 0xb1, 0x33, 0xe8, 0x85},
-    /* 1.4.1 MultiSendCallOnly canonical */
-    {0x96, 0x41, 0xd7, 0x64, 0xfc, 0x13, 0xc8, 0xb6, 0x24, 0xc0,
-     0x44, 0x30, 0xc7, 0x35, 0x6c, 0x1c, 0x7c, 0x81, 0x02, 0xe2},
-    /* 1.4.1 MultiSendCallOnly zksync */
-    {0x04, 0x08, 0xef, 0x01, 0x19, 0x60, 0xd0, 0x23, 0x49, 0xd5,
-     0x02, 0x86, 0xd2, 0x05, 0x31, 0x22, 0x9b, 0xce, 0xf7, 0x73},
-    /* 1.5.0 MultiSend canonical */
-    {0x21, 0x85, 0x43, 0x28, 0x80, 0x04, 0xcd, 0x07, 0x83, 0x24,
-     0x72, 0xd4, 0x64, 0x64, 0x81, 0x73, 0xc7, 0x7d, 0x7e, 0xb7},
-    /* 1.5.0 MultiSendCallOnly canonical */
-    {0xa8, 0x3c, 0x33, 0x6b, 0x20, 0x40, 0x1a, 0xf7, 0x73, 0xb6,
-     0x21, 0x9b, 0xa5, 0x02, 0x71, 0x74, 0x33, 0x8d, 0x18, 0x36},
-    /* 1.4.1 SafeMigration canonical */
-    {0x52, 0x66, 0x43, 0xf6, 0x9b, 0x81, 0xb0, 0x08, 0xf4, 0x6d,
-     0x95, 0xcd, 0x5c, 0xed, 0x5e, 0xc0, 0xed, 0xff, 0xda, 0xc6},
-    /* 1.4.1 SafeMigration zksync */
-    {0x81, 0x77, 0x56, 0xc6, 0xc5, 0x55, 0xa9, 0x4b, 0xce, 0xe3,
-     0x9e, 0xb5, 0xa1, 0x02, 0xab, 0xc1, 0x67, 0x8b, 0x09, 0xa7},
-    /* 1.5.0 SafeMigration canonical */
-    {0x64, 0x39, 0xe7, 0xab, 0xd8, 0xbb, 0x91, 0x5a, 0x52, 0x63,
-     0x09, 0x47, 0x84, 0xc5, 0xcf, 0x56, 0x1c, 0x41, 0x72, 0xac},
-    /* 1.4.1 SafeToL2Setup canonical */
-    {0xbd, 0x89, 0xa1, 0xce, 0x4d, 0xde, 0x36, 0x8f, 0xfa, 0xb0,
-     0xec, 0x35, 0x50, 0x6e, 0xec, 0xe0, 0xb1, 0xff, 0xdc, 0x54},
-    /* 1.4.1 SafeToL2Setup zksync */
-    {0x19, 0x9a, 0x9d, 0xf0, 0x22, 0x40, 0x31, 0xc2, 0x0c, 0xc2,
-     0x70, 0x83, 0xa4, 0x16, 0x4c, 0x9c, 0x8f, 0x1b, 0xcb, 0x39},
-    /* 1.5.0 SafeToL2Setup canonical */
-    {0x90, 0x0c, 0x75, 0x89, 0x20, 0x00, 0x10, 0xd6, 0xc6, 0xec,
-     0xaa, 0xe5, 0xb0, 0x6e, 0xbe, 0x65, 0x3b, 0xc2, 0xd8, 0x2a},
-    /* 1.4.1 SafeToL2Migration canonical */
-    {0xff, 0x83, 0xf6, 0x33, 0x5d, 0x89, 0x30, 0xcb, 0xad, 0x1c,
-     0x0d, 0x43, 0x9a, 0x84, 0x1f, 0x01, 0x88, 0x8d, 0x9f, 0x69},
-    /* 1.4.1 SafeToL2Migration zksync */
-    {0xa2, 0x66, 0x20, 0xd1, 0xf8, 0xf1, 0xa2, 0x43, 0x3f, 0x0d,
-     0x25, 0x02, 0x7f, 0x14, 0x1a, 0xac, 0xaf, 0xb3, 0xe5, 0x90},
-    /* 1.3.0 GnosisSafeL2 canonical */
-    {0x3e, 0x5c, 0x63, 0x64, 0x4e, 0x68, 0x35, 0x49, 0x05, 0x5b,
-     0x9b, 0xe8, 0x65, 0x3d, 0xe2, 0x6e, 0x0b, 0x4c, 0xd3, 0x6e},
-    /* 1.3.0 GnosisSafeL2 eip155 */
-    {0xfb, 0x1b, 0xff, 0xc9, 0xd7, 0x39, 0xb8, 0xd5, 0x20, 0xda,
-     0xf3, 0x7d, 0xf6, 0x66, 0xda, 0x4c, 0x68, 0x71, 0x91, 0xea},
-    /* 1.3.0 GnosisSafeL2 zksync */
-    {0x17, 0x27, 0xc2, 0xc5, 0x31, 0xcf, 0x96, 0x6f, 0x90, 0x2e,
-     0x59, 0x27, 0xb9, 0x84, 0x90, 0xfd, 0xfb, 0x3b, 0x2b, 0x70},
-    /* 1.4.1 SafeL2 canonical */
-    {0x29, 0xfc, 0xb4, 0x3b, 0x46, 0x53, 0x1b, 0xca, 0x00, 0x3d,
-     0xdc, 0x8f, 0xcb, 0x67, 0xff, 0xe9, 0x19, 0x00, 0xc7, 0x62},
-    /* 1.4.1 SafeL2 zksync */
-    {0x61, 0x0f, 0xca, 0x2e, 0x02, 0x79, 0xfa, 0x1f, 0x8c, 0x00,
-     0xc8, 0xc2, 0xf7, 0x1d, 0xf5, 0x22, 0xad, 0x46, 0x93, 0x80},
-    /* 1.5.0 SafeL2 canonical */
-    {0xed, 0xd1, 0x60, 0xfe, 0xbb, 0xd9, 0x2e, 0x35, 0x0d, 0x4d,
-     0x39, 0x8f, 0xb6, 0x36, 0x30, 0x2f, 0xcc, 0xd6, 0x7c, 0x7e},
-    /* 1.3.0 CompatibilityFallbackHandler canonical */
-    {0xf4, 0x8f, 0x2b, 0x2d, 0x2a, 0x53, 0x4e, 0x40, 0x24, 0x87,
-     0xb3, 0xee, 0x7c, 0x18, 0xc3, 0x3a, 0xec, 0x0f, 0xe5, 0xe4},
-    /* 1.3.0 CompatibilityFallbackHandler eip155 */
-    {0x01, 0x70, 0x62, 0xa1, 0xde, 0x2f, 0xe6, 0xb9, 0x9b, 0xe3,
-     0xd9, 0xd3, 0x78, 0x41, 0xfe, 0xd1, 0x9f, 0x57, 0x38, 0x04},
-    /* 1.3.0 CompatibilityFallbackHandler zksync */
-    {0x2f, 0x87, 0x0a, 0x80, 0x64, 0x7b, 0xbc, 0x55, 0x4f, 0x3a,
-     0x0e, 0xbd, 0x09, 0x3f, 0x11, 0xb4, 0xd2, 0xa7, 0x49, 0x2a},
-    /* 1.4.1 CompatibilityFallbackHandler canonical */
-    {0xfd, 0x07, 0x32, 0xdc, 0x9e, 0x30, 0x3f, 0x09, 0xfc, 0xef,
-     0x3a, 0x73, 0x88, 0xad, 0x10, 0xa8, 0x34, 0x59, 0xec, 0x99},
-    /* 1.4.1 CompatibilityFallbackHandler zksync */
-    {0x93, 0x01, 0xe9, 0x8d, 0xd3, 0x67, 0x13, 0x5f, 0x21, 0xbd,
-     0xf6, 0x6f, 0x34, 0x2a, 0x24, 0x9c, 0x9d, 0x5f, 0x90, 0x69},
-    /* 1.5.0 CompatibilityFallbackHandler canonical */
-    {0x3e, 0xfc, 0xbb, 0x83, 0xa4, 0xa7, 0xaf, 0xcb, 0x4f, 0x68,
-     0xd5, 0x01, 0xe2, 0xc2, 0x20, 0x3a, 0x38, 0xbe, 0x77, 0xf4},
-};
-
-static const uint16_t safe_contract_info[] = {
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x009),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x040),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x040),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x040),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x040),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MULTISEND, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MIGRATION, 0x7ff),
-    SAFE_INFO(SAFE_LIB_MIGRATION, 0x040),
-    SAFE_INFO(SAFE_LIB_MIGRATION, 0x7ff),
-    SAFE_INFO(SAFE_LIB_TO_L2_SETUP, 0x7ff),
-    SAFE_INFO(SAFE_LIB_TO_L2_SETUP, 0x040),
-    SAFE_INFO(SAFE_LIB_TO_L2_SETUP, 0x7ff),
-    SAFE_INFO(SAFE_LIB_TO_L2_MIGRATION, 0x7ff),
-    SAFE_INFO(SAFE_LIB_TO_L2_MIGRATION, 0x040),
-    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x7ff),
-    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x7ff),
-    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x040),
-    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x7ff),
-    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x040),
-    SAFE_INFO(SAFE_ARG_L2_SINGLETON, 0x7ff),
-    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
-    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
-    SAFE_INFO(SAFE_ARG_HANDLER, 0x040),
-    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
-    SAFE_INFO(SAFE_ARG_HANDLER, 0x040),
-    SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
-};
-_Static_assert(sizeof(safe_contracts) / sizeof(safe_contracts[0]) ==
-                   sizeof(safe_contract_info) / sizeof(safe_contract_info[0]),
-               "one safe_contract_info row per safe_contracts address");
-
-/* What `address` is on `chain`: SAFE_LIB_NONE unless pinned there. */
-static uint8_t safe_contract_on(const uint8_t* address, uint64_t chain) {
-  uint16_t bit = 0;
-  for (size_t i = 0; i < sizeof(safe_chains) / sizeof(safe_chains[0]); i++)
-    if (safe_chains[i] == chain) bit = (uint16_t)(1u << i);
-  if (!bit || !address) return SAFE_LIB_NONE;
-  for (size_t i = 0; i < sizeof(safe_contracts) / sizeof(safe_contracts[0]);
-       i++)
-    if ((safe_contract_info[i] & bit) &&
-        memcmp(address, safe_contracts[i], 20) == 0)
-      return (uint8_t)(safe_contract_info[i] >> 12);
-  return SAFE_LIB_NONE;
-}
-
 /* ... on the domain's chain. */
 static uint8_t safe_contract(const uint8_t* address) {
   return safe_contract_on(address, domain_chain_id());
@@ -1364,31 +1167,13 @@ static uint8_t safe_contract(const uint8_t* address) {
 
 bool eip712_safe_setup_to_l2(uint64_t chain_id, const uint8_t to[20],
                              const uint8_t call[36]) {
-  if (!to || !call || safe_contract_on(to, chain_id) != SAFE_LIB_TO_L2_SETUP ||
-      memcmp(call, "\xfe\x51\xf6\x43", 4) != 0)
-    return false;
-  for (size_t i = 4; i < 16; i++)
-    if (call[i]) return false;
-  return safe_contract_on(call + 16, chain_id) == SAFE_ARG_L2_SINGLETON;
-}
-
-/* SafeMigration also has public getters. Only these four no-argument calls
- * change the singleton or its fallback handler. */
-static bool safe_migration_call(const uint8_t* data, size_t len) {
-  static const uint8_t selectors[][4] = {
-      {0x07, 0xf4, 0x64, 0xa4},  /* migrateL2Singleton() */
-      {0x68, 0xcb, 0x3d, 0x94},  /* migrateL2WithFallbackHandler() */
-      {0xf6, 0x68, 0x2a, 0xb0},  /* migrateSingleton() */
-      {0xed, 0x00, 0x7f, 0xc6}}; /* migrateWithFallbackHandler() */
-  if (len != 4) return false;
-  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
-    if (memcmp(data, selectors[i], 4) == 0) return true;
-  return false;
+  return to && call && safe_contract_on(to, chain_id) == SAFE_LIB_TO_L2_SETUP &&
+         safe_library_call(chain_id, call, 36) == SAFE_LIB_TO_L2_SETUP;
 }
 
 /* A delegatecall to a Safe library the caller has cleared: say what it
  * does, calmly. False when declined, or when `lib` is no such library. */
-static bool confirm_safe_library(uint8_t lib, const char* who) {
+static const char* library_action(uint8_t lib) {
   const char* what;
   switch (lib) {
     case SAFE_LIB_MIGRATION:
@@ -1405,10 +1190,16 @@ static bool confirm_safe_library(uint8_t lib, const char* who) {
           "SafeToL2Migration.";
       break;
     default:
-      return false;
+      return NULL;
   }
-  return !warning_shown() || confirm(ButtonRequestType_ButtonRequest_Other,
-                                     "Safe migration", "%s %s", who, what);
+  return what;
+}
+
+static bool confirm_safe_library(uint8_t lib, const char* who) {
+  const char* what = library_action(lib);
+  return what &&
+         (!warning_shown() || confirm(ButtonRequestType_ButtonRequest_Other,
+                                      "Safe migration", "%s %s", who, what));
 }
 
 bool eip712_stream_safe_multisend(const uint8_t address[20],
@@ -1454,7 +1245,7 @@ typedef enum {
 } MultisendScan;
 
 /* Every leaf starts here, whole or chunked, before any of its bytes is fed. */
-static bool permit2_flush(void);
+static bool domain_flush(void);
 
 static bool safe_data(void) {
   return in_safe_tx() && !strcmp(e712.pending_name, "data");
@@ -1466,7 +1257,7 @@ static bool multisend_begin(const Eip712FieldType* field, const uint8_t* value,
   if (field->data_type == EthereumTypedDataStructAck_EthereumDataType_BYTES &&
       !field->has_size && len >= 4 &&
       memcmp(value, "\x8d\x80\xff\x0a", 4) == 0) {
-    if (e712.permit2 == 1 && !permit2_flush()) return false;
+    if (e712.domain_mode == DOMAIN_QUEUED && !domain_flush()) return false;
     e712.multisend.phase = MS_SELECTOR;
   }
   return true;
@@ -1615,38 +1406,13 @@ static MultisendScan multisend_feed(const uint8_t* bytes, size_t len) {
  * EIP-1271 signature for any app. Decided when the last of
  * `to`, `operation` and `data` is read, in any order, or when the SafeTx
  * ends without one of them. */
-#define SAFE_DELEGATE 1    /* operation is 1 */
-#define SAFE_DATA 2        /* data has been read */
-#define SAFE_UNCHECKED 4   /* data is not such a batch */
-#define SAFE_TO 8          /* to has been read */
-#define SAFE_SETUP_ARGS 16 /* data is setupToL2(Safe's SafeL2) */
-#define SAFE_DECIDED 32
-#define SAFE_MIGRATION_CALL 128 /* an exact SafeMigration entry point */
-#define SAFE_MIGRATE_ARGS 64 /* data is migrateToL2/migrateFromV111, pinned */
-
-/* ABI word `n` of `data` after the selector is a pinned `kind`. */
-static bool safe_arg_is(const uint8_t* data, size_t n, uint8_t kind) {
-  const uint8_t* w = data + 4 + 32 * n;
-  for (size_t i = 0; i < 12; i++)
-    if (w[i]) return false;
-  return safe_contract(w + 12) == kind;
-}
-
-/* For a known whole call, return the flag tested for its library. */
-static uint8_t safe_library_args(const uint8_t* data, size_t len) {
-  if (safe_migration_call(data, len)) return SAFE_MIGRATION_CALL;
-  if (len == 36 && memcmp(data, "\xfe\x51\xf6\x43", 4) == 0 &&
-      safe_arg_is(data, 0, SAFE_ARG_L2_SINGLETON))
-    return SAFE_SETUP_ARGS; /* setupToL2(address) */
-  if (len == 36 && memcmp(data, "\xef\x26\x24\xae", 4) == 0 &&
-      safe_arg_is(data, 0, SAFE_ARG_L2_SINGLETON))
-    return SAFE_MIGRATE_ARGS; /* migrateToL2(address) */
-  if (len == 68 && memcmp(data, "\xd9\xa2\x08\x12", 4) == 0 &&
-      safe_arg_is(data, 0, SAFE_ARG_L2_SINGLETON) &&
-      safe_arg_is(data, 1, SAFE_ARG_HANDLER))
-    return SAFE_MIGRATE_ARGS; /* migrateFromV111(address,address) */
-  return 0;
-}
+#define SAFE_DELEGATE 1  /* operation is 1 */
+#define SAFE_DATA 2      /* data has been read */
+#define SAFE_UNCHECKED 4 /* data is not such a batch */
+#define SAFE_TO 8        /* to has been read */
+#define SAFE_DECIDED 128
+/* Bits 4..6 hold the library identified by the data, independently of to. */
+#define SAFE_LIBRARY_SHIFT 4
 
 /* Decide once all three are read, or, `closing`, once the SafeTx ends.
  * False to stop. */
@@ -1659,9 +1425,7 @@ static bool safe_delegate_decide(uint8_t* facts, bool closing,
   if ((*facts & read) == read && e712.safe_schema && e712.depth == 1) {
     const uint8_t lib = safe_contract(to);
     if (lib == SAFE_LIB_MULTISEND && !(*facts & SAFE_UNCHECKED)) return true;
-    if ((lib == SAFE_LIB_MIGRATION && (*facts & SAFE_MIGRATION_CALL)) ||
-        (lib == SAFE_LIB_TO_L2_SETUP && (*facts & SAFE_SETUP_ARGS)) ||
-        (lib == SAFE_LIB_TO_L2_MIGRATION && (*facts & SAFE_MIGRATE_ARGS)))
+    if (lib && lib == ((*facts & ~SAFE_DECIDED) >> SAFE_LIBRARY_SHIFT))
       return confirm_safe_library(lib, "SafeTx");
   }
   return confirm_delegatecall("Delegatecall", "SafeTx", to);
@@ -1681,7 +1445,9 @@ static bool safe_delegate_approved(const Eip712FieldType* field,
     if ((e712.multisend.facts & (MS_FACT_CLEAN | MS_FACT_DELEGATE)) !=
         MS_FACT_CLEAN)
       *facts |= SAFE_UNCHECKED;
-    if (whole && !field->has_size) *facts |= safe_library_args(value, len);
+    if (whole && !field->has_size)
+      *facts |= safe_library_call(domain_chain_id(), value, len)
+                << SAFE_LIBRARY_SHIFT;
   } else if (field->data_type ==
                  EthereumTypedDataStructAck_EthereumDataType_ADDRESS &&
              strcmp(e712.pending_name, "to") == 0) {
@@ -1839,11 +1605,10 @@ static bool review_approved(Eip712LeafResult shown) {
 
 /* ---- Permit2: described in words (SRS-7.16 §3.7) ---------------------- */
 
-/* Show the queued domain screens, in order, and leave Permit2 mode. False =
- * the user declined one; the walk is cancelled. */
-static bool permit2_flush(void) {
+/* Show the queued domain screens in order. A decline cancels the walk. */
+static bool domain_flush(void) {
   const uint8_t n = e712.queued;
-  e712.permit2 = 0;
+  e712.domain_mode = DOMAIN_RAW;
   e712.queued = 0;
   for (uint8_t i = 0; i < n; i++) {
     if (!confirm(ButtonRequestType_ButtonRequest_Other, "EIP-712 Domain", "%s",
@@ -1857,8 +1622,8 @@ static bool permit2_flush(void) {
 
 /* Queue the exact one-screen body eip712_confirm_leaf() would show. False if
  * it does not fit a slot; the caller then flushes and shows it normally. */
-static bool permit2_queue_leaf(const Eip712FieldType* field,
-                               const uint8_t* value, uint16_t len) {
+static bool domain_queue_leaf(const Eip712FieldType* field,
+                              const uint8_t* value, uint16_t len) {
   char type_name[EIP712_MAX_TYPE_NAME];
   char path[EIP712_MAX_PATH];
   char text[EIP712_QUEUE_BODY];
@@ -2117,6 +1882,622 @@ static bool multisend_reviewed(const uint8_t* bytes, size_t len, bool last) {
   }
 }
 
+/* Native Safe review. */
+static bool all_zero(const uint8_t* p, size_t len) {
+  while (len--)
+    if (*p++) return false;
+  return true;
+}
+
+/* The screen scratch aliases the idle array sponge. A failed conversion
+ * invalidates the entire confirmation, even if later fields fit. */
+static void safe_add(const char* fmt, ...)
+    __attribute__((format(printf, 1, 2)));
+static void safe_add(const char* fmt, ...) {
+  char* body = e712.screen.body;
+  const size_t used = strlen(body);
+  const size_t room = sizeof(e712.screen.body) - used;
+  va_list ap;
+  va_start(ap, fmt);
+  const int n = vsnprintf(body + used, room, fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= room) e712.screen.invalid = true;
+}
+
+static void safe_address(const char* label, const uint8_t* address) {
+  if (!erc7730_format_address(address, false, e712.screen.field,
+                              sizeof(e712.screen.field)))
+    e712.screen.invalid = true;
+  safe_add("%s%s", label, e712.screen.field);
+}
+
+static void safe_hex(const char* label, const uint8_t* bytes, size_t n) {
+  safe_add("%s", label);
+  size_t at = strlen(e712.screen.body);
+  if (!erc7730_format_hex(bytes, n, e712.screen.body + at,
+                          sizeof(e712.screen.body) - at))
+    e712.screen.invalid = true;
+}
+
+static void safe_number(const char* label, const uint8_t* word,
+                        uint8_t decimals, const char* suffix) {
+  bignum256 amount;
+  bn_read_be(word, &amount);
+  if (!bn_format(&amount, NULL, NULL, decimals, 0, false, e712.screen.field,
+                 sizeof(e712.screen.field)))
+    e712.screen.invalid = true;
+  safe_add("%s%s%s%s", label, e712.screen.field, suffix ? " " : "",
+           suffix ? suffix : "");
+}
+
+static void safe_native(const char* label, const uint8_t* value) {
+  if (!erc7730_format_native_amount(value, domain_chain_id(), e712.screen.field,
+                                    sizeof(e712.screen.field)))
+    e712.screen.invalid = true;
+  safe_add("%s%s", label, e712.screen.field);
+}
+
+/* The preformatted pager measures every page before the first press,
+ * bypassing the small printf scratch. Only the last page approves. */
+static bool safe_confirm(const char* title) {
+  if (e712.screen.invalid) return false;
+  e712.screen.cancelled = !confirm_with_wide_title(
+      ButtonRequestType_ButtonRequest_Other, title, e712.screen.body);
+  e712.screen.body[0] = 0;
+  return !e712.screen.cancelled;
+}
+
+static bool safe_gas(const uint8_t* safe, const uint8_t* words) {
+  if (all_zero(words, 160)) return true;
+  safe_address("Safe ", safe);
+  if (!all_zero(words + 64, 32)) safe_add("\nSafe pays a refund");
+  safe_number("\nsafeTxGas ", words, 0, NULL);
+  safe_number("\nbaseGas ", words + 32, 0, NULL);
+  safe_number("\ngasPrice ", words + 64, 0, NULL);
+  safe_address("\ngasToken ", words + 108);
+  safe_address("\nrefundReceiver ", words + 140);
+  return safe_confirm("Gas and refund");
+}
+
+static void safe_network(void) {
+  const uint64_t chain = e712.domain_facts.chain_id;
+  const char* name = ethereum_network_name(chain);
+  if (name)
+    safe_add("\non %s", name);
+  else if (chain)
+    safe_add("\non chain %llu", (unsigned long long)chain);
+}
+
+static bool safe_intro(void) {
+  const unsigned n = e712.safe.plan.count;
+  const uint64_t chain = e712.domain_facts.chain_id;
+  safe_address(e712.safe_message ? "Message for the whole Safe " : "",
+               e712.domain_facts.verifying_contract);
+  safe_network();
+  if (e712.safe_message) {
+    if (!chain) safe_add("\nSignature is not tied to a network.");
+    return safe_confirm("Safe message");
+  }
+  safe_add("\n%u action%s  ", n, n == 1 ? "" : "s");
+  safe_number("Nonce ", e712.pool[9], 0, NULL);
+  return safe_confirm("Safe transaction") &&
+         (chain || confirm(ButtonRequestType_ButtonRequest_Other, "No network",
+                           "Signature is not tied to a network."));
+}
+
+/* A name record can describe a Permit2 approval, never a Safe token.
+ * Prefer the device table, then a certified 0x81 identity for this pair. */
+static bool safe_token(const uint8_t* to, PermitToken* token) {
+  const uint64_t chain = e712.domain_facts.chain_id;
+  return chain && memcmp(to, EthTestToken->address, 20) && !all_zero(to, 20) &&
+         (permit_token(chain, to, NULL, token) ||
+          signed_metadata_token_identity(chain, to, &token->decimals,
+                                         &token->symbol));
+}
+
+static bool safe_known(void* ctx, const uint8_t* to) {
+  (void)ctx;
+  PermitToken token;
+  return safe_token(to, &token);
+}
+
+static void safe_token_call(const SafeAction* a) {
+  static const char* const names[] = {"Transfer",
+                                      "Transfer from",
+                                      "Approve",
+                                      "Raise allowance by",
+                                      "Lower allowance by",
+                                      "Raise allowance by",
+                                      "Permit2 approve",
+                                      "Remove operator",
+                                      "Send NFT",
+                                      "Wrap",
+                                      "Unwrap"};
+  const SafeActionKind kind = a->kind;
+  const uint8_t* p = a->data + 4;
+  const bool permit = kind == SAFE_PERMIT2;
+  const uint8_t* contract = permit ? p + 12 : a->to;
+  const uint8_t* spender = permit ? p + 44 : p + 12;
+  safe_add("%s", kind == SAFE_OPERATOR && p[63] ? "Allow operator for ALL NFTs"
+                                                : names[kind - SAFE_TRANSFER]);
+  if (kind == SAFE_OPERATOR) {
+    safe_address("\n", p + 12);
+    safe_address("\nCollection ", contract);
+    return;
+  }
+  if (kind == SAFE_TRANSFER_FROM || kind == SAFE_NFT) {
+    safe_address(kind == SAFE_NFT ? "\nFrom " : " ", p + 12);
+    safe_address("\nTo ", p + 44);
+    if (kind == SAFE_NFT) {
+      safe_number("\nToken ID ", p + 64, 0, NULL);
+      safe_address("\nCollection ", contract);
+      return;
+    }
+  }
+  const uint8_t* amount = kind == SAFE_DEPOSIT                     ? a->value
+                          : kind == SAFE_WITHDRAW                  ? p
+                          : (permit || kind == SAFE_TRANSFER_FROM) ? p + 64
+                                                                   : p + 32;
+  const bool allowance = kind >= SAFE_APPROVE && kind <= SAFE_PERMIT2;
+  const bool unlimited = allowance && kind != SAFE_DECREASE &&
+                         (permit ? eip712_amount_unlimited(amount + 12, 20)
+                                 : ethereum_allowanceAmountIsUnlimited(amount));
+  PermitToken token;
+  const bool known = safe_token(contract, &token);
+  if (unlimited) {
+    safe_address("\nUNLIMITED approval\nAllow ", spender);
+    safe_add(" to spend ALL the Safe's %s", known ? token.symbol : "tokens");
+  } else if (allowance) {
+    safe_address("\nSpender ", spender);
+  }
+  const char* label = !known && kind == SAFE_APPROVE ? "\namount or NFT ID "
+                      : kind == SAFE_TRANSFER || kind >= SAFE_DEPOSIT ? " "
+                                                                      : "\n";
+  safe_number(label, amount, known ? token.decimals : 0,
+              known ? token.symbol : "base units");
+  if (kind == SAFE_TRANSFER) safe_address("\nTo ", p + 12);
+  safe_address(known ? "\nToken " : "\nunknown token ", contract);
+  if (permit) {
+    safe_address("\nContract ", a->to);
+    const uint64_t expires = be_u64(p + 122, 6);
+    if (expires) {
+      eip712_format_utc(expires, e712.screen.field, sizeof(e712.screen.field));
+      safe_add("\nExpires %s", e712.screen.field);
+    } else if (!memcmp(a->to, EIP712_PERMIT2_ADDRESS, 20))
+      safe_add("\nUntil the end of the execution block");
+    else
+      safe_add("\nExpiration 0");
+  }
+}
+
+/* Who acts, unless it is the account the first screen named. */
+static void safe_through(const SafeAction* a) {
+  if (memcmp(a->actor, e712.domain_facts.verifying_contract, 20))
+    safe_address("\nThrough ", a->actor);
+}
+
+static void role_key(const char* label, const uint8_t* key) {
+  safe_hex(label, key, 32);
+  int n = 0;
+  while (n < 32 && key[n] >= ' ' && key[n] <= '~') n++;
+  if (n && all_zero(key + n, 32 - n)) safe_add(" (%.*s)", n, (const char*)key);
+}
+
+/* Outer CALL value, exec refunds and role arguments belong to the wrapper,
+ * not to its children. Delegatecalls do not themselves transfer value. */
+static bool safe_wrapper(const SafeAction* a) {
+  const uint8_t* p = a->data + 4;
+  const bool role = a->words == 6;
+  const bool wallet = !e712.active && !a->depth;
+  /* An exec may run through a module whose avatar is not known. Preserve
+   * every intervening address, even in a chain of nested execs. */
+  if (wallet || !all_zero(a->value, 32) || role ||
+      (!a->operation &&
+       memcmp(a->actor, e712.domain_facts.verifying_contract, 20))) {
+    safe_address("Through ", a->actor);
+    if (wallet) {
+      safe_network();
+      safe_add("\nThis wallet executes it and pays the gas.");
+    } else {
+      safe_address("\nTo ", a->to);
+    }
+    if (role) {
+      role_key("\nRole ", p + 128);
+      safe_add("\nRevert on failure %s", p[191] ? "yes" : "no");
+    }
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+    if (!safe_confirm(wallet ? "Safe execution" : "Safe call")) return false;
+  }
+  return a->words != 10 || safe_gas(a->to, p + 128);
+}
+
+static void safe_admin(const SafeAction* a) {
+  static const char* const names[] = {
+      "Add owner",        "Remove owner",   "Swap owner", "Change threshold",
+      "Enable module",    "Disable module", "guard",      "module guard",
+      "fallback handler", "Approve hash"};
+  const SafeActionKind k = a->kind;
+  const uint8_t* p = a->data + 4;
+  if (k >= SAFE_GUARD && k <= SAFE_FALLBACK)
+    safe_add("%s ", all_zero(p, 32) ? "Remove" : "Set");
+  safe_add("%s", names[k - SAFE_ADD_OWNER]);
+  if (k == SAFE_REMOVE_OWNER || k == SAFE_SWAP_OWNER || k == SAFE_DISABLE) {
+    safe_address("\nPrevious ", p + 12);
+    p += 32;
+  }
+  if (k == SAFE_APPROVE_HASH) {
+    safe_hex("\n", p, 32);
+  } else {
+    if (k != SAFE_THRESHOLD) {
+      safe_address(k == SAFE_SWAP_OWNER                            ? "\nOld "
+                   : (k == SAFE_REMOVE_OWNER || k == SAFE_DISABLE) ? "\nRemove "
+                                                                   : "\n",
+                   p + 12);
+      p += 32;
+    }
+    if (k == SAFE_SWAP_OWNER)
+      safe_address("\nNew ", p + 12);
+    else if (k <= SAFE_THRESHOLD)
+      safe_number("\nThreshold ", p, 0, NULL);
+    if (k == SAFE_ENABLE) safe_add("\nModule can spend everything");
+  }
+  safe_address("\nSafe ", a->to);
+}
+
+static bool safe_creation(const SafeAction* a, bool wallet) {
+  const uint8_t* p = a->data + 136; /* setup arguments */
+  const uint8_t* item = a->data + SAFE_CREATION_HEAD;
+  if (a->kind == SAFE_OWNER) {
+    safe_add("Owner %lu of ", (unsigned long)a->number);
+    safe_number("", p + 256, 0, NULL);
+    safe_address("\n", item + 12);
+    return safe_confirm("Safe owner");
+  }
+  if (a->kind == SAFE_CREATE) {
+    if (!wallet) safe_add("Create Safe\n");
+    if (a->data[0] == 0xec) safe_add("Chain-specific\n");
+    safe_address("Factory ", a->to);
+    const uint8_t* singleton = a->data + 16;
+    safe_address("\nSafe version contract ", singleton);
+    const uint8_t k = safe_contract(singleton);
+    if (k != SAFE_ARG_SINGLETON && k != SAFE_ARG_L2_SINGLETON)
+      safe_add("\nunknown Safe contract");
+    safe_number("\nSalt nonce ", a->data + 68, 0, NULL);
+    safe_number("\nThreshold ", p + 32, 0, NULL);
+    safe_number(" of ", p + 256, 0, NULL);
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+    safe_through(a);
+    return safe_confirm(wallet ? "Create Safe" : e712.screen.title);
+  }
+  const uint8_t* module = p + 76;
+  if (!all_zero(module, 20)) {
+    safe_address("Setup module ", module);
+    if (a->number == 36 &&
+        eip712_safe_setup_to_l2(domain_chain_id(), module, item)) {
+      safe_address("\nSwitch to Safe L2 off Ethereum ", item + 16);
+    } else {
+      if (!confirm_delegatecall("Delegatecall", "Setup", module)) {
+        e712.screen.cancelled = true;
+        return false;
+      }
+      safe_add("\n%lu bytes", (unsigned long)a->number);
+      safe_hex("\nKeccak256 ", a->hash, 32);
+    }
+    safe_add("\n");
+  }
+  safe_address(safe_contract(p + 140) == SAFE_ARG_HANDLER
+                   ? "Compatibility fallback handler "
+                   : "Fallback handler ",
+               p + 140);
+  if (!all_zero(p + 192, 32)) {
+    if (all_zero(p + 160, 32))
+      safe_native("\nPayment ", p + 192);
+    else {
+      safe_number("\nPayment ", p + 192, 0, "base units");
+      safe_address("\nToken ", p + 172);
+    }
+    safe_address("\nReceiver ", p + 236);
+  }
+  return safe_confirm("Safe setup");
+}
+
+/* Zodiac Roles v2. The flat array is breadth-first, so each numbered
+ * condition also identifies its parent. Never display a partial policy. */
+static void safe_conditions(const SafeAction* a) {
+  static const char* const ops[] = {[0] = "Pass",
+                                    [1] = "And",
+                                    [2] = "Or",
+                                    [3] = "Nor",
+                                    [5] = "Matches",
+                                    [6] = "any item",
+                                    [7] = "every item",
+                                    [8] = "subset",
+                                    [15] = "is the Safe",
+                                    [16] = "equals",
+                                    [17] = "greater than",
+                                    [18] = "less than",
+                                    [19] = "signed greater than",
+                                    [20] = "signed less than",
+                                    [21] = "bitmask",
+                                    [22] = "custom",
+                                    [28] = "within allowance",
+                                    [29] = "ETH within allowance",
+                                    [30] = "call within allowance"};
+  static const char* const types[] = {
+      "", "Word ", "Dynamic ", "Tuple ", "Array ", "Calldata ", "ABI "};
+  safe_number("\n", a->data + 164, 0, "conditions");
+  if (e712.screen.invalid) return;
+  size_t at = strlen(e712.screen.body);
+  const SafeRules* t = a->rules;
+  if (t) {
+    const uint8_t* value = t->values;
+    for (unsigned i = 0; i < t->count; i++) {
+      const SafeCondition* c = &t->nodes[i];
+      safe_add("\n%u", i + 1);
+      if (i) safe_add("(%u)", c->parent + 1u);
+      safe_add(" %s", types[c->type]);
+      if (c->op < sizeof(ops) / sizeof(*ops) && ops[c->op])
+        safe_add("%s", ops[c->op]);
+      else
+        safe_add("operator %u", (unsigned)c->op);
+      if (c->size == 32 && c->type <= 1) {
+        /* The rule does not say whether its word is an address or a number.
+         * Only "equals" can hold an address, and below 2^128 show both. */
+        const bool address =
+            c->op == 16 && all_zero(value, 12) && !all_zero(value + 12, 12);
+        if (address) safe_address(" ", value + 12);
+        if (!address || all_zero(value + 12, 4))
+          safe_number(address ? " or number " : " ", value, 0, NULL);
+      } else if (c->size) {
+        safe_hex(" ", value, c->size);
+      }
+      value += c->size;
+    }
+    if (!e712.screen.invalid) return;
+    e712.screen.body[at] = 0;
+    e712.screen.invalid = false;
+  }
+  safe_hex(", not shown\nKeccak256 ", a->hash, 32);
+}
+
+static void safe_roles(const SafeAction* a) {
+  static const char* const labels[] = {"Allow only listed functions on",
+                                       "Allow EVERYTHING on",
+                                       "Revoke target",
+                                       "Allow function",
+                                       "Revoke function",
+                                       "Transaction unwrapper",
+                                       "Default role",
+                                       "Set allowance",
+                                       "Limit function",
+                                       "Limit function"};
+  const uint8_t* p = a->data + 4;
+  const SafeActionKind k = a->kind;
+  safe_address("Module ", a->to);
+  safe_through(a);
+  if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+  if (k == SAFE_ASSIGN_ROLES) {
+    const SafeRules* t = a->rules;
+    safe_add("\nChange roles");
+    safe_address("\nMember ", p + 12);
+    for (size_t i = 0; i < t->count; i++)
+      role_key(t->enabled[i] ? "\nAdd " : "\nRemove ", t->values + 32 * i);
+    return;
+  }
+  safe_add("\n%s", labels[k - SAFE_SCOPE_TARGET]);
+  if (k == SAFE_UNWRAPPER) {
+    safe_address(" ", p + 76);
+    safe_address("\nTarget ", p + 12);
+    safe_hex("\nFunction ", p + 32, 4);
+    return;
+  }
+  if (k == SAFE_DEFAULT_ROLE) {
+    safe_address("\nMember ", p + 12);
+    role_key("\nRole ", p + 32);
+    return;
+  }
+  if (k == SAFE_ALLOWANCE) {
+    static const char* const fields[] = {"\nBalance ", "\nMax refill ",
+                                         "\nRefill ", "\nPeriod ",
+                                         "\nTimestamp "};
+    role_key("\nKey ", p);
+    for (size_t i = 0; i < 5; ++i)
+      safe_number(fields[i], p + 32 * (i + 1), 0, NULL);
+    if (all_zero(p + 64, 32)) safe_add("\nMax refill is unlimited");
+    return;
+  }
+  safe_address(" ", p + 44);
+  if (k >= SAFE_ALLOW_FUNCTION) safe_hex("\nFunction ", p + 64, 4);
+  role_key("\nRole ", p);
+  if (k == SAFE_ALLOW_TARGET || k == SAFE_ALLOW_FUNCTION ||
+      k >= SAFE_SCOPE_FUNCTION) {
+    static const char* const options[] = {"none", "send ETH", "delegatecall",
+                                          "both"};
+    unsigned opt = p[k == SAFE_ALLOW_TARGET     ? 95
+                     : k == SAFE_ALLOW_FUNCTION ? 127
+                                                : 159];
+    safe_add("\nOptions %s", options[opt]);
+    if (opt & 2) safe_add("\nDelegatecall gives full authority");
+  }
+  if (k >= SAFE_SCOPE_FUNCTION) safe_conditions(a);
+}
+
+static bool safe_emit(void* ctx, const SafeAction* a) {
+  (void)ctx;
+  if (a->kind == SAFE_CONTAINER) return safe_wrapper(a);
+  if (a->kind == SAFE_SIGNATURES) {
+    if (!a->length && e712.active) return true;
+    if (a->length % 65)
+      safe_add("%lu signature bytes", (unsigned long)a->length);
+    else
+      safe_add("Signatures attached: %lu", (unsigned long)(a->length / 65));
+    return safe_confirm("Exec signatures");
+  }
+  const bool wallet = !e712.active && !a->depth;
+  if (wallet && a->kind == SAFE_APPROVE_HASH) {
+    safe_address("Approve a Safe request by its hash\nSafe ", a->to);
+    safe_hex("\n", a->data + 4, 32);
+    safe_add("\nYou cannot see here what the request does.");
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+    return safe_confirm("Approve Safe hash");
+  }
+  const int n = snprintf(e712.screen.title, sizeof(e712.screen.title),
+                         e712.safe.plan.count ? "Action %u of %u" : "Action %u",
+                         (unsigned)a->index, (unsigned)e712.safe.plan.count);
+  if (n < 0 || (size_t)n >= sizeof(e712.screen.title)) return false;
+  if (a->kind >= SAFE_ASSIGN_ROLES && a->kind <= SAFE_LIMITS_HIDDEN) {
+    safe_roles(a);
+    return safe_confirm(e712.screen.title);
+  }
+  if (a->kind >= SAFE_CREATE && a->kind <= SAFE_CONFIGURATION)
+    return safe_creation(a, wallet);
+  if (a->kind == SAFE_UNKNOWN) {
+    if (e712.safe.plan.too_many || a->too_deep) {
+      safe_add("%s", a->too_deep ? "Nested too deeply to list"
+                                 : "Too many actions to list");
+      if (!safe_confirm("Cannot list")) return false;
+    } else if (!a->index) {
+      safe_add("This request is not well formed. Treat it as unknown.");
+      if (!safe_confirm("Malformed request")) return false;
+    }
+    /* Even a dirty exec head can run as a delegatecall. */
+    const bool unsafe_exec = a->length >= 132 && safe_exec_words(a->data) &&
+                             !all_zero(a->data + 100, 32) &&
+                             (a->index || !e712.safe.actions);
+    if ((a->operation == 1 || unsafe_exec) &&
+        !confirm_delegatecall("Delegatecall",
+                              wallet     ? "Exec"
+                              : a->depth ? e712.screen.title
+                                         : "SafeTx",
+                              a->operation == 1 ? a->to : a->data + 16)) {
+      e712.screen.cancelled = true;
+      return false;
+    }
+    safe_address(
+        "KeepKey cannot read this action. It can take the Safe's funds."
+        "\nContract ",
+        a->to);
+    if (a->length)
+      safe_hex(a->length < 4 ? "\nData " : "\nSelector ", a->data,
+               a->length < 4 ? a->length : 4);
+    else
+      safe_add("\nNo selector");
+    safe_add("  %lu bytes\nOperation %u", (unsigned long)a->length,
+             (unsigned)a->operation);
+    safe_native("\nValue ", a->value);
+    safe_through(a);
+    if (!safe_confirm(wallet ? "Unknown action" : e712.screen.title))
+      return false;
+    safe_hex("Keccak256\n", a->hash, 32);
+    return safe_confirm("Data hash");
+  }
+  if (a->kind == SAFE_SEND) {
+    safe_native("Send ", a->value);
+    safe_address("\nTo ", a->to);
+  } else if (a->kind == SAFE_NEW_MODULE) {
+    safe_address("Create a module (not enabled yet)\nTemplate ", a->data + 16);
+    safe_address("\nOwner ", a->data + 212);
+    safe_address("\nActs for ", a->data + 244);
+    if (memcmp(a->data + 244, a->data + 276, 20))
+      safe_address("\nCalls through ", a->data + 276);
+    safe_address("\nFactory ", a->to);
+    safe_hex("\nSalt ", a->data + 68, 32);
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+  } else if (a->kind == SAFE_CANCEL) {
+    safe_number("Reject / cancel nonce ", e712.pool[9], 0, NULL);
+  } else {
+    if (a->kind >= SAFE_MIGRATION && a->kind <= SAFE_MIGRATE) {
+      safe_add("SafeTx %s",
+               library_action(a->kind - SAFE_MIGRATION + SAFE_LIB_MIGRATION));
+      safe_address("\nLibrary ", a->to);
+      safe_hex("\nSelector ", a->data, 4);
+      if (a->length >= 36) safe_address("\nSingleton ", a->data + 16);
+      if (a->length == 68) safe_address("\nHandler ", a->data + 48);
+    } else if (a->kind >= SAFE_TRANSFER && a->kind <= SAFE_WITHDRAW) {
+      safe_token_call(a);
+    } else {
+      safe_admin(a);
+    }
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+  }
+  safe_through(a);
+  return safe_confirm(e712.screen.title);
+}
+
+/* Walk one classifies the WHOLE message, even if only the last chunk
+ * makes it binary. Its encodeData word is already the hash of the bytes.
+ * Walk two must reproduce the same digest before the final sign screen. */
+static bool message_bytes(const uint8_t* bytes, uint16_t len) {
+  const uint32_t total = e712.chunk.total ? e712.chunk.total : len;
+  if (e712.show_once == COUNT_SAFE) {
+    ConfirmUtf8* st = &e712.chunk.utf8;
+    if (!len || !confirm_utf8_feed(st, bytes, len) || st->control ||
+        (e712.chunk.offset + len == total && st->need))
+      e712.binary = true;
+    return true;
+  }
+  if (e712.binary) {
+    if (e712.chunk.offset) return true;
+    if (total == 32) {
+      safe_hex("a 32-byte hash. You cannot see here what it approves\n", bytes,
+               32);
+    } else {
+      safe_add("%lu bytes", (unsigned long)total);
+      safe_hex("\nKeccak256\n", e712.pool[0], 32);
+    }
+    return safe_confirm("Message hash");
+  }
+  while (len) {
+    size_t n = len;
+    while (!erc7730_format_label(bytes, n, e712.screen.body,
+                                 sizeof(e712.screen.body))) {
+      n /= 2;
+      if (!n) return false;
+    }
+    if (!safe_confirm("Message")) return false;
+    bytes += n;
+    len -= n;
+  }
+  return true;
+}
+
+static const SafeReviewCallbacks safe_callbacks = {safe_emit, safe_known, NULL};
+
+bool eip712_safe_call_begin(const EthereumSignTx* msg) {
+  eip712_stream_abort();
+  e712.domain_facts.chain_id = msg->chain_id;
+  e712.domain_facts.has_chain_id = true;
+  uint8_t* to = e712.domain_facts.verifying_contract;
+  memcpy(to, msg->to.bytes, 20);
+  if (msg->value.size > 32) return false;
+  memcpy(e712.pool[0] + 32 - msg->value.size, msg->value.bytes,
+         msg->value.size);
+  return safe_review_call_begin(&e712.safe, &safe_callbacks, msg->chain_id, to,
+                                e712.pool[0], msg->data_length,
+                                msg->data_initial_chunk.bytes,
+                                msg->data_initial_chunk.size, &e712.hash);
+}
+
+bool eip712_safe_call_feed(const uint8_t* data, size_t size, bool last) {
+  return safe_review_feed(&e712.safe, data, size) &&
+         (!last || safe_review_finish(&e712.safe, 0));
+}
+
+static bool safe_bytes(const uint8_t* bytes, uint16_t len) {
+  if (e712.safe_message)
+    return message_bytes(bytes, len) || review_approved(EIP712_LEAF_CANCELLED);
+  if ((!e712.chunk.offset &&
+       !safe_review_begin(
+           &e712.safe, e712.show_once == SHOW_SAFE ? &safe_callbacks : NULL,
+           e712.domain_facts.chain_id, e712.domain_facts.verifying_contract,
+           e712.pool[0] + 12, e712.pool[1],
+           e712.chunk.total ? e712.chunk.total : len)) ||
+      !safe_review_feed(&e712.safe, bytes, len))
+    return review_approved(e712.screen.cancelled ? EIP712_LEAF_CANCELLED
+                                                 : EIP712_LEAF_INVALID);
+  return true;
+}
+
 static void request_struct(uint8_t type) {
   memzero(&next_step, sizeof(next_step));
   next_step.kind = EIP712_REQ_STRUCT;
@@ -2181,6 +2562,24 @@ static bool begin_root(const char* name) {
   e712.safe_to_slot = 0;
   begin_type_hash();
   return true;
+}
+
+/* Walk the message again from its root, under the same reviewed domain. */
+static bool rewalk(uint8_t show) {
+  if (show != SHOW_SAFE &&
+      (e712.active || next_step.kind != EIP712_REQ_DONE ||
+       !e712.require_definition || !e712.definition_accepted ||
+       !e712.have_domain_separator))
+    return false;
+  e712.show_once = show;
+  e712.leaf = 0;
+  e712.active = true;
+  e712.root = 1;
+  memzero(e712.stack, sizeof(e712.stack));
+  /* The Safe header and a possible nonce cancellation need the first
+   * walk's nonce. All ten slots are replaced in order before the fold. */
+  if (show != SHOW_SAFE) memzero(e712.pool, sizeof(e712.pool));
+  return begin_root(e712.primary_type);
 }
 
 static bool array_streams(const Eip712Frame* f) {
@@ -2281,7 +2680,7 @@ static void advance_after_slot(void);
 static void complete_frame(void) {
   uint8_t digest[32];
   /* A SafeTx with operation 1 but no `to` or `data` is warned about now. */
-  if (e712.root == 1 && in_safe_tx() &&
+  if (e712.root == 1 && !native_safe() && in_safe_tx() &&
       !safe_delegate_decide(&e712.stack[e712.depth - 1].u.s.safe_facts, true,
                             safe_tx_to())) {
     review_approved(EIP712_LEAF_CANCELLED);
@@ -2311,9 +2710,12 @@ static void complete_frame(void) {
     e712.safe_schema =
         memcmp(e712.stack[0].u.s.type_hash, k712_safe_domain, 32) == 0;
   }
-  if (e712.root == 0 && e712.permit2 == 1 &&
-      !permit2_domain_ok(e712.stack[0].u.s.type_hash) && !permit2_flush()) {
-    return;
+  if (!e712.root && e712.domain_mode == DOMAIN_QUEUED) {
+    const bool valid =
+        strcmp(e712.primary_type, "PermitSingle")
+            ? !unbindable() && e712.domain_facts.has_verifying_contract
+            : permit2_domain_ok(e712.stack[0].u.s.type_hash);
+    if (!valid && !domain_flush()) return;
   }
   if (e712.root == 0 && !domain_only) {
     /* The domain is hashed. Now the message, under the same session. */
@@ -2322,9 +2724,29 @@ static void complete_frame(void) {
     return;
   }
 
-  if ((e712.show_once == SHOW_REST || e712.show_once == SHOW_RAW) &&
+  if (native_safe()) {
+    if (!e712.safe_message &&
+        !safe_review_finish(&e712.safe, e712.pool[3][31])) {
+      fail("Safe transaction changed");
+      return;
+    }
+    if (e712.show_once == COUNT_SAFE) {
+      memcpy(e712.reviewed_hash, digest, 32);
+      rewalk(SHOW_SAFE);
+      return;
+    }
+  }
+  if ((e712.show_once == SHOW_REST || e712.show_once == SHOW_RAW ||
+       e712.show_once == SHOW_SAFE) &&
       memcmp(digest, e712.reviewed_hash, 32) != 0) {
     fail("Certified EIP-712 value was not found");
+    return;
+  }
+
+  if (native_safe() && !e712.safe_message &&
+      !safe_gas(e712.domain_facts.verifying_contract,
+                (const uint8_t*)(e712.pool + 4))) {
+    review_approved(EIP712_LEAF_CANCELLED);
     return;
   }
 
@@ -2342,7 +2764,7 @@ static void complete_frame(void) {
   next_step.domain_only = domain_only;
   next_step.message_empty = domain_only || !e712.message_value_confirmed;
   next_step.domain_empty = !e712.domain_value_confirmed;
-  if (e712.permit2 == 2) {
+  if (e712.domain_mode == DOMAIN_PERMIT2) {
     next_step.permit2 = e712.p2;
     next_step.permit2.valid = true;
     next_step.permit2.chain_id = e712.domain_facts.chain_id;
@@ -2469,8 +2891,8 @@ bool eip712_stream_begin(const EthereumSignTypedData* msg,
   e712.active = true;
   e712.metamask_v4_compat = true;
   e712.require_definition = require_definition;
-  e712.permit2 =
-      !require_definition && strcmp(msg->primary_type, "PermitSingle") == 0;
+  if (!require_definition && !strcmp(msg->primary_type, "PermitSingle"))
+    e712.domain_mode = DOMAIN_QUEUED;
   e712.address_n_count = (uint8_t)msg->address_n_count;
   memcpy(e712.address_n, msg->address_n,
          msg->address_n_count * sizeof(uint32_t));
@@ -2480,21 +2902,6 @@ bool eip712_stream_begin(const EthereumSignTypedData* msg,
    * never be signed against a domain the user did not see. */
   e712.root = 0;
   return begin_root("EIP712Domain");
-}
-
-/* Walk the message again from its root, under the same reviewed domain. */
-static bool rewalk(uint8_t show) {
-  if (e712.active || next_step.kind != EIP712_REQ_DONE ||
-      !e712.require_definition || !e712.definition_accepted ||
-      !e712.have_domain_separator)
-    return false;
-  e712.show_once = show;
-  e712.leaf = 0;
-  e712.active = true;
-  e712.root = 1;
-  memzero(e712.stack, sizeof(e712.stack));
-  memzero(e712.pool, sizeof(e712.pool));
-  return begin_root(e712.primary_type);
 }
 
 bool eip712_stream_resume_for_field(void) {
@@ -2666,6 +3073,12 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
       Eip712Frame* tf = &e712.stack[e712.depth - 1];
       keccak_Final(&e712.hash, tf->u.s.type_hash);
       tf->u.s.have_type_hash = true;
+      if (!e712.root && e712.depth == 1 && !e712.require_definition &&
+          (!strcmp(e712.primary_type, "SafeTx") ||
+           !strcmp(e712.primary_type, "SafeMessage")) &&
+          (!memcmp(tf->u.s.type_hash, k712_safe_domain, 32) ||
+           !memcmp(tf->u.s.type_hash, k712_safe_legacy_domain, 32)))
+        e712.domain_mode = DOMAIN_QUEUED;
       if (e712.root == 1 && e712.depth == 1) {
         e712.safe_schema =
             e712.safe_schema && eip712_stream_safe_tx_type(tf->u.s.type_hash);
@@ -2676,17 +3089,31 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
         } else if (memcmp(tf->u.s.type_hash, k712_permit_dai, 32) == 0) {
           e712.erc20_permit = ERC20_PERMIT_DAI;
         }
-        if (e712.permit2 == 1) {
-          if (permit2_type_ok()) {
+        if (e712.domain_mode == DOMAIN_QUEUED) {
+          /* Both type hashes include the exact primary name. */
+          e712.safe_message =
+              !memcmp(tf->u.s.type_hash, k712_safe_message_type, 32);
+          if (e712.safe_message ||
+              eip712_stream_safe_tx_type(tf->u.s.type_hash)) {
+            e712.domain_mode = DOMAIN_RAW;
+            e712.queued = 0;
+            e712.show_once = COUNT_SAFE;
+          } else if (permit2_type_ok()) {
             /* The review replaces the queued screens; it names the Permit2
              * contract and chain, which is the whole proven domain. */
-            e712.permit2 = 2;
+            e712.domain_mode = DOMAIN_PERMIT2;
             e712.domain_value_confirmed = true;
             e712.queued = 0;
             memzero(e712.queue, sizeof(e712.queue));
-          } else if (!permit2_flush()) {
+          } else if (!domain_flush()) {
             return false;
           }
+        }
+        if (e712.show_once == SHOW_SAFE) {
+          if (!review_approved(safe_intro() ? EIP712_LEAF_OK
+                                            : EIP712_LEAF_CANCELLED))
+            return false;
+          e712.domain_value_confirmed = true;
         }
         if (e712.require_definition && !e712.definition_accepted) {
           memzero(&next_step, sizeof(next_step));
@@ -2803,7 +3230,7 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
         }
         /* Canonical Permit2 is described in words (SRS-7.16 §3.7); its type
          * hash fixes this member's struct type, so it has no screen here. */
-        if (e712.permit2 != 2 &&
+        if (e712.domain_mode != DOMAIN_PERMIT2 &&
             !review_approved(eip712_confirm_struct(&m->type)))
           return false;
         child->slot_base = f->slot_base + f->member_count;
@@ -2917,35 +3344,40 @@ static bool chunk_absorb(const Eip712FieldType* field, const uint8_t* bytes,
                          uint16_t len) {
   const bool text =
       field->data_type == EthereumTypedDataStructAck_EthereumDataType_STRING;
-  char type_name[EIP712_MAX_TYPE_NAME];
-  char path[EIP712_MAX_PATH];
-  size_t budget;
-  if (!chunk_labels(field, type_name, path, &budget)) {
-    fail("EIP-712 value cannot be displayed");
-    return false;
-  }
-  if (!e712.chunk.showing && !utf8_feed(&e712.chunk.utf8, bytes, len)) {
-    fail("EIP-712 value does not match its declared type");
-    return false;
-  }
-  if (e712.chunk.showing) {
-    const bool last = e712.chunk.offset + len == e712.chunk.total;
-    if (!multisend_reviewed(bytes, len, last)) return false;
-    if (last && !review_approved(safe_delegate_approved(field, bytes, len,
-                                                        e712.chunk.offset == 0)
-                                     ? EIP712_LEAF_OK
-                                     : EIP712_LEAF_CANCELLED))
+  if (native_safe()) {
+    if (!safe_bytes(bytes, len)) return false;
+  } else {
+    char type_name[EIP712_MAX_TYPE_NAME];
+    char path[EIP712_MAX_PATH];
+    size_t budget;
+    if (!chunk_labels(field, type_name, path, &budget)) {
+      fail("EIP-712 value cannot be displayed");
       return false;
+    }
+    if (!e712.chunk.showing &&
+        !confirm_utf8_feed(&e712.chunk.utf8, bytes, len)) {
+      fail("EIP-712 value does not match its declared type");
+      return false;
+    }
+    if (e712.chunk.showing) {
+      const bool last = e712.chunk.offset + len == e712.chunk.total;
+      if (!multisend_reviewed(bytes, len, last)) return false;
+      if (last &&
+          !review_approved(
+              safe_delegate_approved(field, bytes, len, e712.chunk.offset == 0)
+                  ? EIP712_LEAF_OK
+                  : EIP712_LEAF_CANCELLED))
+        return false;
+    }
+    const Eip712LeafResult parts = chunk_parts(
+        path, type_name, text ? EIP712_RENDER_ESCAPED : EIP712_RENDER_HEX,
+        bytes, len, e712.chunk.offset == 0, budget);
+    if (!e712.chunk.showing && parts != EIP712_LEAF_OK) {
+      fail("EIP-712 value cannot be displayed");
+      return false;
+    }
+    if (e712.chunk.showing && !review_approved(parts)) return false;
   }
-  const Eip712LeafResult parts = chunk_parts(
-      path, type_name, text ? EIP712_RENDER_ESCAPED : EIP712_RENDER_HEX, bytes,
-      len, e712.chunk.offset == 0, budget);
-  if (!e712.chunk.showing && parts != EIP712_LEAF_OK) {
-    fail("EIP-712 value cannot be displayed");
-    return false;
-  }
-  if (e712.chunk.showing && !review_approved(parts)) return false;
-
   keccak_Update(&e712.hash, bytes, len);
   e712.chunk.offset += len;
   if (e712.chunk.offset < e712.chunk.total) {
@@ -3031,7 +3463,7 @@ static bool chunk_begin(const Eip712FieldType* field,
   memzero(&e712.chunk, sizeof(e712.chunk));
   e712.chunk.total = ack->value_total_length;
   e712.chunk.showing = !text;
-  if (!text) {
+  if (!text && !native_safe()) {
     char type_name[EIP712_MAX_TYPE_NAME];
     char path[EIP712_MAX_PATH];
     size_t budget;
@@ -3051,7 +3483,9 @@ static bool chunk_begin(const Eip712FieldType* field,
     if (!review_leaf_approval(field, ack->value.bytes, ack->value.size))
       return false;
   }
-  if (!multisend_begin(field, ack->value.bytes, ack->value.size)) return false;
+  if (!native_safe() &&
+      !multisend_begin(field, ack->value.bytes, ack->value.size))
+    return false;
   keccak_256_Init(&e712.hash);
   return chunk_absorb(field, ack->value.bytes, ack->value.size);
 }
@@ -3118,7 +3552,7 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
     /* The outer array screen includes every declared dimension. Empty inner
      * arrays still need their own screen because they have no leaf values.
      * Any other inner count has no screen, so no walk has it left to show. */
-    if (e712.permit2 == 1 && !permit2_flush()) return false;
+    if (e712.domain_mode == DOMAIN_QUEUED && !domain_flush()) return false;
     if (len == 0 || arr->u.a.level_index == 0) {
       if (!review_approved(eip712_confirm_array(arr, len))) return false;
     } else {
@@ -3144,7 +3578,8 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
   const Eip712FieldType* field = &rebuilt;
   const uint8_t* bytes = ack->value.bytes;
   uint16_t len = ack->value.size;
-  if (e712.permit2 == 1 && ack->has_value_total_length && !permit2_flush())
+  if (e712.domain_mode == DOMAIN_QUEUED && ack->has_value_total_length &&
+      !domain_flush())
     return false;
   if (ack->has_value_total_length) return chunk_begin(field, ack);
 
@@ -3153,46 +3588,53 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
     fail("EIP-712 value does not match its declared type");
     return false;
   }
-  if (!review_leaf_approval(field, bytes, len)) return false;
-  if (e712.root == 0 && e712.depth == 1 &&
-      !eip712_domain_facts_observe(&e712.domain_facts, e712.pending_name, field,
-                                   bytes, len)) {
-    fail("EIP-712 domain binding is invalid");
-    return false;
-  }
-
-  if (!multisend_begin(field, bytes, len)) return false;
-  if (!multisend_reviewed(bytes, len, true)) return false;
-  if (!review_approved(safe_delegate_approved(field, bytes, len, true)
-                           ? EIP712_LEAF_OK
-                           : EIP712_LEAF_CANCELLED))
-    return false;
-
-  if (e712.permit2 == 2 && e712.root == 1) {
-    /* Canonical Permit2: captured from these bytes and described in words,
-     * every value, before signing; an unlimited allowance is stated there. */
-    permit2_capture(bytes, len);
-    e712.message_value_confirmed = true;
-  } else if (e712.permit2 == 1 && e712.root == 0 &&
-             permit2_queue_leaf(field, bytes, len)) {
-    /* Queued; shown in order if this does not prove to be Permit2. */
+  if (native_safe()) {
+    if ((e712.safe_message || e712.stack[0].member_index == 2) &&
+        !safe_bytes(bytes, len))
+      return false;
   } else {
-    if (e712.permit2 == 1 && !permit2_flush()) return false;
-    /* Display and absorb from the SAME buffer: no second read can differ. */
-    if (!review_approved(eip712_confirm_leaf(field, bytes, len))) return false;
-    if (e712.root == 1 && erc20_permit_reviewable()) {
-      erc20_permit_capture(bytes, len);
-      if (unlimited_permit_text(field, bytes, len)) e712.erc20_unlimited = true;
+    if (!review_leaf_approval(field, bytes, len)) return false;
+    if (e712.root == 0 && e712.depth == 1 &&
+        !eip712_domain_facts_observe(&e712.domain_facts, e712.pending_name,
+                                     field, bytes, len)) {
+      fail("EIP-712 domain binding is invalid");
+      return false;
+    }
+
+    if (!multisend_begin(field, bytes, len)) return false;
+    if (!multisend_reviewed(bytes, len, true)) return false;
+    if (!review_approved(safe_delegate_approved(field, bytes, len, true)
+                             ? EIP712_LEAF_OK
+                             : EIP712_LEAF_CANCELLED))
+      return false;
+
+    if (e712.domain_mode == DOMAIN_PERMIT2 && e712.root == 1) {
+      /* Canonical Permit2: captured from these bytes and described in words,
+       * every value, before signing; an unlimited allowance is stated there. */
+      permit2_capture(bytes, len);
+      e712.message_value_confirmed = true;
+    } else if (e712.domain_mode == DOMAIN_QUEUED && e712.root == 0 &&
+               domain_queue_leaf(field, bytes, len)) {
+      /* Queued; shown in order if this does not prove to be Permit2. */
+    } else {
+      if (e712.domain_mode == DOMAIN_QUEUED && !domain_flush()) return false;
+      /* Display and absorb from the SAME buffer: no second read can differ. */
+      if (!review_approved(eip712_confirm_leaf(field, bytes, len)))
+        return false;
+      if (e712.root == 1 && erc20_permit_reviewable()) {
+        erc20_permit_capture(bytes, len);
+        if (unlimited_permit_text(field, bytes, len))
+          e712.erc20_unlimited = true;
+      }
     }
   }
-
   const Eip712Frame* f = &e712.stack[e712.depth - 1];
   uint8_t word[32];
   if (!eip712_encode_leaf(field, bytes, len, word)) {
     fail("EIP-712 value could not be encoded");
     return false;
   }
-  if (e712.root == 1 && !f->is_array &&
+  if (!native_safe() && e712.root == 1 && !f->is_array &&
       field->data_type == EthereumTypedDataStructAck_EthereumDataType_ADDRESS &&
       strcmp(e712.pending_name, "to") == 0 &&
       strcmp(e712.types.names[f->u.s.type], "SafeTx") == 0)

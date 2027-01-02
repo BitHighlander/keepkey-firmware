@@ -92,6 +92,17 @@ bool confirm_bytes(ButtonRequestType button_request, const char* title,
 bool confirm_bytes_hex(ButtonRequestType button_request, const char* title,
                        const uint8_t* data, size_t size);
 
+/* Streaming UTF-8 validation. Strings may contain controls. A message
+ * shown as text must also have no C0/C1 controls except tab, CR and LF. */
+typedef struct {
+  uint32_t cp;   /* the code point decoded so far */
+  uint8_t need;  /* continuation bytes still owed */
+  uint8_t extra; /* continuation bytes of the sequence being decoded */
+  bool control;
+} ConfirmUtf8;
+
+bool confirm_utf8_feed(ConfirmUtf8* st, const uint8_t* s, size_t len);
+
 /** True iff `data` is valid UTF-8 with no control characters other than tab,
  *  CR and LF: a message a person wrote, rather than bytes such as a hash. */
 bool confirm_is_text(const uint8_t* data, size_t size);

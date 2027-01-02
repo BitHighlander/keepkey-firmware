@@ -72,6 +72,7 @@ if(NOT ${KK_BITCOIN_ONLY})
       erc7730_tx.cpp
       erc7730_workflow.cpp
       safe_batch.cpp
+      safe_review.cpp
       solana.cpp
       solana_bundle.cpp
       solana_replay.cpp

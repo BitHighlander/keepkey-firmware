@@ -1875,6 +1875,54 @@ Bytes corpusValue(const std::vector<uint32_t>& path) {
   return Bytes{};
 }
 
+std::string squeezed(std::string s) {
+  s.erase(std::remove_if(s.begin(), s.end(),
+                         [](unsigned char c) { return std::isspace(c); }),
+          s.end());
+  return s;
+}
+
+// Every screen titled `title`, its pages ("title 1/2", ...) joined, spaces
+// dropped (the pager drops one at a page break). The pages of one screen
+// come together, in order, under one total; anything else is a failure.
+std::vector<std::string> screensTitled(const std::vector<std::string>& titles,
+                                       const std::vector<std::string>& bodies,
+                                       const std::string& title) {
+  std::vector<std::string> out;
+  EXPECT_EQ(titles.size(), bodies.size()) << "Titles and bodies";
+  unsigned next = 0, total = 0;  // the page expected next, of `total`
+  for (size_t i = 0; i < titles.size() && i < bodies.size(); i++) {
+    const std::string& t = titles[i];
+    unsigned page = 0, pages = 0;
+    char end = 0;
+    const bool paged = t.rfind(title + " ", 0) == 0 &&
+                       sscanf(t.c_str() + title.size() + 1, "%u/%u%c", &page,
+                              &pages, &end) == 2 &&
+                       page >= 1 && page <= pages;
+    if (next != 0) {
+      const bool in_order = paged && page == next && pages == total;
+      if (in_order)
+        out.back() += squeezed(bodies[i]);
+      else
+        ADD_FAILURE() << "Expected \"" << title << " " << next << "/" << total
+                      << "\", got \"" << t << "\"";
+      next = in_order && page < pages ? page + 1 : 0;
+      continue;
+    }
+    if (t == title || (paged && page == 1)) {
+      out.push_back(squeezed(bodies[i]));
+      next = paged && page < pages ? 2 : 0;
+      total = pages;
+    } else if (paged) {
+      ADD_FAILURE() << "Page without its first: \"" << t << "\"";
+    }
+  }
+  if (next != 0)
+    ADD_FAILURE() << "Missing \"" << title << " " << next << "/" << total
+                  << "\"";
+  return out;
+}
+
 }  // namespace
 
 TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
@@ -1891,13 +1939,20 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
       {"eip2612-Permit-unlimited", {"value\nuint256: UNLIMITED"}},
       {"dai-Permit-allowed", {"allowed\nbool: UNLIMITED (allowed)"}},
       {"safe-SafeTx-approve-unlimited",
-       {"Allow 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45 to spend ALL the "
-        "Safe's "
-        "USDC"}},
+       {squeezed("Approve UNLIMITED approval Allow "
+                 "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45 to spend ALL the "
+                 "Safe's USDC "
+                 "1157920892373161954235709850086879078532699846656405640394575"
+                 "84007913129.639935 "
+                 "USDC Token 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")}},
       // A real MultiSend: approve(max) inside, then a CoW swap order.
       {"safe-SafeTx-multisend-approve-unlimited",
-       {"Allow 0xC92E8bdf79f0507f65a392b0ab4667716BFE0110 to spend ALL "
-        "WETH"}},
+       {squeezed("Approve UNLIMITED approval Allow "
+                 "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110 to spend ALL the "
+                 "Safe's WETH "
+                 "115792089237316195423570985008687907853269984665640564039457."
+                 "584007913129639935 "
+                 "WETH Token 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2")}},
   };
   const std::set<std::string> unbindable = {"evmos-MsgSend",
                                             "injective-MsgSend-v2"};
@@ -1954,6 +2009,21 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
         if (screen.second.find("UNLIMITED") != std::string::npos)
           warned.push_back(screen.second);
     }
+    if (!strcmp(doc.primary, "SafeTx")) {
+      const bool batch =
+          std::string(doc.id).find("multisend") != std::string::npos;
+      const unsigned actions = batch ? 2 : 1;
+      EXPECT_EQ(screensTitled(titles, bodies, "Safe transaction").size(), 1u);
+      EXPECT_TRUE(screensTitled(titles, bodies, "EIP-712 Message").empty());
+      for (unsigned i = 1; i <= actions; ++i) {
+        auto action = screensTitled(
+            titles, bodies,
+            "Action " + std::to_string(i) + " of " + std::to_string(actions));
+        ASSERT_EQ(action.size(), 1u);
+        if (action[0].find("UNLIMITED") != std::string::npos)
+          warned.push_back(action[0]);
+      }
+    }
     // Real Safe batches (operation 1 to MultiSend, inner calls 0) read clean.
     EXPECT_EQ(std::count(titles.begin(), titles.end(), "Delegatecall"), 0);
     EXPECT_EQ(std::count(titles.begin(), titles.end(), "Delegatecall in batch"),
@@ -1981,6 +2051,13 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
       // Its eight review screens state all nine leaves.
       EXPECT_EQ(used, 0);
       EXPECT_EQ(review.size(), 8u);
+    } else if (!strcmp(doc.primary, "SafeTx")) {
+      const std::map<std::string, int> pages = {
+          {"safe-SafeTx", 5},
+          {"safe-SafeTx-approve-unlimited", 6},
+          {"safe-SafeTx-multisend-4900", 18},  // every one of 22 conditions
+          {"safe-SafeTx-multisend-approve-unlimited", 10}};
+      EXPECT_EQ(used, pages.at(doc.id));
     } else {
       EXPECT_GE(used, doc.leaves);
     }
@@ -2981,6 +3058,30 @@ MsRun signMultiSend(const Bytes& data, int screens = 400, int operation = -1,
   return r;
 }
 
+std::string addressText(const uint8_t* address) {
+  char check[41];
+  ethereum_address_checksum(address, check, false, 1);
+  return std::string("0x") + check;
+}
+
+void expectUnknown(const MsRun& r, const Bytes& data, const char* to,
+                   unsigned op) {
+  uint8_t hash[32];
+  keccak_256(data.data(), data.size(), hash);
+  const auto selector =
+      data.empty() ? "No selector" : "Selector 0x" + hexOf(data.data(), 4);
+  EXPECT_EQ(r.first_data, SIZE_MAX);
+  EXPECT_EQ(screensTitled(r.titles, r.bodies, "Action 1 of 1"),
+            std::vector<std::string>{
+                squeezed("KeepKey cannot read this action. It can take the "
+                         "Safe's funds. Contract " +
+                         addressText(fromHex(to).data()) + selector +
+                         std::to_string(data.size()) + " bytes Operation " +
+                         std::to_string(op) + " Value 0 Wei")});
+  EXPECT_EQ(screensTitled(r.titles, r.bodies, "Data hash"),
+            std::vector<std::string>{"Keccak2560x" + hexOf(hash, 32)});
+}
+
 }  // namespace
 
 TEST(Eip712Stream, MultiSendUnlimitedApproveWarnsBeforeTheBytes) {
@@ -3123,12 +3224,25 @@ TEST(Eip712Stream, MultiSendFiniteApproveHasNoWarning) {
 TEST(Eip712Stream, MultiSendApproveOfTwoToThe255Warns) {
   Bytes threshold = approveCall(0, 0x00);
   threshold[36] = 0x80;
-  const MsRun r =
-      signMultiSend(multiSendCall(packedCall(kDai, threshold)), 400, 0, false,
-                    "9641d764fc13c8B624c04430C7356C1C7C8102e2");
-  ASSERT_EQ(r.kind, EIP712_REQ_DONE);
-  ASSERT_EQ(r.warned.size(), 1u);
-  EXPECT_EQ(r.bodies[r.warned[0]], allowText(threshold, "DAI"));
+  const Bytes data = multiSendCall(packedCall(kDai, threshold));
+  const char* target = "9641d764fc13c8B624c04430C7356C1C7C8102e2";
+  // Only delegatecall runs the packed calls as the Safe. A reordered
+  // schema still gets the original byte scanner and approval warning.
+  const MsRun legacy = signMultiSend(data, 400, 0, true, target);
+  ASSERT_EQ(legacy.kind, EIP712_REQ_DONE);
+  ASSERT_EQ(legacy.warned.size(), 1u);
+  EXPECT_EQ(legacy.bodies[legacy.warned[0]], allowText(threshold, "DAI"));
+  const MsRun call = signMultiSend(data, 400, 0, false, target);
+  ASSERT_EQ(call.kind, EIP712_REQ_DONE);
+  expectUnknown(call, data, target, 0);
+  const MsRun batch = signMultiSend(data, 400, 1, false, target);
+  ASSERT_EQ(batch.kind, EIP712_REQ_DONE);
+  const auto body = screensTitled(batch.titles, batch.bodies, "Action 1 of 1");
+  ASSERT_EQ(body.size(), 1u);
+  EXPECT_NE(body[0].find(squeezed("UNLIMITED approval " +
+                                  allowText(threshold, "the Safe's DAI"))),
+            std::string::npos);
+  EXPECT_NE(body[0].find(addressText(fromHex(kDai).data())), std::string::npos);
 }
 
 TEST(Eip712Stream, MultiSendDirtySpenderIsRefused) {
@@ -3455,7 +3569,8 @@ TEST(Eip712Stream, MultiSendNestedDelegatecallWarns) {
       SCOPED_TRACE(operation);
       const Bytes data = nestedMultiSend(filler);
       EXPECT_EQ(data.size() > EIP712_MAX_LEAF, filler != 0);
-      const MsRun r = signMultiSend(data, 400, operation);
+      // Reordered and partial types retain the speculative byte scan.
+      const MsRun r = signMultiSend(data, 400, operation, operation == 1);
       ASSERT_EQ(r.kind, EIP712_REQ_DONE);
       ASSERT_EQ(r.delegated.size(), 1u);
       EXPECT_EQ(r.bodies[r.delegated[0]], delegateText("Call #1", kMultiSend));
@@ -3463,8 +3578,23 @@ TEST(Eip712Stream, MultiSendNestedDelegatecallWarns) {
       // The SafeTx's own delegatecall is warned about too: its batch holds
       // one. No `operation`, no SafeTx delegatecall.
       ASSERT_EQ(r.safe_delegated.size(), operation == 1 ? 1u : 0u);
-      if (operation == 1)
+      if (operation == 1) {
         EXPECT_EQ(r.bodies[r.safe_delegated[0]], delegateText("SafeTx", kUsdc));
+        const MsRun unpinned = signMultiSend(data, 400, 1);
+        ASSERT_EQ(unpinned.kind, EIP712_REQ_DONE);
+        ASSERT_EQ(unpinned.safe_delegated.size(), 1u);
+        expectUnknown(unpinned, data, kUsdc, 1);
+        const MsRun pinned = signMultiSend(data, 400, 1, false, kMultiSend);
+        ASSERT_EQ(pinned.kind, EIP712_REQ_DONE);
+        EXPECT_TRUE(pinned.safe_delegated.empty());
+        auto action = screensTitled(pinned.titles, pinned.bodies,
+                                    filler ? "Action 1 of 2" : "Action 1 of 1");
+        ASSERT_EQ(action.size(), 1u);
+        EXPECT_NE(action[0].find(squeezed(
+                      "UNLIMITED approval " +
+                      allowText(attackerApprove(), "the Safe's WETH"))),
+                  std::string::npos);
+      }
     }
   }
 }
@@ -3475,7 +3605,11 @@ TEST(Eip712Stream, MultiSendLegacyLayoutIsNotChecked) {
     Bytes inner = attackerApprove();
     if (filler) append(&inner, swapCall(filler));
     const Bytes data = legacyMultiSend(inner);
-    const MsRun r = signMultiSend(data, 400, 1);
+    const MsRun native = signMultiSend(data, 400, 1, false, kMultiSend);
+    ASSERT_EQ(native.kind, EIP712_REQ_DONE);
+    ASSERT_EQ(native.safe_delegated.size(), 1u);
+    expectUnknown(native, data, kMultiSend, 1);
+    const MsRun r = signMultiSend(data, 400, 1, false, kMultiSend, TO_LAST);
     ASSERT_EQ(r.kind, EIP712_REQ_DONE);
     ASSERT_EQ(r.unchecked.size(), 1u);
     EXPECT_LT(r.unchecked[0], r.first_data);
@@ -3543,6 +3677,11 @@ TEST(Eip712Stream, SafeTxDelegatecallWarnsUnlessACleanBatch) {
         EXPECT_EQ(r.bodies[r.safe_delegated[0]], delegateText("SafeTx", kUsdc));
         // Decided when the last of `to`, `operation` and `data` is read:
         // after the bytes, or before the last of them.
+        if (!operation_first && place == TO_FIRST) {
+          expectUnknown(r, c.data, kUsdc, 1);
+          EXPECT_LT(r.safe_delegated[0], r.titles.size() - 1);
+          continue;
+        }
         if (c.data.empty()) continue;
         if (operation_first && place == TO_FIRST)
           EXPECT_LT(r.safe_delegated[0], r.last_data);
@@ -3679,12 +3818,13 @@ TEST(Eip712Stream, DecliningADelegatecallWarningSignsNothing) {
                        : strcmp(title, "Batch not checked") == 0
                            ? legacyMultiSend(attackerApprove())
                            : nestedMultiSend(0);
-    const MsRun all = signMultiSend(data, 400, 1);
+    const bool raw = strcmp(title, "Delegatecall") != 0;
+    const MsRun all = signMultiSend(data, 400, 1, raw);
     ASSERT_EQ(all.kind, EIP712_REQ_DONE);
     const auto at = std::find(all.titles.begin(), all.titles.end(), title);
     ASSERT_NE(at, all.titles.end());
     const int before = (int)(at - all.titles.begin());
-    const MsRun r = signMultiSend(data, before, 1);
+    const MsRun r = signMultiSend(data, before, 1, raw);
     EXPECT_EQ(r.kind, EIP712_REQ_CANCELLED);
     EXPECT_EQ(r.titles.size(), (size_t)before + 1);
     EXPECT_EQ(r.titles.back(), title);
@@ -3811,63 +3951,20 @@ Bytes signMessageCall() {
 const char* const kMigrationText =
     "moves your Safe to Safe's standard contracts, with Safe's "
     "SafeMigration.";
+std::string migrationText(const char* description, const char* to,
+                          const Bytes& data) {
+  std::string text = std::string("SafeTx ") + description + " Library " +
+                     addressText(fromHex(to).data()) + " Selector 0x" +
+                     hexOf(data.data(), 4);
+  if (data.size() >= 36) text += " Singleton " + addressText(data.data() + 16);
+  if (data.size() == 68) text += " Handler " + addressText(data.data() + 48);
+  return squeezed(text);
+}
+
 const char* const kToL2SetupText =
     "calls SafeToL2Setup: switches to SafeL2 only off Ethereum.";
 const char* const kToL2MigrationText =
     "moves your Safe to Safe's SafeL2, with Safe's SafeToL2Migration.";
-
-std::string squeezed(std::string s) {
-  s.erase(std::remove_if(s.begin(), s.end(),
-                         [](unsigned char c) { return std::isspace(c); }),
-          s.end());
-  return s;
-}
-
-// Every screen titled `title`, its pages ("title 1/2", ...) joined, spaces
-// dropped (the pager drops one at a page break). The pages of one screen
-// come together, in order, under one total; anything else is a failure.
-std::vector<std::string> screensTitled(const std::vector<std::string>& titles,
-                                       const std::vector<std::string>& bodies,
-                                       const std::string& title) {
-  std::vector<std::string> out;
-  EXPECT_EQ(titles.size(), bodies.size()) << "Titles and bodies";
-  unsigned next = 0, total = 0;  // the page expected next, of `total`
-  for (size_t i = 0; i < titles.size() && i < bodies.size(); i++) {
-    const std::string& t = titles[i];
-    unsigned page = 0, pages = 0;
-    char end = 0;
-    const bool paged = t.rfind(title + " ", 0) == 0 &&
-                       sscanf(t.c_str() + title.size() + 1, "%u/%u%c", &page,
-                              &pages, &end) == 2 &&
-                       page >= 1 && page <= pages;
-    if (next != 0) {
-      const bool in_order = paged && page == next && pages == total;
-      if (in_order)
-        out.back() += squeezed(bodies[i]);
-      else
-        ADD_FAILURE() << "Expected \"" << title << " " << next << "/" << total
-                      << "\", got \"" << t << "\"";
-      next = in_order && page < pages ? page + 1 : 0;
-      continue;
-    }
-    if (t == title || (paged && page == 1)) {
-      out.push_back(squeezed(bodies[i]));
-      next = paged && page < pages ? 2 : 0;
-      total = pages;
-    } else if (paged) {
-      ADD_FAILURE() << "Page without its first: \"" << t << "\"";
-    }
-  }
-  if (next != 0)
-    ADD_FAILURE() << "Missing \"" << title << " " << next << "/" << total
-                  << "\"";
-  return out;
-}
-
-std::vector<std::string> squeezedAll(std::vector<std::string> v) {
-  for (std::string& s : v) s = squeezed(s);
-  return v;
-}
 
 }  // namespace
 
@@ -3991,13 +4088,17 @@ TEST(Eip712Stream, SafeTxSafeLibrariesSayWhatTheyDo) {
                                           d.address, place, chain);
             ASSERT_EQ(r.kind, EIP712_REQ_DONE);
             const std::vector<std::string> said =
-                screensTitled(r.titles, r.bodies, lib.title);
+                screensTitled(r.titles, r.bodies, "Action 1 of 1");
             if (deployedOn(d, chain) && !operation_first && place == TO_FIRST) {
               EXPECT_TRUE(r.safe_delegated.empty());
               ASSERT_EQ(said.size(), 1u);
-              EXPECT_EQ(said[0], squeezed(std::string("SafeTx ") + lib.text));
+              EXPECT_EQ(said[0], migrationText(lib.text, d.address, lib.data));
             } else {
-              EXPECT_TRUE(said.empty());
+              if (!operation_first && place == TO_FIRST)
+                expectUnknown(r, lib.data, d.address, 1);
+              else
+                EXPECT_TRUE(said.empty());
+              EXPECT_TRUE(screensTitled(r.titles, r.bodies, lib.title).empty());
               ASSERT_EQ(r.safe_delegated.size(), 1u);
             }
           }
@@ -4009,6 +4110,7 @@ TEST(Eip712Stream, SafeTxSafeLibrariesSayWhatTheyDo) {
       ASSERT_EQ(call.kind, EIP712_REQ_DONE);
       EXPECT_TRUE(screensTitled(call.titles, call.bodies, lib.title).empty());
       EXPECT_TRUE(call.safe_delegated.empty());
+      expectUnknown(call, lib.data, d.address, 0);
     }
   }
 }
@@ -4076,13 +4178,18 @@ TEST(Eip712Stream, SafeTxL2MigrationNeedsSafesOwnArguments) {
             signMultiSend(c.data, 400, 1, operation_first, to, place, 8453);
         ASSERT_EQ(r.kind, EIP712_REQ_DONE);
         const std::vector<std::string> said =
-            screensTitled(r.titles, r.bodies, "Safe migration");
+            screensTitled(r.titles, r.bodies, "Action 1 of 1");
         if (c.text && !operation_first && place == TO_FIRST) {
           EXPECT_TRUE(r.safe_delegated.empty());
           ASSERT_EQ(said.size(), 1u);
-          EXPECT_EQ(said[0], squeezed(std::string("SafeTx ") + c.text));
+          EXPECT_EQ(said[0], migrationText(c.text, to, c.data));
         } else {
-          EXPECT_TRUE(said.empty());
+          if (!operation_first && place == TO_FIRST)
+            expectUnknown(r, c.data, to, 1);
+          else
+            EXPECT_TRUE(said.empty());
+          EXPECT_TRUE(
+              screensTitled(r.titles, r.bodies, "Safe migration").empty());
           ASSERT_EQ(r.safe_delegated.size(), 1u);
           EXPECT_EQ(
               screensTitled(r.titles, r.bodies, "Delegatecall"),
@@ -4094,9 +4201,10 @@ TEST(Eip712Stream, SafeTxL2MigrationNeedsSafesOwnArguments) {
   const auto eth = signMultiSend(abiCall("fe51f643", {base_l2}), 400, 1, false,
                                  kSafeToL2Setups[0].address, TO_FIRST, 1);
   ASSERT_EQ(eth.kind, EIP712_REQ_DONE);
-  EXPECT_EQ(screensTitled(eth.titles, eth.bodies, "Safe migration"),
+  EXPECT_EQ(screensTitled(eth.titles, eth.bodies, "Action 1 of 1"),
             std::vector<std::string>{
-                squeezed(std::string("SafeTx ") + kToL2SetupText)});
+                migrationText(kToL2SetupText, kSafeToL2Setups[0].address,
+                              abiCall("fe51f643", {base_l2}))});
   // Each SafeL2 and handler counts only on the chains it is listed for.
   for (const SafeDeployment& l2 : kSafeL2Singletons) {
     for (const SafeDeployment& handler : kSafeFallbackHandlers) {
@@ -4111,11 +4219,106 @@ TEST(Eip712Stream, SafeTxL2MigrationNeedsSafesOwnArguments) {
                           400, 1, false, lib.address, TO_FIRST, chain);
         ASSERT_EQ(r.kind, EIP712_REQ_DONE);
         const bool calm = deployedOn(l2, chain) && deployedOn(handler, chain);
-        EXPECT_EQ(screensTitled(r.titles, r.bodies, "Safe migration").size(),
-                  calm ? 1u : 0u);
+        const Bytes data = abiCall("d9a20812", {l2.address, handler.address});
+        if (calm)
+          EXPECT_EQ(screensTitled(r.titles, r.bodies, "Action 1 of 1"),
+                    std::vector<std::string>{
+                        migrationText(kToL2MigrationText, lib.address, data)});
+        else
+          expectUnknown(r, data, lib.address, 1);
         EXPECT_EQ(r.safe_delegated.size(), calm ? 0u : 1u);
       }
     }
+  }
+}
+
+// Test the native review, separately from the raw SafeTx approval policy.
+TEST(Eip712Stream, NativeSafeTokensAndAuthority) {
+  const char* base = "833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+  const auto review = [&](const Bytes& data, const char* to, uint32_t chain) {
+    const MsRun r = signMultiSend(data, 40, 0, false, to, TO_FIRST, chain);
+    EXPECT_EQ(r.kind, EIP712_REQ_DONE);
+    EXPECT_EQ(screensTitled(r.titles, r.bodies, "Safe transaction").size(), 1u);
+    auto actions = screensTitled(r.titles, r.bodies, "Action 1 of 1");
+    EXPECT_EQ(actions.size(), 1u);
+    return actions.empty() ? std::string() : actions[0];
+  };
+  auto data = abiCall("a9059cbb", {kDai});
+  append(&data, be32(500000000));
+  EXPECT_EQ(review(data, base, 8453),
+            squeezed("Transfer 500000000 base units To " +
+                     addressText(fromHex(kDai).data()) + " unknown token " +
+                     addressText(fromHex(base).data())));
+  EXPECT_EQ(
+      review(data, kUsdc, 1),
+      squeezed("Transfer 500 USDC To " + addressText(fromHex(kDai).data()) +
+               " Token " + addressText(fromHex(kUsdc).data())));
+  for (const auto& row : std::vector<std::pair<const char*, const char*>>{
+           {"095ea7b3", "Approve"},
+           {"39509351", "Raise allowance by"},
+           {"d73dd623", "Raise allowance by"},
+           {"a457c2d7", "Lower allowance by"}}) {
+    auto allowance = abiCall(row.first, {kDai});
+    append(&allowance, be32(500000000));
+    const auto body = review(allowance, base, 8453);
+    EXPECT_EQ(body.find(squeezed(row.second)), 0u);
+    EXPECT_NE(body.find("500000000baseunits"), std::string::npos);
+    EXPECT_EQ(body.find("amountorNFTID") != std::string::npos,
+              !strcmp(row.first, "095ea7b3"));
+  }
+  for (const auto& row : std::vector<std::pair<const char*, const char*>>{
+           {"e19a9dd9", "Remove guard"},
+           {"e068df37", "Remove module guard"},
+           {"f08a0323", "Remove fallback handler"}}) {
+    Bytes remove = fromHex(row.first);
+    remove.resize(36);
+    EXPECT_EQ(review(remove, kDai, 1).find(squeezed(row.second)), 0u);
+  }
+  for (int active : {0, 1}) {
+    auto op = abiCall("a22cb465", {kDai});
+    append(&op, be32(active));
+    EXPECT_EQ(review(op, base, 8453)
+                  .find(squeezed(active ? "Allow operator for ALL NFTs"
+                                        : "Remove operator")),
+              0u);
+  }
+  for (bool nft : {false, true}) {
+    auto transfer = abiCall(nft ? "42842e0e" : "23b872dd", {kDai, kUsdc});
+    append(&transfer, be32(7));
+    EXPECT_EQ(review(transfer, base, 8453)
+                  .find(squeezed(nft ? "Send NFT" : "Transfer from")),
+              0u);
+  }
+  auto permit = abiCall("87517c45", {base, kDai});
+  append(&permit, be32(9));
+  append(&permit, be32(1700000000));
+  EXPECT_NE(review(permit, kDai, 8453).find("2023-11-1422:13UTC"),
+            std::string::npos);
+  auto unwrap = fromHex("2e1a7d4d");
+  append(&unwrap, be32(1));
+  EXPECT_EQ(review(unwrap, kWeth, 1).find("Unwrap"), 0u);
+  EXPECT_EQ(review(fromHex("d0e30db0"), kWeth, 1).find("Wrap"), 0u);
+}
+
+TEST(Eip712Stream, NativeSafeReportsBoundsBeforeUnknown) {
+  Bytes many;
+  for (int i = 0; i < 256; ++i) append(&many, packedCall(kDai, {}));
+  const char* multi = "38869bf66a61cf6bdb996a6ae40d5853fd43b526";
+  Bytes deep;
+  for (int i = 0; i < 7; ++i)
+    deep = multiSendCall(packedCall(multi, deep, -1, 1));
+  for (bool depth : {false, true}) {
+    const MsRun r =
+        signMultiSend(depth ? deep : multiSendCall(many), 40, 1, false, multi);
+    ASSERT_EQ(r.kind, EIP712_REQ_DONE);
+    EXPECT_EQ(
+        screensTitled(r.titles, r.bodies, "Cannot list"),
+        std::vector<std::string>{squeezed(depth ? "Nested too deeply to list"
+                                                : "Too many actions to list")});
+    EXPECT_EQ(screensTitled(r.titles, r.bodies, "Action 1 of 1").size(), 1u);
+    EXPECT_EQ(screensTitled(r.titles, r.bodies, "Data hash").size(), 1u);
+    EXPECT_LT(std::find(r.titles.begin(), r.titles.end(), "Cannot list"),
+              std::find(r.titles.begin(), r.titles.end(), "Data hash"));
   }
 }
 
@@ -4205,9 +4408,9 @@ TEST(Eip712Stream, DecliningASafeLibraryScreenSignsNothing) {
     const char* title;
   };
   const std::vector<Case> cases = {
-      {kSafeMigrations[2].address, fromHex("68cb3d94"), "Safe migration"},
+      {kSafeMigrations[2].address, fromHex("68cb3d94"), "Action 1 of 1"},
       {kSafeToL2Migrations[0].address,
-       abiCall("ef2624ae", {kSafeL2Singletons[3].address}), "Safe migration"},
+       abiCall("ef2624ae", {kSafeL2Singletons[3].address}), "Action 1 of 1"},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.to);
@@ -4289,7 +4492,11 @@ TEST(Eip712Stream, MultiSendZeroDestinationIsNotChecked) {
       SCOPED_TRACE(chunked);
       Bytes packed = packedCall(zero, swapCall(chunked ? 1500 : 100), -1, op);
       const Bytes data = multiSendCall(packed);
-      const MsRun r = signMultiSend(data, 400, 1, false, multisend150);
+      const MsRun native = signMultiSend(data, 400, 1, false, multisend150);
+      ASSERT_EQ(native.kind, EIP712_REQ_DONE);
+      ASSERT_EQ(native.safe_delegated.size(), 1u);
+      expectUnknown(native, data, multisend150, 1);
+      const MsRun r = signMultiSend(data, 400, 1, true, multisend150);
       ASSERT_EQ(r.kind, EIP712_REQ_DONE);
       ASSERT_EQ(r.unchecked.size(), 1u);
       EXPECT_LT(r.unchecked[0], r.first_data);
@@ -4301,7 +4508,7 @@ TEST(Eip712Stream, MultiSendZeroDestinationIsNotChecked) {
       EXPECT_EQ(r.safe_delegated.size(), 1u);
 
       const MsRun declined =
-          signMultiSend(data, (int)r.unchecked[0], 1, false, multisend150);
+          signMultiSend(data, (int)r.unchecked[0], 1, true, multisend150);
       EXPECT_EQ(declined.kind, EIP712_REQ_CANCELLED);
       ASSERT_EQ(declined.titles.size(), r.unchecked[0] + 1);
       EXPECT_EQ(declined.titles.back(), "Batch not checked");
@@ -4311,9 +4518,8 @@ TEST(Eip712Stream, MultiSendZeroDestinationIsNotChecked) {
 }
 
 // Safe{Wallet}'s upgrade batch delegatecalls SafeMigration from inside a
-// MultiSend: said calmly in the batch, and the batch stays clean. A
-// SafeToL2Migration call there is not read (its data is not kept), so it
-// keeps the warning, as any other address does.
+// MultiSend. The native reader checks the complete SafeToL2Migration
+// arguments there too. A getter still receives the full warning.
 TEST(Eip712Stream, MultiSendDelegatecallToSafeMigrationIsSaid) {
   const char* const kSafeSelf = "5de41a160aeb1be70874a57fc5e22922cf4836f0";
   const char* const multisend = kSafeMultiSendDeployments[1].address;
@@ -4328,14 +4534,14 @@ TEST(Eip712Stream, MultiSendDelegatecallToSafeMigrationIsSaid) {
         screensTitled(r.titles, r.bodies, "Delegatecall in batch").empty());
     EXPECT_TRUE(r.safe_delegated.empty());
     const std::vector<std::string> said =
-        screensTitled(r.titles, r.bodies, "Safe migration");
+        screensTitled(r.titles, r.bodies, "Action 1 of 2");
     ASSERT_EQ(said.size(), 1u);
-    EXPECT_EQ(said[0], squeezed(std::string("Call #1 ") + kMigrationText));
+    EXPECT_EQ(said[0],
+              migrationText(kMigrationText, lib->address, fromHex("07f464a4")));
     // Declining it signs nothing.
-    const auto at = std::find_if(r.titles.begin(), r.titles.end(),
-                                 [&](const std::string& t) {
-                                   return t.rfind("Safe migration", 0) == 0;
-                                 });
+    const auto at = std::find_if(
+        r.titles.begin(), r.titles.end(),
+        [&](const std::string& t) { return t.rfind("Action 1 of 2", 0) == 0; });
     const int before = (int)(at - r.titles.begin());
     const MsRun declined = signMultiSend(multiSendCall(packed), before, 1,
                                          false, multisend, TO_FIRST, 100);
@@ -4349,19 +4555,21 @@ TEST(Eip712Stream, MultiSendDelegatecallToSafeMigrationIsSaid) {
   ASSERT_EQ(read.kind, EIP712_REQ_DONE);
   EXPECT_TRUE(
       screensTitled(read.titles, read.bodies, "Safe migration").empty());
-  EXPECT_EQ(screensTitled(read.titles, read.bodies, "Delegatecall in batch"),
-            std::vector<std::string>{
-                squeezed(delegateText("Call #1", kSafeMigrations[0].address))});
+  EXPECT_EQ(screensTitled(read.titles, read.bodies, "Delegatecall"),
+            std::vector<std::string>{squeezed(
+                delegateText("Action 1 of 1", kSafeMigrations[0].address))});
+  expectUnknown(read, fromHex("caa12add"), kSafeMigrations[0].address, 1);
   EXPECT_EQ(read.safe_delegated.size(), 1u);
   const Bytes l2 = multiSendCall(
       packedCall(kSafeToL2Migrations[0].address,
                  abiCall("ef2624ae", {kSafeL2Singletons[3].address}), -1, 1));
   const MsRun r = signMultiSend(l2, 400, 1, false, multisend, TO_FIRST, 100);
   ASSERT_EQ(r.kind, EIP712_REQ_DONE);
-  EXPECT_EQ(screensTitled(r.titles, r.bodies, "Delegatecall in batch"),
-            std::vector<std::string>{squeezed(
-                delegateText("Call #1", kSafeToL2Migrations[0].address))});
-  EXPECT_EQ(r.safe_delegated.size(), 1u);
+  EXPECT_EQ(screensTitled(r.titles, r.bodies, "Action 1 of 1"),
+            std::vector<std::string>{migrationText(
+                kToL2MigrationText, kSafeToL2Migrations[0].address,
+                abiCall("ef2624ae", {kSafeL2Singletons[3].address}))});
+  EXPECT_TRUE(r.safe_delegated.empty());
 }
 
 // SignMessageLib's signMessage(h) makes the Safe accept h as its EIP-1271
@@ -4387,9 +4595,13 @@ TEST(Eip712Stream, SafeTxSignMessageLibWarns) {
           signMultiSend(batch, 400, 1, false, multisend, TO_FIRST, chain);
       ASSERT_EQ(b.kind, EIP712_REQ_DONE);
       EXPECT_TRUE(screensTitled(b.titles, b.bodies, "Safe message").empty());
-      EXPECT_EQ(screensTitled(b.titles, b.bodies, "Delegatecall in batch"),
+      const bool pinned = deployedOn(kSafeMultiSendDeployments[1], chain);
+      EXPECT_EQ(screensTitled(b.titles, b.bodies, "Delegatecall"),
                 std::vector<std::string>{
-                    squeezed(delegateText("Call #1", d.address))});
+                    squeezed(pinned ? delegateText("Action 1 of 1", d.address)
+                                    : delegateText("SafeTx", multisend))});
+      expectUnknown(b, pinned ? signMessageCall() : batch,
+                    pinned ? d.address : multisend, 1);
       EXPECT_EQ(b.safe_delegated.size(), 1u);
     }
   }
@@ -4456,6 +4668,59 @@ size_t countTitle(const SafeTxScreens& s, const char* title) {
 
 }  // namespace
 
+TEST(Eip712Stream, ExactSafeMessageAndBothDomains) {
+  for (bool legacy : {false, true}) {
+    for (const Bytes& data : {Bytes{'v', 'o', 't', 'e'}, Bytes(32, 'm'),
+                              Bytes(32, 0xff), Bytes(1031, 0), Bytes{}}) {
+      const auto encoded = hexOf(data.data(), data.size());
+      CorpusDoc doc = {"message",
+                       "SafeMessage",
+                       {{"EIP712Domain", {{"verifyingContract", "address"}}},
+                        {"SafeMessage", {{"message", "bytes"}}}},
+                       {{{0, 0}, kDai}, {{1, 0}, encoded.c_str()}},
+                       2,
+                       "",
+                       ""};
+      const std::string chain = hexOf(be32(1).data(), 32);
+      if (!legacy) {
+        auto& domain = doc.types[0].members;
+        domain.insert(domain.begin(), CorpusMember{"chainId", "uint256"});
+        doc.values[0].path[1] = 1;
+        doc.values.push_back({{0, 0}, chain.c_str()});
+      }
+      const auto out = walkDoc(doc);
+      ASSERT_EQ(out.kind, EIP712_REQ_DONE);
+      EXPECT_EQ(screensTitled(out.titles, out.bodies, "Safe message"),
+                std::vector<std::string>{
+                    squeezed("Message for the whole Safe " +
+                             addressText(fromHex(kDai).data()) +
+                             (legacy ? "Signature is not tied to a network."
+                                     : "on Ethereum"))});
+      const bool text = !data.empty() && data[0] >= 'a' && data[0] <= 'z';
+      uint8_t hash[32];
+      keccak_256(data.data(), data.size(), hash);
+      const std::string body =
+          text ? std::string(data.begin(), data.end())
+          : data.size() == 32
+              ? "a 32-byte hash. You cannot see here what it approves 0x" +
+                    encoded
+              : std::to_string(data.size()) + " bytes Keccak256 0x" +
+                    hexOf(hash, 32);
+      EXPECT_EQ(screensTitled(out.titles, out.bodies,
+                              text ? "Message" : "Message hash"),
+                std::vector<std::string>{squeezed(body)});
+      EXPECT_EQ(countTitle(out, "EIP-712 Domain"), 0u);
+      EXPECT_EQ(countTitle(out, "EIP-712 Message"), 0u);
+      doc.types[1].members[0].name = "other";
+      auto miss = walkDoc(doc);
+      ASSERT_EQ(miss.kind, EIP712_REQ_DONE);
+      EXPECT_EQ(countTitle(miss, "Safe message"), 0u);
+      EXPECT_EQ(countTitle(miss, "EIP-712 Domain"), legacy ? 1u : 2u);
+      EXPECT_GT(countTitle(miss, "EIP-712 Message"), 0u);
+    }
+  }
+}
+
 TEST(Eip712Stream, SafeUpgradeNeedsSafesDomainAndPrimaryType) {
   const auto real = std::find_if(
       kSafeChainTxs.begin(), kSafeChainTxs.end(), [](const SafeChainTx& tx) {
@@ -4479,16 +4744,11 @@ TEST(Eip712Stream, SafeUpgradeNeedsSafesDomainAndPrimaryType) {
 
 TEST(Eip712Stream, RealSafeTxsMatchOnChainHashesAndExpectedReviews) {
   // Canonical batches (two on Base), then Safe's libraries and warnings.
-  const std::map<std::string, std::vector<std::string>> library = {
-      {"gnosis-safemigration150-l2",
-       {"Safe migration", std::string("SafeTx ") + kMigrationText}},
-      {"gnosis-safemigration150-l2-handler",
-       {"Safe migration", std::string("SafeTx ") + kMigrationText}},
-      {"polygon-safemigration150-l2-handler",
-       {"Safe migration", std::string("SafeTx ") + kMigrationText}},
-      {"gnosis-upgrade-batch",
-       {"Safe migration", std::string("Call #1 ") + kMigrationText}},
-  };
+  const std::set<std::string> migrations = {
+      "gnosis-safemigration150-l2", "gnosis-safemigration150-l2-handler",
+      "polygon-safemigration150-l2-handler"};
+  const std::vector<std::string> upgrade = {migrationText(
+      kMigrationText, kSafeMigrations[0].address, fromHex("07f464a4"))};
   std::set<uint32_t> batch_chains;
   EXPECT_EQ(kSafeChainTxs.size(), 17u);
   for (const SafeChainTx& tx : kSafeChainTxs) {
@@ -4501,17 +4761,22 @@ TEST(Eip712Stream, RealSafeTxsMatchOnChainHashesAndExpectedReviews) {
     EXPECT_EQ(countTitle(s, "UNLIMITED approval"), 0u);
     const std::string id = tx.doc.id;
     if (id == "gnosis-upgrade-batch-unknown-delegatecall") {
-      // The same upgrade with a delegatecall to a contract that is not
-      // Safe's: warned about in the batch, and for the SafeTx.
-      EXPECT_EQ(screensTitled(s.titles, s.bodies, "Safe migration"),
-                std::vector<std::string>{
-                    squeezed(std::string("Call #1 ") + kMigrationText)});
-      EXPECT_EQ(screensTitled(s.titles, s.bodies, "Delegatecall in batch"),
-                std::vector<std::string>{squeezed(delegateText(
-                    "Call #4", "fd90fad33ee8b58f32c00aceead1358e4afc23f9"))});
-      EXPECT_EQ(screensTitled(s.titles, s.bodies, "Delegatecall"),
-                std::vector<std::string>{squeezed(delegateText(
-                    "SafeTx", "a238cbeb142c10ef7ad8442c6d1f9e89e07e7761"))});
+      // Only the unpinned fourth action requires the full-authority warning.
+      EXPECT_EQ(screensTitled(s.titles, s.bodies, "Action 1 of 5"), upgrade);
+      EXPECT_EQ(
+          screensTitled(s.titles, s.bodies, "Delegatecall"),
+          std::vector<std::string>{squeezed(delegateText(
+              "Action 4 of 5", "fd90fad33ee8b58f32c00aceead1358e4afc23f9"))});
+      EXPECT_EQ(
+          screensTitled(s.titles, s.bodies, "Action 4 of 5"),
+          std::vector<std::string>{squeezed(
+              "KeepKey cannot read this action. It can take the Safe's funds. "
+              "Contract 0xfD90FAd33ee8b58f32c00aceEad1358e4AFC23f9 "
+              "Selector 0x0dd9692f 100 bytes Operation 1 Value 0 Wei")});
+      EXPECT_EQ(
+          screensTitled(s.titles, s.bodies, "Data hash"),
+          std::vector<std::string>{"Keccak2560xe232997dc235429ae7695ee78caa2ae5"
+                                   "d2c24d21b90e7686669d43308ee1014c"});
       continue;
     }
     if (id.rfind("gnosis-signmessagelib", 0) == 0) {
@@ -4526,12 +4791,16 @@ TEST(Eip712Stream, RealSafeTxsMatchOnChainHashesAndExpectedReviews) {
     }
     EXPECT_EQ(countTitle(s, "Delegatecall"), 0u);
     EXPECT_EQ(countTitle(s, "Delegatecall in batch"), 0u);
-    const auto lib = library.find(id);
-    if (lib != library.end()) {
-      EXPECT_EQ(screensTitled(s.titles, s.bodies, lib->second[0]),
-                std::vector<std::string>{squeezed(lib->second[1])});
+    if (migrations.count(id)) {
+      EXPECT_EQ(screensTitled(s.titles, s.bodies, "Action 1 of 1"),
+                std::vector<std::string>{
+                    migrationText(kMigrationText, tx.doc.values[2].hex,
+                                  fromHex(tx.doc.values[4].hex))});
+    } else if (id == "gnosis-upgrade-batch") {
+      EXPECT_EQ(screensTitled(s.titles, s.bodies, "Action 1 of 3"), upgrade);
     } else {
-      EXPECT_EQ(countTitle(s, "Safe migration"), 0u);
+      for (auto& body : s.bodies)
+        EXPECT_EQ(body.find("SafeMigration"), std::string::npos);
       EXPECT_EQ(countTitle(s, "Safe message"), 0u);
     }
     if (id.find("-ms") != std::string::npos) {
@@ -4585,10 +4854,9 @@ CorpusDoc safeSendOn(uint32_t chain, const char* value) {
   return doc;
 }
 
-std::string valueScreen(const SafeTxScreens& s) {
-  for (const std::string& b : s.bodies)
-    if (b.rfind("value\n", 0) == 0) return b;
-  return "";
+std::vector<std::string> sendScreen(const std::string& amount) {
+  return {squeezed("Send " + amount +
+                   " To 0x957f996D64fD4aB8dC07140aE0fc1ebA281a7808")};
 }
 
 }  // namespace
@@ -4599,22 +4867,13 @@ TEST(Eip712Stream, SafeTxValueIsShownInTheChainsCoin) {
   ASSERT_STREQ(real.doc.id, "base-native-send");
   const auto send = walkDoc(real.doc);
   ASSERT_EQ(send.kind, EIP712_REQ_DONE);
-  EXPECT_EQ(squeezedAll({"chainId\nuint256: 8453",
-                         "verifyingContract\naddress: "
-                         "0xA80fA74CcF66EaD317d6c432D1877Fa6b3764146"}),
-            screensTitled(send.titles, send.bodies, "EIP-712 Domain"));
   EXPECT_EQ(
-      squeezedAll(
-          {"to\naddress: 0x957f996D64fD4aB8dC07140aE0fc1ebA281a7808",
-           "value\nuint256: 0.85 ETH", "data\nbytes: 0x", "operation\nuint8: 0",
-           "safeTxGas\nuint256: 0", "baseGas\nuint256: 0",
-           "gasPrice\nuint256: 0",
-           "gasToken\naddress: 0x0000000000000000000000000000000000000000",
-           "refundReceiver\naddress: "
-           "0x0000000000000000000000000000000000000000",
-           "nonce\nuint256: 25"}),
-      screensTitled(send.titles, send.bodies, "EIP-712 Message"));
-  EXPECT_EQ(valueScreen(send), "value\nuint256: 0.85 ETH");
+      screensTitled(send.titles, send.bodies, "Safe transaction"),
+      std::vector<std::string>{squeezed("0xA80fA74CcF66EaD317d6c432D1877Fa6b376"
+                                        "4146 on Base 1 action Nonce 25")});
+  EXPECT_EQ(screensTitled(send.titles, send.bodies, "Action 1 of 1"),
+            sendScreen("0.85 ETH"));
+  EXPECT_EQ(send.titles.size(), 4u);
   const std::vector<std::tuple<uint32_t, const char*, const char*>> cases = {
       {1, "1500000000000000000", "1.5 ETH"},
       {10, "1500000000000000000", "1.5 ETH"},
@@ -4633,7 +4892,8 @@ TEST(Eip712Stream, SafeTxValueIsShownInTheChainsCoin) {
     const CorpusDoc doc = safeSendOn(std::get<0>(c), std::get<1>(c));
     const SafeTxScreens s = walkDoc(doc);
     ASSERT_EQ(s.kind, EIP712_REQ_DONE);
-    EXPECT_EQ(valueScreen(s), std::string("value\nuint256: ") + std::get<2>(c));
+    EXPECT_EQ(screensTitled(s.titles, s.bodies, "Action 1 of 1"),
+              sendScreen(std::get<2>(c)));
   }
   // The maximum integer plus its unit still fits the formatter.
   const char* maximum =

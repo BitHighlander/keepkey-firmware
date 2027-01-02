@@ -31,6 +31,8 @@
 #include "keepkey/firmware/fsm.h"
 #include "keepkey/firmware/home_sm.h"
 #include "keepkey/firmware/eip712.h"
+#include "keepkey/firmware/eip712_stream.h"
+#include "keepkey/firmware/safe_review.h"
 #include "keepkey/firmware/ethereum_contracts.h"
 #include "keepkey/firmware/erc7730_workflow.h"
 #include "keepkey/firmware/ethereum_contracts/makerdao.h"
@@ -99,6 +101,7 @@ static uint32_t data_total, data_left;
  * state also includes RLP fields and therefore cannot identify calldata by
  * itself. */
 static bool data_hash_pending = false;
+static bool native_safe_call;
 static struct SHA3_CTX data_keccak_ctx;
 /* A certified Uniswap call past the first chunk, or a Safe `operation` word
  * read as it streams, is reviewed at the calldata's last byte. The fee screen
@@ -144,6 +147,18 @@ bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg) {
   return false;
 }
 
+const char* ethereum_network_name(uint64_t chain) {
+  static const struct {
+    uint32_t chain_id;
+    const char* name;
+  } chains[] = {{1, "Ethereum"}, {10, "Optimism"},    {56, "BNB Chain"},
+                {100, "Gnosis"}, {130, "Unichain"},   {137, "Polygon"},
+                {8453, "Base"},  {42161, "Arbitrum"}, {43114, "Avalanche"}};
+  for (size_t i = 0; i < sizeof(chains) / sizeof(chains[0]); i++)
+    if (chains[i].chain_id == chain) return chains[i].name;
+  return NULL;
+}
+
 /* The chain id is signed, and the amount screens cannot tell chains apart:
  * Ethereum, Optimism, Unichain, Base and Arbitrum all read "ETH", and every
  * chain without an entry reads "Wei". So the last screen's title names the
@@ -151,21 +166,14 @@ bool ethereum_isStandardERC20Transfer(const EthereumSignTx* msg) {
  * Mainnet, and a legacy transaction with no chain id, keep "Transaction". */
 void ethereum_transactionTitle(const EthereumSignTx* msg, char* title,
                                size_t title_len) {
-  static const struct {
-    uint32_t chain_id;
-    const char* name;
-  } chains[] = {{10, "Optimism"},    {56, "BNB Chain"},   {100, "Gnosis"},
-                {130, "Unichain"},   {137, "Polygon"},    {8453, "Base"},
-                {42161, "Arbitrum"}, {43114, "Avalanche"}};
   if (!msg->has_chain_id || msg->chain_id == 0 || msg->chain_id == 1) {
     strlcpy(title, "Transaction", title_len);
     return;
   }
-  for (size_t i = 0; i < sizeof(chains) / sizeof(chains[0]); i++) {
-    if (chains[i].chain_id == msg->chain_id) {
-      snprintf(title, title_len, "Tx on %s", chains[i].name);
-      return;
-    }
+  const char* name = ethereum_network_name(msg->chain_id);
+  if (name) {
+    snprintf(title, title_len, "Tx on %s", name);
+    return;
   }
   snprintf(title, title_len, "Tx on chain %" PRIu32, msg->chain_id);
 }
@@ -1085,7 +1093,7 @@ static bool confirm_delegatecall(void) {
 }
 
 /* A first chunk that stops short of `operation`'s end arms safe_op_pending: the
- * bytes of the word it holds are read here, the rest as they stream in, and a
+ * bytes of the word are read as the chunks enter the transaction hash, and a
  * nonzero word is warned of at the calldata's last byte, before the hash and
  * fee screens. */
 static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
@@ -1096,8 +1104,6 @@ static bool ethereum_confirmDelegatecall(const EthereumSignTx* msg) {
     return true;
   if (msg->data_initial_chunk.size < ETHEREUM_UNVERIFIED_PREFIX) {
     safe_op_pending = data_total >= ETHEREUM_UNVERIFIED_PREFIX;
-    for (uint32_t i = 100; i < msg->data_initial_chunk.size; i++)
-      if (data[i]) safe_op_nonzero = true;
     return true;
   }
   return !memcmp(data + 100, zero, 32) || confirm_delegatecall();
@@ -1129,6 +1135,40 @@ static bool ethereum_confirmUnverified(const EthereumSignTx* msg) {
                  msg->to.size ? "Selector " : "Init code",
                  msg->to.size ? selector : "", (unsigned long)data_total,
                  value);
+}
+
+/* Both the initial chunk and every EthereumTxAck take this path. The
+ * transaction digest and native reader see exactly the same bytes. */
+static void signing_chunk(const uint8_t* bytes, size_t size) {
+  hash_data(bytes, size);
+  if (data_hash_pending) sha3_Update(&data_keccak_ctx, bytes, size);
+  for (uint32_t i = 0, at = data_total - data_left; safe_op_pending && i < size;
+       i++, at++)
+    if (at >= 100 && at < ETHEREUM_UNVERIFIED_PREFIX && bytes[i])
+      safe_op_nonzero = true;
+  data_left -= size;
+
+  Erc7730Workflow* erc7730 = erc7730_workflow_state();
+  if (erc7730->phase == ERC7730_WORKFLOW_CALLDATA && data_left == 0 &&
+      erc7730_workflow_calldata_finish(erc7730) != ERC7730_ABI_OK) {
+    fsm_sendFailure(FailureType_Failure_SyntaxError,
+                    _("ERC-7730 calldata does not match definition"));
+    ethereum_signing_abort();
+    return;
+  }
+  if ((native_safe_call && !eip712_safe_call_feed(bytes, size, !data_left)) ||
+      (!data_left &&
+       ((safe_op_pending && safe_op_nonzero && !confirm_delegatecall()) ||
+        (data_hash_pending && !confirm_ethereum_data_hash())))) {
+    fsm_sendFailure(FailureType_Failure_ActionCancelled,
+                    "Signing cancelled by user");
+    ethereum_signing_abort();
+    return;
+  }
+  if (data_left)
+    send_request_chunk();
+  else
+    confirm_deferred_fee_and_sign();
 }
 
 void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
@@ -1496,6 +1536,19 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   if (order) contact = false;
   const uint8_t* recipient = NULL;
   const char* call_title = NULL;
+  native_safe_call =
+      needs_confirm && data_needs_confirm && !order && !wanchain_tx_type &&
+      msg->to.size == 20 && certified->phase == ERC7730_WORKFLOW_IDLE &&
+      msg->data_initial_chunk.size >= 4 &&
+      safe_wallet_call(msg->data_initial_chunk.bytes, data_total);
+  if (native_safe_call) {
+    if (!eip712_safe_call_begin(msg)) {
+      fsm_sendFailure(FailureType_Failure_SyntaxError, _("Invalid Safe call"));
+      ethereum_signing_abort();
+      return;
+    }
+    needs_confirm = data_needs_confirm = false;
+  }
   if (needs_confirm) {
     if (data_needs_confirm && token == NULL &&
         data_total == msg->data_initial_chunk.size &&
@@ -1640,8 +1693,6 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
      * chunks.  Commit every chunk here and in ethereum_signing_txack(), then
      * require approval of the complete Keccak-256 before signing. */
     sha3_256_Init(&data_keccak_ctx);
-    sha3_Update(&data_keccak_ctx, msg->data_initial_chunk.bytes,
-                msg->data_initial_chunk.size);
     data_hash_pending = true;
   }
 
@@ -1664,9 +1715,8 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   }
   char transaction_title[sizeof(deferred_fee_title)];
   ethereum_transactionTitle(msg, transaction_title, sizeof(transaction_title));
-  if (signed_metadata_ur_pending() || safe_op_pending) {
-    /* The swap, or a streamed Safe `operation`, is not reviewed yet: confirm
-     * the fee after it, never before. */
+  if (signed_metadata_ur_pending() || safe_op_pending || native_safe_call) {
+    /* Finish the streamed review before the final fee confirmation. */
     memcpy(deferred_fee_title, transaction_title, sizeof(deferred_fee_title));
     memcpy(deferred_fee_body, confirm_body_message, sizeof(deferred_fee_body));
     fee_confirm_deferred = true;
@@ -1771,32 +1821,9 @@ void ethereum_signing_init(EthereumSignTx* msg, const HDNode* node,
   hash_rlp_field(msg->to.bytes, msg->to.size); /* address: no strip */
   hash_rlp_bytes_stripped(msg->value.bytes, msg->value.size);
   hash_rlp_length(data_total, msg->data_initial_chunk.bytes[0]);
-  hash_data(msg->data_initial_chunk.bytes, msg->data_initial_chunk.size);
-  data_left = data_total - msg->data_initial_chunk.size;
-
-  Erc7730Workflow* erc7730 = erc7730_workflow_state();
-  if (erc7730->phase == ERC7730_WORKFLOW_CALLDATA && data_left == 0 &&
-      erc7730_workflow_calldata_finish(erc7730) != ERC7730_ABI_OK) {
-    fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    _("ERC-7730 calldata does not match definition"));
-    ethereum_signing_abort();
-    return;
-  }
-
-  if (data_left == 0 && data_hash_pending && !confirm_ethereum_data_hash()) {
-    fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                    "Signing cancelled by user");
-    ethereum_signing_abort();
-    return;
-  }
-
   memcpy(privkey, node->private_key, 32);
-
-  if (data_left > 0) {
-    send_request_chunk();
-  } else {
-    confirm_deferred_fee_and_sign();
-  }
+  data_left = data_total;
+  signing_chunk(msg->data_initial_chunk.bytes, msg->data_initial_chunk.size);
 }
 
 void ethereum_signing_txack(EthereumTxAck* tx) {
@@ -1819,9 +1846,6 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
     return;
   }
 
-  if (data_hash_pending) {
-    sha3_Update(&data_keccak_ctx, tx->data_chunk.bytes, tx->data_chunk.size);
-  }
   Erc7730Workflow* erc7730 = erc7730_workflow_state();
   if (erc7730->phase == ERC7730_WORKFLOW_CALLDATA &&
       erc7730_workflow_calldata_feed(erc7730, tx->data_chunk.bytes,
@@ -1831,14 +1855,6 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
     ethereum_signing_abort();
     return;
   }
-  hash_data(tx->data_chunk.bytes, tx->data_chunk.size);
-
-  for (uint32_t i = 0, at = data_total - data_left;
-       safe_op_pending && i < tx->data_chunk.size; i++, at++)
-    if (at >= 100 && at < ETHEREUM_UNVERIFIED_PREFIX && tx->data_chunk.bytes[i])
-      safe_op_nonzero = true;
-  data_left -= tx->data_chunk.size;
-
   /* A certified Uniswap call held since init: decoded at its last byte and
    * reviewed then. Refused, never downgraded (SRS R-1.4), as at init. */
   if (signed_metadata_ur_pending()) {
@@ -1848,7 +1864,7 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
       ethereum_signing_abort();
       return;
     }
-    if (data_left == 0 && !signed_metadata_confirm()) {
+    if (data_left == tx->data_chunk.size && !signed_metadata_confirm()) {
       fsm_sendFailure(FailureType_Failure_ActionCancelled,
                       "Signing cancelled by user");
       ethereum_signing_abort();
@@ -1856,33 +1872,19 @@ void ethereum_signing_txack(EthereumTxAck* tx) {
     }
   }
 
-  if (erc7730->phase == ERC7730_WORKFLOW_CALLDATA && data_left == 0 &&
-      erc7730_workflow_calldata_finish(erc7730) != ERC7730_ABI_OK) {
-    fsm_sendFailure(FailureType_Failure_SyntaxError,
-                    _("ERC-7730 calldata does not match definition"));
-    ethereum_signing_abort();
-    return;
-  }
-
-  if (data_left == 0 &&
-      ((safe_op_pending && safe_op_nonzero && !confirm_delegatecall()) ||
-       (data_hash_pending && !confirm_ethereum_data_hash()))) {
-    fsm_sendFailure(FailureType_Failure_ActionCancelled,
-                    "Signing cancelled by user");
-    ethereum_signing_abort();
-    return;
-  }
-
-  if (data_left > 0) {
-    send_request_chunk();
-  } else {
-    confirm_deferred_fee_and_sign();
-  }
+  signing_chunk(tx->data_chunk.bytes, tx->data_chunk.size);
 }
 
 void ethereum_signing_abort(void) {
   if (ethereum_signing) {
     memzero(privkey, sizeof(privkey));
+    memzero(&keccak_ctx, sizeof(keccak_ctx));
+    memzero(&msg_tx_request, sizeof(msg_tx_request));
+    memzero(deferred_fee_title, sizeof(deferred_fee_title));
+    memzero(deferred_fee_body, sizeof(deferred_fee_body));
+    data_total = data_left = 0;
+    if (native_safe_call) eip712_stream_abort();
+    native_safe_call = false;
     signed_metadata_clear();
     signed_metadata_tokens_clear();
     data_hash_pending = false;

@@ -2542,10 +2542,24 @@ void fsm_msgEthereumSignMessage(EthereumSignMessage* msg) {
    * compare the two. The title tells them apart from a text message that
    * happens to read "0x...". */
   const bool text = confirm_is_text(msg->message.bytes, msg->message.size);
-  if (!(text ? confirm_bytes : confirm_bytes_hex)(
-          ButtonRequestType_ButtonRequest_ProtectCall,
-          text ? _("Sign Ethereum Message") : _("Sign Binary Message"),
-          msg->message.bytes, msg->message.size)) {
+  const ButtonRequestType button = ButtonRequestType_ButtonRequest_ProtectCall;
+  const char* title =
+      text ? _("Sign Ethereum Message") : _("Sign Binary Message");
+  const uint8_t* bytes = msg->message.bytes;
+  const size_t len = msg->message.size;
+  bool approved;
+  if (!text && len == 32) {
+    char hex[67];
+    approved = erc7730_format_hex(bytes, len, hex, sizeof(hex)) &&
+               confirm(button, title,
+                       "%s\nA hash like this can approve a "
+                       "payment from a Safe.",
+                       hex);
+  } else {
+    approved =
+        (text ? confirm_bytes : confirm_bytes_hex)(button, title, bytes, len);
+  }
+  if (!approved) {
     fsm_sendFailure(FailureType_Failure_ActionCancelled, NULL);
     layoutHome();
     return;

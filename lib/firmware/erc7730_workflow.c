@@ -5,6 +5,7 @@
 #include "keepkey/firmware/eip712_stream.h"
 #include "keepkey/firmware/erc7730_capabilities.h"
 #include "keepkey/firmware/ethereum.h"
+#include "keepkey/firmware/safe_review.h"
 #include "keepkey/firmware/signed_metadata.h"
 #include "keepkey/firmware/uniswap_v3_path.h"
 #include "trezor/crypto/memzero.h"
@@ -840,14 +841,7 @@ bool erc7730_workflow_start_signing(Erc7730Workflow* workflow,
  * (to, value, data, operation, ...): operation 1 delegatecalls `to`, running
  * its code as the Safe. */
 bool erc7730_safe_exec_selector(const uint8_t selector[4]) {
-  static const uint8_t selectors[][4] = {
-      {0x6a, 0x76, 0x12, 0x02}, {0x46, 0x87, 0x21, 0xa7},
-      {0x52, 0x29, 0x07, 0x3f}, {0x69, 0x28, 0xe7, 0x4b},
-      {0xc6, 0xfe, 0x87, 0x47}, {0xb0, 0xc1, 0x99, 0x12},
-      {0x2b, 0x99, 0xe5, 0x06}, {0xee, 0x07, 0x2b, 0xaf}};
-  for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++)
-    if (memcmp(selector, selectors[i], 4) == 0) return true;
-  return false;
+  return safe_exec_words(selector) != 0;
 }
 
 /* Safe's setup(owners, threshold, to, data, ...) delegatecalls a nonzero `to`
