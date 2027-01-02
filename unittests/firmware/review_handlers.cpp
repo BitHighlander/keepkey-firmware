@@ -380,11 +380,14 @@ static void expect_personal_sign(const std::vector<uint8_t>& message,
 TEST_F(ReviewHandlers, EthereumMessageSafeTxHashIsShownAsTheSafeAppPrintsIt) {
   const std::vector<uint8_t> hash = from_hex(kSafeTxHash);
   ASSERT_EQ(32u, hash.size());
-  const SignedMessage signed_ = sign_ethereum_message(hash, 1);
-  ASSERT_EQ(1u, signed_.bodies.size());
-  ASSERT_EQ(1u, signed_.titles.size());
-  EXPECT_EQ("Sign Binary Message", signed_.titles[0]);
-  EXPECT_EQ(std::string("0x") + kSafeTxHash, signed_.bodies[0]);
+  const SignedMessage signed_ = sign_ethereum_message(hash, 2);
+  ASSERT_EQ(2u, signed_.bodies.size());
+  EXPECT_EQ((std::vector<std::string>{"Sign Binary Message 1/2",
+                                      "Sign Binary Message 2/2"}),
+            signed_.titles);
+  EXPECT_EQ(std::string("0x") + kSafeTxHash +
+                "\nA hash like this can approve a payment from a Safe.",
+            signed_.bodies[0] + signed_.bodies[1]);
   expect_personal_sign(hash, signed_.response);
   // Same bytes signed as on 7.16.0 (leg G12): only the screen changed.
   EXPECT_EQ(

@@ -186,6 +186,7 @@ void fsm_msgGetFeatures(GetFeatures* msg) {
       Features_Capability_CAPABILITY_NEAR_SWAP_MATCHED,
       Features_Capability_CAPABILITY_DIGIDOLLAR_ADDRESS,
       Features_Capability_CAPABILITY_DIGIDOLLAR_TRANSFER,
+      Features_Capability_CAPABILITY_SAFE_NATIVE_REVIEW,
 #endif
 #if MONERO_SIGNING
       Features_Capability_CAPABILITY_MONERO_SIGNING,

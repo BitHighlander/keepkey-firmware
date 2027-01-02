@@ -435,7 +435,7 @@ def firmware_version_tuple():
 # names capability-gated python-keepkey tests skip with.
 KNOWN_CAPABILITIES = frozenset((
     "certified-contacts-all-chains",
-    "certified-contacts", "digidollar-address", "digidollar-transfer",
+    "certified-contacts", "digidollar-address", "digidollar-transfer", "safe-native-review",
     "eip712-chunked-values", "entropy-audit-budget", "erc20-unlimited-approve-review",
     "erc20-unlimited-permit-review", "erc7730-runtime-review",
     "erc7730-typed-iteration", "erc7730-typed-settlement",
@@ -512,7 +512,7 @@ RELEASE_CAPABILITIES["7.17.0"] = {
         "monero-signing", "safe-typed-calls", "certified-contacts-all-chains",
         "unverified-tx-confirm", "evm-signed-token-identity",
         "solana-two-step-signing", "near-swap-order", "near-swap-matched",
-        "digidollar-address", "digidollar-transfer",
+        "digidollar-address", "digidollar-transfer", "safe-native-review",
     },
 }
 

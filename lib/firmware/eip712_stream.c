@@ -39,6 +39,7 @@
 #include "keepkey/board/confirm_sm.h"
 #include "keepkey/board/layout.h"
 #include "keepkey/board/util.h"
+#include "keepkey/firmware/app_confirm.h"
 #include "keepkey/firmware/erc7730_field.h"
 #include "keepkey/firmware/erc7730_format.h"
 #include "keepkey/firmware/ethereum.h"
@@ -223,51 +224,13 @@ bool eip712_encode_leaf(const Eip712FieldType* field, const uint8_t* value,
 }
 
 /* Leaf validation: runs before display AND encoding. Control bytes such as
- * a newline in a Snapshot vote's reason are valid: the review escapes every
- * byte outside 0x21-0x7e as \xNN and a backslash as \\, so no two strings
- * draw the same screen. Incremental, so a string sent in chunks is checked
- * by the same rules across chunk boundaries. */
-typedef struct {
-  uint32_t cp;   /* the code point decoded so far */
-  uint8_t need;  /* continuation bytes still owed */
-  uint8_t extra; /* continuation bytes of the sequence being decoded */
-} Eip712Utf8;
-
-static bool utf8_feed(Eip712Utf8* st, const uint8_t* s, size_t len) {
-  static const uint32_t min_cp[4] = {0, 0x80, 0x800, 0x10000};
-  for (size_t i = 0; i < len; i++) {
-    const uint8_t c = s[i];
-    if (st->need == 0) {
-      if (c < 0x80) continue;
-      if ((c & 0xE0) == 0xC0) {
-        st->extra = 1;
-        st->cp = c & 0x1F;
-      } else if ((c & 0xF0) == 0xE0) {
-        st->extra = 2;
-        st->cp = c & 0x0F;
-      } else if ((c & 0xF8) == 0xF0) {
-        st->extra = 3;
-        st->cp = c & 0x07;
-      } else {
-        return false;
-      }
-      st->need = st->extra;
-      continue;
-    }
-    if ((c & 0xC0) != 0x80) return false;
-    st->cp = (st->cp << 6) | (c & 0x3F);
-    if (--st->need) continue;
-    /* Overlongs and surrogates also break injectivity. */
-    if (st->cp < min_cp[st->extra] || st->cp > 0x10FFFF ||
-        (st->cp >= 0xD800 && st->cp <= 0xDFFF))
-      return false;
-  }
-  return true;
-}
-
+ * a newline in a Snapshot vote's reason are valid: the review shows a single
+ * space between words as a space and every other byte outside 0x21-0x7e as
+ * \xNN, and a backslash as \\. Incremental, so a string sent in chunks is
+ * checked by the same rules across chunk boundaries. */
 static bool is_valid_utf8(const uint8_t* s, uint16_t len) {
-  Eip712Utf8 st = {0};
-  return utf8_feed(&st, s, len) && st.need == 0;
+  ConfirmUtf8 st = {0};
+  return confirm_utf8_feed(&st, s, len) && st.need == 0;
 }
 
 bool eip712_validate_leaf(const Eip712FieldType* field, const uint8_t* value,
@@ -563,6 +526,7 @@ static struct {
   uint8_t root;
   uint8_t domain_separator[32];
   bool have_domain_separator;
+  bool safe_message, binary;
   bool safe_schema; /* exact Safe domain and, once read, primary type */
   bool domain_value_confirmed;
   bool message_value_confirmed;
@@ -582,7 +546,7 @@ static struct {
     uint64_t array_sponge[25];
     /* SafeTx has ten atomic fields and no arrays. */
     struct {
-      char body[512], field[108], title[24];
+      char body[1280], field[108], title[24];
       bool cancelled, invalid;
     } screen;
   };
@@ -619,7 +583,7 @@ static struct {
     uint32_t parts;  /* screens of the whole value */
     uint32_t shown;  /* screens shown so far */
     bool showing;    /* false during a string's counting pass */
-    Eip712Utf8 utf8;
+    ConfirmUtf8 utf8;
     uint8_t counted[32]; /* the counting pass's keccak */
   } chunk;
 
@@ -634,7 +598,6 @@ static struct {
    * different primary type flushes every queued value before the message. */
   uint8_t domain_mode;
   uint8_t queued;
-  const MetadataNameRecord* tokens;
   union {
     struct {
       union {
@@ -1919,12 +1882,7 @@ static bool multisend_reviewed(const uint8_t* bytes, size_t len, bool last) {
   }
 }
 
-/* Native SafeTx screens. This record comes from signed_metadata_take_name
- * at the start of the same signing session. */
-void eip712_stream_set_tokens(const MetadataNameRecord* record) {
-  e712.tokens = record;
-}
-
+/* Native Safe review. */
 static bool all_zero(const uint8_t* p, size_t len) {
   while (len--)
     if (*p++) return false;
@@ -1954,10 +1912,11 @@ static void safe_address(const char* label, const uint8_t* address) {
 }
 
 static void safe_hex(const char* label, const uint8_t* bytes, size_t n) {
-  if (!erc7730_format_hex(bytes, n, e712.screen.field,
-                          sizeof(e712.screen.field)))
+  safe_add("%s", label);
+  size_t at = strlen(e712.screen.body);
+  if (!erc7730_format_hex(bytes, n, e712.screen.body + at,
+                          sizeof(e712.screen.body) - at))
     e712.screen.invalid = true;
-  safe_add("%s%s", label, e712.screen.field);
 }
 
 static void safe_number(const char* label, const uint8_t* word,
@@ -1978,29 +1937,14 @@ static void safe_native(const char* label, const uint8_t* value) {
   safe_add("%s%s", label, e712.screen.field);
 }
 
-/* The largest gas tuple and a few combinations of maximum amounts with
- * nested actor addresses need more than BODY_CHAR_MAX. Split only at
- * complete fields. confirm() pages the usual case in a single approval. */
+/* The preformatted pager measures every page before the first press,
+ * bypassing the small printf scratch. Only the last page approves. */
 static bool safe_confirm(const char* title) {
   if (e712.screen.invalid) return false;
-  char* text = e712.screen.body;
-  if (strlen(text) >= BODY_CHAR_MAX) {
-    char* at = text + BODY_CHAR_MAX - 1;
-    while (at != text && *at != '\n') --at;
-    if (at == text) return false;
-    *at = 0;
-    if (!confirm(ButtonRequestType_ButtonRequest_Other, title, "%s", text))
-      goto cancelled;
-    text = at + 1;
-    title = "More details";
-  }
-  if (!confirm(ButtonRequestType_ButtonRequest_Other, title, "%s", text))
-    goto cancelled;
+  e712.screen.cancelled = !confirm_with_wide_title(
+      ButtonRequestType_ButtonRequest_Other, title, e712.screen.body);
   e712.screen.body[0] = 0;
-  return true;
-cancelled:
-  e712.screen.cancelled = true;
-  return false;
+  return !e712.screen.cancelled;
 }
 
 static bool safe_gas(const uint8_t* safe, const uint8_t* words) {
@@ -2015,13 +1959,25 @@ static bool safe_gas(const uint8_t* safe, const uint8_t* words) {
   return safe_confirm("Gas and refund");
 }
 
+static void safe_network(void) {
+  const uint64_t chain = e712.domain_facts.chain_id;
+  const char* name = ethereum_network_name(chain);
+  if (name)
+    safe_add("\non %s", name);
+  else if (chain)
+    safe_add("\non chain %llu", (unsigned long long)chain);
+}
+
 static bool safe_intro(void) {
   const unsigned n = e712.safe.plan.count;
   const uint64_t chain = e712.domain_facts.chain_id;
-  const char* ticker = ethereum_native_suffix(domain_chain_id());
-  safe_address("", e712.domain_facts.verifying_contract);
-  if (chain)
-    safe_add("\nChain %llu%s", (unsigned long long)chain, ticker ? ticker : "");
+  safe_address(e712.safe_message ? "Message for the whole Safe " : "",
+               e712.domain_facts.verifying_contract);
+  safe_network();
+  if (e712.safe_message) {
+    if (!chain) safe_add("\nSignature is not tied to a network.");
+    return safe_confirm("Safe message");
+  }
   safe_add("\n%u action%s  ", n, n == 1 ? "" : "s");
   safe_number("Nonce ", e712.pool[9], 0, NULL);
   return safe_confirm("Safe transaction") &&
@@ -2029,26 +1985,14 @@ static bool safe_intro(void) {
                            "Signature is not tied to a network."));
 }
 
-/* This image's general token table has no Base entries. Bind Circle's native
- * Base USDC here without changing the meaning of a legacy raw typed review.
- * Both metadata channels contain only device-authenticated identities. */
+/* A name record can describe a Permit2 approval, never a Safe token.
+ * Prefer the device table, then a certified 0x81 identity for this pair. */
 static bool safe_token(const uint8_t* to, PermitToken* token) {
-  static const uint8_t base_usdc[20] = {
-      0x83, 0x35, 0x89, 0xfc, 0xd6, 0xed, 0xb6, 0xe0, 0x8f, 0x4c,
-      0x7c, 0x32, 0xd4, 0xf7, 0x1b, 0x54, 0xbd, 0xa0, 0x29, 0x13};
   const uint64_t chain = e712.domain_facts.chain_id;
-  if (!chain || !memcmp(to, EthTestToken->address, 20) || all_zero(to, 20))
-    return false;
-  if (chain == 8453 && !memcmp(to, base_usdc, 20)) {
-    token->symbol = "USDC";
-    token->decimals = 6;
-    return true;
-  }
-  return permit_token(chain, to,
-                      signed_metadata_record_token(e712.tokens, chain, to),
-                      token) ||
-         signed_metadata_token_identity(chain, to, &token->decimals,
-                                        &token->symbol);
+  return chain && memcmp(to, EthTestToken->address, 20) && !all_zero(to, 20) &&
+         (permit_token(chain, to, NULL, token) ||
+          signed_metadata_token_identity(chain, to, &token->decimals,
+                                         &token->symbol));
 }
 
 static bool safe_known(void* ctx, const uint8_t* to) {
@@ -2058,24 +2002,31 @@ static bool safe_known(void* ctx, const uint8_t* to) {
 }
 
 static void safe_token_call(const SafeAction* a) {
-  static const char* const names[] = {
-      "Transfer",          "transferFrom",      "approve",
-      "increaseAllowance", "decreaseAllowance", "increaseApproval",
-      "Permit2 approve",   "setApprovalForAll", "safeTransferFrom",
-      "deposit()",         "withdraw"};
+  static const char* const names[] = {"Transfer",
+                                      "Transfer from",
+                                      "Approve",
+                                      "Raise allowance by",
+                                      "Lower allowance by",
+                                      "Raise allowance by",
+                                      "Permit2 approve",
+                                      "Remove operator",
+                                      "Send NFT",
+                                      "Wrap",
+                                      "Unwrap"};
   const SafeActionKind kind = a->kind;
   const uint8_t* p = a->data + 4;
   const bool permit = kind == SAFE_PERMIT2;
   const uint8_t* contract = permit ? p + 12 : a->to;
   const uint8_t* spender = permit ? p + 44 : p + 12;
-  safe_add("%s", names[kind - SAFE_TRANSFER]);
+  safe_add("%s", kind == SAFE_OPERATOR && p[63] ? "Allow operator for ALL NFTs"
+                                                : names[kind - SAFE_TRANSFER]);
   if (kind == SAFE_OPERATOR) {
-    safe_address(p[63] ? "\nAuthorize " : "\nRemove ", p + 12);
+    safe_address("\n", p + 12);
     safe_address("\nCollection ", contract);
     return;
   }
   if (kind == SAFE_TRANSFER_FROM || kind == SAFE_NFT) {
-    safe_address("\nFrom ", p + 12);
+    safe_address(kind == SAFE_NFT ? "\nFrom " : " ", p + 12);
     safe_address("\nTo ", p + 44);
     if (kind == SAFE_NFT) {
       safe_number("\nToken ID ", p + 64, 0, NULL);
@@ -2099,23 +2050,31 @@ static void safe_token_call(const SafeAction* a) {
   } else if (allowance) {
     safe_address("\nSpender ", spender);
   }
-  safe_number(
-      kind == SAFE_TRANSFER || kind == SAFE_WITHDRAW || kind == SAFE_DEPOSIT
-          ? " "
-          : "\n",
-      amount, known ? token.decimals : 0, known ? token.symbol : "base units");
+  const char* label = !known && kind == SAFE_APPROVE ? "\namount or NFT ID "
+                      : kind == SAFE_TRANSFER || kind >= SAFE_DEPOSIT ? " "
+                                                                      : "\n";
+  safe_number(label, amount, known ? token.decimals : 0,
+              known ? token.symbol : "base units");
   if (kind == SAFE_TRANSFER) safe_address("\nTo ", p + 12);
   safe_address(known ? "\nToken " : "\nunknown token ", contract);
   if (permit) {
     safe_address("\nContract ", a->to);
     const uint64_t expires = be_u64(p + 122, 6);
-    if (expires)
-      safe_add("\nExpires %llu (Unix)", (unsigned long long)expires);
-    else if (!memcmp(a->to, EIP712_PERMIT2_ADDRESS, 20))
+    if (expires) {
+      eip712_format_utc(expires, e712.screen.field, sizeof(e712.screen.field));
+      safe_add("\nExpires %s", e712.screen.field);
+    } else if (!memcmp(a->to, EIP712_PERMIT2_ADDRESS, 20))
       safe_add("\nUntil the end of the execution block");
     else
       safe_add("\nExpiration 0");
   }
+}
+
+static void role_key(const char* label, const uint8_t* key) {
+  safe_hex(label, key, 32);
+  int n = 0;
+  while (n < 32 && key[n] >= ' ' && key[n] <= '~') n++;
+  if (n && all_zero(key + n, 32 - n)) safe_add(" (%.*s)", n, (const char*)key);
 }
 
 /* Outer CALL value, exec refunds and role arguments belong to the wrapper,
@@ -2123,30 +2082,37 @@ static void safe_token_call(const SafeAction* a) {
 static bool safe_wrapper(const SafeAction* a) {
   const uint8_t* p = a->data + 4;
   const bool role = a->words == 6;
-  /* An exec changes the actor. If another exec follows, the intervening
-   * account would otherwise disappear from the flattened action list. */
-  if (!all_zero(a->value, 32) || role ||
-      (!a->operation && memcmp(a->actor, e712.domain_facts.verifying_contract, 20))) {
-    safe_address("From ", a->actor);
-    safe_address("\nTo ", a->to);
+  const bool wallet = !e712.active && !a->depth;
+  /* An exec may run through a module whose avatar is not known. Preserve
+   * every intervening address, even in a chain of nested execs. */
+  if (wallet || !all_zero(a->value, 32) || role ||
+      (!a->operation && a->actor != e712.domain_facts.verifying_contract)) {
+    safe_address("Through ", a->actor);
+    if (wallet) {
+      safe_network();
+      safe_add("\nThis wallet executes it and pays the gas.");
+    } else {
+      safe_address("\nTo ", a->to);
+    }
     if (role) {
-      safe_hex("\nRole ", p + 128, 32);
+      role_key("\nRole ", p + 128);
       safe_add("\nRevert on failure %s", p[191] ? "yes" : "no");
     }
     if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
-    if (!safe_confirm("Safe call")) return false;
+    if (!safe_confirm(wallet ? "Safe execution" : "Safe call")) return false;
   }
   return a->words != 10 || safe_gas(a->to, p + 128);
 }
 
 static void safe_admin(const SafeAction* a) {
   static const char* const names[] = {
-      "Add owner",        "Remove owner",     "Swap owner",
-      "Change threshold", "Enable module",    "Disable module",
-      "Set guard",        "Set module guard", "Set fallback handler",
-      "Approve hash"};
+      "Add owner",        "Remove owner",   "Swap owner", "Change threshold",
+      "Enable module",    "Disable module", "guard",      "module guard",
+      "fallback handler", "Approve hash"};
   const SafeActionKind k = a->kind;
   const uint8_t* p = a->data + 4;
+  if (k >= SAFE_GUARD && k <= SAFE_FALLBACK)
+    safe_add("%s ", all_zero(p, 32) ? "Remove" : "Set");
   safe_add("%s", names[k - SAFE_ADD_OWNER]);
   if (k == SAFE_REMOVE_OWNER || k == SAFE_SWAP_OWNER || k == SAFE_DISABLE) {
     safe_address("\nPrevious ", p + 12);
@@ -2171,27 +2137,241 @@ static void safe_admin(const SafeAction* a) {
   safe_address("\nSafe ", a->to);
 }
 
+static bool safe_creation(const SafeAction* a, bool wallet) {
+  const uint8_t* p = a->data + 136; /* setup arguments */
+  const uint8_t* item = a->data + SAFE_CREATION_HEAD;
+  if (a->kind == SAFE_OWNER) {
+    safe_add("Owner %lu of ", (unsigned long)a->number);
+    safe_number("", p + 256, 0, NULL);
+    safe_address("\n", item + 12);
+    return safe_confirm("Safe owner");
+  }
+  if (a->kind == SAFE_CREATE) {
+    if (!wallet) safe_add("Create Safe\n");
+    if (a->data[0] == 0xec) safe_add("Chain-specific\n");
+    safe_address("Factory ", a->to);
+    const uint8_t* singleton = a->data + 16;
+    safe_address("\nSafe version contract ", singleton);
+    const uint8_t k = safe_contract(singleton);
+    if (k != SAFE_ARG_SINGLETON && k != SAFE_ARG_L2_SINGLETON)
+      safe_add("\nunknown Safe contract");
+    safe_number("\nSalt nonce ", a->data + 68, 0, NULL);
+    safe_number("\nThreshold ", p + 32, 0, NULL);
+    safe_number(" of ", p + 256, 0, NULL);
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+    if (a->actor != e712.domain_facts.verifying_contract)
+      safe_address("\nThrough ", a->actor);
+    return safe_confirm(wallet ? "Create Safe" : e712.screen.title);
+  }
+  const uint8_t* module = p + 76;
+  if (!all_zero(module, 20)) {
+    safe_address("Setup module ", module);
+    if (a->number == 36 &&
+        eip712_safe_setup_to_l2(domain_chain_id(), module, item)) {
+      safe_address("\nSwitch to Safe L2 off Ethereum ", item + 16);
+    } else {
+      if (!confirm_delegatecall("Delegatecall", "Setup", module)) {
+        e712.screen.cancelled = true;
+        return false;
+      }
+      safe_add("\n%lu bytes", (unsigned long)a->number);
+      safe_hex("\nKeccak256 ", a->hash, 32);
+    }
+    safe_add("\n");
+  }
+  safe_address(safe_contract(p + 140) == SAFE_ARG_HANDLER
+                   ? "Compatibility fallback handler "
+                   : "Fallback handler ",
+               p + 140);
+  if (!all_zero(p + 192, 32)) {
+    if (all_zero(p + 160, 32))
+      safe_native("\nPayment ", p + 192);
+    else {
+      safe_number("\nPayment ", p + 192, 0, "base units");
+      safe_address("\nToken ", p + 172);
+    }
+    safe_address("\nReceiver ", p + 236);
+  }
+  return safe_confirm("Safe setup");
+}
+
+/* Zodiac Roles v2. The flat array is breadth-first, so each numbered
+ * condition also identifies its parent. Never display a partial policy. */
+static void safe_conditions(const SafeAction* a) {
+  static const char* const ops[] = {[0] = "Pass",
+                                    [1] = "And",
+                                    [2] = "Or",
+                                    [3] = "Nor",
+                                    [5] = "Matches",
+                                    [6] = "any item",
+                                    [7] = "every item",
+                                    [8] = "subset",
+                                    [15] = "is the Safe",
+                                    [16] = "equals",
+                                    [17] = "greater than",
+                                    [18] = "less than",
+                                    [19] = "signed greater than",
+                                    [20] = "signed less than",
+                                    [21] = "bitmask",
+                                    [22] = "custom",
+                                    [28] = "within allowance",
+                                    [29] = "ETH within allowance",
+                                    [30] = "call within allowance"};
+  static const char* const types[] = {
+      "", "Word ", "Dynamic ", "Tuple ", "Array ", "Calldata ", "ABI "};
+  safe_number("\n", a->data + 164, 0, "conditions");
+  if (e712.screen.invalid) return;
+  size_t at = strlen(e712.screen.body);
+  const SafeRules* t = a->rules;
+  if (t) {
+    const uint8_t* value = t->values;
+    for (unsigned i = 0; i < t->count; i++) {
+      const SafeCondition* c = &t->nodes[i];
+      safe_add("\n%u", i + 1);
+      if (i) safe_add("(%u)", c->parent + 1u);
+      safe_add(" %s", types[c->type]);
+      if (c->op < sizeof(ops) / sizeof(*ops) && ops[c->op])
+        safe_add("%s", ops[c->op]);
+      else
+        safe_add("operator %u", (unsigned)c->op);
+      if (c->size == 32 && c->type <= 1) {
+        /* The rule does not say whether its word is an address or a number.
+         * Only "equals" can hold an address, and below 2^128 show both. */
+        const bool address =
+            c->op == 16 && all_zero(value, 12) && !all_zero(value + 12, 12);
+        if (address) safe_address(" ", value + 12);
+        if (!address || all_zero(value + 12, 4))
+          safe_number(address ? " or number " : " ", value, 0, NULL);
+      } else if (c->size) {
+        safe_hex(" ", value, c->size);
+      }
+      value += c->size;
+    }
+    if (!e712.screen.invalid) return;
+    e712.screen.body[at] = 0;
+    e712.screen.invalid = false;
+  }
+  safe_hex(", not shown\nKeccak256 ", a->hash, 32);
+}
+
+static void safe_roles(const SafeAction* a) {
+  static const char* const labels[] = {"Allow only listed functions on",
+                                       "Allow EVERYTHING on",
+                                       "Revoke target",
+                                       "Allow function",
+                                       "Revoke function",
+                                       "Transaction unwrapper",
+                                       "Default role",
+                                       "Set allowance",
+                                       "Limit function",
+                                       "Limit function"};
+  const uint8_t* p = a->data + 4;
+  const SafeActionKind k = a->kind;
+  safe_address("Module ", a->to);
+  if (a->actor != e712.domain_facts.verifying_contract)
+    safe_address("\nThrough ", a->actor);
+  if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+  if (k == SAFE_ASSIGN_ROLES) {
+    const SafeRules* t = a->rules;
+    safe_add("\nChange roles");
+    safe_address("\nMember ", p + 12);
+    for (size_t i = 0; i < t->count; i++)
+      role_key(t->enabled[i] ? "\nAdd " : "\nRemove ", t->values + 32 * i);
+    return;
+  }
+  safe_add("\n%s", labels[k - SAFE_SCOPE_TARGET]);
+  if (k == SAFE_UNWRAPPER) {
+    safe_address(" ", p + 76);
+    safe_address("\nTarget ", p + 12);
+    safe_hex("\nFunction ", p + 32, 4);
+    return;
+  }
+  if (k == SAFE_DEFAULT_ROLE) {
+    safe_address("\nMember ", p + 12);
+    role_key("\nRole ", p + 32);
+    return;
+  }
+  if (k == SAFE_ALLOWANCE) {
+    static const char* const fields[] = {"\nBalance ", "\nMax refill ",
+                                         "\nRefill ", "\nPeriod ",
+                                         "\nTimestamp "};
+    role_key("\nKey ", p);
+    for (size_t i = 0; i < 5; ++i)
+      safe_number(fields[i], p + 32 * (i + 1), 0, NULL);
+    if (all_zero(p + 64, 32)) safe_add("\nMax refill is unlimited");
+    return;
+  }
+  safe_address(" ", p + 44);
+  if (k >= SAFE_ALLOW_FUNCTION) safe_hex("\nFunction ", p + 64, 4);
+  role_key("\nRole ", p);
+  if (k == SAFE_ALLOW_TARGET || k == SAFE_ALLOW_FUNCTION ||
+      k >= SAFE_SCOPE_FUNCTION) {
+    static const char* const options[] = {"none", "send ETH", "delegatecall",
+                                          "both"};
+    unsigned opt = p[k == SAFE_ALLOW_TARGET     ? 95
+                     : k == SAFE_ALLOW_FUNCTION ? 127
+                                                : 159];
+    safe_add("\nOptions %s", options[opt]);
+    if (opt & 2) safe_add("\nDelegatecall gives full authority");
+  }
+  if (k >= SAFE_SCOPE_FUNCTION) safe_conditions(a);
+}
+
 static bool safe_emit(void* ctx, const SafeAction* a) {
   (void)ctx;
   if (a->kind == SAFE_CONTAINER) return safe_wrapper(a);
   if (a->kind == SAFE_SIGNATURES) {
-    safe_address("Safe ", a->to);
-    safe_add("\n%lu signature bytes", (unsigned long)a->length);
-    safe_hex("\nKeccak256 ", a->hash, 32);
+    if (!a->length && e712.active) return true;
+    if (a->length % 65)
+      safe_add("%lu signature bytes", (unsigned long)a->length);
+    else
+      safe_add("Signatures attached: %lu", (unsigned long)(a->length / 65));
     return safe_confirm("Exec signatures");
   }
-  const int n =
-      snprintf(e712.screen.title, sizeof(e712.screen.title), "Action %u of %u",
-               (unsigned)a->index, (unsigned)e712.safe.plan.count);
+  const bool wallet = !e712.active && !a->depth;
+  if (wallet && a->kind == SAFE_APPROVE_HASH) {
+    safe_address("Approve a Safe request by its hash\nSafe ", a->to);
+    safe_hex("\n", a->data + 4, 32);
+    safe_add("\nYou cannot see here what the request does.");
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
+    return safe_confirm("Approve Safe hash");
+  }
+  const int n = snprintf(e712.screen.title, sizeof(e712.screen.title),
+                         e712.safe.plan.count ? "Action %u of %u" : "Action %u",
+                         (unsigned)a->index, (unsigned)e712.safe.plan.count);
   if (n < 0 || (size_t)n >= sizeof(e712.screen.title)) return false;
+  if (a->kind >= SAFE_ASSIGN_ROLES && a->kind <= SAFE_LIMITS_HIDDEN) {
+    safe_roles(a);
+    return safe_confirm(e712.screen.title);
+  }
+  if (a->kind >= SAFE_CREATE && a->kind <= SAFE_CONFIGURATION)
+    return safe_creation(a, wallet);
   if (a->kind == SAFE_UNKNOWN) {
-    if (a->operation == 1 &&
+    if (e712.safe.plan.too_many || a->too_deep) {
+      safe_add("%s", a->too_deep ? "Nested too deeply to list"
+                                 : "Too many actions to list");
+      if (!safe_confirm("Cannot list")) return false;
+    } else if (!a->index) {
+      safe_add("This request is not well formed. Treat it as unknown.");
+      if (!safe_confirm("Malformed request")) return false;
+    }
+    /* Even a dirty exec head can run as a delegatecall. */
+    const bool unsafe_exec = a->length >= 132 && safe_exec_words(a->data) &&
+                             !all_zero(a->data + 100, 32) &&
+                             (a->index || !e712.safe.actions);
+    if ((a->operation == 1 || unsafe_exec) &&
         !confirm_delegatecall("Delegatecall",
-                              a->depth ? e712.screen.title : "SafeTx", a->to)) {
+                              wallet     ? "Exec"
+                              : a->depth ? e712.screen.title
+                                         : "SafeTx",
+                              a->operation == 1 ? a->to : a->data + 16)) {
       e712.screen.cancelled = true;
       return false;
     }
-    safe_address("Unknown action\nContract ", a->to);
+    safe_address(
+        "KeepKey cannot read this action. It can take the Safe's funds."
+        "\nContract ",
+        a->to);
     if (a->length)
       safe_hex(a->length < 4 ? "\nData " : "\nSelector ", a->data,
                a->length < 4 ? a->length : 4);
@@ -2200,8 +2380,9 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
     safe_add("  %lu bytes\nOperation %u", (unsigned long)a->length,
              (unsigned)a->operation);
     safe_native("\nValue ", a->value);
-    safe_address("\nActing Safe ", a->actor);
-    if (!safe_confirm(e712.screen.title)) return false;
+    if (!wallet) safe_address("\nThrough ", a->actor);
+    if (!safe_confirm(wallet ? "Unknown action" : e712.screen.title))
+      return false;
     safe_hex("Keccak256\n", a->hash, 32);
     return safe_confirm("Data hash");
   }
@@ -2225,16 +2406,76 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
     }
     if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
   }
-  if (memcmp(a->actor, e712.domain_facts.verifying_contract, 20))
-    safe_address("\nActing Safe ", a->actor);
+  if (a->actor != e712.domain_facts.verifying_contract)
+    safe_address("\nThrough ", a->actor);
   return safe_confirm(e712.screen.title);
 }
 
+/* Walk one classifies the WHOLE message, even if only the last chunk
+ * makes it binary. Its encodeData word is already the hash of the bytes.
+ * Walk two must reproduce the same digest before the final sign screen. */
+static bool message_bytes(const uint8_t* bytes, uint16_t len) {
+  const uint32_t total = e712.chunk.total ? e712.chunk.total : len;
+  if (e712.show_once == COUNT_SAFE) {
+    ConfirmUtf8* st = &e712.chunk.utf8;
+    if (!len || !confirm_utf8_feed(st, bytes, len) || st->control ||
+        (e712.chunk.offset + len == total && st->need))
+      e712.binary = true;
+    return true;
+  }
+  if (e712.binary) {
+    if (e712.chunk.offset) return true;
+    if (total == 32) {
+      safe_hex("a 32-byte hash. You cannot see here what it approves\n", bytes,
+               32);
+    } else {
+      safe_add("%lu bytes", (unsigned long)total);
+      safe_hex("\nKeccak256\n", e712.pool[0], 32);
+    }
+    return safe_confirm("Message hash");
+  }
+  while (len) {
+    size_t n = len;
+    while (!erc7730_format_label(bytes, n, e712.screen.body,
+                                 sizeof(e712.screen.body))) {
+      n /= 2;
+      if (!n) return false;
+    }
+    if (!safe_confirm("Message")) return false;
+    bytes += n;
+    len -= n;
+  }
+  return true;
+}
+
+static const SafeReviewCallbacks safe_callbacks = {safe_emit, safe_known, NULL};
+
+bool eip712_safe_call_begin(const EthereumSignTx* msg) {
+  eip712_stream_abort();
+  e712.domain_facts.chain_id = msg->chain_id;
+  e712.domain_facts.has_chain_id = true;
+  uint8_t* to = e712.domain_facts.verifying_contract;
+  memcpy(to, msg->to.bytes, 20);
+  if (msg->value.size > 32) return false;
+  memcpy(e712.pool[0] + 32 - msg->value.size, msg->value.bytes,
+         msg->value.size);
+  return safe_review_call_begin(&e712.safe, &safe_callbacks, msg->chain_id, to,
+                                e712.pool[0], msg->data_length,
+                                msg->data_initial_chunk.bytes,
+                                msg->data_initial_chunk.size, &e712.hash);
+}
+
+bool eip712_safe_call_feed(const uint8_t* data, size_t size, bool last) {
+  return safe_review_feed(&e712.safe, data, size) &&
+         (!last || safe_review_finish(&e712.safe, 0));
+}
+
 static bool safe_bytes(const uint8_t* bytes, uint16_t len) {
-  static const SafeReviewCallbacks callbacks = {safe_emit, safe_known, NULL};
+  if (e712.safe_message)
+    return message_bytes(bytes, len) || review_approved(EIP712_LEAF_CANCELLED);
   if ((!e712.chunk.offset &&
        !safe_review_begin(
-           &e712.safe, e712.show_once == SHOW_SAFE ? &callbacks : NULL,
+           &e712.safe, e712.show_once == SHOW_SAFE ? &safe_callbacks : NULL,
            e712.domain_facts.chain_id, e712.domain_facts.verifying_contract,
            e712.pool[0] + 12, e712.pool[1],
            e712.chunk.total ? e712.chunk.total : len)) ||
@@ -2458,7 +2699,7 @@ static void complete_frame(void) {
   }
   if (!e712.root && e712.domain_mode == DOMAIN_QUEUED) {
     const bool valid =
-        !strcmp(e712.primary_type, "SafeTx")
+        strcmp(e712.primary_type, "PermitSingle")
             ? !unbindable() && e712.domain_facts.has_verifying_contract
             : permit2_domain_ok(e712.stack[0].u.s.type_hash);
     if (!valid && !domain_flush()) return;
@@ -2471,7 +2712,8 @@ static void complete_frame(void) {
   }
 
   if (native_safe()) {
-    if (!safe_review_finish(&e712.safe, e712.pool[3][31])) {
+    if (!e712.safe_message &&
+        !safe_review_finish(&e712.safe, e712.pool[3][31])) {
       fail("Safe transaction changed");
       return;
     }
@@ -2488,8 +2730,9 @@ static void complete_frame(void) {
     return;
   }
 
-  if (native_safe() && !safe_gas(e712.domain_facts.verifying_contract,
-                                 (const uint8_t*)(e712.pool + 4))) {
+  if (native_safe() && !e712.safe_message &&
+      !safe_gas(e712.domain_facts.verifying_contract,
+                (const uint8_t*)(e712.pool + 4))) {
     review_approved(EIP712_LEAF_CANCELLED);
     return;
   }
@@ -2818,7 +3061,8 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
       keccak_Final(&e712.hash, tf->u.s.type_hash);
       tf->u.s.have_type_hash = true;
       if (!e712.root && e712.depth == 1 && !e712.require_definition &&
-          !strcmp(e712.primary_type, "SafeTx") &&
+          (!strcmp(e712.primary_type, "SafeTx") ||
+           !strcmp(e712.primary_type, "SafeMessage")) &&
           (!memcmp(tf->u.s.type_hash, k712_safe_domain, 32) ||
            !memcmp(tf->u.s.type_hash, k712_safe_legacy_domain, 32)))
         e712.domain_mode = DOMAIN_QUEUED;
@@ -2833,7 +3077,10 @@ bool eip712_stream_on_struct(const EthereumTypedDataStructAck* ack) {
           e712.erc20_permit = ERC20_PERMIT_DAI;
         }
         if (e712.domain_mode == DOMAIN_QUEUED) {
-          if (!strcmp(e712.primary_type, "SafeTx") &&
+          /* Both type hashes include the exact primary name. */
+          e712.safe_message =
+              !memcmp(tf->u.s.type_hash, k712_safe_message_type, 32);
+          if (e712.safe_message ||
               eip712_stream_safe_tx_type(tf->u.s.type_hash)) {
             e712.domain_mode = DOMAIN_RAW;
             e712.queued = 0;
@@ -3094,7 +3341,8 @@ static bool chunk_absorb(const Eip712FieldType* field, const uint8_t* bytes,
       fail("EIP-712 value cannot be displayed");
       return false;
     }
-    if (!e712.chunk.showing && !utf8_feed(&e712.chunk.utf8, bytes, len)) {
+    if (!e712.chunk.showing &&
+        !confirm_utf8_feed(&e712.chunk.utf8, bytes, len)) {
       fail("EIP-712 value does not match its declared type");
       return false;
     }
@@ -3328,7 +3576,8 @@ bool eip712_stream_on_value(const EthereumTypedDataValueAck* ack) {
     return false;
   }
   if (native_safe()) {
-    if (e712.stack[0].member_index == 2 && !safe_bytes(bytes, len))
+    if ((e712.safe_message || e712.stack[0].member_index == 2) &&
+        !safe_bytes(bytes, len))
       return false;
   } else {
     if (!review_leaf_approval(field, bytes, len)) return false;

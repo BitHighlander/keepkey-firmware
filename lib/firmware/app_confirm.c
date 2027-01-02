@@ -649,42 +649,47 @@ size_t confirm_bytes_format_page(const uint8_t* data, size_t size, char* out,
   return format_page(data, size, false, "", out, out_len);
 }
 
-bool confirm_is_text(const uint8_t* data, size_t size) {
-  if (!data && size != 0) return false;
-  size_t i = 0;
-  while (i < size) {
-    const uint8_t c = data[i];
-    if (c < 0x80) {
-      if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f)
+bool confirm_utf8_feed(ConfirmUtf8* st, const uint8_t* s, size_t len) {
+  static const uint32_t min_cp[4] = {0, 0x80, 0x800, 0x10000};
+  for (size_t i = 0; i < len; i++) {
+    const uint8_t c = s[i];
+    if (st->need == 0) {
+      if (c < 0x80) {
+        if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f)
+          st->control = true;
+        continue;
+      }
+      if ((c & 0xE0) == 0xC0) {
+        st->extra = 1;
+        st->cp = c & 0x1F;
+      } else if ((c & 0xF0) == 0xE0) {
+        st->extra = 2;
+        st->cp = c & 0x0F;
+      } else if ((c & 0xF8) == 0xF0) {
+        st->extra = 3;
+        st->cp = c & 0x07;
+      } else {
         return false;
-      i++;
+      }
+      st->need = st->extra;
       continue;
     }
-    size_t more = 3;
-    uint32_t cp = c & 0x07, min = 0x10000;
-    if ((c & 0xe0) == 0xc0) {
-      more = 1;
-      cp = c & 0x1f;
-      min = 0x80;
-    } else if ((c & 0xf0) == 0xe0) {
-      more = 2;
-      cp = c & 0x0f;
-      min = 0x800;
-    } else if ((c & 0xf8) != 0xf0) {
+    if ((c & 0xC0) != 0x80) return false;
+    st->cp = (st->cp << 6) | (c & 0x3F);
+    if (--st->need) continue;
+    if (st->cp < 0xa0) st->control = true;
+    /* Overlongs and surrogates also break injectivity. */
+    if (st->cp < min_cp[st->extra] || st->cp > 0x10FFFF ||
+        (st->cp >= 0xD800 && st->cp <= 0xDFFF))
       return false;
-    }
-    if (more >= size - i) return false;
-    for (size_t k = 1; k <= more; k++) {
-      if ((data[i + k] & 0xc0) != 0x80) return false;
-      cp = (cp << 6) | (data[i + k] & 0x3f);
-    }
-    /* Overlong, surrogate, out of range, or a C1 control. */
-    if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ||
-        cp < 0xa0)
-      return false;
-    i += more + 1;
   }
   return true;
+}
+
+bool confirm_is_text(const uint8_t* data, size_t size) {
+  ConfirmUtf8 st = {0};
+  return (data || !size) && confirm_utf8_feed(&st, data, size) && !st.need &&
+         !st.control;
 }
 
 static bool confirm_pages(ButtonRequestType button_request, const char* title,

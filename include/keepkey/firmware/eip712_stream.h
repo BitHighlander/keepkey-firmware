@@ -279,9 +279,6 @@ const Eip712Next* eip712_stream_next(void);
 /* Begin a signing session. Fills in the first request. */
 bool eip712_stream_begin(const EthereumSignTypedData* msg,
                          bool require_definition);
-/* The one KeepKey-certified record consumed at the start of this request.
- * Its storage stays live until the stream ends. */
-void eip712_stream_set_tokens(const MetadataNameRecord* record);
 bool eip712_stream_definition_accepted(void);
 /* Resume the first certified field or replay message values for the next.
  * The reviewed domain and signing path remain fixed across these passes.
@@ -310,6 +307,10 @@ Eip712Wait eip712_stream_waiting(void);
  * ClearSession -- a half-walked document must never survive into the next one.
  */
 void eip712_stream_abort(void);
+
+/* Share SafeTx's idle reader and display scratch with EthereumSignTx. */
+bool eip712_safe_call_begin(const EthereumSignTx* msg);
+bool eip712_safe_call_feed(const uint8_t* data, size_t size, bool last);
 
 /* Safe{Wallet}'s setup() module call: `to` is Safe's SafeToL2Setup, pinned on
  * `chain_id`, and `call` (36 bytes) is setupToL2(Safe's SafeL2, pinned there).

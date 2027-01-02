@@ -4167,6 +4167,46 @@ TEST(Fsm, FinalScreenNamesWhatIsSent) {
   }
 }
 
+TEST(Fsm, SafeCallUsesTheNativeReaderAndSignsOnlyAfterTheFee) {
+  ScopedFlash flash;
+  ASSERT_TRUE(storage_setPolicy("AdvancedMode", false));
+  auto msg = unlistedCall("\x6a\x76\x12\x02", 388);
+  uint8_t* d = msg.data_initial_chunk.bytes;
+  d[387] = 0;  // empty signatures
+  d[67] = 9;   // 9 Wei to kSpender
+  d[98] = d[322] = 1;
+  d[99] = 64;   // data at 320
+  d[323] = 96;  // signatures at 352
+  auto shown = signApproval(&msg, 24);
+  ASSERT_TRUE(shown.signature);
+  EXPECT_EQ((std::vector<std::string>{"Safe execution 1/2",
+                                      "Safe execution 2/2", "Action 1 of 1 1/3",
+                                      "Action 1 of 1 2/3", "Action 1 of 1 3/3",
+                                      "Exec signatures", "Transaction"}),
+            shown.titles);
+  EXPECT_FALSE(ethereum_signing_isInProgress());
+  for (size_t n = 0; n < shown.titles.size(); ++n) {
+    auto no = signApproval(&msg, n);
+    EXPECT_FALSE(no.signature);
+    EXPECT_EQ(n + 1, no.titles.size());
+    EXPECT_EQ(FailureType_Failure_ActionCancelled, fsm_test_lastFailureCode());
+    EXPECT_FALSE(ethereum_signing_isInProgress());
+  }
+  auto approval = unlistedCall("\xd4\xd9\xbd\xcd", 36);
+  shown = signApproval(&approval, 10);
+  ASSERT_TRUE(shown.signature);
+  EXPECT_EQ((std::vector<std::string>{"Approve Safe hash 1/3",
+                                      "Approve Safe hash 2/3",
+                                      "Approve Safe hash 3/3", "Transaction"}),
+            shown.titles);
+  auto direct = unlistedCall("\x8d\x80\xff\x0a", 68);
+  shown = signApproval(&direct, 15);
+  EXPECT_EQ((std::vector<std::string>{"Send", "NOT VERIFIED", "Unverified Call",
+                                      "Unverified Call", "Transaction",
+                                      "Ethereum Data Hash"}),
+            shown.titles);
+}
+
 TEST(Fsm, ADerOnlyReplyIsASignature) {
   EthereumTxRequest r = {};
   EXPECT_FALSE(replySigns(r));
@@ -5420,7 +5460,8 @@ uint64_t orderUnits64(const NearOrder& order, int delta) {
   return v;
 }
 
-// One byte after a transfer's data: the programs ignore it, the parser does not.
+// One byte after a transfer's data: the programs ignore it, the parser does
+// not.
 bool paddedSol = false;
 
 void solanaPayment(Payment kind, const NearOrder& order, int delta,
@@ -6443,8 +6484,10 @@ TEST_F(ContactBookSigning, NearSwapBlindTonRequestIsRefused) {
   const struct {
     const NearDeposit* loaded;
     bool refused;
-  } cases[] = {
-      {nullptr, false}, {&other, false}, {&token, false}, {&order.deposit, true}};
+  } cases[] = {{nullptr, false},
+               {&other, false},
+               {&token, false},
+               {&order.deposit, true}};
   auto bytes = contactHex(
       "08ac8080800808df848080080880808080081a20689b5216e24432b3ee608c39c9b114bd"
       "cbc91862d97c17364c6dd7953e9a7de2");
@@ -8008,6 +8051,7 @@ TEST(Fsm, FeaturesReportExactlyTheStagedCapabilities) {
       Features_Capability_CAPABILITY_NEAR_SWAP_MATCHED,
       Features_Capability_CAPABILITY_DIGIDOLLAR_ADDRESS,
       Features_Capability_CAPABILITY_DIGIDOLLAR_TRANSFER,
+      Features_Capability_CAPABILITY_SAFE_NATIVE_REVIEW,
 #endif
 #if MONERO_SIGNING
       Features_Capability_CAPABILITY_MONERO_SIGNING,

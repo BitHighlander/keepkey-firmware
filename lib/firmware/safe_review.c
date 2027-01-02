@@ -112,6 +112,9 @@ static const uint8_t safe_contracts[][20] = {
     /* 1.5.0 CompatibilityFallbackHandler canonical */
     {0x3e, 0xfc, 0xbb, 0x83, 0xa4, 0xa7, 0xaf, 0xcb, 0x4f, 0x68,
      0xd5, 0x01, 0xe2, 0xc2, 0x20, 0x3a, 0x38, 0xbe, 0x77, 0xf4},
+    /* 1.4.1 Safe canonical (not a SafeL2 setup argument) */
+    {0x41, 0x67, 0x5c, 0x09, 0x9f, 0x32, 0x34, 0x1b, 0xf8, 0x4b,
+     0xfc, 0x53, 0x82, 0xaf, 0x53, 0x4d, 0xf5, 0xc7, 0x46, 0x1a},
 };
 
 static const uint16_t safe_contract_info[] = {
@@ -148,6 +151,7 @@ static const uint16_t safe_contract_info[] = {
     SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
     SAFE_INFO(SAFE_ARG_HANDLER, 0x040),
     SAFE_INFO(SAFE_ARG_HANDLER, 0x7ff),
+    SAFE_INFO(SAFE_ARG_SINGLETON, 0x7ff),
 };
 _Static_assert(sizeof(safe_contracts) / sizeof(safe_contracts[0]) ==
                    sizeof(safe_contract_info) / sizeof(safe_contract_info[0]),
@@ -217,7 +221,7 @@ static bool zero(const uint8_t* p, size_t n) {
   return true;
 }
 
-/* All offsets and lengths in a 1 MiB message fit easily. Reject the high
+/* All offsets and lengths in a 16 MB call fit easily. Reject the high
  * 224 bits before doing any arithmetic, including rounding up to a word. */
 static uint32_t size_word(const uint8_t* word) {
   return zero(word, 28) ? be32(word + 28) : UINT32_MAX;
@@ -241,41 +245,62 @@ uint8_t safe_exec_words(const uint8_t selector[4]) {
   }
 }
 
-/* Row order is the action kind. Every fixed call has zero or more leading
- * address words, then an unrestricted word, boolean, or Permit2's two
- * narrow words. No trailing data, high address bits or dirty booleans. */
+static bool factory(const uint8_t* selector) {
+  return be32(selector) == 0x1688f0b9 || be32(selector) == 0xec9e80bb;
+}
+
+bool safe_wallet_call(const uint8_t selector[4], uint32_t length) {
+  /* An incomplete static head stays on the raw path, including the existing
+   * operation-word warning. A direct MultiSend isn't a Safe execution. */
+  uint8_t words = safe_exec_words(selector);
+  return (words && length >= 36u + words * 32u) || factory(selector) ||
+         be32(selector) == 0xd4d9bdcd; /* approveHash */
+}
+
+/* Row order is the action kind. The address mask also checks uint160.
+ * Dynamic Roles heads are checked here and the tails one word at a time. */
 static SafeActionKind fixed_call(const SafeReview* r, const SafeReviewFrame* f,
                                  const uint8_t* data, uint32_t len) {
   static const struct {
     uint8_t selector[4], words, addresses;
   } calls[] = {
       {{0xa9, 0x05, 0x9c, 0xbb}, 2, 1}, /* transfer */
-      {{0x23, 0xb8, 0x72, 0xdd}, 3, 2}, /* transferFrom */
+      {{0x23, 0xb8, 0x72, 0xdd}, 3, 3}, /* transferFrom */
       {{0x09, 0x5e, 0xa7, 0xb3}, 2, 1}, /* approve */
       {{0x39, 0x50, 0x93, 0x51}, 2, 1}, /* increaseAllowance */
       {{0xa4, 0x57, 0xc2, 0xd7}, 2, 1}, /* decreaseAllowance */
       {{0xd7, 0x3d, 0xd6, 0x23}, 2, 1}, /* increaseApproval */
       {{0x87, 0x51, 0x7c, 0x45},
        4,
-       3}, /* Permit2: uint160 also has 12 zero bytes */
+       7}, /* Permit2: uint160 also has 12 zero bytes */
       {{0xa2, 0x2c, 0xb4, 0x65}, 2, 1}, /* setApprovalForAll */
-      {{0x42, 0x84, 0x2e, 0x0e}, 3, 2}, /* safeTransferFrom */
+      {{0x42, 0x84, 0x2e, 0x0e}, 3, 3}, /* safeTransferFrom */
       {{0xd0, 0xe3, 0x0d, 0xb0}, 0, 0}, /* deposit */
       {{0x2e, 0x1a, 0x7d, 0x4d}, 1, 0}, /* withdraw */
       {{0x0d, 0x58, 0x2f, 0x13}, 2, 1}, /* addOwnerWithThreshold */
-      {{0xf8, 0xdc, 0x5d, 0xd9}, 3, 2}, /* removeOwner */
-      {{0xe3, 0x18, 0xb5, 0x2b}, 3, 3}, /* swapOwner */
+      {{0xf8, 0xdc, 0x5d, 0xd9}, 3, 3}, /* removeOwner */
+      {{0xe3, 0x18, 0xb5, 0x2b}, 3, 7}, /* swapOwner */
       {{0x69, 0x4e, 0x80, 0xc3}, 1, 0}, /* changeThreshold */
       {{0x61, 0x0b, 0x59, 0x25}, 1, 1}, /* enableModule */
-      {{0xe0, 0x09, 0xcf, 0xde}, 2, 2}, /* disableModule */
+      {{0xe0, 0x09, 0xcf, 0xde}, 2, 3}, /* disableModule */
       {{0xe1, 0x9a, 0x9d, 0xd9}, 1, 1}, /* setGuard */
       {{0xe0, 0x68, 0xdf, 0x37}, 1, 1}, /* setModuleGuard */
       {{0xf0, 0x8a, 0x03, 0x23}, 1, 1}, /* setFallbackHandler */
       {{0xd4, 0xd9, 0xbd, 0xcd}, 1, 0}, /* approveHash */
+      {{0x95, 0x7e, 0xd2, 0xb3}, 0, 1}, /* assignRoles */
+      {{0x0c, 0x6c, 0x76, 0xb8}, 2, 2}, /* scopeTarget */
+      {{0x7b, 0x0d, 0xa5, 0xb2}, 3, 2}, /* allowTarget */
+      {{0x01, 0x72, 0xa4, 0x3a}, 2, 2}, /* revokeTarget */
+      {{0xb3, 0xdd, 0x25, 0xc7}, 4, 2}, /* allowFunction */
+      {{0x66, 0x52, 0x3f, 0x7d}, 3, 2}, /* revokeFunction */
+      {{0x29, 0x16, 0xa9, 0xaf}, 3, 5}, /* setTransactionUnwrapper */
+      {{0x94, 0x6d, 0x36, 0x4e}, 2, 1}, /* setDefaultRole */
+      {{0xa8, 0xec, 0x43, 0xee}, 6, 0}, /* setAllowance */
+      {{0x75, 0x08, 0xdd, 0x98}, 0, 2}, /* scopeFunction */
   };
-  _Static_assert(
-      sizeof(calls) / sizeof(calls[0]) == SAFE_APPROVE_HASH - SAFE_TRANSFER + 1,
-      "one row per fixed call");
+  _Static_assert(sizeof(calls) / sizeof(calls[0]) ==
+                     SAFE_SCOPE_FUNCTION - SAFE_TRANSFER + 1,
+                 "one row per fixed call");
   if (f->operation) {
     if (f->operation == 1) {
       const uint8_t lib = safe_library_call(r->chain, data, len);
@@ -288,12 +313,36 @@ static SafeActionKind fixed_call(const SafeReview* r, const SafeReviewFrame* f,
     return !r->depth && zero(f->value, 32) && !memcmp(f->to, f->actor, 20)
                ? SAFE_CANCEL
                : SAFE_SEND;
+  if (len < 4) return SAFE_UNKNOWN;
   for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); ++i) {
-    if (len != 4u + 32u * calls[i].words || memcmp(data, calls[i].selector, 4))
-      continue;
-    for (uint8_t j = 0; j < calls[i].addresses; ++j)
-      if (!zero(data + 4 + 32 * j, 12)) return SAFE_UNKNOWN;
+    if (memcmp(data, calls[i].selector, 4)) continue;
     SafeActionKind kind = (SafeActionKind)(SAFE_TRANSFER + i);
+    if (kind == SAFE_ASSIGN_ROLES) {
+      if (len < 164) return SAFE_UNKNOWN;
+      uint32_t n = size_word(data + 100);
+      if (n > SAFE_MAX_ROLES || len != 164 + 64 * n ||
+          size_word(data + 36) != 96 || size_word(data + 68) != 128 + 32 * n)
+        return SAFE_UNKNOWN;
+    } else if (kind == SAFE_SCOPE_FUNCTION) {
+      if (len < 196 || size_word(data + 100) != 160 ||
+          size_word(data + 132) > 3)
+        return SAFE_UNKNOWN;
+    } else if (len != 4u + 32u * calls[i].words) {
+      return SAFE_UNKNOWN;
+    }
+    const uint8_t* p = data + 4;
+    for (uint8_t mask = calls[i].addresses; mask; mask >>= 1, p += 32)
+      if ((mask & 1) && !zero(p, 12)) return SAFE_UNKNOWN;
+    if (((kind == SAFE_ALLOW_FUNCTION || kind == SAFE_REVOKE_FUNCTION ||
+          kind == SAFE_SCOPE_FUNCTION) &&
+         !zero(data + 72, 28)) ||
+        (kind == SAFE_UNWRAPPER && !zero(data + 40, 28)) ||
+        (kind == SAFE_ALLOW_TARGET && size_word(data + 68) > 3) ||
+        (kind == SAFE_ALLOW_FUNCTION && size_word(data + 100) > 3))
+      return SAFE_UNKNOWN;
+    if (kind == SAFE_ALLOWANCE)
+      for (size_t j = 36; j < 196; j += 32)
+        if (!zero(data + j, j < 132 ? 16 : 24)) return SAFE_UNKNOWN;
     if ((kind == SAFE_OPERATOR && size_word(data + 36) > 1) ||
         (kind == SAFE_PERMIT2 && !zero(data + 100, 26)) ||
         ((kind == SAFE_DEPOSIT || kind == SAFE_WITHDRAW) &&
@@ -316,6 +365,12 @@ enum {
   PAD,
   SIGNATURE_LENGTH,
   SIGNATURES,
+  PERMISSION,
+  FACTORY,
+  OWNER,
+  MODULE_LENGTH,
+  MODULE_DATA,
+  REMAINDER,
   END,
   DONE,
   FAILED
@@ -352,14 +407,29 @@ static bool safe_review_emit(SafeReview* r, const SafeReviewFrame* f,
                   .index = f->first + 1u,
                   .depth = r->depth,
                   .words = f->words,
+                  .too_deep = r->too_deep,
                   .data = r->head,
                   .length = f->end - f->start};
   if (kind == SAFE_SIGNATURES) {
     a.data = NULL;
     a.length = size_word(r->head);
-  }
-  if (kind == SAFE_UNKNOWN || kind == SAFE_SIGNATURES)
+  } else if (kind == SAFE_OWNER) {
+    a.number = (r->pos - f->start - SAFE_CREATION_HEAD) / 32;
+  } else if (kind == SAFE_CONFIGURATION) {
+    a.number = r->pos - f->content_end;
     keccak_Final(&r->hash, a.hash);
+  } else if (r->phase == REMAINDER) {
+    a.index = 0;
+    a.data = r->plan.prefix;
+    a.too_deep = false;
+    keccak_Final(r->whole, a.hash);
+  } else {
+    if (kind == SAFE_ASSIGN_ROLES || kind == SAFE_SCOPE_FUNCTION)
+      a.rules = &r->rules;
+    if (kind == SAFE_UNKNOWN || kind == SAFE_SCOPE_FUNCTION ||
+        kind == SAFE_LIMITS_HIDDEN)
+      keccak_Final(&r->hash, a.hash);
+  }
   return r->callbacks->emit(r->callbacks->ctx, &a);
 }
 
@@ -369,6 +439,13 @@ static bool safe_review_emit(SafeReview* r, const SafeReviewFrame* f,
  * no speculative detail reaches the display. A fresh error on replay is
  * inconsistent with the first walk and cannot be signed. */
 static bool opaque(SafeReview* r) {
+  if (r->whole) {
+    /* This is a format error, never a declined confirmation. No more
+     * children, but every remaining byte must enter the whole-call hash. */
+    r->depth = 0;
+    interval(r, REMAINDER, r->plan.length);
+    return true;
+  }
   if (r->callbacks) return false;
   const SafeReviewFrame* f = &r->frames[r->depth];
   r->actions = f->first;
@@ -382,17 +459,26 @@ static bool opaque(SafeReview* r) {
  * at finish. Nested operations are known before their data. */
 static void select_head(SafeReview* r, SafeReviewFrame* f) {
   uint32_t len = f->end - f->start;
-  if (len >= 4 && r->depth + 1u < SAFE_REVIEW_DEPTH &&
-      !(r->plan.opaque[f->first] & (1u << r->depth))) {
+  if (len >= 4 &&
+      (r->whole || !(r->plan.opaque[f->first] & (1u << r->depth)))) {
     const bool multi = be32(r->head) == 0x8d80ff0a;
     if (!r->callbacks && !r->depth) f->operation = multi;
+    if (!f->operation && factory(r->head) && len >= SAFE_CREATION_HEAD) {
+      r->phase = FACTORY;
+      r->stop = f->start + SAFE_CREATION_HEAD;
+      return;
+    }
     if (multi && f->operation == 1 &&
         safe_contract_on(f->to, r->chain) == SAFE_LIB_MULTISEND)
       f->words = 1;
     else if (!f->operation)
       f->words = safe_exec_words(r->head);
   }
-  uint32_t need = f->words ? 36u + 32u * f->words : 132u;
+  r->too_deep = f->words && r->depth + 1u == SAFE_REVIEW_DEPTH;
+  if (r->too_deep) f->words = 0;
+  uint32_t need = f->words ? 36u + 32u * f->words
+                  : len >= 4 && be32(r->head) == 0x957ed2b3 ? 132u
+                                                            : 196u;
   r->phase = HEAD; /* keep selector */
   r->stop = f->start + (len < need ? len : need);
 }
@@ -435,6 +521,103 @@ static bool wrapper(SafeReview* r, SafeReviewFrame* f) {
   return true;
 }
 
+/* factory(singleton, setup(owners, threshold, to, data, handler, token,
+ * payment, receiver), salt). The initializer is 4 mod 32, hence 28 outer
+ * padding bytes in addition to the setup call's own data padding. */
+static bool creation(SafeReview* r, SafeReviewFrame* f) {
+  const uint8_t* p = r->head + 136;
+  const uint32_t n = size_word(p + 256);
+  const uint32_t threshold = size_word(p + 32);
+  if (!zero(r->head + 4, 12) || size_word(r->head + 36) != 96 ||
+      size_word(r->head + 100) != f->end - f->start - 160 ||
+      be32(p - 4) != 0xb63e800d || size_word(p) != 256 || !threshold ||
+      threshold > n || n > (f->end - r->pos) / 32 ||
+      32 * n + 60 > f->end - r->pos || size_word(p + 96) != 288 + 32 * n ||
+      !zero(p + 64, 12) || !zero(p + 128, 12) || !zero(p + 160, 12) ||
+      !zero(p + 224, 12))
+    return opaque(r);
+  if (r->callbacks && !safe_review_emit(r, f, SAFE_CREATE)) return false;
+  f->content_end = r->pos + 32 * n;
+  interval(r, OWNER, r->pos + 32);
+  r->captured = SAFE_CREATION_HEAD;
+  return true;
+}
+
+/* Validate one word of a dynamic permission. A tuple must arrive at the
+ * exact offset promised by the offsets array, immediately after the prior
+ * tuple. Reuse each checked offset for that node's compare length. */
+static bool permission_word(SafeReview* r, const SafeReviewFrame* f) {
+  SafeRules* t = &r->rules;
+  const uint8_t* w = r->head + 196;
+  const uint32_t v = size_word(w);
+  const uint32_t pos = r->pos - f->start - 32;
+  if (r->kind == SAFE_ASSIGN_ROLES) {
+    uint32_t i = (pos - 132) / 32;
+    if (i < t->count)
+      memcpy(t->values + i * 32, w, 32);
+    else if (i == t->count)
+      return v == t->count;
+    else {
+      if (v > 1) return false;
+      t->enabled[i - t->count - 1] = v;
+    }
+    return true; /* the header checked the exact extent of both arrays */
+  }
+
+  const uint32_t off = pos - 196;
+  if (off < 32u * t->count) {
+    if (v > UINT16_MAX) return false;
+    t->nodes[off / 32].size = v;
+    return true;
+  }
+  uint8_t i = t->index;
+  if (i == t->count) return false;
+  SafeCondition* c = &t->nodes[i];
+  switch (t->part) {
+    case 0: /* one root; parents precede children, in breadth-first order */
+      if (c->size != off || (i ? v >= i || v < c[-1].parent : v != 0))
+        return false;
+      c->parent = v;
+      c->depth = i ? t->nodes[v].depth + 1 : 0;
+      break;
+    case 1:
+      if (v > 6) return false;
+      c->type = v;
+      break;
+    case 2:
+      if (v > UINT8_MAX) return false;
+      c->op = v;
+      break;
+    case 3:
+      if (v != 128) return false;
+      break;
+    case 4:
+      if (v > sizeof(t->values) - t->used) return false;
+      c->size = t->remaining = v;
+      if (v) break;
+      goto next;
+    default: {
+      const unsigned n = t->remaining < 32 ? t->remaining : 32;
+      if (!zero(w + n, 32 - n)) return false;
+      memcpy(t->values + t->used, w, n);
+      t->used += n;
+      t->remaining -= n;
+      if (t->remaining) return true;
+    next:
+      t->part = 0;
+      t->index++;
+      return true;
+    }
+  }
+  t->part++;
+  return true;
+}
+
+static void permission_next(SafeReview* r) {
+  interval(r, PERMISSION, r->pos + 32);
+  r->captured = 196;
+}
+
 static bool advance(SafeReview* r) {
   SafeReviewFrame* f = &r->frames[r->depth];
   switch (r->phase) {
@@ -442,17 +625,76 @@ static bool advance(SafeReview* r) {
       select_head(r, f);
       break;
     case HEAD:
+      if (r->whole && !r->depth && r->captured >= sizeof(r->plan.prefix))
+        memcpy(r->plan.prefix, r->head, sizeof(r->plan.prefix));
       if (f->words) return wrapper(r, f);
       if (r->callbacks) {
         keccak_256_Init(&r->hash);
         keccak_Update(&r->hash, r->head, r->captured);
+        r->kind = fixed_call(r, f, r->head, f->end - f->start);
+        if (r->kind == SAFE_ASSIGN_ROLES || r->kind == SAFE_SCOPE_FUNCTION) {
+          const uint32_t n = size_word(r->head + r->captured - 32);
+          if (r->kind == SAFE_ASSIGN_ROLES ||
+              (n && n <= SAFE_MAX_CONDITIONS && f->end - r->pos >= n * 192 &&
+               (f->end - r->pos) % 32 == 0)) {
+            r->rules.count = n;
+            r->rules.index = r->rules.part = r->rules.used = 0;
+            permission_next(r);
+            break;
+          }
+          r->kind = SAFE_LIMITS_HIDDEN;
+        }
       }
       interval(r, LEAF, f->end);
       break;
-    case LEAF:
-      if (r->callbacks &&
-          !safe_review_emit(r, f, fixed_call(r, f, r->head, f->end - f->start)))
+    case PERMISSION:
+      keccak_Update(&r->hash, r->head + 196, 32);
+      if (!permission_word(r, f)) {
+        r->kind =
+            r->kind == SAFE_ASSIGN_ROLES ? SAFE_UNKNOWN : SAFE_LIMITS_HIDDEN;
+      } else if (r->pos < f->end) {
+        permission_next(r);
+        break;
+      } else if (r->kind == SAFE_SCOPE_FUNCTION &&
+                 r->rules.index != r->rules.count) {
+        r->kind = SAFE_LIMITS_HIDDEN;
+      }
+      interval(r, LEAF, f->end);
+      break;
+    case FACTORY:
+      if (r->whole && !r->depth)
+        memcpy(r->plan.prefix, r->head, sizeof(r->plan.prefix));
+      return creation(r, f);
+    case OWNER:
+      if (!zero(r->head + SAFE_CREATION_HEAD, 12)) return opaque(r);
+      if (r->callbacks && !safe_review_emit(r, f, SAFE_OWNER)) return false;
+      interval(r, r->pos < f->content_end ? OWNER : MODULE_LENGTH, r->pos + 32);
+      r->captured = SAFE_CREATION_HEAD;
+      break;
+    case MODULE_LENGTH: {
+      uint32_t n = size_word(r->head + SAFE_CREATION_HEAD);
+      uint32_t room = f->end - r->pos;
+      if (n > room || ((n + 31u) & ~31u) + 28 != room ||
+          (n && zero(r->head + 212, 20)))
+        return opaque(r);
+      if (r->callbacks) keccak_256_Init(&r->hash);
+      f->content_end = r->pos;
+      interval(r, MODULE_DATA, r->pos + n);
+      r->captured = SAFE_CREATION_HEAD;
+      break;
+    }
+    case MODULE_DATA:
+      if (r->callbacks && !safe_review_emit(r, f, SAFE_CONFIGURATION))
         return false;
+      r->actions++;
+      interval(r, PAD, f->end);
+      break;
+    case REMAINDER:
+      if (!safe_review_emit(r, f, SAFE_UNKNOWN)) return false;
+      r->phase = DONE;
+      break;
+    case LEAF:
+      if (r->callbacks && !safe_review_emit(r, f, r->kind)) return false;
       r->actions++;
       interval(r, END, f->end);
       break;
@@ -476,6 +718,7 @@ static bool advance(SafeReview* r) {
       if (f->words == 1 && r->pos < f->content_end) {
         if (r->actions == SAFE_REVIEW_MAX_ACTIONS) {
           r->depth = 0;
+          r->plan.too_many = true;
           return opaque(r);
         }
         if (f->content_end - r->pos < 85) return opaque(r);
@@ -494,13 +737,11 @@ static bool advance(SafeReview* r) {
       const uint32_t n = size_word(r->head);
       const uint32_t room = f->end - r->pos;
       if (n > room || ((n + 31u) & ~31u) != room) return opaque(r);
-      if (r->callbacks) keccak_256_Init(&r->hash);
       interval(r, SIGNATURES, r->pos + n);
       break;
     }
     case SIGNATURES:
-      if (r->callbacks && size_word(r->head) &&
-          !safe_review_emit(r, f, SAFE_SIGNATURES))
+      if (r->callbacks && !safe_review_emit(r, f, SAFE_SIGNATURES))
         return false;
       interval(r, PAD, f->end);
       break;
@@ -514,7 +755,7 @@ bool safe_review_begin(SafeReview* r, const SafeReviewCallbacks* cb,
                        uint64_t chain, const uint8_t safe[20],
                        const uint8_t to[20], const uint8_t value[32],
                        uint32_t length) {
-  if (!r || !safe || !to || !value || length > 1024u * 1024u) return false;
+  if (!r || !safe || !to || !value || length > 16000000u) return false;
   if (!cb) {
     memset(&r->plan, 0, sizeof(r->plan));
     r->plan.length = length;
@@ -522,6 +763,7 @@ bool safe_review_begin(SafeReview* r, const SafeReviewCallbacks* cb,
     return false;
   }
   r->callbacks = cb;
+  r->whole = NULL;
   r->chain = chain;
   r->depth = r->actions = 0;
   r->pos = 0;
@@ -529,19 +771,43 @@ bool safe_review_begin(SafeReview* r, const SafeReviewCallbacks* cb,
   return true;
 }
 
+bool safe_review_call_begin(SafeReview* r, const SafeReviewCallbacks* cb,
+                            uint64_t chain, const uint8_t to[20],
+                            const uint8_t value[32], uint32_t length,
+                            const uint8_t* initial, size_t size,
+                            SHA3_CTX* whole) {
+  if (!cb || !cb->emit || !whole || size > length ||
+      !safe_review_begin(r, NULL, chain, to, to, value, length))
+    return false;
+  if (size == length)
+    return safe_review_feed(r, initial, size) && safe_review_finish(r, 0) &&
+           safe_review_begin(r, cb, chain, to, to, value, length);
+  r->callbacks = cb;
+  r->whole = whole;
+  keccak_256_Init(whole);
+  return true;
+}
+
 bool safe_review_feed(SafeReview* r, const uint8_t* bytes, size_t length) {
   if (!r || (!bytes && length) || r->phase >= DONE ||
       length > r->plan.length - r->pos)
     goto fail;
+  if (r->whole && length) keccak_Update(r->whole, bytes, length);
   while (length || (r->phase != DONE && r->pos == r->stop)) {
     size_t n = r->stop - r->pos;
     if (n > length) n = length;
     if (n) {
       if (r->phase == PAD) {
         if (!zero(bytes, n) && !opaque(r)) goto fail;
-      } else if (r->phase == LEAF || r->phase == SIGNATURES) {
+      } else if (r->phase == LEAF || r->phase == MODULE_DATA) {
         if (r->callbacks) keccak_Update(&r->hash, bytes, n);
-      } else {
+        if (r->phase == MODULE_DATA && r->captured < sizeof(r->head)) {
+          size_t keep = sizeof(r->head) - r->captured;
+          if (keep > n) keep = n;
+          memcpy(r->head + r->captured, bytes, keep);
+          r->captured += keep;
+        }
+      } else if (r->phase != SIGNATURES && r->phase != REMAINDER) {
         if (n > sizeof(r->head) - r->captured) goto fail;
         memcpy(r->head + r->captured, bytes, n);
         r->captured += n;
@@ -563,7 +829,9 @@ bool safe_review_finish(SafeReview* r, uint8_t operation) {
       (r->phase != DONE && !safe_review_feed(r, NULL, 0)) || r->phase != DONE)
     return false;
   if (r->callbacks)
-    return operation == r->plan.operation && r->actions == r->plan.count;
+    return operation == r->plan.operation &&
+           (r->whole || r->actions == r->plan.count);
+  if (operation != r->frames[0].operation) r->plan.too_many = false;
   r->plan.operation = operation;
   r->plan.count = operation == r->frames[0].operation ? r->actions : 1;
   return true;
