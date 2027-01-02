@@ -4150,9 +4150,10 @@ TEST_F(EmbeddedTest, SafeExecOfATokenTransferNamesTheRecipient) {
                         "To:\n0xbd757963C857c884153d24B4589A94F45762e7D5\n"
                         "NOT this wallet"))
       << dump(run);
-  EXPECT_TRUE(hasScreen(run, "Inner field",
-                        "Amount:\n894300000000000000\nunknown token\n"
-                        "0x8292Bb45bf1Ee4d140127049757C2E0fF06317eD"));
+  EXPECT_TRUE(
+      hasScreen(run, "Inner field",
+                "Amount:\n894300000000000000 base units\nunknown token\n"
+                "0x8292Bb45bf1Ee4d140127049757C2E0fF06317eD"));
   // The addressName without the flag only marks the signer.
   EXPECT_TRUE(hasScreen(run, "Signer field",
                         "Execution signer:\n"
@@ -4611,7 +4612,7 @@ TEST_F(EmbeddedTest, AnInnerTokenCallIsReadOnlyAsAtTopLevel) {
   ASSERT_EQ(sent.code, (FailureType)0) << dump(sent);
   EXPECT_TRUE(sent.signature);
   EXPECT_TRUE(hasScreen(sent, "Token transfer",
-                        "Sends 894300000000000000\nunknown token\n"
+                        "Sends 894300000000000000 base units\nunknown token\n"
                         "0x8292Bb45bf1Ee4d140127049757C2E0fF06317eD\n"
                         "To 0xbd757963C857c884153d24B4589A94F45762e7D5"))
       << dump(sent);

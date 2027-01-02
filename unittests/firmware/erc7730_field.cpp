@@ -85,19 +85,21 @@ TEST(Erc7730Field, ZeroAddressIsNeitherWalletNorSafe) {
 TEST(Erc7730Field, TokenAmountUsesOnlyTheFirmwareTokenTable) {
   signed_metadata_tokens_clear();  // no certified token identities
   EXPECT_EQ(amount(word(1500000), kUsdc, false, 1), "1.5 USDC");
-  EXPECT_EQ(
-      amount(word(1500000), kUsdc, false, 137),
-      "1500000\nunknown token\n0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
+  EXPECT_EQ(amount(word(1500000), kUsdc, false, 137),
+            "1500000 base units\nunknown token\n"
+            "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
   EXPECT_EQ(amount(word(42), kUnknown, false, 1),
-            "42\nunknown token\n0x1111111111111111111111111111111111111111");
+            "42 base units\nunknown token\n"
+            "0x1111111111111111111111111111111111111111");
   EXPECT_EQ(
       amount(word(42), "0000000000000000000000000000000000000000", false, 1),
-      "42\nunknown token\n0x0000000000000000000000000000000000000000");
+      "42 base units\nunknown token\n"
+      "0x0000000000000000000000000000000000000000");
   // The largest amount still renders exactly.
   const std::vector<uint8_t> max(32, 0xff);
   EXPECT_EQ(amount(max, kUnknown, false, 1),
             "115792089237316195423570985008687907853269984665640564039457584007"
-            "913129639935\nunknown token\n"
+            "913129639935 base units\nunknown token\n"
             "0x1111111111111111111111111111111111111111");
 }
 
@@ -132,7 +134,8 @@ TEST(Erc7730Field, NativePlaceholderAliasReadsAsTheNativeCoin) {
             "0.001767911835622416 ETH");
   EXPECT_EQ(amount(word(2000000000000000000ull), eeee, true, 100), "2 xDAI");
   EXPECT_EQ(amount(word(42), zero, false, 1),
-            "42\nunknown token\n0x0000000000000000000000000000000000000000");
+            "42 base units\nunknown token\n"
+            "0x0000000000000000000000000000000000000000");
   // An aliased address that is not a placeholder still shows the mapping.
   const std::string near = amount(
       word(1000), "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeef", true, 8453);

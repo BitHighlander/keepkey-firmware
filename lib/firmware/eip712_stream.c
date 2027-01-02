@@ -2257,6 +2257,10 @@ static void safe_admin(const SafeAction* a) {
       "fallback handler", "Approve hash"};
   const SafeActionKind k = a->kind;
   const uint8_t* p = a->data + 4;
+  /* A call to another address may be to a module. */
+  const char* target = k == SAFE_APPROVE_HASH || !memcmp(a->to, a->actor, 20)
+                           ? "\nSafe "
+                           : "\nContract ";
   if (k == SAFE_DOMAIN_VERIFIER) {
     safe_add("%s", all_zero(p + 32, 32)
                        ? "Remove the verifier\nSignatures may stop working."
@@ -2264,7 +2268,7 @@ static void safe_admin(const SafeAction* a) {
                          "It could spend Safe funds.");
     safe_hex("\nDomain ", p, 32);
     safe_address("\nVerifier ", p + 44);
-    safe_address("\nSafe ", a->to);
+    safe_address(target, a->to);
     return;
   }
   if (k >= SAFE_GUARD && k <= SAFE_FALLBACK)
@@ -2290,7 +2294,7 @@ static void safe_admin(const SafeAction* a) {
       safe_number("\nThreshold ", p, 0, NULL);
     if (k == SAFE_ENABLE) safe_add("\nModule can spend everything");
   }
-  safe_address("\nSafe ", a->to);
+  safe_address(target, a->to);
 }
 
 static bool safe_creation(const SafeAction* a, bool wallet) {
@@ -2525,7 +2529,7 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
       safe_number(" amount ", t->pair[i][1], 0, NULL);
     }
     if (!safe_confirm(title)) return false;
-    if (t->count <= SAFE_MAX_ITEMS) return true;
+    if (t->count <= SAFE_MAX_ITEMS && !t->size) return true;
     safe_hex("Keccak256\n", a->hash, 32);
     return safe_confirm("Data hash");
   }
@@ -2606,8 +2610,9 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
                   op & 1 ? "base units of shares" : "base units of assets");
       safe_party(a, "\nTo ", a->data + 48);
       if (op >= 2) safe_address("\nOwner ", a->data + 80);
-      safe_address("\nVault ", a->to);
-      safe_add("\nUnknown vault, asset not identified.");
+      safe_address("\nContract ", a->to);
+      safe_add(
+          "\nUnknown asset.\nUnknown contract. Its behavior is NOT verified.");
     } else if (a->kind == SAFE_COW_ORDER) {
       /* GPv2 order UID = digest, owner and big-endian validTo. */
       const uint8_t* uid = a->data + 100;

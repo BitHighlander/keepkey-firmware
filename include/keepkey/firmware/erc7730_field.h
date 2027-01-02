@@ -33,7 +33,7 @@ bool erc7730_format_recipient(const uint8_t address[20], bool this_wallet,
  * which show the native amount alone. A listed token always uses firmware
  * ticker and decimals; an unlisted one with a certified token identity for
  * this chain (signed_metadata_token_identity) uses that identity's.
- * Other unknown tokens show their exact integer and address.
+ * Other unknown tokens show their exact integer in base units and address.
  * `message`, already escaped, is shown above the amount, never instead of it.
  */
 bool erc7730_format_token_amount(const uint8_t amount[32],

@@ -115,8 +115,9 @@ bool erc7730_format_token_amount(const uint8_t amount[32],
     char digits[80], checksummed[41];
     ethereum_address_checksum(token, checksummed, false, 0);
     ok = format_integer(amount, digits, sizeof(digits)) &&
-         (size_t)snprintf(value, sizeof(value), "%s\nunknown token\n0x%s",
-                          digits, checksummed) < sizeof(value);
+         (size_t)snprintf(value, sizeof(value),
+                          "%s base units\nunknown token\n0x%s", digits,
+                          checksummed) < sizeof(value);
     memzero(digits, sizeof(digits));
   }
   if (ok) {

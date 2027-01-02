@@ -393,10 +393,7 @@ static Erc7730UiResult confirm_erc7730_source_and_intent(
                         workflow->identity.delegate_fingerprint) ||
                !confirm(ButtonRequestType_ButtonRequest_ConfirmOutput,
                         "Unverified data", "%s",
-                        erc7730_workflow_vault(workflow)
-                            ? "Unknown vault, asset not identified."
-                        : any
-                            ? "Unknown contract. Its behavior is NOT verified."
+                        any ? "Unknown contract. Its behavior is NOT verified."
                             : "NOT verified by KeepKey")) {
       return ERC7730_UI_CANCELLED;
     }

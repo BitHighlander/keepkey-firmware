@@ -26,7 +26,8 @@ uint8_t safe_contract_on(const uint8_t* address, uint64_t chain);
 uint8_t safe_library_call(uint64_t chain, const uint8_t* data, size_t len);
 bool safe_migration_call(const uint8_t* data, size_t len);
 uint8_t safe_exec_words(const uint8_t selector[4]);
-/* True only for Safe execs, excluding calls through Roles and Delay. */
+/* True only for execTransaction, which only a Safe has. Delay and Roles also
+ * have execTransactionFromModule, so its callee need not be the Safe. */
 bool safe_exec_actor(const uint8_t selector[4]);
 bool safe_wallet_call(const uint8_t* selector, uint32_t length,
                       size_t available);

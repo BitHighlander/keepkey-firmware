@@ -338,6 +338,43 @@ TEST(SafeReview, Collectibles) {
     if (i) unknown(Bytes(short_call.begin(), short_call.begin() + i));
 }
 
+/* A Safe takes these from itself only. Zodiac modules also have enableModule,
+ * disableModule and setGuard, and another Safe can take an approveHash. */
+bool ownCall(SafeActionKind kind) {
+  return (kind >= SAFE_ADD_OWNER && kind <= SAFE_THRESHOLD) ||
+         kind == SAFE_MODULE_GUARD || kind == SAFE_FALLBACK ||
+         kind == SAFE_DOMAIN_VERIFIER;
+}
+
+void ownCallElsewhere(const Bytes& data, SafeActionKind kind) {
+  const auto only = [](const Walk& w) {
+    EXPECT_TRUE(w.complete);
+    EXPECT_EQ(w.actions.size(), 1u);
+    return w.actions.empty() ? SAFE_LIMITS_HIDDEN : w.actions[0].kind;
+  };
+  const Bytes toSafe = exec(kSafe, data), toOther = exec(kOther, data);
+  const auto module = [&](const Bytes& to) {
+    return join({selector("execTransactionFromModule(address,uint256,bytes,"
+                          "uint8)"),
+                 address(to), kZero, word(128), kZero, tail(data)});
+  };
+  const auto operation = [&](const Bytes& to) {
+    return join({selector("executeUserOp(address,uint256,bytes,uint8)"),
+                 address(to), kZero, word(128), kZero, tail(data)});
+  };
+  unknown(data, kOther);
+  EXPECT_EQ(only(Walk(batch(packed(kSafe, data)), 1024, kMulti, 1)), kind);
+  EXPECT_EQ(only(Walk(batch(packed(kOther, data)), 1024, kMulti, 1)),
+            SAFE_UNKNOWN);
+  EXPECT_EQ(only(Walk(toSafe, 1024, kSafe)), kind);
+  EXPECT_EQ(only(Walk(toOther, 1024, kSafe)), SAFE_UNKNOWN);
+  EXPECT_EQ(only(Walk(toOther, 1024, kOther)), kind);
+  /* Whose module this is, KeepKey cannot tell. */
+  EXPECT_EQ(only(Walk(module(kSafe), 1024, kInner)), kind);
+  EXPECT_EQ(only(account(operation(kSafe))), kind);
+  EXPECT_EQ(only(account(operation(kOther))), SAFE_UNKNOWN);
+}
+
 TEST(SafeReview, ExactLeavesOnly) {
   const Bytes a = address(kOther), b = address(kInner), c = address(kToken);
   const Bytes max(32, 0xff);
@@ -421,23 +458,26 @@ TEST(SafeReview, ExactLeavesOnly) {
   for (const auto& row : rows) {
     SCOPED_TRACE(row.signature);
     auto data = join({selector(row.signature), row.words});
+    const Bytes& to = ownCall(row.kind) ? kSafe : kToken;
     for (size_t size : kChunks) {
-      Walk w(data, size, kToken, 0, word(99));
+      Walk w(data, size, to, 0, word(99));
       ASSERT_TRUE(w.complete);
       ASSERT_EQ(w.actions.size(), 1u);
       EXPECT_EQ(w.actions[0].kind, row.kind);
       EXPECT_EQ(w.actions[0].prefix, data);
       EXPECT_EQ(w.actions[0].value, word(99));
-      EXPECT_EQ(w.actions[0].to, kToken);
+      EXPECT_EQ(w.actions[0].to, to);
     }
+    /* Only the Safe itself can change its owners. */
+    if (ownCall(row.kind)) ownCallElsewhere(data, row.kind);
     for (auto arg : row.dirty) {
       auto bad = data;
       bad[4 + 32 * arg] = 1;
-      unknown(bad, kToken);
+      unknown(bad, to);
     }
-    unknown(join({data, {0}}), kToken);
+    unknown(join({data, {0}}), to);
     data.pop_back();
-    unknown(data, kToken);
+    unknown(data, to);
   }
   unknown(join({selector("setApprovalForAll(address,bool)"), a, word(2)}));
   unknown(selector("deposit()"));

@@ -4772,7 +4772,7 @@ std::string unknown_token(uint64_t value, const std::string& token) {
   const std::vector<uint8_t> t = ur_unhex(token);
   char checksummed[41];
   ethereum_address_checksum(t.data(), checksummed, false, 0);
-  return std::to_string(value) + "\nunknown token\n0x" + checksummed;
+  return std::to_string(value) + " base units\nunknown token\n0x" + checksummed;
 }
 
 class TokenIdentityTest : public CertifiedMetadataTest {
