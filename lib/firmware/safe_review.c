@@ -257,6 +257,23 @@ bool safe_wallet_call(const uint8_t selector[4], uint32_t length) {
          be32(selector) == 0xd4d9bdcd; /* approveHash */
 }
 
+#define NEW_MODULE_LENGTH 324u
+
+/* ModuleProxyFactory 1.2.0 (the same address on every chain):
+ * deployModule(template, setUp(abi.encode(owner, avatar, target)), salt). */
+static bool new_module(const SafeReviewFrame* f, const uint8_t* data,
+                       uint32_t len) {
+  static const uint8_t zodiac[20] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xad,
+                                     0xdb, 0x49, 0x79, 0x5b, 0x0f, 0x9b, 0xa5,
+                                     0xbc, 0x29, 0x8c, 0xdd, 0xa2, 0x36};
+  return len == NEW_MODULE_LENGTH && be32(data) == 0xf1ab873c &&
+         !memcmp(f->to, zodiac, 20) && zero(data + 4, 12) &&
+         size_word(data + 36) == 96 && size_word(data + 100) == 164 &&
+         be32(data + 132) == 0xa4f9edbf && size_word(data + 136) == 32 &&
+         size_word(data + 168) == 96 && zero(data + 200, 12) &&
+         zero(data + 232, 12) && zero(data + 264, 12) && zero(data + 296, 28);
+}
+
 /* Row order is the action kind. The address mask also checks uint160.
  * Dynamic Roles heads are checked here and the tails one word at a time. */
 static SafeActionKind fixed_call(const SafeReview* r, const SafeReviewFrame* f,
@@ -314,6 +331,7 @@ static SafeActionKind fixed_call(const SafeReview* r, const SafeReviewFrame* f,
                ? SAFE_CANCEL
                : SAFE_SEND;
   if (len < 4) return SAFE_UNKNOWN;
+  if (new_module(f, data, len)) return SAFE_NEW_MODULE;
   for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); ++i) {
     if (memcmp(data, calls[i].selector, 4)) continue;
     SafeActionKind kind = (SafeActionKind)(SAFE_TRANSFER + i);
@@ -478,6 +496,7 @@ static void select_head(SafeReview* r, SafeReviewFrame* f) {
   if (r->too_deep) f->words = 0;
   uint32_t need = f->words ? 36u + 32u * f->words
                   : len >= 4 && be32(r->head) == 0x957ed2b3 ? 132u
+                  : len >= 4 && be32(r->head) == 0xf1ab873c ? NEW_MODULE_LENGTH
                                                             : 196u;
   r->phase = HEAD; /* keep selector */
   r->stop = f->start + (len < need ? len : need);

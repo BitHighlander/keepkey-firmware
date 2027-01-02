@@ -2070,6 +2070,12 @@ static void safe_token_call(const SafeAction* a) {
   }
 }
 
+/* Who acts, unless it is the account the first screen named. */
+static void safe_through(const SafeAction* a) {
+  if (memcmp(a->actor, e712.domain_facts.verifying_contract, 20))
+    safe_address("\nThrough ", a->actor);
+}
+
 static void role_key(const char* label, const uint8_t* key) {
   safe_hex(label, key, 32);
   int n = 0;
@@ -2086,7 +2092,8 @@ static bool safe_wrapper(const SafeAction* a) {
   /* An exec may run through a module whose avatar is not known. Preserve
    * every intervening address, even in a chain of nested execs. */
   if (wallet || !all_zero(a->value, 32) || role ||
-      (!a->operation && a->actor != e712.domain_facts.verifying_contract)) {
+      (!a->operation &&
+       memcmp(a->actor, e712.domain_facts.verifying_contract, 20))) {
     safe_address("Through ", a->actor);
     if (wallet) {
       safe_network();
@@ -2159,8 +2166,7 @@ static bool safe_creation(const SafeAction* a, bool wallet) {
     safe_number("\nThreshold ", p + 32, 0, NULL);
     safe_number(" of ", p + 256, 0, NULL);
     if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
-    if (a->actor != e712.domain_facts.verifying_contract)
-      safe_address("\nThrough ", a->actor);
+    safe_through(a);
     return safe_confirm(wallet ? "Create Safe" : e712.screen.title);
   }
   const uint8_t* module = p + 76;
@@ -2268,8 +2274,7 @@ static void safe_roles(const SafeAction* a) {
   const uint8_t* p = a->data + 4;
   const SafeActionKind k = a->kind;
   safe_address("Module ", a->to);
-  if (a->actor != e712.domain_facts.verifying_contract)
-    safe_address("\nThrough ", a->actor);
+  safe_through(a);
   if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
   if (k == SAFE_ASSIGN_ROLES) {
     const SafeRules* t = a->rules;
@@ -2380,7 +2385,7 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
     safe_add("  %lu bytes\nOperation %u", (unsigned long)a->length,
              (unsigned)a->operation);
     safe_native("\nValue ", a->value);
-    if (!wallet) safe_address("\nThrough ", a->actor);
+    safe_through(a);
     if (!safe_confirm(wallet ? "Unknown action" : e712.screen.title))
       return false;
     safe_hex("Keccak256\n", a->hash, 32);
@@ -2389,6 +2394,15 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
   if (a->kind == SAFE_SEND) {
     safe_native("Send ", a->value);
     safe_address("\nTo ", a->to);
+  } else if (a->kind == SAFE_NEW_MODULE) {
+    safe_address("Create a module (not enabled yet)\nTemplate ", a->data + 16);
+    safe_address("\nOwner ", a->data + 212);
+    safe_address("\nActs for ", a->data + 244);
+    if (memcmp(a->data + 244, a->data + 276, 20))
+      safe_address("\nCalls through ", a->data + 276);
+    safe_address("\nFactory ", a->to);
+    safe_hex("\nSalt ", a->data + 68, 32);
+    if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
   } else if (a->kind == SAFE_CANCEL) {
     safe_number("Reject / cancel nonce ", e712.pool[9], 0, NULL);
   } else {
@@ -2406,8 +2420,7 @@ static bool safe_emit(void* ctx, const SafeAction* a) {
     }
     if (!all_zero(a->value, 32)) safe_native("\nValue ", a->value);
   }
-  if (a->actor != e712.domain_facts.verifying_contract)
-    safe_address("\nThrough ", a->actor);
+  safe_through(a);
   return safe_confirm(e712.screen.title);
 }
 

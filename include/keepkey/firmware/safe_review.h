@@ -79,6 +79,7 @@ typedef enum {
   SAFE_CONFIGURATION,
   SAFE_CONTAINER,  /* canonical wrapper head, before its children */
   SAFE_SIGNATURES, /* length only, after the exec's children */
+  SAFE_NEW_MODULE, /* Zodiac factory, with owner, avatar and target */
 } SafeActionKind;
 
 /* A condition array arrives in breadth-first order. Keep only the fields

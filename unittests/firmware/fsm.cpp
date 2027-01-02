@@ -4180,8 +4180,7 @@ TEST(Fsm, SafeCallUsesTheNativeReaderAndSignsOnlyAfterTheFee) {
   auto shown = signApproval(&msg, 24);
   ASSERT_TRUE(shown.signature);
   EXPECT_EQ((std::vector<std::string>{"Safe execution 1/2",
-                                      "Safe execution 2/2", "Action 1 of 1 1/3",
-                                      "Action 1 of 1 2/3", "Action 1 of 1 3/3",
+                                      "Safe execution 2/2", "Action 1 of 1 1/2", "Action 1 of 1 2/2",
                                       "Exec signatures", "Transaction"}),
             shown.titles);
   EXPECT_FALSE(ethereum_signing_isInProgress());

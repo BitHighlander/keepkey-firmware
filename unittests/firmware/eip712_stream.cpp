@@ -2056,7 +2056,7 @@ TEST(Eip712Stream, RealWorldCorpusSignsWithIndependentDigests) {
           {"safe-SafeTx", 5},
           {"safe-SafeTx-approve-unlimited", 6},
           {"safe-SafeTx-multisend-4900", 18},  // every one of 22 conditions
-          {"safe-SafeTx-multisend-approve-unlimited", 11}};
+          {"safe-SafeTx-multisend-approve-unlimited", 10}};
       EXPECT_EQ(used, pages.at(doc.id));
     } else {
       EXPECT_GE(used, doc.leaves);
@@ -3077,8 +3077,7 @@ void expectUnknown(const MsRun& r, const Bytes& data, const char* to,
                          "Safe's funds. Contract " +
                          addressText(fromHex(to).data()) + selector +
                          std::to_string(data.size()) + " bytes Operation " +
-                         std::to_string(op) + " Value 0 Wei Through " +
-                         addressText(Bytes(20, 1).data()))});
+                         std::to_string(op) + " Value 0 Wei")});
   EXPECT_EQ(screensTitled(r.titles, r.bodies, "Data hash"),
             std::vector<std::string>{"Keccak2560x" + hexOf(hash, 32)});
 }
@@ -4773,8 +4772,7 @@ TEST(Eip712Stream, RealSafeTxsMatchOnChainHashesAndExpectedReviews) {
           std::vector<std::string>{squeezed(
               "KeepKey cannot read this action. It can take the Safe's funds. "
               "Contract 0xfD90FAd33ee8b58f32c00aceEad1358e4AFC23f9 "
-              "Selector 0x0dd9692f 100 bytes Operation 1 Value 0 Wei "
-              "Through 0x49324DCA3f569Fa80874ba7Fe6Ccd6E445e25A76")});
+              "Selector 0x0dd9692f 100 bytes Operation 1 Value 0 Wei")});
       EXPECT_EQ(
           screensTitled(s.titles, s.bodies, "Data hash"),
           std::vector<std::string>{"Keccak2560xe232997dc235429ae7695ee78caa2ae5"
